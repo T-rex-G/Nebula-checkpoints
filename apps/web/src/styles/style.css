@@ -3686,7 +3686,17 @@ body.neural-stage-expanded .toast-stack{right:calc(64px + env(safe-area-inset-ri
   transform:translateY(calc(var(--bnav-h) + 40px + env(safe-area-inset-bottom,0px)));
   opacity:0;pointer-events:none}
 .nv-fab-dock[data-retracted="true"]:focus-within .nv-fab{transform:none;opacity:1;pointer-events:auto}
-.nv-fab{transition:transform .26s cubic-bezier(.4,0,.2,1),opacity .18s ease;position:relative;
+/*
+ * A layer drawn inside the page -- the phone's file drawer and its backdrop,
+ * Neural's card as a sheet, the audit's export menu -- stacks beneath the
+ * dock whatever its z-index: the active page keeps its entrance's fill (pageIn,
+ * both), which makes it a stacking context of its own, and the dock is the
+ * body's. So the button was drawn over the drawer's backdrop and edge, and took
+ * presses meant for the layer. While one is open the dock leaves the page: no
+ * presses, no focus, nothing for a screen reader.
+ */
+body:has(#side.open, #neuralCard.is-sheet, .audit-export-menu:not([hidden])) .nv-fab-dock{visibility:hidden}
+.nv-fab{position:relative;
   /* 48 rather than 56: it shares the corner with the bottom navigation and
      sat over the primary control on narrow screens. Still well clear of the
      24px WCAG 2.5.8 target, and still the largest control on the screen. */
@@ -3695,7 +3705,8 @@ body.neural-stage-expanded .toast-stack{right:calc(64px + env(safe-area-inset-ri
   color:var(--btn-solid-fg);border:1px solid transparent;
   background:var(--btn-solid);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.3), 0 10px 26px -10px rgba(0,0,0,.6);
-  transition:transform .18s var(--ease), box-shadow .18s var(--ease)}
+  /* It fades as it slides aside, and back. */
+  transition:transform .26s cubic-bezier(.4,0,.2,1), opacity .18s ease, box-shadow .18s var(--ease)}
 /* Open, the button turns its plus into a close mark -- the same control, so
    the way out is where the way in was. */
 .nv-fab[aria-expanded="true"] .ico{transform:rotate(45deg)}

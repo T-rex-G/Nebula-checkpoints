@@ -1495,8 +1495,8 @@ check('every focus taken on an opening layer declines the scroll', () => {
    * Focusing an element inside a layer that is still moving makes the browser
    * scroll it into view, and the jump lands on top of the animation. Four
    * layers take focus as they open: the floating menu (above), the dialog
-   * (test/page-dialogs.test.js), the rail's drawer, asked here, and the
-   * palette, still in app.js.
+   * (test/page-dialogs.test.js), and the rail's drawer and the palette, asked
+   * here.
    */
   const { createRail } = require('../apps/web/src/features/shell/rail-controller.ts');
   const focused = [];
@@ -1509,7 +1509,20 @@ check('every focus taken on an opening layer declines the scroll', () => {
   });
   rail.setMenu(true, null);
   assert.deepStrictEqual(focused, [{ preventScroll: true }], 'the drawer focuses its first entry while still sliding in, and scrolls it into view');
-  assert.ok(/inp\.focus\(\{ preventScroll: true \}\)/.test(appSource), 'the palette focuses its field while still rising, and scrolls it into view');
+  const { createCommandPalette } = require('../apps/web/src/features/workbench/command-palette.ts');
+  const later = [];
+  const box = { value: '', setAttribute() {}, removeAttribute() {}, focus: options => focused.push(options) };
+  const palette = createCommandPalette({
+    commands: () => [], withheld: () => false, files: () => [], loadFiles: async () => false, recents: () => [], openFile: () => {},
+    runCapability: () => {}, onWorkbench: () => true, later: run => later.push(run),
+    ui: { isOpen: () => false, open() {}, close() {}, anchor() {}, input: () => box, list: () => ({ innerHTML: '', appendChild() {} }),
+      row: () => ({ dataset: {}, setAttribute() {}, querySelector: () => null, addEventListener() {} }), selected: () => [], applyCapabilities() {},
+      active: () => null, strayed: () => true, returnable: () => false }
+  });
+  focused.length = 0;
+  palette.open();
+  later.forEach(run => run());
+  assert.deepStrictEqual(focused, [{ preventScroll: true }], 'the palette focuses its field while still rising, and scrolls it into view');
 });
 
 /* ---------------- a sign-in that did not finish ---------------- */

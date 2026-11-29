@@ -11,6 +11,7 @@ import { createFileOpener } from '../features/workbench/file-opener.ts';
 import { createFileActions } from '../features/workbench/file-actions.ts';
 import { createStagedChanges } from '../features/workbench/staged-changes.ts';
 import { lineDiff } from '../features/workbench/line-diff.ts';
+import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -2164,7 +2165,6 @@ $('#sheet').addEventListener('click', e => {
 });
 
 /* ================= COMMAND PALETTE ================= */
-let palSel = 0, palItems = [];
 const COMMANDS = [
   { label: 'New file', kind: 'action', feature: 'file.write', run: () => $('#newFileBtn').click() },
   { label: 'New branch', kind: 'action', feature: 'branches.write', run: () => $('#newBranchBtn').click() },
@@ -2199,144 +2199,39 @@ const COMMANDS = [
   { label: 'Back to repositories', kind: 'view', run: () => $('#backBtn').click() }
 ];
 /*
- * Where focus goes when the palette closes.
- *
- * The palette takes focus into a layer it then hides, so every exit -- Escape,
- * a click on the backdrop, or picking a row -- left focus on the document
- * body. Picking a row was the worst of the three: the command that opens a
- * dialog ran with nothing focused, so the dialog recorded nothing to return
- * to, and closing it stranded a keyboard reader at the top of the page.
+ * The command palette (features/workbench/command-palette.ts): the commands
+ * above, the repository's files and the files opened lately, chosen by keys
+ * or a press, and focus given back to what held it when it first opened.
  */
-let paletteReturnFocus = null;
-async function openPalette() {
-  if (pages.current() !== 'work') return;
-  paletteReturnFocus = document.activeElement;
-  openOverlay($('#paletteScrim'));
-  anchorOverlayOrigin($('#palette'), paletteReturnFocus);
-  const inp = $('#paletteInput');
-  inp.value = ''; renderPalette('');
-  setTimeout(() => inp.focus({ preventScroll: true }), 50);
-  if (!state.fileIndex && (await fileIndex.load()) && overlayOpen($('#paletteScrim'))) renderPalette(inp.value);
-}
-function closePalette() {
-  const scrim = $('#paletteScrim');
-  /*
-   * Pressing a row blurs the input before the handler runs -- the rows are
-   * options, not focusable elements -- so by the time this is reached focus is
-   * already on the body. Both that and focus still inside the layer mean the
-   * reader has nowhere to return to; anything else is a deliberate target and
-   * is left alone.
-   */
-  const active = document.activeElement;
-  const strayed = !active || active === document.body || scrim.contains(active);
-  closeOverlay(scrim);
-  /*
-   * The input keeps combobox state, and hiding the scrim does not clear it, so
-   * a reader who closed the palette was still told it was expanded and still
-   * pointed at a row that is no longer shown.
-   */
-  const input = $('#paletteInput');
-  if (input) {
-    input.setAttribute('aria-expanded', 'false');
-    input.removeAttribute('aria-activedescendant');
+const palette = createCommandPalette({
+  commands: () => COMMANDS,
+  withheld: feature => CapabilityUI.withheld(feature),
+  files: () => state.fileIndex,
+  loadFiles: () => fileIndex.load(),
+  recents: () => getRecents(),
+  openFile: path => openFile(path),
+  runCapability: (feature, run) => runCapabilityAction(feature, run),
+  onWorkbench: () => pages.current() === 'work',
+  later: (run, ms) => setTimeout(run, ms),
+  ui: {
+    isOpen: () => overlayOpen($('#paletteScrim')),
+    open: () => openOverlay($('#paletteScrim')),
+    close: () => closeOverlay($('#paletteScrim')),
+    anchor: from => anchorOverlayOrigin($('#palette'), from),
+    input: () => $('#paletteInput'),
+    list: () => $('#paletteList'),
+    row: () => document.createElement('div'),
+    selected: () => $$('#paletteList .pal-item'),
+    applyCapabilities: host => CapabilityUI.apply(host),
+    active: () => document.activeElement,
+    strayed: active => !active || active === document.body || $('#paletteScrim').contains(active),
+    returnable: element => Boolean(element) && typeof element.focus === 'function'
   }
-  const restore = paletteReturnFocus;
-  paletteReturnFocus = null;
-  if (strayed && restore && restore.isConnected && typeof restore.focus === 'function') restore.focus();
-}
-$('#paletteBtn').addEventListener('click', openPalette);
+});
+function openPalette() { return palette.open(); }
+function closePalette() { palette.close(); }
+$('#paletteBtn').addEventListener('click', () => openPalette());
 $('#paletteScrim').addEventListener('click', e => { if (e.target === $('#paletteScrim')) closePalette(); });
-function fuzzy(q, s) {
-  q = q.toLowerCase(); s = s.toLowerCase();
-  let i = 0;
-  for (const ch of s) { if (ch === q[i]) i++; if (i === q.length) return true; }
-  return q.length === 0;
-}
-/*
- * How well a query names a path: the file's own name before its folders, a
- * run of the query before scattered letters, the start of a word before its
- * middle, and a short path before a long one. -1 when it does not match.
- */
-function fuzzyScore(q, s) {
-  const query = String(q || '').toLowerCase();
-  const text = String(s || '').toLowerCase();
-  if (!query) return 0;
-  const base = text.slice(text.lastIndexOf('/') + 1);
-  let score = -1;
-  if (base === query) score = 1000;
-  else if (base.startsWith(query)) score = 800;
-  else if (base.includes(query)) score = 650;
-  else if (text.startsWith(query) || text.includes(`/${query}`)) score = 520;
-  else if (text.includes(query)) score = 420;
-  else {
-    /* Letters in order: fewer, shorter gaps score higher. */
-    let at = -1; let gaps = 0;
-    for (const ch of query) {
-      const next = text.indexOf(ch, at + 1);
-      if (next === -1) return -1;
-      if (at !== -1 && next > at + 1) gaps += Math.min(8, next - at - 1);
-      at = next;
-    }
-    score = 200 - gaps * 4;
-  }
-  return score - Math.min(60, text.length / 4);
-}
-function renderPalette(q) {
-  const host = $('#paletteList');
-  /* A command for something that is not Supported is not offered, so the selection never lands on what is not drawn. */
-  const cmds = COMMANDS.filter(c => fuzzy(q, c.label) && !(c.feature && CapabilityUI.withheld(c.feature)));
-  const files = (state.fileIndex || [])
-    .map(p => [p, fuzzyScore(q, p)]).filter(([, score]) => score > -1)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, q ? 30 : 14)
-    .map(([p]) => ({ label: p, kind: 'file', run: () => openFile(p) }));
-  const recents = q ? [] : getRecents().filter(p => (state.fileIndex || []).includes(p) || !state.fileIndex)
-    .map(p => ({ label: p, kind: 'recent', run: () => openFile(p) }));
-  palItems = q ? [...files, ...cmds.slice(0, 6)] : [...recents.slice(0, 5), ...cmds, ...files.slice(0, 6)];
-  palSel = 0;
-  host.innerHTML = '';
-  /*
-   * The results are a listbox and each row an option, so the selection a
-   * reader sees highlighted is the one a screen reader announces. Before this
-   * the rows were plain divs: the arrow keys moved a class nobody could hear,
-   * and no automated rule could report it, because a div list is not incorrect
-   * markup -- it is merely silent.
-   */
-  const input = $('#paletteInput');
-  if (!palItems.length) {
-    host.innerHTML = '';
-    const empty = document.createElement('div');
-    empty.className = 'pal-item';
-    empty.setAttribute('role', 'option');
-    empty.setAttribute('aria-selected', 'false');
-    empty.setAttribute('aria-disabled', 'true');
-    empty.textContent = 'No matches';
-    host.appendChild(empty);
-    input.setAttribute('aria-expanded', 'true');
-    input.removeAttribute('aria-activedescendant');
-    return;
-  }
-  palItems.forEach((it, i) => {
-    const el = document.createElement('div');
-    el.className = 'pal-item' + (i === palSel ? ' sel' : '');
-    el.id = `pal-option-${i}`;
-    el.setAttribute('role', 'option');
-    el.setAttribute('aria-selected', i === palSel ? 'true' : 'false');
-    el.innerHTML = `<span class="${it.kind === 'file' ? 'mono' : ''}"></span><span class="pal-kind">${esc(it.kind)}</span>`;
-    el.querySelector('span').textContent = it.label;
-    if (it.feature) el.dataset.feature = it.feature;
-    el.addEventListener('click', () => runPaletteItem(it));
-    host.appendChild(el);
-  });
-  input.setAttribute('aria-expanded', 'true');
-  input.setAttribute('aria-activedescendant', `pal-option-${palSel}`);
-  CapabilityUI.apply(host);
-}
-function runPaletteItem(item) {
-  return runCapabilityAction(item && item.feature, () => {
-    closePalette();
-    item.run();
-  });
-}
 $('#reposSummaryToggle').addEventListener('click', () => {
   const expanded = $('#reposSummaryToggle').getAttribute('aria-expanded') !== 'true';
   $('#reposSummaryToggle').setAttribute('aria-expanded', String(expanded));
@@ -2404,31 +2299,9 @@ $$('.nv-rail-item').forEach(item => item.addEventListener('click', () => {
   if (isRepositoryTool(target)) switchTab(target);
   else paintRail('work');
 }));
-$('#paletteInput').addEventListener('input', e => renderPalette(e.target.value));
-$('#paletteInput').addEventListener('keydown', e => {
-  if (e.key === 'ArrowDown') { palSel = Math.min(palSel + 1, palItems.length - 1); paintSel(); e.preventDefault(); }
-  else if (e.key === 'ArrowUp') { palSel = Math.max(palSel - 1, 0); paintSel(); e.preventDefault(); }
-  else if (e.key === 'Enter') {
-    // Selecting a command restores focus to the opener. Consume Enter before
-    // that handoff so its native activation cannot reopen the palette behind
-    // the command's dialog and steal focus with a second autofocus timer.
-    e.preventDefault();
-    const it = palItems[palSel];
-    if (it) runPaletteItem(it);
-  }
-  else if (e.key === 'Escape') closePalette();
-});
-function paintSel() {
-  $$('#paletteList .pal-item').forEach((el, i) => {
-    el.classList.toggle('sel', i === palSel);
-    el.setAttribute('aria-selected', i === palSel ? 'true' : 'false');
-  });
-  const sel = $('#paletteList .pal-item.sel');
-  if (sel) sel.scrollIntoView({ block: 'nearest' });
-  /* The input keeps focus, so the moved selection is announced through it. */
-  const input = $('#paletteInput');
-  if (sel && sel.id) input.setAttribute('aria-activedescendant', sel.id);
-}
+$('#paletteInput').addEventListener('input', e => palette.render(e.target.value));
+/* The arrow keys and Enter are the palette's; Escape is the page's, below, which closes the top layer and nothing beneath it. */
+$('#paletteInput').addEventListener('keydown', e => { if (palette.key(e.key)) e.preventDefault(); });
 
 /* global shortcuts */
 document.addEventListener('keydown', e => {

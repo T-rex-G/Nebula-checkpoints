@@ -99,6 +99,8 @@ check('another branch draws again the tools that belong to a branch, and nothing
   }
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -113,4 +115,5 @@ check('another branch draws again the tools that belong to a branch, and nothing
   }
   if (failed) process.exit(1);
   console.log(`page workspace: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

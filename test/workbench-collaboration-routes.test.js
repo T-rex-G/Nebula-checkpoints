@@ -247,6 +247,8 @@ function treeEntries(bytes) {
   return entries;
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Search, pull requests and a merge ---- */
   {
@@ -538,4 +540,5 @@ function treeEntries(bytes) {
   }
 
   console.log('workbench collaboration routes passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

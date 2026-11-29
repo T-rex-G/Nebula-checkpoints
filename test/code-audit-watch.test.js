@@ -50,6 +50,8 @@ const stored = [
   { ecosystem: 'pypi', name: 'Django', version: '3.2.0', direct: false, dev: false, advisoryIds: [], cves: [], exploitedCves: [] }
 ];
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- New advisories and newly exploited CVEs, and only those -------------------- */
   {
@@ -145,6 +147,7 @@ const stored = [
   }
 
   console.log('code audit watch tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error && error.stack || error);
   process.exit(1);

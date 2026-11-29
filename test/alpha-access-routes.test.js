@@ -88,6 +88,8 @@ async function start({ enabled = true, production = false, withStore = enabled }
 const cleared = response => response.cookies.length === 1 && /^nv_alpha_access=; HttpOnly; SameSite=Lax; Path=\/; Max-Age=0$/.test(response.cookies[0]);
 const refusal = (code, message) => Object.assign(new AlphaAccessError(message, code), { code });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* The alpha off: nothing is gated, and there is nothing to redeem. */
   {
@@ -264,4 +266,5 @@ const refusal = (code, message) => Object.assign(new AlphaAccessError(message, c
     await p.close();
   }
   console.log('alpha access route tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

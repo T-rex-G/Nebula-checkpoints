@@ -227,6 +227,8 @@ check('Ctrl+F finds in a file being edited in the editor; Ctrl+S stages it', () 
   assert.deepStrictEqual(plain.log, []);
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -235,4 +237,5 @@ check('Ctrl+F finds in a file being edited in the editor; Ctrl+S stages it', () 
   }
   if (failed) { console.error(`page workbench layers: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page workbench layers: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

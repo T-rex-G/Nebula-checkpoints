@@ -19,6 +19,8 @@ const reader = (routes, seen = []) => async path => {
 };
 const states = result => Object.fromEntries(result.controls.map(control => [control.id, control.state]));
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   assert.deepStrictEqual(CONTROLS.map(([id]) => id), ['review', 'checks', 'force-push', 'deletion', 'signed', 'linear', 'conversation', 'admins']);
 
@@ -111,4 +113,5 @@ const states = result => Object.fromEntries(result.controls.map(control => [cont
   await assert.rejects(readBranchProtection({ provider: 'github', owner: 'a', repo: 'b', read: reader({ '': {} }) }), error => error.code === 'BRANCH_NOT_FOUND');
 
   console.log('branch protection tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

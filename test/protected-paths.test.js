@@ -430,6 +430,8 @@ async function runThroughGateway(action, base) {
   return { providerCalled, blocked, descriptor };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* The path set reaches the gateway intact rather than being dropped by the
    * metadata bounds on the way in. */
@@ -466,4 +468,5 @@ async function runThroughGateway(action, base) {
   assert.strictEqual(ordinary.blocked, null);
 
   console.log('protected paths tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

@@ -92,6 +92,8 @@ fs.rmSync(temp, { recursive: true, force: true });
  * held by a server another test had not finished stopping, which then answered
  * the test's requests in place of its own.
  */
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   const EPHEMERAL_FLOOR = 32768;
   const { freePort, findFreePort, PORT_RANGE } = require('./helpers/free-port');
@@ -119,4 +121,5 @@ fs.rmSync(temp, { recursive: true, force: true });
   }
   assert(users >= 19, `the server tests must take their ports from freePort(): ${users}`);
   console.log('test matrix tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

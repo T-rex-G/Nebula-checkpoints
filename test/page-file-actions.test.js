@@ -371,6 +371,8 @@ check('a new file is staged for the repository and branch it was asked for', asy
   }
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -379,4 +381,5 @@ check('a new file is staged for the repository and branch it was asked for', asy
   }
   if (failed) { console.error(`page file actions: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page file actions: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

@@ -120,6 +120,8 @@ async function mounted(options = {}, kind = 'galaxy') {
   return { page, host, drawn, piece: host.children[0] };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Can this device draw it? ---------------------------------------------- */
   {
@@ -289,4 +291,5 @@ async function mounted(options = {}, kind = 'galaxy') {
   }
 
   console.log('visuals loader tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

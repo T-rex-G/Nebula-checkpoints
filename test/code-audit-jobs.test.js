@@ -19,6 +19,8 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   assert(JOBS.keepMs <= 5 * 60 * 1000, 'a finished audit is held minutes, not longer');
   assert(JOBS.maxRunMs >= 5 * 60 * 1000, 'an audit on a small instance has minutes to finish');
@@ -230,6 +232,7 @@ function deferred() {
   }
 
   console.log('code audit job tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error);
   process.exit(1);

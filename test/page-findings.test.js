@@ -363,6 +363,8 @@ check('what was decided elsewhere or is no longer listed does not stay selected;
   assert.strictEqual(late.state.inbox, null, 'a read from before clearing is dropped');
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -371,4 +373,5 @@ check('what was decided elsewhere or is no longer listed does not stay selected;
   }
   if (failed) { console.error(`page findings: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page findings: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

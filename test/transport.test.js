@@ -444,6 +444,8 @@ test('the transport marks kept reads, and asks the rest unmarked when storage ca
   assert.deepEqual(blocked.requests[0].init.headers, { 'x-nv': '1' });
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {
@@ -452,4 +454,5 @@ test('the transport marks kept reads, and asks the rest unmarked when storage ca
   }
   if (failed) { console.log(`${failed} of ${tests.length} transport checks failed`); process.exit(1); }
   console.log(`transport: ${tests.length} checks passed`);
+  process.exitCode = 0;
 })();

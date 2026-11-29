@@ -259,6 +259,8 @@ check('only an encoded JPEG of a size a page can hold is shown as a screenshot',
   }
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of cases) {
@@ -275,4 +277,5 @@ check('only an encoded JPEG of a size a page can hold is shown as a screenshot',
     process.exit(1);
   }
   console.log(`rendered audit panel: ${cases.length} checks passed`);
+  process.exitCode = 0;
 })();

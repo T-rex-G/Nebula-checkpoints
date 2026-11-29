@@ -45,6 +45,8 @@ function withoutIntended(policy) {
   };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   const policy = currentRoutePolicy(root);
   if (WRITE) {
@@ -76,6 +78,7 @@ function withoutIntended(policy) {
   assert.strictEqual(matrix.cells.length, expectedCells.length, 'the matrix asked a different number of questions');
   assert.deepStrictEqual(differences, [], `negative-request matrix changed:\n${differences.join('\n')}`);
   console.log(`  ok  negative-request matrix: ${matrix.cells.length} refusals and answers unchanged across ${matrix.contexts.length} caller contexts`);
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error);
   process.exit(1);

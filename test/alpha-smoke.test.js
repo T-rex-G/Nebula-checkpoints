@@ -27,6 +27,8 @@ function clock() {
   return { now: () => at, sleep: async ms => { at += ms; } };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* Asleep, then starting, then up: woken, and the probes counted. */
   {
@@ -99,4 +101,5 @@ function clock() {
   }
 
   console.log('alpha smoke planner tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

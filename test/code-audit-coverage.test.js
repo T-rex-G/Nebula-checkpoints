@@ -73,6 +73,8 @@ const untracedKey = finding => `${finding.id}|${finding.rule}|${finding.path}|${
 }
 
 /* ---- The whole audit: batches within their bounds, counted honestly ------------ */
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   {
     const controller = new AbortController();
@@ -213,6 +215,7 @@ const untracedKey = finding => `${finding.id}|${finding.rule}|${finding.path}|${
    */
 
   console.log('code audit coverage tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error && error.stack || error);
   process.exit(1);

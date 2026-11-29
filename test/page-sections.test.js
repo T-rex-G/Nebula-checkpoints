@@ -237,6 +237,8 @@ check('a view that fails to load is said once, and asked for again', async () =>
   assert.deepStrictEqual(log, ['load', 'failed', 'load', 'activate'], 'nor said to have failed');
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -245,4 +247,5 @@ check('a view that fails to load is said once, and asked for again', async () =>
   }
   if (failed) { console.error(`page sections: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page sections: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

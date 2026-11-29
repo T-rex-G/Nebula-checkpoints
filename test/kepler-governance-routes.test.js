@@ -121,6 +121,8 @@ function freshState(level = 50) {
   };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Templates come from the catalogue, with no store and no provider read ---- */
   {
@@ -342,4 +344,5 @@ function freshState(level = 50) {
   }
 
   console.log('kepler governance routes passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

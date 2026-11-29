@@ -18,6 +18,8 @@ const pull = (number, fields = {}) => ({
   created_at: daysAgo(1), updated_at: daysAgo(0), reviewers: 0, labels: [], ...fields
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Which repositories one reading asks ---------------------------- */
   const inventory = Array.from({ length: 15 }, (_, i) => repo(`r${i}`, i));
@@ -178,4 +180,5 @@ const pull = (number, fields = {}) => ({
   }
 
   console.log('pull board client tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

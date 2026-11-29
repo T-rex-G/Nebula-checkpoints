@@ -86,6 +86,8 @@ async function withClient(connectionString, run) {
   try { return await run(client); } finally { await client.end(); }
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   const databaseName = `nvx_audit_history_${crypto.randomBytes(6).toString('hex')}`;
   await withClient(ADMIN_URL, client => client.query(`CREATE DATABASE ${databaseName}`));
@@ -555,4 +557,5 @@ async function withClient(connectionString, run) {
     await pool.end();
     await withClient(ADMIN_URL, client => client.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`));
   }
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

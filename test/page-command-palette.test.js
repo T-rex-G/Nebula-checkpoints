@@ -347,6 +347,8 @@ check('a row runs through what may run it, closing the palette first', async () 
   assert.deepStrictEqual(log, [['capability', 'issues.read'], ['close'], ['run', 'Any']]);
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -355,4 +357,5 @@ check('a row runs through what may run it, closing the palette first', async () 
   }
   if (failed) { console.error(`page command palette: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page command palette: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

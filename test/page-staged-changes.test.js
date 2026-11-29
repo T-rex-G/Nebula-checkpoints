@@ -377,6 +377,8 @@ check('a refused commit is queued for the repository it was for, or said', async
   assert.deepStrictEqual([kinds(moved.log, 'queue', 'error'), moved.page.staged.length], [[['error', 'Failed to fetch']], 2], 'not queued once what was reviewed changed');
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -385,4 +387,5 @@ check('a refused commit is queued for the repository it was for, or said', async
   }
   if (failed) { console.error(`page staged changes: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page staged changes: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

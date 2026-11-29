@@ -166,6 +166,8 @@ async function start({ alpha = false, database = false, app = true, brokered = a
 const called = (calls, name) => calls.filter(call => call[0] === name);
 const pendingIn = (calls, slot) => (called(calls, 'setSession').at(-1) || [, {}])[1].security.githubApp[slot];
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- The App switched off: none of its flow is there ---- */
   for (const options of [{ app: false }, { app: false, brokered: true }, { app: true, brokered: false }]) {
@@ -444,4 +446,5 @@ const pendingIn = (calls, slot) => (called(calls, 'setSession').at(-1) || [, {}]
   }
   await a.close();
   console.log('identity security route tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

@@ -258,6 +258,8 @@ check('files picked: a zip alone is taken as one; any other choice is queued as 
   assert.deepStrictEqual(none.log, [['queue', []]]);
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -272,4 +274,5 @@ check('files picked: a zip alone is taken as one; any other choice is queued as 
   }
   if (failed) process.exit(1);
   console.log(`page zip intake: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

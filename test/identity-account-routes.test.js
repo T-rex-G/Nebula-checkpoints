@@ -136,6 +136,8 @@ async function start({ alpha = false } = {}) {
 }
 const called = (calls, name) => calls.filter(call => call[0] === name);
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Locally: the accounts in a session the server destroys ---- */
   const t = await start();
@@ -365,4 +367,5 @@ const called = (calls, name) => calls.filter(call => call[0] === name);
   }
   await a.close();
   console.log('identity account route tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

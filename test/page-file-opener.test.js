@@ -197,6 +197,8 @@ check('closing: no file open, the editor\u2019s frame put away, the route writte
   assert.deepStrictEqual(s.log, [['later', 0], ['route'], ['file', null], ['closed']]);
 });
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   let failed = 0;
   for (const [name, run] of checks) {
@@ -205,4 +207,5 @@ check('closing: no file open, the editor\u2019s frame put away, the route writte
   }
   if (failed) { console.error(`page file opener: ${failed} of ${checks.length} checks failed`); process.exit(1); }
   console.log(`page file opener: ${checks.length} checks passed`);
+  process.exitCode = 0;
 })();

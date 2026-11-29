@@ -167,6 +167,8 @@ async function serve(app, run) {
 const writes = calls => calls.filter(entry => entry[0] === 'gh' && entry[1] !== 'GET');
 const { moves } = require('./fixtures/provider-requests');
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- CODEOWNERS: the first of GitHub's three places, bounded ---- */
   {
@@ -346,4 +348,5 @@ const { moves } = require('./fixtures/provider-requests');
   }
 
   console.log('workbench repository routes passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

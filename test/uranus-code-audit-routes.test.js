@@ -143,6 +143,8 @@ async function harness({ database = true } = {}) {
   return { call, calls, state, service, closed: () => closed, close: () => new Promise(resolve => server.close(resolve)) };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   const repo = '/api/repo/acme/demo/code-audit';
 
@@ -288,4 +290,5 @@ async function harness({ database = true } = {}) {
     await h.close();
   }
   console.log('uranus code-audit routes tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

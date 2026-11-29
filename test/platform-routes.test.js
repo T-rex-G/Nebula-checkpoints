@@ -138,6 +138,8 @@ async function serve(app, run) {
   try { await run(call); } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- Health and readiness ---- */
   {
@@ -265,4 +267,5 @@ async function serve(app, run) {
 
   fs.rmSync(files, { recursive: true, force: true });
   console.log('platform routes passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

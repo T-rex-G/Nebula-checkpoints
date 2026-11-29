@@ -281,6 +281,8 @@ function world(faults = {}) {
   };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- A deployment that behaves --------------------------------------- */
   const good = world();
@@ -424,4 +426,5 @@ function world(faults = {}) {
   assert.strictEqual(faulty.state.endpoint.disabled, false, 'the compute is enabled again after a failed drill');
 
   console.log('alpha17 hosted drill tests passed');
+  process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

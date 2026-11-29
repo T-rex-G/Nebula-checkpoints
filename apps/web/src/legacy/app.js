@@ -13,6 +13,7 @@ import { createStagedChanges } from '../features/workbench/staged-changes.ts';
 import { lineDiff } from '../features/workbench/line-diff.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
+import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -2014,6 +2015,8 @@ const stagedChanges = createStagedChanges({
     /* Focus is given back only from within the panel, and never into a dialog: one closing is inert, one open holds the focus. */
     returnable: element => Boolean(element),
     holdsFocus: () => $('#stageScrim').contains(document.activeElement),
+    /* On nothing, the page's body, or the dialog just dismissed. */
+    lost: () => !document.activeElement || document.activeElement === document.body || $('#scrim').contains(document.activeElement),
     commitButton: () => $('#stageCommitBtn'),
     closeButton: () => $('#stageClose')
   }
@@ -2124,6 +2127,44 @@ bindExposureControls({
   isDisclosure: target => target instanceof HTMLDetailsElement
 });
 
+/*
+ * The layers over the workbench (features/workbench/workbench-layers.ts): the
+ * sheet of more actions, and on a phone the file drawer. Each takes focus as
+ * it opens, keeps Tab inside while open, and gives focus back to what opened
+ * it as it closes.
+ */
+const shown = element => Boolean(element) && !element.hidden && !element.disabled && element.getClientRects().length > 0;
+const focusWithin = layer => ({
+  active: () => document.activeElement,
+  strayed: active => !active || active === document.body || layer().contains(active),
+  returnable: element => Boolean(element) && typeof element.focus === 'function'
+});
+const sheet = createLayer({
+  applies: () => true,
+  ui: {
+    isOpen: () => overlayOpen($('#sheetScrim')),
+    open: () => openOverlay($('#sheetScrim')),
+    close: () => closeOverlay($('#sheetScrim')),
+    first: () => $$('#sheet .sheet-item').find(shown) || $('#sheetClose'),
+    stops: () => $$('#sheet button').filter(shown),
+    ...focusWithin(() => $('#sheetScrim'))
+  }
+});
+const drawer = createLayer({
+  applies: () => isMobile(),
+  ui: {
+    isOpen: () => $('#side').classList.contains('open'),
+    open: () => { $('#side').classList.add('open'); openOverlay($('#sideScrim')); },
+    close: () => { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); },
+    first: () => $('#side'),
+    stops: () => $$('#side button, #side input, #side [tabindex="0"]').filter(shown),
+    ...focusWithin(() => $('#side'))
+  }
+});
+function openDrawer() { drawer.open(); }
+function closeDrawer() { drawer.close(); }
+function openSheet() { sheet.open(); }
+function closeSheet() { sheet.close(); }
 $('#bottomNav').addEventListener('click', e => {
   const btn = e.target.closest('button');
   if (!btn) return;
@@ -2132,12 +2173,8 @@ $('#bottomNav').addEventListener('click', e => {
   if (nav === 'more') return openSheet();
   switchTab(nav);
 });
-function openDrawer() { $('#side').classList.add('open'); openOverlay($('#sideScrim')); }
-function closeDrawer() { if (isMobile()) { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); } }
 $('#sideScrim').addEventListener('click', closeDrawer);
 
-function openSheet() { openOverlay($('#sheetScrim')); }
-function closeSheet() { closeOverlay($('#sheetScrim')); }
 $('#sheetScrim').addEventListener('click', e => { if (e.target === $('#sheetScrim')) closeSheet(); });
 $('#sheetClose') && $('#sheetClose').addEventListener('click', closeSheet);
 $('#sheet').addEventListener('click', e => {
@@ -2296,38 +2333,35 @@ $('#paletteInput').addEventListener('input', e => palette.render(e.target.value)
 /* The arrow keys and Enter are the palette's; Escape is the page's, below, which closes the top layer and nothing beneath it. */
 $('#paletteInput').addEventListener('keydown', e => { if (palette.key(e.key)) e.preventDefault(); });
 
-/* global shortcuts */
-document.addEventListener('keydown', e => {
-  if (overlayOpen($('#scrim')) && e.key === 'Tab') {
-    const focusable = $$('#modal button:not([disabled]), #modal input:not([disabled]), #modal textarea:not([disabled]), #modal select:not([disabled]), #modal [tabindex]:not([tabindex="-1"])')
-      .filter(element => !element.hidden && element.offsetParent !== null);
-    if (focusable.length) {
-      const first = focusable[0], last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    // Do not navigate away from an open confirmation or Settings dialog.
-    if (overlayOpen($('#scrim'))) return;
-    if (pages.current() === 'overview') { e.preventDefault(); showPage('repos'); }
-    else if (pages.current() === 'work') { e.preventDefault(); openPalette(); }
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && pages.current() === 'work' && state.file && !state.file.binary && currentTab() === 'editor') {
-    e.preventDefault(); openFindPanel();
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && pages.current() === 'work' && state.file && !state.file.binary) {
-    e.preventDefault();
-    if (!$('#stageFileBtn').disabled) $('#stageFileBtn').click();
-  }
-  if (e.key === 'Escape') {
-    if (overlayOpen($('#paletteScrim'))) closePalette();
-    else if (overlayOpen($('#stageScrim'))) closeStagePanel();
-    else if (overlayOpen($('#sheetScrim'))) closeSheet();
-    else if (overlayOpen($('#scrim'))) closeModal(false);
-    else closeDrawer();
-  }
+/*
+ * The page's own keys (features/workbench/workbench-layers.ts): Ctrl+K, Ctrl+F
+ * and Ctrl+S where they apply, Tab kept inside an open dialog or layer, and
+ * Escape, which closes the top layer -- the dialog, drawn above every layer,
+ * first -- and nothing beneath it.
+ */
+const pageKeys = createPageKeys({
+  screen: () => pages.current(),
+  dialog: {
+    isOpen: () => overlayOpen($('#scrim')),
+    tab: shift => keepTab($$('#modal button:not([disabled]), #modal input:not([disabled]), #modal textarea:not([disabled]), #modal select:not([disabled]), #modal [tabindex]:not([tabindex="-1"])')
+      .filter(element => !element.hidden && element.offsetParent !== null), document.activeElement, shift),
+    close: () => closeModal(false)
+  },
+  layers: [
+    { isOpen: () => overlayOpen($('#paletteScrim')), close: () => closePalette() },
+    { isOpen: () => overlayOpen($('#stageScrim')), close: () => closeStagePanel() },
+    sheet,
+    drawer
+  ],
+  last: () => closeDrawer(),
+  toRepositories: () => showPage('repos'),
+  openPalette: () => openPalette(),
+  editing: () => Boolean(state.file) && !state.file.binary,
+  editorShown: () => currentTab() === 'editor',
+  find: () => openFindPanel(),
+  stage: () => { if (!$('#stageFileBtn').disabled) $('#stageFileBtn').click(); }
 });
+document.addEventListener('keydown', e => { if (pageKeys.press(e)) e.preventDefault(); });
 
 /* ================= UPLOAD ================= */
 const dz = $('#dropzone');

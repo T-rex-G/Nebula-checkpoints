@@ -26,7 +26,7 @@ function setup(options = {}) {
     epoch: 1, me: 'me', head: options.head === undefined ? HEAD : options.head,
     staged: (options.staged || [{ op: 'put', path: 'src/a.js', content: 'a = 2\n' }]).map(op => ({ ...op })),
     message: options.message || '', open: Boolean(options.open), active: options.active === undefined ? { name: 'opener', isConnected: true, closest: () => null, focus: () => log.push(['focus', 'opener']) } : options.active,
-    holds: options.holds !== false
+    holds: options.holds !== false, lost: Boolean(options.lost)
   };
   const host = { innerHTML: '', rows: [], appendChild: row => host.rows.push(row) };
   const answers = options.answers || {};
@@ -81,6 +81,7 @@ function setup(options = {}) {
       active: () => page.active,
       returnable: element => Boolean(element) && element.name !== 'body' && element.name !== 'in-dialog',
       holdsFocus: () => page.holds,
+      lost: () => page.lost,
       commitButton: () => ({ focus: o => log.push(['focus', 'commit', o]) }),
       closeButton: () => ({ focus: o => log.push(['focus', 'close', o]) })
     }
@@ -247,6 +248,25 @@ check('the review names the repository, branch, expected commit and message; can
   const updated = setup({ dialogs: [false] });
   await updated.x.commit();
   assert.ok(kinds(updated.log, 'modal')[0][1].bodyHTML.includes('<dd>Batch commit (1 changes) via Nebulaverse-X</dd>'), 'the default message as it was');
+});
+
+check('the review settled with the panel open gives focus back to its button, when focus was lost and only then', async () => {
+  /* The button was busy while the review was prepared: the dialog closed with focus on the body. */
+  const cancelled = setup({ open: true, lost: true, dialogs: [false] });
+  await cancelled.x.commit();
+  assert.deepStrictEqual(kinds(cancelled.log, 'busy', 'focus'), [['busy', true], ['busy', false], ['focus', 'commit', undefined]]);
+  const refused = setup({ open: true, lost: true, answers: { 'PUT /api/repo/octo/demo/file': new Error('refused') } });
+  await refused.x.commit();
+  assert.deepStrictEqual(kinds(refused.log, 'error', 'focus'), [['error', 'refused'], ['focus', 'commit', undefined]], 'refused');
+  const elsewhere = setup({ open: true, lost: false, dialogs: [false] });
+  await elsewhere.x.commit();
+  assert.deepStrictEqual(kinds(elsewhere.log, 'focus'), [], 'focus taken somewhere on purpose is left there');
+  const closed = setup({ open: false, lost: true, dialogs: [false] });
+  await closed.x.commit();
+  assert.deepStrictEqual(kinds(closed.log, 'focus'), [], 'the panel closed: nothing to give it to');
+  const taken = setup({ open: true, lost: true });
+  await taken.x.commit();
+  assert.deepStrictEqual(kinds(taken.log, 'panel-closed', 'focus'), [['panel-closed']], 'a commit taken closes the panel, which gives focus back itself');
 });
 
 check('nothing staged, no repository, or no known head: no review', async () => {

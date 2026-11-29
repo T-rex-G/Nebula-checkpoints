@@ -7,7 +7,6 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'offline', 'sw.js'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 for (const marker of [
   'data-tab="governance"', 'id="tab-governance"', 'id="govRoot"', 'id="govLive"',
   'aria-labelledby="govTabLabel"', 'data-act="governance"'
@@ -22,7 +21,18 @@ assert(css.includes('@media(prefers-reduced-motion:reduce)') || css.includes('@m
 assert(sw.includes('__NV_PRECACHE__'), 'governance renderer must be part of the versioned static shell, whose list the build writes');
 
 assert(html.includes('role="dialog"') && html.includes('aria-labelledby="modalTitle"'), 'governance workflows need a labelled modal dialog');
-assert(app.includes("e.key === 'Tab'") && app.includes("#modal button:not([disabled])"), 'modal workflows need a keyboard focus trap');
+/* Tab with a dialog open is the dialog's to keep (features/workbench/workbench-layers.ts); the browser holds it to the dialog's own stops. */
+{
+  const { createPageKeys } = require('../apps/web/src/features/workbench/workbench-layers.ts');
+  const kept = [];
+  const keys = createPageKeys({
+    screen: () => 'work', layers: [{ isOpen: () => true, close() {}, tab: () => { kept.push('layer'); return true; } }],
+    dialog: { isOpen: () => true, tab: shift => { kept.push(shift ? 'dialog back' : 'dialog'); return true; }, close() {} },
+    last() {}, toRepositories() {}, openPalette() {}, editing: () => false, editorShown: () => false, find() {}, stage() {}
+  });
+  const stopped = [false, true].map(shiftKey => keys.press({ key: 'Tab', ctrlKey: false, metaKey: false, shiftKey }));
+  assert.deepStrictEqual([stopped, kept], [[true, true], ['dialog', 'dialog back']], 'modal workflows need a keyboard focus trap');
+}
 /* Focus goes back to what opened the dialog when it closes (components/modal.ts). */
 {
   const { createModal } = require('../apps/web/src/components/modal.ts');

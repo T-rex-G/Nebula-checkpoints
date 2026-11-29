@@ -154,6 +154,7 @@
  "[aria-label=Back to repositories]",
  "[aria-label=Enforcement]",
  "[aria-label=Evidence]",
+ "[aria-label=Files]",
  "[aria-label=Filter decisions by outcome]",
  "[aria-label=Governance summary]",
  "[aria-label=Governance updates]",

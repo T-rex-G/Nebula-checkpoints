@@ -121,6 +121,7 @@
  ".workspace",
  "[aria-label=Back to repositories]",
  "[aria-label=Collapse Deployed site]",
+ "[aria-label=Files]",
  "[aria-label=Mobile repository navigation]",
  "[aria-label=Not audited]",
  "[aria-label=Notifications]",

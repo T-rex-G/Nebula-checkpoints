@@ -138,6 +138,8 @@ export interface StagedChangesDeps {
     active(): unknown;
     returnable(element: unknown): element is ReturnTarget;
     holdsFocus(): boolean;
+    /* Whether focus is on nothing or the page's body: lost, not taken somewhere on purpose. */
+    lost(): boolean;
     commitButton(): Focusable;
     closeButton(): Focusable;
   };
@@ -301,6 +303,13 @@ export function createStagedChanges(deps: StagedChangesDeps): StagedChanges {
       else deps.presentError(error);
     } finally {
       deps.ui.busy(false);
+      /*
+       * The button is busy while the review is prepared, so the review's
+       * dialog opened with nothing to give focus back to: closed, cancelled
+       * or refused with the panel still open, it left a keyboard reader on
+       * the page's body, outside the panel in front of them.
+       */
+      if (deps.ui.isOpen() && deps.ui.lost()) deps.ui.commitButton().focus();
     }
   }
 

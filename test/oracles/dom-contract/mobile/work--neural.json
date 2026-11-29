@@ -143,6 +143,7 @@
  "[aria-label=Back to repositories]",
  "[aria-label=Enlarge the graph]",
  "[aria-label=Explain a connection]",
+ "[aria-label=Files]",
  "[aria-label=Fit graph]",
  "[aria-label=Graph modes and controls]",
  "[aria-label=Inject a demonstration incident]",

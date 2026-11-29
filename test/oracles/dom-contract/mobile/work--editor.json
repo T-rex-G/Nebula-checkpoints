@@ -82,6 +82,7 @@
  ".trust-summary",
  ".workspace",
  "[aria-label=Back to repositories]",
+ "[aria-label=Files]",
  "[aria-label=Mobile repository navigation]",
  "[aria-label=Notifications]",
  "[aria-label=Open navigation]",

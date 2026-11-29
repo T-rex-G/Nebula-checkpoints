@@ -13,8 +13,12 @@ const path = require('path');
 const { createGovernance } = require('../apps/web/src/features/governance/governance-actions.ts');
 const app = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 
-/* The page wires it: the tab reads the twin when it is first shown. */
-assert(app.includes("if (name === 'governance') loadGovernanceTwin()"), 'Governance tab must lazy-load the read model');
+/*
+ * The page wires it: the section reads the twin as it is shown -- the
+ * sections' own effects, in order (features/workbench/sections.ts,
+ * test/page-sections.test.js), and the browser's
+ * (test/e2e/governance-switch.spec.js), which fails without it.
+ */
 /*
  * Opening a repository clears the last one's governance, first of its views,
  * before the new one is named: the workspace clears each view in order

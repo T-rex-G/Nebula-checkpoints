@@ -12,6 +12,7 @@ import { createFileActions } from '../features/workbench/file-actions.ts';
 import { createStagedChanges } from '../features/workbench/staged-changes.ts';
 import { lineDiff } from '../features/workbench/line-diff.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
+import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -1041,7 +1042,7 @@ const workspace = createWorkspace({
     () => clearExposureState(),
     () => clearAuditState(),
     () => safeguards.reset(),
-    () => { if (neural) neural.reset(); }
+    () => { const view = neuralView.loaded(); if (view) view.reset(); }
   ],
   tree: { forgetIndex: () => { state.fileIndex = null; }, load: () => loadTree('', $('#tree'), true) },
   commits: { reset: () => { state.commitsPage = 1; $('#commitList').innerHTML = ''; }, load: () => loadCommits(true) },
@@ -1054,12 +1055,12 @@ const workspace = createWorkspace({
     safeguards: () => renderSafeguards({ fresh: true }),
     exposure: () => loadExposure(),
     audit: () => rereadAudit(),
-    neural: () => { if (neural) neural.refresh(); }
+    neural: () => { const view = neuralView.loaded(); if (view) view.refresh(); }
   },
   redraw: {
     safeguards: () => renderSafeguards(),
     audit: () => paintAudit(),
-    neural: () => { if (neural) neural.refresh(); }
+    neural: () => { const view = neuralView.loaded(); if (view) view.refresh(); }
   },
   file: () => state.file,
   openFile: path => openFile(path)
@@ -1119,7 +1120,8 @@ const repositoryOpener = createRepositoryOpener({
 /* The account is leaving: a repository still opening for it never finishes opening, and its graph goes. */
 function forgetRepositoryWork() {
   repositoryOpener.forget();
-  if (neural) neural.reset();
+  const view = neuralView.loaded();
+  if (view) view.reset();
 }
 function openRepo(owner, repo) { return repositoryOpener.open(owner, repo); }
 
@@ -2026,84 +2028,75 @@ $('#stageScrim').addEventListener('click', e => { if (e.target === $('#stageScri
 $('#stageCommitBtn').addEventListener('click', () => stagedChanges.commit());
 
 /* ================= NAVIGATION (adaptive) ================= */
-function currentTab() { const t = $('.tab.active'); return t ? t.dataset.tab : 'editor'; }
-/* the Neural module is 60 KB — it loads the first time you open the tab, not on every visit.
-   It is its own chunk of the build, which the service worker precaches, so that first open
-   is instant and works offline too. */
-/* The loaded module, once the tab has asked for it. */
-let neural = null;
-let _neuralLoad = null;
-function ensureNeural() {
-  if (neural) { neural.activate(); return; }
-  if (!_neuralLoad) {
-    _neuralLoad = import('../visualizations/neural.js').then(module => { neural = module.default; return neural; }, () => {
-      _neuralLoad = null;
-      throw new Error('Neural module could not load');
-    });
-  }
-  _neuralLoad.then(nn => { if (nn && currentTab() === 'neural') nn.activate(); })
-    .catch(e => toast(e.message, 'err'));
+/*
+ * The Neural module is 60 KB, so it loads the first time its section is shown,
+ * not on every visit. It is its own chunk of the build, which the service
+ * worker precaches, so that first showing is instant and works offline too.
+ */
+const neuralView = createLazyView({
+  load: () => import('../visualizations/neural.js').then(module => module.default),
+  wanted: () => currentTab() === 'neural',
+  failed: () => toast('Neural module could not load', 'err')
+});
+/* The current section is said, not only drawn: the tab and the phone's bar each carry it. */
+function markCurrent(elements, current) {
+  elements.forEach(element => {
+    element.classList.toggle('active', current(element));
+    if (current(element)) element.setAttribute('aria-current', 'page');
+    else element.removeAttribute('aria-current');
+  });
 }
 /*
- * On a phone the document scrolls, not the pane, so a tab change kept the
- * last tab's offset and dropped the reader into the middle of the next list.
- * Each tab of each repository keeps its own offset instead, as the panes do
- * on a wider screen.
+ * The workbench's sections (features/workbench/sections.ts): which is shown,
+ * choosing another, each section's own place in a long list for its
+ * repository and branch -- on a phone the document scrolls, not the pane --
+ * and what each section does as it is shown or as another is.
  */
-const tabScroll = new Map();
-const tabScrollKey = name => `${state.work ? `${state.work.owner}/${state.work.repo}@${state.work.branch}` : ''}:${name}`;
-function switchTab(name) {
-  const tab = $$('.tab').find(candidate => candidate.dataset.tab === name);
-  const previousTab = currentTab();
-  /*
-   * A name that matches no tab leaves the workbench exactly as it was.
-   *
-   * Selection here is a toggle evaluated against every tab and every pane, so
-   * an unknown name did not select nothing -- it deselected everything, and
-   * the workbench kept its chrome around an empty hole. Deep links carry this
-   * name straight from the URL, so any typed or stale link could empty the
-   * screen; /files, the form this project's own tests use, did exactly that.
-   */
-  if (!tab) return;
-  /* A deep link to a collaborator's tab on a repository opened read-only lands in the editor instead of on a hidden pane. */
-  if (visitingRepository() && VISITOR_TABS.has(name)) return switchTab('editor');
-  const tabCapability = tab.dataset.feature;
-  if (tabCapability && !runCapabilityAction(tabCapability, () => {})) return;
-  const doc = document.scrollingElement;
-  const moving = previousTab !== name && doc;
-  if (moving) tabScroll.set(tabScrollKey(previousTab), doc.scrollTop);
-  $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-  $$('.tabpane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
-  if (moving) doc.scrollTop = tabScroll.get(tabScrollKey(name)) || 0;
-  /*
-   * The pane knows which tab it holds, so chrome that belongs to some tabs and
-   * not others -- the repository trust bar is the workbench's, and the Neural
-   * view carries the same reading in its own header -- is decided by the
-   * stylesheet rather than toggled element by element here.
-   */
-  const pane = $('.main-pane');
-  if (pane) pane.dataset.tab = name;
-  /*
-   * Repainted here rather than by the click handler, so a tab reached from the
-   * command palette marks the rail exactly as a pointer click does.
-   */
-  paintRail('work');
-  $$('#bottomNav button').forEach(b => b.classList.toggle('active', b.dataset.nav === name));
-  if (name === 'commits' && !$('#commitList').children.length) loadCommits(true);
-  if (name === 'pulls' && !$('#prList').children.length) loadPRs();
-  if (name === 'issues' && !$('#issueList').children.length) loadIssues();
-  if (name === 'releases' && !$('#releaseList').children.length) loadReleases();
-  if (name === 'actions' && !$('#actionsList').children.length) loadActions();
-  if (name === 'governance') loadGovernanceTwin();
-  if (name === 'exposure') loadExposure();
-  else exposureScreen.stopPoll();
-  if (name === 'audit') paintAudit();
-  if (name === 'safeguards') renderSafeguards();
-  if (name === 'neural') ensureNeural();
-  else if (neural) neural.deactivate();
-  if (name === 'editor' && state.cm) setTimeout(() => state.cm.refresh(), 30);
-  saveRoute(previousTab !== name);
-}
+const sections = createSections({
+  sections: () => $$('.tab').map(tab => ({ name: tab.dataset.tab, feature: tab.dataset.feature })),
+  marked: () => { const tab = $('.tab.active'); return tab ? tab.dataset.tab : null; },
+  visiting: () => visitingRepository(),
+  visitorOnly: VISITOR_TABS,
+  allowed: feature => runCapabilityAction(feature, () => {}),
+  place: () => (state.work ? `${state.work.owner}/${state.work.repo}@${state.work.branch}` : ''),
+  scroller: () => document.scrollingElement,
+  ui: {
+    show: name => {
+      markCurrent($$('.tab'), tab => tab.dataset.tab === name);
+      $$('.tabpane').forEach(pane => pane.classList.toggle('active', pane.id === 'tab-' + name));
+    },
+    settle: name => {
+      /*
+       * The pane knows which section it holds, so chrome that belongs to some
+       * sections and not others -- the repository trust bar is the
+       * workbench's, and the Neural view carries the same reading in its own
+       * header -- is decided by the stylesheet. The rail is repainted here
+       * rather than by a press, so a section reached from the palette marks
+       * it exactly as a press does.
+       */
+      const pane = $('.main-pane');
+      if (pane) pane.dataset.tab = name;
+      paintRail('work');
+      markCurrent($$('#bottomNav button'), button => button.dataset.nav === name);
+    }
+  },
+  effects: [
+    { name: 'commits', shown: () => { if (!$('#commitList').children.length) loadCommits(true); } },
+    { name: 'pulls', shown: () => { if (!$('#prList').children.length) loadPRs(); } },
+    { name: 'issues', shown: () => { if (!$('#issueList').children.length) loadIssues(); } },
+    { name: 'releases', shown: () => { if (!$('#releaseList').children.length) loadReleases(); } },
+    { name: 'actions', shown: () => { if (!$('#actionsList').children.length) loadActions(); } },
+    { name: 'governance', shown: () => loadGovernanceTwin() },
+    { name: 'exposure', shown: () => loadExposure(), left: () => exposureScreen.stopPoll() },
+    { name: 'audit', shown: () => paintAudit() },
+    { name: 'safeguards', shown: () => renderSafeguards() },
+    { name: 'neural', shown: () => neuralView.show(), left: () => { const view = neuralView.loaded(); if (view) view.deactivate(); } },
+    { name: 'editor', shown: () => { if (state.cm) setTimeout(() => state.cm.refresh(), 30); } }
+  ],
+  saveRoute: push => saveRoute(push)
+});
+function currentTab() { return sections.current(); }
+function switchTab(name) { sections.choose(name); }
 $$('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 
 /*

@@ -235,7 +235,7 @@ for (const id of [
   'tab-neural', 'neuralCanvas', 'neuralCard', 'neuralLegend', 'neuralTimeline',
   'neuralEmergencyBtn', 'neuralModeList', 'neuralRiskScore', 'neuralLiveBtn', 'neuralExplainBtn'
 ]) must(ids.includes(id), `Missing #${id}`);
-must(/ensureNeural\(\)/.test(read('apps/web/src/legacy/app.js')) && /import\('\.\.\/visualizations\/neural\.js'\)/.test(read('apps/web/src/legacy/app.js')),
+must(/neuralView\.show\(\)/.test(read('apps/web/src/legacy/app.js')) && /import\('\.\.\/visualizations\/neural\.js'\)/.test(read('apps/web/src/legacy/app.js')),
   'Neural module is not wired for lazy loading in app.js');
 /* The worker precaches every built chunk but the artwork and its library, which it caches on first use. */
 const notPrecached = /const NOT_PRECACHED = (\/.*\/);/.exec(read('scripts/build-web.js'));
@@ -320,7 +320,7 @@ must(!/\?v=/.test(html), 'An asset stamp is back in the page');
 must(html.includes('<script type="module" src="/src/main.js"></script>'), 'The page must load the one module entry');
 
 const app = read('apps/web/src/legacy/app.js');
-must(app.includes("name === 'neural'"), 'Neural tab activation hook missing');
+must(app.includes("{ name: 'neural', shown: () => neuralView.show()"), 'Neural tab activation hook missing');
 /* Leaving the Neural tab stops the graph drawing: test/e2e/neural-layout.spec.js reads it off the probe. */
 /*
  * Every destination in the workbench is reachable by name. Governance had no

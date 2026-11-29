@@ -9,6 +9,8 @@ import { renderFindingsInbox } from '../features/findings/FindingsInbox.tsx';
 import { createFindingsInbox } from '../features/findings/findings-controller.ts';
 import { createFileOpener } from '../features/workbench/file-opener.ts';
 import { createFileActions } from '../features/workbench/file-actions.ts';
+import { createStagedChanges } from '../features/workbench/staged-changes.ts';
+import { lineDiff } from '../features/workbench/line-diff.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -1965,167 +1967,62 @@ $('#fileHistoryBtn').addEventListener('click', () => fileActions.history());
 $('#newFileBtn').addEventListener('click', () => fileActions.create());
 
 /* ================= STAGED CHANGES ================= */
-function addStaged(op) {
-  state.staged = state.staged.filter(s => s.path !== op.path);
-  pageStore.mutate('staged', staged => { staged.push(op); });
-  renderStagedCount();
-}
-function renderStagedCount() {
-  const n = state.staged.length;
-  $('#stagedCount').hidden = !n;
-  $('#stagedCount').textContent = n;
-}
-function renderStagedPanel() {
-  const host = $('#stageList');
-  if (!state.staged.length) {
-    host.innerHTML = `<div class="stage-empty">Nothing staged yet.<br><br>Use <b>Stage</b> in the editor (or stage new files & deletions) to build up a set of changes, then commit them all here as <b>one atomic commit</b>.</div>`;
-    return;
-  }
-  host.innerHTML = '';
-  state.staged.forEach((s, i) => {
-    const el = document.createElement('div');
-    el.className = 'stage-item';
-    el.innerHTML = `<span class="stage-op ${s.op === 'put' ? 'op-put' : 'op-del'}">${s.op === 'put' ? 'PUT' : 'DEL'}</span>
-      <span class="stage-path mono"></span>
-      <button class="stage-x" aria-label="Unstage">${META_ICON.close}</button>`;
-    el.querySelector('.stage-path').textContent = s.path;
-    el.querySelector('.stage-x').addEventListener('click', () => {
-      pageStore.mutate('staged', staged => { staged.splice(i, 1); }); renderStagedCount(); renderStagedPanel();
-    });
-    host.appendChild(el);
-  });
-}
 /*
- * The panel takes keyboard focus when it opens -- on its commit control when
- * there is something to review, else on its close control -- and hands it
- * back when it closes, so Tab never walks the page hidden behind it.
+ * The staged changes, their panel and their reviewed commit
+ * (features/workbench/staged-changes.ts): what is committed is what was
+ * reviewed, and once the provider has taken it, it is said and no longer
+ * staged, whatever changed while it was out.
  */
-let stageReturnFocus = null;
-function openStagePanel() {
-  const panel = $('#stageScrim');
-  if (!overlayOpen(panel)) {
-    const active = document.activeElement;
-    stageReturnFocus = active && active !== document.body && !$('#scrim').contains(active) ? active : null;
-  }
-  renderStagedPanel();
-  openOverlay(panel);
-  (state.staged.length ? $('#stageCommitBtn') : $('#stageClose')).focus({ preventScroll: true });
-}
-function closeStagePanel() {
-  const panel = $('#stageScrim');
-  const held = panel.contains(document.activeElement);
-  closeOverlay(panel);
-  const restore = stageReturnFocus;
-  stageReturnFocus = null;
-  if (held && restore && restore.isConnected && !restore.closest('[hidden], [inert]')) restore.focus({ preventScroll: true });
-}
-$('#stagedBtn').addEventListener('click', openStagePanel);
-$('#stageClose').addEventListener('click', closeStagePanel);
-$('#stageScrim').addEventListener('click', e => { if (e.target === $('#stageScrim')) closeStagePanel(); });
-/* The preview reads the exact expected commit, never a moving branch name.
- * Missing files are allowed only for puts; failures and unrenderable content
- * stop review rather than being presented as an empty original. */
-async function previewStagedChanges(scope, ops) {
-  const previews = [];
-  let previewBytes = 0;
-  let previewLines = 0;
-  for (const op of ops) {
-    let remote = null;
-    try {
-      remote = await api(`/api/repo/${scope.path}/file?ref=${encodeURIComponent(scope.head)}&path=${encodeURIComponent(op.path)}`);
-    } catch (error) {
-      if (error.status !== 404 || op.op !== 'put') throw error;
-    }
-    if (op.newFile && remote) throw new Error(`${op.path} already exists. Open it in the editor to stage an update instead.`);
-    if (remote && (remote.tooLarge || remote.lfs || remote.binary || typeof remote.content !== 'string')) {
-      throw new Error(`${op.path} cannot be previewed as text here. Review it with a tool that supports this file before committing.`);
-    }
-    const before = remote ? b64ToUtf8(remote.content) : '';
-    const after = op.op === 'delete' ? '' : op.content;
-    previewBytes += before.length + after.length;
-    if (previewBytes > 2 * 1024 * 1024 || before.includes('\0') || after.includes('\0')) {
-      throw new Error('This staged diff is too large or contains binary content. Split it into smaller text changes for review.');
-    }
-    const beforeLines = before ? before.split('\n') : [];
-    const afterLines = after ? after.split('\n') : [];
-    previewLines += beforeLines.length + afterLines.length;
-    if (previewLines > 10000) throw new Error('This staged diff has too many lines to review here. Split it into smaller changes.');
-    const lines = lineDiff(beforeLines, afterLines);
-    const changed = lines.some(line => line[0] !== ' ');
-    const description = !remote ? (after ? 'Create file' : 'Create empty file')
-      : op.op === 'delete' ? 'Delete file' : changed ? 'Update file' : 'No content changes';
-    /* A file with no lines to show is described once, not again as an empty patch. */
-    const patch = changed ? `<pre class="diff-patch mono">${lines.map(([tag, line]) =>
-      `<span class="${tag === '+' ? 'add' : tag === '-' ? 'del' : ''}">${esc(tag + ' ' + line)}</span>`).join('')}</pre>` : '';
-    previews.push({ op, sha: remote && remote.sha,
-      html: `<section class="stage-preview-file"><h3 class="mono">${esc(op.path)}</h3><p class="stage-preview-kind">${description}</p>${patch}</section>` });
-  }
-  return previews;
-}
-
-$('#stageCommitBtn').addEventListener('click', async () => {
-  if (!state.work || !state.staged.length) return toast('Nothing staged', 'err');
-  const scope = { path: wPath(), owner: state.work.owner, repo: state.work.repo,
-    branch: state.work.branch, head: currentHeadSha(), epoch: state.uiEpoch, identity: state.me };
-  if (!scope.head) return toast('Refresh repository metadata before reviewing changes; the expected commit is unavailable.', 'err');
-  const staged = JSON.stringify(state.staged);
-  const ops = state.staged.map(op => ({ ...op }));
-  const current = () => state.work && scope.path === wPath() && scope.branch === state.work.branch &&
-    scope.head === currentHeadSha() && scope.epoch === state.uiEpoch && scope.identity === state.me && staged === JSON.stringify(state.staged);
-  const msg = $('#stageMsg').value.trim() || (ops.length === 1 && ops[0].newFile
-    ? `Create ${ops[0].path} via ${NV_PRODUCT_NAME}` : `Batch commit (${ops.length} changes) via ${NV_PRODUCT_NAME}`);
-  const button = $('#stageCommitBtn');
-  button.disabled = true;
-  button.textContent = 'Preparing review…';
-  let queuedOperation = null;
-  try {
-    const preview = await previewStagedChanges(scope, ops);
-    if (!current()) throw new Error('The staged changes or repository changed. Review the current changes again.');
-    const ok = await modal({
-      title: 'Review staged changes', wide: true,
-      bodyHTML: `<dl class="stage-review-facts">
-          <dt>Repository</dt><dd>${esc(scope.owner)}/${esc(scope.repo)}</dd>
-          <dt>Branch</dt><dd>${esc(scope.branch)}</dd>
-          <dt>Expected commit</dt><dd><code class="stage-preview-head mono">${esc(scope.head)}</code></dd>
-          <dt>Message</dt><dd>${esc(msg)}</dd>
-        </dl>${preview.map(item => item.html).join('')}
-        <p class="hint">Commit only if these changes match your intent. A moved branch head is refused by the server.</p>`,
-      okText: `Commit ${ops.length} ${ops.length === 1 ? 'change' : 'changes'}`
-    });
-    if (!ok) return;
-    await ensureCsrfToken();
-    if (!current()) throw new Error('The reviewed repository, head or staged changes changed. Review again before committing.');
-    const common = { branch: scope.branch, message: msg, expectedHeadSha: scope.head };
-    let out;
-    if (ops.length === 1 && ops[0].op === 'put') {
-      const op = ops[0];
-      const body = { ...common, path: op.path, content: op.content, ...(preview[0].sha ? { sha: preview[0].sha } : {}) };
-      queuedOperation = { kind: 'put', owner: scope.owner, repo: scope.repo, ...body };
-      out = await api(`/api/repo/${scope.path}/file`, { method: 'PUT', body });
-    } else {
-      const body = { ...common, ops: ops.map(op => op.op === 'put'
-        ? { op: 'put', path: op.path, content: op.content } : { op: 'delete', path: op.path }) };
-      queuedOperation = { kind: 'batch', owner: scope.owner, repo: scope.repo, ...body };
-      out = await api(`/api/repo/${scope.path}/batch`, { method: 'POST', body });
-    }
-    if (!current()) return;
-    rememberHead(out.commit, scope.branch);
-    toast(ops.length === 1 && ops[0].newFile ? `Created ${ops[0].path} ✦`
-      : `✦ ${ops.length} changes committed as ${String(out.commit).slice(0, 7)}`, 'ok');
-    state.staged = []; $('#stageMsg').value = '';
-    renderStagedCount(); closeStagePanel();
-    state.fileIndex = null;
-    loadTree('', $('#tree'), true);
-    refreshRate();
-  } catch (error) {
-    const queued = queuedOperation && current() && await queueCommit(queuedOperation, error);
-    if (queued) { state.staged = []; renderStagedCount(); renderStagedPanel(); }
-    else presentError(error);
-  } finally {
-    button.disabled = false;
-    button.textContent = 'Review staged changes';
+const stagedChanges = createStagedChanges({
+  api: (path, options) => api(path, options),
+  work: () => state.work,
+  epoch: () => state.uiEpoch,
+  identity: () => state.me,
+  staged: () => state.staged,
+  setStaged: changes => { state.staged = changes; },
+  mutateStaged: change => pageStore.mutate('staged', change),
+  headSha: () => currentHeadSha(),
+  rememberHead: (commit, branch) => rememberHead(commit, branch),
+  decode: base64 => b64ToUtf8(base64),
+  modal: request => modal(request),
+  ensureCsrf: () => ensureCsrfToken(),
+  queueCommit: (op, error) => queueCommit(op, error),
+  presentError: error => presentError(error),
+  toast: (message, kind) => toast(message, kind),
+  reloadTree: () => { state.fileIndex = null; loadTree('', $('#tree'), true); },
+  refreshRate: () => refreshRate(),
+  productName: NV_PRODUCT_NAME,
+  closeIcon: META_ICON.close,
+  ui: {
+    count: n => { $('#stagedCount').hidden = !n; $('#stagedCount').textContent = n; },
+    list: () => $('#stageList'),
+    row: () => document.createElement('div'),
+    message: () => $('#stageMsg').value,
+    clearMessage: () => { $('#stageMsg').value = ''; },
+    busy: on => {
+      const button = $('#stageCommitBtn');
+      button.disabled = on;
+      button.textContent = on ? 'Preparing review…' : 'Review staged changes';
+    },
+    isOpen: () => overlayOpen($('#stageScrim')),
+    open: () => openOverlay($('#stageScrim')),
+    close: () => closeOverlay($('#stageScrim')),
+    active: () => document.activeElement,
+    /* Focus is given back only from within the panel, and never into a dialog: one closing is inert, one open holds the focus. */
+    returnable: element => Boolean(element),
+    holdsFocus: () => $('#stageScrim').contains(document.activeElement),
+    commitButton: () => $('#stageCommitBtn'),
+    closeButton: () => $('#stageClose')
   }
 });
+function addStaged(op) { stagedChanges.add(op); }
+function renderStagedCount() { stagedChanges.count(); }
+function openStagePanel() { stagedChanges.open(); }
+function closeStagePanel() { stagedChanges.close(); }
+$('#stagedBtn').addEventListener('click', () => openStagePanel());
+$('#stageClose').addEventListener('click', () => closeStagePanel());
+$('#stageScrim').addEventListener('click', e => { if (e.target === $('#stageScrim')) closeStagePanel(); });
+$('#stageCommitBtn').addEventListener('click', () => stagedChanges.commit());
 
 /* ================= NAVIGATION (adaptive) ================= */
 function currentTab() { const t = $('.tab.active'); return t ? t.dataset.tab : 'editor'; }
@@ -4363,27 +4260,6 @@ $('#diffBtn').addEventListener('click', () => {
     body.appendChild(span);
   });
 });
-function lineDiff(a, b) {
-  /* Myers-lite LCS diff with size guard */
-  if (a.length * b.length > 4_000_000) {
-    return [...a.map(x => ['-', x]), ...b.map(x => ['+', x])];
-  }
-  const n = a.length, m = b.length;
-  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let k = m - 1; k >= 0; k--)
-      dp[i][k] = a[i] === b[k] ? dp[i + 1][k + 1] + 1 : Math.max(dp[i + 1][k], dp[i][k + 1]);
-  const out = [];
-  let i = 0, k = 0;
-  while (i < n && k < m) {
-    if (a[i] === b[k]) { out.push([' ', a[i]]); i++; k++; }
-    else if (dp[i + 1][k] >= dp[i][k + 1]) { out.push(['-', a[i]]); i++; }
-    else { out.push(['+', b[k]]); k++; }
-  }
-  while (i < n) out.push(['-', a[i++]]);
-  while (k < m) out.push(['+', b[k++]]);
-  return out;
-}
 
 /* ---- Actions (CI) ---- */
 async function loadActions() {

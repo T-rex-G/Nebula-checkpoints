@@ -57,7 +57,7 @@ import * as AuditScreen from '../features/uranus/AuditScreen.tsx';
 import * as AuditMemory from '../features/uranus/audit-memory.ts';
 import * as AuditReports from '../features/uranus/audit-reports.ts';
 import * as AuditSbom from '../features/uranus/audit-sbom.ts';
-import ArchiveSafety from '../features/workbench/archive-safety.ts';
+import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2372,13 +2372,10 @@ dz.addEventListener('click', e => { if (e.target.tagName !== 'LABEL') $('#filePi
 dz.addEventListener('drop', async e => {
   const items = [...(e.dataTransfer.items || [])];
   const entries = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  if (entries.length && entries.some(en => en.isDirectory)) {
-    const out = [];
-    for (const en of entries) await traverseEntry(en, '', out);
-    queueEntries(out);
-  } else queueFiles(e.dataTransfer.files);
+  if (entries.length && entries.some(en => en.isDirectory)) queueEntries(await walkDropped(entries));
+  else zipIntake.pick(e.dataTransfer.files);
 });
-$('#filePicker').addEventListener('change', e => { queueFiles(e.target.files); e.target.value = ''; });
+$('#filePicker').addEventListener('change', e => { zipIntake.pick(e.target.files); e.target.value = ''; });
 /*
  * The label on a queued file is the server's own decision, not a second copy of
  * it. Both call planUploadTransport, so what the reader is shown before the
@@ -2437,144 +2434,28 @@ $('#folderPicker').addEventListener('change', e => {
   queueEntries(entries);
   e.target.value = '';
 });
-async function traverseEntry(entry, prefix, out) {
-  if (entry.isFile) {
-    const file = await new Promise((res, rej) => entry.file(res, rej));
-    out.push({ file, rel: prefix + entry.name });
-  } else if (entry.isDirectory) {
-    const reader = entry.createReader();
-    let batch;
-    do {
-      batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-      for (const ch of batch) await traverseEntry(ch, prefix + entry.name + '/', out);
-    } while (batch.length);
-  }
-}
-function queueFiles(files) {
-  const arr = [...files];
-  if (arr.length === 1 && /\.zip$/i.test(arr[0].name)) return handleZip(arr[0]);
-  queueEntries(arr.map(f => ({ file: f, rel: f.name })));
-}
-const _loadedScripts = new Map();
-function loadScript(src) {
-  if (_loadedScripts.has(src)) return _loadedScripts.get(src);
-  const p = new Promise((res, rej) => {
-    const sc = document.createElement('script');
-    sc.src = src;
-    sc.onload = res;
-    sc.onerror = () => { _loadedScripts.delete(src); rej(new Error('Could not load extraction library — check your connection')); };
-    document.head.appendChild(sc);
-  });
-  _loadedScripts.set(src, p);
-  return p;
-}
-async function unzipNative(buf) {
-  if (!window.DecompressionStream) throw new Error('This browser lacks built-in decompression (needs iOS 16.4+/modern Chrome)');
-  const guard = ArchiveSafety;
-  const dv = new DataView(buf), u8 = new Uint8Array(buf);
-  if (buf.byteLength < 22) throw new Error('Not a valid zip file');
-  /* Locate End Of Central Directory. ZIP64 and split archives are rejected to keep browser extraction bounded. */
-  let eocd = -1;
-  const stop = Math.max(0, buf.byteLength - 22 - 65535);
-  for (let i = buf.byteLength - 22; i >= stop; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0 || eocd + 22 > buf.byteLength) throw new Error('Not a valid zip file');
-  const diskNumber = dv.getUint16(eocd + 4, true);
-  const centralDisk = dv.getUint16(eocd + 6, true);
-  const entriesOnDisk = dv.getUint16(eocd + 8, true);
-  const count = dv.getUint16(eocd + 10, true);
-  const centralSize = dv.getUint32(eocd + 12, true);
-  let off = dv.getUint32(eocd + 16, true);
-  if (diskNumber || centralDisk || entriesOnDisk !== count) throw new Error('Split zip archives are not supported');
-  if (count === 0xffff || centralSize === 0xffffffff || off === 0xffffffff) throw new Error('ZIP64 extraction is not supported in the browser');
-  if (count > 2000) throw new Error('Archive contains too many directory records');
-  if (off + centralSize > eocd || off < 0) throw new Error('Corrupt zip central directory bounds');
-  const rawEntries = [];
-  const td = new TextDecoder('utf-8', { fatal: false });
-  for (let n = 0; n < count; n++) {
-    if (off + 46 > eocd || dv.getUint32(off, true) !== 0x02014b50) throw new Error('Corrupt zip central directory');
-    const flags = dv.getUint16(off + 8, true);
-    if (flags & 0x41) throw new Error('Password-protected zips are not supported');
-    const method = dv.getUint16(off + 10, true);
-    const crc = dv.getUint32(off + 16, true);
-    const compressedSize = dv.getUint32(off + 20, true);
-    const uncompressedSize = dv.getUint32(off + 24, true);
-    const nameLen = dv.getUint16(off + 28, true);
-    const extraLen = dv.getUint16(off + 30, true);
-    const commentLen = dv.getUint16(off + 32, true);
-    const localOff = dv.getUint32(off + 42, true);
-    const end = off + 46 + nameLen + extraLen + commentLen;
-    if (end > eocd) throw new Error('Corrupt zip central directory entry bounds');
-    const nameBytes = u8.subarray(off + 46, off + 46 + nameLen);
-    if (!(flags & 0x800) && nameBytes.some(byte => byte > 0x7f)) throw new Error('Legacy non-UTF-8 zip filenames are not supported');
-    const rawName = td.decode(nameBytes);
-    if (!rawName.endsWith('/')) rawEntries.push({ name: rawName, method, compressedSize, uncompressedSize, localOff, crc });
-    off = end;
-  }
-  const validated = guard.validateArchiveEntries(rawEntries);
-  const out = Object.create(null);
-  let actualTotal = 0;
-  for (const e of validated.entries) {
-    if (e.localOff + 30 > buf.byteLength || dv.getUint32(e.localOff, true) !== 0x04034b50) throw new Error('Corrupt zip local header');
-    const localFlags = dv.getUint16(e.localOff + 6, true);
-    const localMethod = dv.getUint16(e.localOff + 8, true);
-    const lNameLen = dv.getUint16(e.localOff + 26, true);
-    const lExtraLen = dv.getUint16(e.localOff + 28, true);
-    const nameStart = e.localOff + 30;
-    const dataStart = nameStart + lNameLen + lExtraLen;
-    const dataEnd = dataStart + e.compressedSize;
-    if ((localFlags & 0x41) || localMethod !== e.method || dataStart > buf.byteLength || dataEnd > buf.byteLength) {
-      throw new Error(`Corrupt zip entry metadata: ${e.name}`);
-    }
-    const localName = td.decode(u8.subarray(nameStart, nameStart + lNameLen));
-    if (guard.normalizeZipPath(localName) !== e.name) throw new Error(`Zip entry name mismatch: ${e.name}`);
-    const comp = u8.subarray(dataStart, dataEnd);
-    let data;
-    if (e.method === 0) data = new Uint8Array(comp);
-    else {
-      const resp = new Response(new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw')));
-      data = new Uint8Array(await resp.arrayBuffer());
-    }
-    if (data.byteLength !== e.uncompressedSize) throw new Error(`Zip entry size mismatch: ${e.name}`);
-    actualTotal += data.byteLength;
-    if (actualTotal > validated.limits.maxTotalUncompressed) throw new Error('Archive exceeds the total extracted-size ceiling');
-    if (guard.crc32(data) !== e.crc) throw new Error(`Zip entry integrity check failed: ${e.name}`);
-    out[e.name] = data;
-  }
-  return out;
-}
-
-async function handleZip(zipFile) {
-  if (zipFile.size > 120 * 1048576) return toast('Zip over 120 MB — push it as a plain file instead (mobile memory limits)', 'err');
-  const ok = await modal({
-    title: 'Zip archive',
-    bodyHTML: `<p style="font-size:.9rem;line-height:1.6"><b class="mono">${esc(zipFile.name)}</b> (${fmtSize(zipFile.size)})</p>
-      <label class="check"><input type="checkbox" id="zipExtract" checked> <b>Extract</b> it and commit the files inside <span class="muted">(uncheck to push the .zip itself as a single file)</span></label>`,
-    okText: 'Continue'
-  });
-  if (!ok) return;
-  if (!($('#zipExtract') && $('#zipExtract').checked)) return queueEntries([{ file: zipFile, rel: zipFile.name }]);
-  try {
-    toast('Extracting archive…');
-    const out = await unzipNative(await zipFile.arrayBuffer());
-    const entries = [];
-    for (const [name, data] of Object.entries(out)) {
-      if (name.endsWith('/')) continue;
-      entries.push({ file: new File([data], name.split('/').pop() || 'file'), rel: name });
-    }
-    if (!entries.length) return toast('The zip appears to be empty', 'err');
-    if (entries.length > 500) return toast(`Zip has ${entries.length} files — at most 500 can be extracted at once`, 'err');
-    if (uploadModeV !== 'batch') {
-      uploadModeV = 'batch';
-      selectSegment('#uploadMode', b => b.dataset.v === 'batch');
-      toast('Batch mode selected — preparing the upload plan…');
-    }
-    queueEntries(entries);
-  } catch (e) { toast('Extraction failed: ' + e.message, 'err'); }
-}
+/*
+ * A zip given to the upload, and the folders dropped on it
+ * (features/workbench/zip-intake.ts): the archive read and checked whole
+ * before anything in it is queued, each entry inflated within the size it
+ * declares; a zip chosen alone asks whether to extract it or push it whole.
+ */
+const zipIntake = createZipIntake({
+  ask: request => modal(request),
+  extract: () => Boolean($('#zipExtract') && $('#zipExtract').checked),
+  inflate: window.DecompressionStream ? bytes => new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')) : null,
+  fileOf: (data, name) => new File([data], name),
+  queue: entries => queueEntries(entries),
+  batch: {
+    chosen: () => uploadModeV === 'batch',
+    choose: () => { uploadModeV = 'batch'; selectSegment('#uploadMode', b => b.dataset.v === 'batch'); }
+  },
+  toast: (message, kind) => toast(message, kind),
+  size: bytes => fmtSize(bytes),
+  escape: text => esc(text)
+});
 $('#zipUploadBtn').addEventListener('click', () => $('#zipPicker').click());
-$('#zipPicker').addEventListener('change', e => { if (e.target.files[0]) handleZip(e.target.files[0]); e.target.value = ''; });
+$('#zipPicker').addEventListener('change', e => { if (e.target.files[0]) zipIntake.take(e.target.files[0]); e.target.value = ''; });
 async function queueEntries(entries, retrying = false) {
   entries = entries.filter(en => !/(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$)/.test(en.rel));
   if (!entries.length) return;

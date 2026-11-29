@@ -401,7 +401,13 @@ must(sw.includes("key === 'nv-api-perm'") && sw.includes("key === 'nv-api'"), 'S
  * extracted: test/e2e/upload-archive.spec.js offers one that climbs out of
  * the folder and sees it refused with nothing queued.
  */
-must(app.includes('actualTotal > validated.limits.maxTotalUncompressed'), 'ZIP extraction must enforce the actual extracted-size ceiling');
+/*
+ * What an archive extracts is held to the guard's ceiling twice over: one
+ * whose declared sizes pass it is refused before anything in it is inflated,
+ * and each entry is inflated within the size it declares and refused at the
+ * first byte past it (test/page-zip-intake.test.js, and in the browser
+ * test/e2e/upload-archive.spec.js, with what the page inflated counted).
+ */
 /* That the composed server's live events are connected through their route and stream a delivery is test/composition-postgres.test.js's. */
 const migrationSql = fs.readdirSync(path.join(root, 'db', 'migrations')).filter(name => name.endsWith('.sql')).sort().map(name => read('db/migrations/' + name)).join('\n');
 /*

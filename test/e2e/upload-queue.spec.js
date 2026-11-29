@@ -590,6 +590,8 @@ test('ZIP extraction also requires approval before forced LFS uses separate comm
   expect(requests).toEqual([]);
   await page.locator('#modalOk').click();
   await expect(page.locator('#uploadQueue .done')).toHaveCount(2);
+  // Each file extracted is pushed under its own name, the last part of its path.
+  await expect(page.locator('.toast.ok').filter({ hasText: /^Success: (one|two)\.txt pushed/ })).toHaveCount(2);
   expect(requests.map(r => r.path)).toEqual(['alpha/one.txt', 'beta/two.txt']);
   expect(requests.map(r => r.lfs)).toEqual(['lfs', 'lfs']);
   await expect(page.locator('#batchBar')).toBeHidden();

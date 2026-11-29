@@ -80,9 +80,12 @@ assert(graphOf({ deps: { scanned: 9, vulnerable: [], osv: { available: false } }
   assert(isPrivateStorageKey('nv_draft:o/r:f') && isPrivateStorageKey('nv_recent:o/r'), 'Sign-out/account switching must clear repository drafts and recent-file history');
 }
 assert(app.includes('function escAttr') && app.includes('function safeHexColor'), 'Provider-controlled avatar URLs and label colors must be constrained before HTML insertion');
-assert(app.includes('const entriesOnDisk = dv.getUint16(eocd + 8, true)') && app.includes('entriesOnDisk !== count'), 'ZIP parsing must reject inconsistent multi-disk entry counts');
-assert(app.includes('flags & 0x41') && app.includes('localFlags & 0x41'), 'ZIP parsing must reject encrypted and strong-encryption flags');
-assert(app.includes('const out = Object.create(null)'), 'ZIP output must not expose Object prototype setter keys');
+/*
+ * The zip reader's refusals -- a split archive by any of its counts, an entry
+ * encrypted by either flag in its record or its local header -- and names that
+ * are an object's own words read as files like any other, are
+ * features/workbench/zip-intake.ts's, asked in test/page-zip-intake.test.js.
+ */
 assert(/visibilitychange[\s\S]+closeLiveStream\(\)/.test(neural), 'Hidden Neural tabs must close their SSE stream');
 
 console.log('hardening contract tests passed');

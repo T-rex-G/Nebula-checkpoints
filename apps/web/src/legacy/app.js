@@ -58,6 +58,7 @@ import * as AuditMemory from '../features/uranus/audit-memory.ts';
 import * as AuditReports from '../features/uranus/audit-reports.ts';
 import * as AuditSbom from '../features/uranus/audit-sbom.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
+import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -1092,6 +1093,7 @@ const repositoryOpener = createRepositoryOpener({
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
     ['#prList', '#issueList', '#releaseList', '#commitList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    batchCommit.clear();
     $('#prDetail').hidden = true; $('#issueDetail').hidden = true;
   },
   name: (owner, repo) => nameRepository($('#workRepoName'), document, owner, repo),
@@ -1121,6 +1123,7 @@ const repositoryOpener = createRepositoryOpener({
 /* The account is leaving: a repository still opening for it never finishes opening, and its graph goes. */
 function forgetRepositoryWork() {
   repositoryOpener.forget();
+  batchCommit.clear();
   const view = neuralView.loaded();
   if (view) view.reset();
 }
@@ -2422,7 +2425,6 @@ $('#uploadTransport').addEventListener('click', e => {
   selectSegment('#uploadTransport', x => x === b);
   uploadTransportV = uploadPlanning.normalizeTransportChoice(b.dataset.v);
 });
-const batchQueue = []; // { file, targetPath, item }
 $('#uploadMode').addEventListener('click', e => {
   const b = e.target.closest('.seg-btn'); if (!b) return;
   selectSegment('#uploadMode', x => x === b);
@@ -2507,7 +2509,7 @@ async function queueEntries(entries, retrying = false) {
     }
     catch (err) { failed.push({ en, msg: (err && err.message) || 'failed' }); }
   }
-  updateBatchBar();
+  batchCommit.paint();
   if (failed.length) {
     const retry = await modal({
       title: `${failed.length} of ${entries.length} didn't upload`,
@@ -2656,8 +2658,9 @@ async function uploadOne(file, rel, settings = uploadSettings(file, rel)) {
       try { needsIndividual = transportPlanFor(file.size, transport).route !== 'git-data'; }
       catch { /* Limits not known yet: let the server's own router decide. */ }
       if (!needsIndividual) {
+        const refused = batchCommit.add({ file, targetPath, place: settings, card: batchCard(item, fill, status) });
+        if (refused) return fail(refused);
         status.textContent = 'Queued for the batch commit.';
-        batchQueue.push({ file, targetPath, item, fill, status });
         return { status: 'queued', item };
       }
       status.textContent = 'Big file — pushing individually via the smart router (GitHub cannot batch blobs this large)…';
@@ -3826,111 +3829,49 @@ function timeAgo(iso) {
   if (s < 2592000) return Math.floor(s / 86400) + 'd ago';
   return new Date(iso).toLocaleDateString();
 }
-/* ---- batch commit: blobs first, then ONE atomic commit ---- */
-function batchPlan(count = batchQueue.length) {
-  return uploadPlanning.planBatchCommits(count);
-}
-function updateBatchBar() {
-  const bar = $('#batchBar');
-  bar.hidden = uploadModeV !== 'batch' || !batchQueue.length;
-  if (bar.hidden) return;
-  const plan = batchPlan();
-  const files = `${plan.total} file${plan.total > 1 ? 's' : ''}`;
-  /* One commit is what the control promises; more than one is what the queue
-   * has outgrown, and saying so here is cheaper than saying it after the
-   * upload. */
-  $('#batchInfo').textContent = plan.atomic
-    ? `${files} ready — will land as one commit on ${state.work.branch}`
-    : `${files} ready — more than ${plan.limit} per commit, so this will land as ${plan.commits} commits on ${state.work.branch}`;
-  const button = $('#batchCommitBtn');
-  if (button) button.textContent = plan.atomic ? 'Commit all as one ✦' : `Commit in ${plan.commits} parts ✦`;
-}
-/* `csrf` is the request-security token, asked for each blob so a long batch never sends one that has lapsed. */
-function uploadBlob(q, csrf) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/repo/${wPath()}/blob?path=${encodeURIComponent(q.targetPath)}`);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('x-nv', '1');
-    xhr.setRequestHeader('x-nv-csrf', csrf);
-    xhr.upload.onprogress = ev => { if (ev.lengthComputable) q.fill.style.width = Math.min(Math.round(ev.loaded / ev.total * 100), 90) + '%'; };
-    xhr.onload = () => {
-      try { const r = JSON.parse(xhr.responseText); r.ok ? resolve(r.sha) : reject(new Error(r.error || 'blob failed')); }
-      catch { reject(new Error('blob failed')); }
-    };
-    xhr.onerror = () => reject(new Error('network error'));
-    xhr.send(q.file);
-  });
-}
-$('#batchCommitBtn').addEventListener('click', async () => {
-  if (!batchQueue.length) return;
-  const plan = batchPlan();
-  /*
-   * Plan before a single blob leaves the browser. A queue past the server's
-   * batch limit used to upload every blob and only then be refused by the
-   * commit, so the whole wait was spent earning an error.
-   */
-  if (!plan.atomic) {
-    const proceed = await modal({
-      title: 'More than one commit',
-      okText: `Commit in ${plan.commits} parts`,
-      bodyHTML: `<p class="sp-lead">A single commit carries at most <b>${plan.limit}</b> files, and this queue holds <b>${plan.total}</b>.</p>
-        <p class="sp-lead">It can go as <b>${plan.commits} commits</b> on <b class="mono">${esc(state.work.branch)}</b> instead — each one atomic, in queue order. Nothing is uploaded until you choose.</p>
-        <p class="hint">To keep it to one commit, cancel and push fewer files at a time.</p>`
-    });
-    if (!proceed) return;
-  }
-  const btn = $('#batchCommitBtn');
-  btn.disabled = true;
-  const committed = [];
-  try {
-    await ensureCsrfToken();
-    for (const [index, group] of plan.groups.entries()) {
-      const part = batchQueue.slice(group.start, group.end);
-      const partLabel = plan.atomic ? '' : ` (part ${index + 1} of ${plan.commits})`;
-      const message = ($('#uploadMsg').value.trim() || `Sync ${plan.total} files via ${NV_PRODUCT_NAME}`) + partLabel;
-      const ops = [];
-      for (const q of part) {
-        q.status.textContent = `Uploading blob…${partLabel}`;
-        ops.push({ op: 'put', path: q.targetPath, sha: await uploadBlob(q, await ensureCsrfToken()) });
-        q.status.textContent = 'Blob stored — waiting for the commit…';
-      }
-      const out = await api(`/api/repo/${wPath()}/batch`, {
-        method: 'POST', body: guardedWrite({ branch: state.work.branch, message, ops })
-      });
-      rememberHead(out.commit);
-      committed.push(out.commit);
-      part.forEach(q => {
-        q.item.classList.add('done'); q.fill.style.width = '100%';
-        q.status.textContent = `✦ Committed in ${String(out.commit).slice(0, 7)}${partLabel || ' (one atomic commit)'}`;
-      });
-    }
-    toast(plan.atomic
-      ? `✦ ${plan.total} files landed as one commit`
-      : `✦ ${plan.total} files landed as ${committed.length} commits`, 'ok');
-    batchQueue.length = 0;
-    updateBatchBar();
+/*
+ * The batch commit (features/workbench/batch-commit.ts): the files queued in
+ * batch mode, their blobs sent and landed as one commit, or as several once
+ * the reader agrees; kept for the account, repository and branch they were
+ * queued on, committed there, and let go with them.
+ */
+const batchCommit = createBatchCommit({
+  here: place => uploadContextMatches(place),
+  ask: request => modal(request),
+  bar: {
+    show: shown => { $('#batchBar').hidden = !shown; },
+    info: text => { $('#batchInfo').textContent = text; },
+    label: text => { $('#batchCommitBtn').textContent = text; },
+    busy: busy => { $('#batchCommitBtn').disabled = busy; }
+  },
+  message: () => $('#uploadMsg').value.trim(),
+  product: NV_PRODUCT_NAME,
+  csrf: () => ensureCsrfToken(),
+  request: () => new XMLHttpRequest(),
+  commit: (place, message, ops) => api(`/api/repo/${place.owner}/${place.repo}/batch`, {
+    method: 'POST', body: guardedWrite({ branch: place.branch, message, ops }, place.branch)
+  }),
+  head: (place, commit) => rememberHead(commit, place.branch),
+  reread: rate => {
     state.fileIndex = null;
     loadTree('', $('#tree'), true);
-    refreshRate();
-  } catch (e) {
-    /* Report what did land. A part that committed is on the branch whatever
-     * happens next, and leaving that unsaid would send someone looking for
-     * files that are already there. */
-    toast(committed.length
-      ? `Batch stopped after ${committed.length} of ${plan.commits} commits: ${e.message}`
-      : 'Batch failed: ' + e.message, 'err');
-    if (committed.length) {
-      batchQueue.splice(0, plan.groups[committed.length - 1].end);
-      updateBatchBar();
-      state.fileIndex = null;
-      loadTree('', $('#tree'), true);
-    }
-  } finally { btn.disabled = false; }
+    if (rate) refreshRate();
+  },
+  toast: (message, kind) => toast(message, kind),
+  escape: text => esc(text)
 });
+/* A queued file's card, as the batch commit fills and words it. */
+function batchCard(item, fill, status) {
+  return {
+    fill: percent => { fill.style.width = percent + '%'; },
+    say: text => { status.textContent = text; },
+    done: () => item.classList.add('done')
+  };
+}
+$('#batchCommitBtn').addEventListener('click', () => batchCommit.commit());
 
 window.addEventListener('beforeunload', e => {
-  if ((state.file && state.file.dirty) || state.staged.length) { e.preventDefault(); e.returnValue = ''; }
+  if ((state.file && state.file.dirty) || state.staged.length || batchCommit.count()) { e.preventDefault(); e.returnValue = ''; }
 });
 window.addEventListener('resize', () => { if (!isMobile()) { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); } });
 
@@ -4197,7 +4138,7 @@ function addRetry(item, file, rel, settings) {
     item.remove();
     _dirIndex.clear();
     await uploadOne(file, rel, settings);
-    updateBatchBar();
+    batchCommit.paint();
   });
   item.appendChild(b);
 }

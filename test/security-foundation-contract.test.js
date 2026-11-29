@@ -62,7 +62,7 @@ const neural = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'visualizat
 const stepUpModule = require('../apps/web/src/features/security/step-up.ts');
 assert.strictEqual(typeof stepUpModule.createStepUp, 'function', 'client must request action-scoped step-up authorization');
 assert.strictEqual(stepUpModule.STEP_UP_HEADER, 'x-nv-step-up', 'sensitive mutations must carry the one-time step-up grant');
-assert((app.match(/setRequestHeader\('x-nv-csrf'/g) || []).length >= 2, 'raw upload paths must carry CSRF tokens');
+/* That the raw uploads -- a file pushed on its own, and a batch's blobs -- carry the request-security token is test/e2e/upload-queue.spec.js's, read off each request, and test/page-batch-commit.test.js's for every blob. */
 assert(/repository\.delete[\s\S]+method: 'DELETE'/.test(app), 'repository deletion must use step-up authorization');
 assert(/branch\.reset[\s\S]+\/reset/.test(app), 'hard reset must use step-up authorization');
 assert(/pull\.merge[\s\S]+pulls\/\$\{p\.number\}\/merge/.test(app), 'PR merge must use step-up authorization');

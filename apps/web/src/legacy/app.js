@@ -1087,7 +1087,7 @@ const repositoryOpener = createRepositoryOpener({
   showPage: name => showPage(name),
   resetViews: () => resetRepositoryViews(),
   emptyWorkbench: () => {
-    $('#tree').innerHTML = '<div class="skeleton" style="height:200px"></div>';
+    fileTree.wait($('#tree'));
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
@@ -1375,6 +1375,7 @@ const fileTree = createFileTree({
   doc: document,
   $: selector => $(selector),
   rows: () => $$('.tree-item'),
+  shownRows: () => $$('#tree [role="treeitem"]').filter(row => row.getClientRects().length > 0),
   api: path => api(path),
   work: () => state.work,
   visiting: () => visitingRepository(),

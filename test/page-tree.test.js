@@ -12,7 +12,7 @@
  */
 
 const assert = require('assert');
-const { createFileTree, TREE_ICON, UNREADABLE, SEARCH_UNREADABLE } = require('../apps/web/src/features/workbench/file-tree.ts');
+const { createFileTree, TREE_ICON, UNREADABLE, SEARCH_UNREADABLE, TREE_LABEL, SEARCH_LABEL } = require('../apps/web/src/features/workbench/file-tree.ts');
 const { createItemMenu, UNREAD_ANSWER } = require('../apps/web/src/features/workbench/item-menu.ts');
 
 const checks = [];
@@ -21,7 +21,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class Node {
   constructor(tag) {
-    Object.assign(this, { tag, children: [], parent: null, html: null, _text: '', className: '', hidden: false, listeners: [], style: { animationDelay: '', display: '' } });
+    Object.assign(this, { tag, children: [], parent: null, html: null, _text: '', className: '', hidden: false, listeners: [], style: { animationDelay: '', display: '' }, attrs: {}, id: '', tabIndex: undefined });
     this.classList = {
       add: c => { if (!this.has(c)) this.className = `${this.className} ${c}`.trim(); },
       remove: c => { this.className = this.className.split(' ').filter(x => x && x !== c).join(' '); },
@@ -29,6 +29,11 @@ class Node {
     };
   }
   has(c) { return this.className.split(' ').includes(c); }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  removeAttribute(name) { delete this.attrs[name]; }
+  attr(name) { return name in this.attrs ? this.attrs[name] : null; }
+  focus() { Node.focused = this; this.fire('focus'); }
+  click() { this.fire('click'); }
   set innerHTML(v) {
     this.html = String(v); this.children = []; this._text = '';
     for (const m of this.html.matchAll(/<span class="([^"]*)"/g)) { const stub = new Node('span'); stub.className = m[1]; stub.parent = this; this.children.push(stub); }
@@ -50,6 +55,17 @@ class Node {
   }
 }
 
+/* The rows a reader can see: none inside a folder closed. */
+function shown(node) {
+  const out = [];
+  for (const child of node.children) {
+    if (child.style.display === 'none') continue;
+    if (child.attr('role') === 'treeitem') out.push(child);
+    out.push(...shown(child));
+  }
+  return out;
+}
+
 function treeSetup({ visiting = false, missing = [] } = {}) {
   const log = [];
   const pending = [];
@@ -61,6 +77,7 @@ function treeSetup({ visiting = false, missing = [] } = {}) {
     doc: { createElement: tag => new Node(tag), createDocumentFragment: () => Object.assign(new Node('#f'), { fragment: true }) },
     $: sel => parts[sel] || null,
     rows: () => [...host.walk()].filter(n => n.has('tree-item')),
+    shownRows: () => shown(host),
     api: path => new Promise((resolve, reject) => { log.push(['api', path]); pending.push({ path, resolve, reject }); }),
     work: () => page.work,
     visiting: () => visiting,
@@ -322,6 +339,205 @@ function menuSetup({ isProtected = path => String(path).endsWith('.env'), noBody
 }
 const file = { name: 'a.txt', path: 'dir/a.txt', type: 'file', sha: 's'.repeat(40) };
 const folder = { name: 'dir', path: 'dir', type: 'dir' };
+
+/* A key pressed on a row: whether the row stopped its default. */
+const key = (row, k, more = {}) => Boolean(row.fire('keydown', { key: k, ...more }).prevented);
+const named = rows => rows.map(row => row.querySelector('.ti-name').textContent);
+const stops = t => [...t.host.walk()].filter(n => n.tabIndex === 0);
+async function keyTree() {
+  const t = treeSetup();
+  const done = t.tree.load('', t.host, true);
+  await t.answer([{ name: 'docs', path: 'docs', type: 'dir' }, { name: 'src', path: 'src', type: 'dir' }, { name: 'README.md', path: 'README.md', type: 'file' }, { name: 'pack.json', path: 'pack.json', type: 'file' }]);
+  await done;
+  return t;
+}
+
+check('rows drawn are a tree, named, each a tree item at its depth and place; one of them the tab stop', async () => {
+  const t = treeSetup();
+  const done = t.tree.load('', t.host, true);
+  assert.deepStrictEqual([t.host.attr('role'), t.host.attr('aria-label')], [null, null], 'a placeholder is not a tree');
+  await t.answer([{ name: 'src', path: 'src', type: 'dir' }, { name: 'a', path: 'a', type: 'file' }, { name: 'b', path: 'b', type: 'symlink' }]);
+  await done;
+  assert.deepStrictEqual([t.host.attr('role'), t.host.attr('aria-label')], ['tree', TREE_LABEL]);
+  const rows = t.rows();
+  assert.deepStrictEqual(rows.map(row => [row.attr('role'), row.attr('aria-level'), row.attr('aria-setsize'), row.attr('aria-posinset'), row.tabIndex]),
+    [['treeitem', '1', '3', '1', 0], ['treeitem', '1', '3', '2', -1], ['treeitem', '1', '3', '3', -1]]);
+  assert.deepStrictEqual(rows.map(row => [row.attr('aria-expanded'), row.attr('aria-selected')]), [['false', null], [null, 'false'], [null, 'false']],
+    'a folder is open or closed, a file chosen or not');
+  rows[0].fire('click');
+  const sub = t.host.children[1];
+  assert.deepStrictEqual([rows[0].attr('aria-expanded'), sub.attr('role'), rows[0].attr('aria-owns')], ['true', 'group', sub.id]);
+  assert.ok(/^tree-group-\d+$/.test(sub.id));
+  await t.answer([{ name: 'x', path: 'src/x', type: 'file' }, { name: 'y', path: 'src/y', type: 'dir' }]);
+  assert.deepStrictEqual(sub.children.map(row => [row.attr('aria-level'), row.attr('aria-setsize'), row.attr('aria-posinset'), row.tabIndex]), [['2', '2', '1', -1], ['2', '2', '2', -1]]);
+  sub.children[1].fire('click');
+  const deeper = sub.children[2];
+  assert.notStrictEqual(deeper.id, sub.id, 'each group its own name');
+  await t.answer([{ name: 'z', path: 'src/y/z', type: 'file' }]);
+  assert.strictEqual(deeper.children[0].attr('aria-level'), '3');
+  rows[0].fire('click');
+  assert.strictEqual(rows[0].attr('aria-expanded'), 'false');
+});
+
+check('a note alone is not a tree: an empty repository, a failure, a placeholder held while the tree is read', async () => {
+  const empty = treeSetup();
+  const reading = empty.tree.load('', empty.host, true);
+  await empty.answer([]);
+  await reading;
+  assert.deepStrictEqual([empty.host.attr('role'), empty.host.attr('aria-label'), stops(empty).length], [null, null, 0]);
+  const failed = treeSetup();
+  failed.host.setAttribute('role', 'tree');
+  failed.host.setAttribute('aria-label', TREE_LABEL);
+  const failing = failed.tree.load('', failed.host, true);
+  await failed.refuse(new Error('down'));
+  await failing;
+  assert.deepStrictEqual([failed.host.attr('role'), failed.host.attr('aria-label')], [null, null]);
+  const held = treeSetup();
+  held.host.setAttribute('role', 'tree');
+  held.host.setAttribute('aria-label', TREE_LABEL);
+  held.tree.wait(held.host);
+  assert.deepStrictEqual([held.host.attr('role'), held.host.attr('aria-label'), held.host.innerHTML], [null, null, '<div class="skeleton" style="height:160px"></div>']);
+});
+
+check('the arrows, Home and End move focus among the rows shown, and the tab stop with it; other keys are left alone', async () => {
+  const t = await keyTree();
+  const [docs, src, readme, pack] = t.rows();
+  assert.strictEqual(key(docs, 'ArrowDown'), true);
+  assert.deepStrictEqual([Node.focused, named(stops(t))], [src, ['src']]);
+  key(src, 'End');
+  assert.strictEqual(Node.focused, pack);
+  assert.strictEqual(key(pack, 'ArrowDown'), true, 'held at the end, the page not scrolled');
+  assert.strictEqual(Node.focused, pack);
+  key(pack, 'ArrowUp');
+  assert.strictEqual(Node.focused, readme);
+  key(readme, 'Home');
+  assert.strictEqual(Node.focused, docs);
+  Node.focused = null;
+  assert.strictEqual(key(docs, 'ArrowUp'), true);
+  assert.strictEqual(Node.focused, null, 'nothing above the first');
+  for (const [k, more] of [['Tab', {}], ['Escape', {}], ['F10', { shiftKey: true }], ['ArrowDown', { ctrlKey: true }], ['ArrowDown', { metaKey: true }], ['ArrowDown', { altKey: true }]]) {
+    assert.strictEqual(key(docs, k, more), false, k + JSON.stringify(more));
+  }
+  assert.strictEqual(Node.focused, null);
+  assert.deepStrictEqual(named(stops(t)), ['docs']);
+});
+
+check('right opens a folder and then steps into it; left closes it, or steps out to its folder', async () => {
+  const t = await keyTree();
+  const [, src, readme] = t.rows();
+  assert.strictEqual(key(src, 'ArrowRight'), true);
+  assert.deepStrictEqual([src.has('open'), src.attr('aria-expanded'), t.log.at(-1)], [true, 'true', ['api', '/api/repo/octo/r p/tree?ref=feat%2Fx&path=src']]);
+  Node.focused = null;
+  key(src, 'ArrowRight');
+  assert.strictEqual(Node.focused, null, 'nothing to step into until it is read');
+  await t.answer([{ name: 'lib', path: 'src/lib', type: 'dir' }, { name: 'app.js', path: 'src/app.js', type: 'file' }]);
+  const [lib, app] = t.host.children[2].children;
+  key(src, 'ArrowRight');
+  assert.strictEqual(Node.focused, lib);
+  key(app, 'ArrowRight');
+  assert.strictEqual(Node.focused, lib, 'a file has nothing to open');
+  key(app, 'ArrowLeft');
+  assert.strictEqual(Node.focused, src, 'out to its folder');
+  key(src, 'ArrowLeft');
+  assert.deepStrictEqual([src.attr('aria-expanded'), t.host.children[2].style.display], ['false', 'none']);
+  Node.focused = null;
+  key(readme, 'ArrowLeft');
+  assert.strictEqual(Node.focused, null, 'a row at the top has no folder to step out to');
+  key(src, 'ArrowRight');
+  assert.strictEqual(t.host.children[2].style.display, '', 'opened again, not read again');
+  assert.strictEqual(t.log.filter(e => e[0] === 'api').length, 2);
+});
+
+check('a folder closed over the tab stop becomes the tab stop, and one closed elsewhere leaves it', async () => {
+  const t = await keyTree();
+  const [docs, src, readme] = t.rows();
+  src.fire('click');
+  await t.answer([{ name: 'app.js', path: 'src/app.js', type: 'file' }]);
+  docs.fire('click');
+  await t.answer([{ name: 'guide.md', path: 'docs/guide.md', type: 'file' }]);
+  const app = t.host.children.find(n => n.has('tree-indent') && n.children[0].querySelector('.ti-name').textContent === 'app.js').children[0];
+  app.focus();
+  assert.deepStrictEqual(named(stops(t)), ['app.js']);
+  docs.fire('click');
+  assert.deepStrictEqual(named(stops(t)), ['docs'], 'a press makes the folder pressed the tab stop');
+  app.focus();
+  key(src, 'ArrowLeft');
+  assert.deepStrictEqual(named(stops(t)), ['src']);
+  readme.focus();
+  key(src, 'ArrowRight');
+  key(src, 'ArrowLeft');
+  assert.deepStrictEqual(named(stops(t)), ['README.md'], 'a folder closed with the tab stop outside it leaves it');
+});
+
+check('Enter and Space press a row: a file opened and chosen, a folder opened and closed', async () => {
+  const t = await keyTree();
+  const [docs, , readme, pack] = t.rows();
+  assert.strictEqual(key(readme, 'Enter'), true);
+  assert.deepStrictEqual(t.log.filter(e => e[0] === 'open' || e[0] === 'drawer'), [['open', 'README.md'], ['drawer']]);
+  assert.deepStrictEqual([readme.attr('aria-selected'), readme.has('active'), named(stops(t))], ['true', true, ['README.md']]);
+  assert.strictEqual(key(pack, ' '), true);
+  assert.deepStrictEqual([readme.attr('aria-selected'), pack.attr('aria-selected'), readme.has('active')], ['false', 'true', false]);
+  key(docs, ' ');
+  assert.strictEqual(docs.attr('aria-expanded'), 'true');
+  key(docs, 'Enter');
+  assert.strictEqual(docs.attr('aria-expanded'), 'false');
+});
+
+check('a letter moves to the next row shown named with it, round from the top; none, and the key is left alone', async () => {
+  const t = await keyTree();
+  const [docs, src, readme, pack] = t.rows();
+  key(docs, 'p');
+  assert.strictEqual(Node.focused, pack);
+  key(pack, 'D');
+  assert.strictEqual(Node.focused, docs, 'round from the top, either case');
+  key(docs, 'r');
+  assert.strictEqual(Node.focused, readme);
+  key(readme, 's');
+  assert.strictEqual(Node.focused, src);
+  Node.focused = null;
+  assert.strictEqual(key(src, 'q'), false);
+  assert.strictEqual(Node.focused, null);
+  assert.strictEqual(key(src, 's'), true, 'the only row named with it is the one focused');
+  assert.strictEqual(Node.focused, src);
+  const twins = treeSetup();
+  const reading = twins.tree.load('', twins.host, true);
+  await twins.answer(['a1', 'b', 'a2'].map(name => ({ name, path: name, type: 'file' })));
+  await reading;
+  const [a1, , a2] = twins.rows();
+  key(a1, 'a');
+  assert.strictEqual(Node.focused, a2, 'the next named with it, not the first');
+  key(a2, 'a');
+  assert.strictEqual(Node.focused, a1);
+});
+
+check('the matches of a search are a tree of their own name, each a tree item that opens by Enter', async () => {
+  const t = treeSetup();
+  const done = t.tree.search('needle', t.host);
+  assert.deepStrictEqual([t.host.attr('role'), t.host.attr('aria-label')], [null, null]);
+  await t.answer([{ path: 'a.js' }, { path: 'docs/b.md' }]);
+  await done;
+  assert.deepStrictEqual([t.host.attr('role'), t.host.attr('aria-label')], ['tree', SEARCH_LABEL]);
+  const rows = t.rows();
+  assert.deepStrictEqual(rows.map(row => [row.attr('role'), row.attr('aria-level'), row.attr('aria-setsize'), row.attr('aria-posinset'), row.tabIndex]),
+    [['treeitem', '1', '2', '1', 0], ['treeitem', '1', '2', '2', -1]]);
+  key(rows[0], 'ArrowDown');
+  assert.strictEqual(Node.focused, rows[1]);
+  t.log.length = 0;
+  key(rows[1], 'Enter');
+  assert.deepStrictEqual(t.log, [['find', 'needle'], ['open', 'docs/b.md'], ['drawer']]);
+  const other = treeSetup();
+  other.page.work.default_branch = 'main';
+  const searching = other.tree.search('needle', other.host);
+  await other.answer([{ path: 'a.js' }]);
+  await searching;
+  assert.strictEqual(other.host.attr('aria-label'), `${SEARCH_LABEL} on main`, 'the note drawn above them is in their name');
+  const none = treeSetup();
+  none.host.setAttribute('role', 'tree');
+  const nothing = none.tree.search('needle', none.host);
+  await none.answer([]);
+  await nothing;
+  assert.deepStrictEqual([none.host.attr('role'), stops(none).length], [null, 0]);
+});
 
 check('a right click and a long press open the menu; a long press is not also a press; a second touch starts over', () => {
   const m = menuSetup();

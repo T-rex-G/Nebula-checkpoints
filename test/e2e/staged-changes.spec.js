@@ -140,9 +140,21 @@ test('the panel takes focus as it opens and gives it back as it closes', async (
   await expect(page.locator('#stagePanel')).toBeHidden();
   await page.evaluate(() => document.querySelector('#stagedBtn').click());
   await expect(page.locator('#stagePanel')).toBeVisible();
-  /* A press on the dimmed page beside the panel puts it away. */
-  await page.locator('#stageScrim').click({ position: { x: 4, y: 4 } });
-  await expect(page.locator('#stagePanel')).toBeHidden();
+  /*
+   * A press on the dimmed page beside the panel puts it away. On a phone the
+   * panel fills the screen once it has slid in, so there is no page beside it
+   * to press: the close button and Escape, above, are how it is put away.
+   */
+  await page.locator('#stagePanel').evaluate(panel => Promise.all(panel.getAnimations().map(animation => animation.finished)));
+  const panel = await page.locator('#stagePanel').boundingBox();
+  if (panel.x >= 8) {
+    await page.locator('#stageScrim').click({ position: { x: Math.floor(panel.x / 2), y: 4 } });
+    await expect(page.locator('#stagePanel')).toBeHidden();
+  } else {
+    expect(panel.width).toBeGreaterThanOrEqual(page.viewportSize().width - 1);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#stagePanel')).toBeHidden();
+  }
   await page.locator('#stagedBtn').focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('#stageClose')).toBeFocused();

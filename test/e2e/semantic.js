@@ -301,6 +301,22 @@ function probe(page, source) {
   return page.evaluate(name => window.__NV_PROBE__.read(name), source);
 }
 
+/*
+ * On a phone the overview's sections arrive on a scroll-driven timeline
+ * (style.css, nv-arrive): a section entering the screen is drawn lower and
+ * rises as the page scrolls. The browser moves it on its next frame, not as
+ * the scroll happens, so a pointer aimed at a section the moment an action has
+ * scrolled it into view is aimed where the section is about to leave -- a
+ * press on the trust card's "Show the numbers" came down on the card's own
+ * padding, 18px below it. The target is scrolled into view and the frame let
+ * pass before it is aimed at; anywhere else this costs two frames.
+ */
+async function settle(target) {
+  await target.scrollIntoViewIfNeeded();
+  await target.page().evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return target;
+}
+
 module.exports = Object.freeze({
   PRODUCT_NAME,
   SCREENS,
@@ -326,5 +342,6 @@ module.exports = Object.freeze({
   openFileByName,
   rail,
   underHarness,
-  probe
+  probe,
+  settle
 });

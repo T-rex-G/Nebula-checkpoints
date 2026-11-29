@@ -72,7 +72,7 @@ test('a signed-in session lands on the overview and reports a trust score it can
 
   /* The underlying numbers are reachable as a table, not only as bars. */
   const numbers = trust.getByRole('group').first();
-  await numbers.getByText('Show the numbers').click();
+  await (await ui.settle(numbers.getByText('Show the numbers'))).click();
   await expect(trust.getByRole('table', { name: /Trust score components/i })).toBeVisible();
   /*
    * And they stay open. The card is rebuilt whenever a reading it shows

@@ -102,7 +102,7 @@ test('the board is last on the Overview, so its arrival moves nothing a reader i
 
 test('a card opens its pull request in its own repository', async ({ page }) => {
   const card = await board(page);
-  await card.getByRole('button', { name: /Open pull request #42 in sandbox\/demo/ }).click();
+  await (await ui.settle(card.getByRole('button', { name: /Open pull request #42 in sandbox\/demo/ }))).click();
   await expect(page.locator('#tab-pulls')).toBeVisible();
   await expect(page).toHaveURL(/#\/sandbox\/demo@main\/pulls$/);
   await expect(page.locator('#prDetail')).toContainText('Pin the release workflow\'s actions to commits');
@@ -125,7 +125,7 @@ test('a card opens the list of open pull requests, whichever list was chosen las
   await expect(page.locator('#page-overview')).toHaveClass(/active/);
   const card = page.locator('#wpPulls');
   await card.scrollIntoViewIfNeeded();
-  await card.getByRole('button', { name: /Open pull request #42 in sandbox\/demo/ }).click();
+  await (await ui.settle(card.getByRole('button', { name: /Open pull request #42 in sandbox\/demo/ }))).click();
   await expect(page.locator('#tab-pulls')).toBeVisible();
   await expect(page.locator('#prState [data-v="open"]')).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('#prState [data-v="closed"]')).toHaveAttribute('aria-checked', 'false');
@@ -189,7 +189,7 @@ test('repositories it could not read are named, and it says how many it read, a 
   ]);
   const waiting = card.locator('.pb-col-review');
   await expect(waiting.locator('.pb-item')).toHaveCount(5);
-  await waiting.getByRole('button', { name: 'Show 2 more' }).click();
+  await (await ui.settle(waiting.getByRole('button', { name: 'Show 2 more' }))).click();
   await expect(waiting.locator('.pb-item')).toHaveCount(7);
   await expect(waiting.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
   /* The control pressed is the control that answers: the reader's focus stays on it, not on the page. */
@@ -248,7 +248,7 @@ test('Read again reads the lists again rather than the cache', async ({ page }) 
   const card = await board(page);
   await expect(card.locator('.pb-item')).toHaveCount(4);
   expect(asked.length).toBe(1);
-  await card.getByRole('button', { name: 'Read the pull requests again' }).click();
+  await (await ui.settle(card.getByRole('button', { name: 'Read the pull requests again' }))).click();
   await expect.poll(() => asked.length).toBe(2);
   await expect(card.locator('.pb-item')).toHaveCount(4);
 });

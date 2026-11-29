@@ -222,7 +222,7 @@ test('a failed read can be retried without reloading the workspace', async ({ pa
   });
   await page.goto('/');
   await expect(feed(page)).toContainText('could not be read');
-  await page.getByRole('button', { name: 'Refresh recent activity' }).click();
+  await (await ui.settle(page.getByRole('button', { name: 'Refresh recent activity' }))).click();
   await expect(rows(page)).toHaveCount(2);
   await expect(feed(page)).not.toContainText('could not be read');
   expect(reads).toBe(2);
@@ -314,7 +314,7 @@ test('a session that ends during a press leaves nothing of the held feed behind'
   await page.waitForLoadState('networkidle');
 
   /* A refreshed feed and a new reading of the posture, both on their way. */
-  await page.locator('#wpFeedRefresh').click();
+  await (await ui.settle(page.locator('#wpFeedRefresh'))).click();
   await expect.poll(() => feedReads).toBe(2);
   await page.clock.fastForward(61000);
   await page.locator('#ovHomeBtn').click();
@@ -367,7 +367,7 @@ test('the sample bounds and snapshot time are visible, including an empty invent
   await page.route('**/api/activity/recent*', route => route.fulfill({ json: {
     days: 14, inventoryCount: 0, measured: false, events: [], repositories: [], failed: []
   } }));
-  await page.locator('#wpFeedRefresh').click();
+  await (await ui.settle(page.locator('#wpFeedRefresh'))).click();
   await expect(feed(page)).toContainText('No repositories are available to this session yet');
   await expect(feed(page)).not.toContainText('could be read');
 });

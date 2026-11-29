@@ -16,6 +16,7 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const ui = require('./semantic');
 const { pressOn, installClock, heldReading } = require('./press');
 
 test.use({ serviceWorkers: 'block' });
@@ -86,7 +87,7 @@ test('the weekly chart reads by hover, by its legend and by its table', async ({
     await expect(card.locator('.pp-tip')).toHaveText('2 weeks ago: 4 opened, 2 fixed');
   }
   const numbers = card.locator('.pp-trend .wp-numbers');
-  await numbers.locator('summary').click();
+  await (await ui.settle(numbers.locator('summary'))).click();
   const rows = numbers.locator('tbody tr');
   await expect(rows).toHaveCount(12);
   await expect(rows.first()).toHaveText(/This week\s*3\s*1/);
@@ -115,7 +116,7 @@ test('a new reading keeps the reader where they were in the card', async ({ page
   await installClock(page);
   const card = await overview(page);
   const numbers = card.locator('.pp-trend .wp-numbers');
-  await numbers.locator('summary').click();
+  await (await ui.settle(numbers.locator('summary'))).click();
   await expect(numbers).toHaveJSProperty('open', true);
   const name = card.locator('.pp-repos .pp-repo-name').first();
   await expect(name).toHaveText('sandbox/demo');
@@ -142,7 +143,7 @@ test('the numbers a reader opened are open again when the card is drawn again', 
   await installClock(page);
   const card = await overview(page);
   const numbers = card.locator('.pp-trend .wp-numbers');
-  await numbers.locator('summary').click();
+  await (await ui.settle(numbers.locator('summary'))).click();
   await expect(numbers).toHaveJSProperty('open', true);
   await page.waitForLoadState('networkidle');
   /* The next reading fails: the card says so, and its tables are gone with the figures. */
@@ -166,7 +167,7 @@ test('a repository named on the card opens its audit', async ({ page }) => {
   await expect(top).toHaveText('sandbox/demo');
   await expect(card.locator('.pp-repo-count').first()).toHaveAttribute('aria-label', '6 open: 1 critical · 3 serious · 2 warning');
   await expect(card.locator('.pp-cats .pp-cat-name')).toHaveText(['Dependencies', 'Leaked credentials', 'Code security']);
-  await top.click();
+  await (await ui.settle(top)).click();
   await expect(page.locator('#tab-audit')).toBeVisible();
   await expect(page).toHaveURL(/#\/sandbox\/demo@main\/audit$/);
 });
@@ -260,7 +261,7 @@ test('repositories nothing has read are named, and lead to their audit', async (
   await expect(chips).toHaveCount(6);
   await expect(chips.first()).toHaveText('sandbox/demo');
   await expect(card.locator('.pp-chip-more')).toHaveText('+3 more');
-  await chips.first().click();
+  await (await ui.settle(chips.first())).click();
   await expect(page.locator('#tab-audit')).toBeVisible();
 });
 

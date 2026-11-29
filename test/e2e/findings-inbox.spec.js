@@ -16,6 +16,7 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const ui = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -144,7 +145,7 @@ test('the rail and the Overview both lead to the inbox', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active' });
   await page.goto('/#/overview');
   await expect(page.locator('#wpPosture')).toBeVisible();
-  await page.locator('#wpPosture .pp-inbox-link').click();
+  await (await ui.settle(page.locator('#wpPosture .pp-inbox-link'))).click();
   await expect(page.locator('#page-findings')).toHaveClass(/active/);
   await expect(page).toHaveURL(/#\/findings$/);
   if (page.viewportSize().width >= 1140) {
@@ -164,7 +165,7 @@ test('a decision in the inbox is read again on the Overview, not served from bef
   await page.goto('/#/overview');
   await expect(page.locator('#wpPosture')).toBeVisible();
   await expect.poll(() => readings).toBe(1);
-  await page.locator('#wpPosture .pp-inbox-link').click();
+  await (await ui.settle(page.locator('#wpPosture .pp-inbox-link'))).click();
   await expect(page.locator('#page-findings')).toHaveClass(/active/);
   const root = page.locator('#findingsRoot');
   await root.locator('.fi-select').first().check();

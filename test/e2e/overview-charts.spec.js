@@ -132,7 +132,7 @@ test('the commit rows are folded away, and the chart is what is left', async ({ 
   /* And the bounds are still stated where the chart is read, sample included. */
   await expect(page.locator('#wpFeed .wp-feed-scope')).toContainText('bounded sample');
 
-  await fold.locator('summary').click();
+  await (await ui.settle(fold.locator('summary'))).click();
   await expect(page.locator('#wpFeed .wp-feed-row').first()).toBeVisible();
   /* The long provenance travels with the rows it describes. */
   await expect(page.locator('#wpFeed .wp-feed-scope-full')).toBeVisible();
@@ -144,7 +144,7 @@ test('the commit rows are folded away, and the chart is what is left', async ({ 
  */
 test('an opened ledger stays open across a revisit', async ({ page }) => {
   await overview(page);
-  await page.locator('#wpFeed .wp-feed-fold summary').click();
+  await (await ui.settle(page.locator('#wpFeed .wp-feed-fold summary'))).click();
   await expect(page.locator('#wpFeed .wp-feed-row').first()).toBeVisible();
   /*
    * Wait for the choice to be written, not just for the rows to appear. The

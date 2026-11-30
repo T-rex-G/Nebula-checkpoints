@@ -439,6 +439,19 @@ check('a pull request is opened between the branches chosen, with its title, des
   assert.deepStrictEqual([kinds(refused.log, 'toast'), kinds(refused.log, 'reload')], [[['toast', 'Same branch', 'err']], []]);
 });
 
+check('a pull request opened from two branches compared has them chosen as its head and its base', async () => {
+  const chosen = page({ dialogs: [request => { chosen.asked = request; return false; }] });
+  await chosen.detail.create({ head: 'dev', base: 'feat/<x>' });
+  const form = createDocument().createElement('div');
+  form.innerHTML = chosen.asked.bodyHTML;
+  const picked = id => form.querySelectorAll(`#${id} option`).filter(o => o.hasAttribute('selected')).map(o => o.textContent);
+  assert.deepStrictEqual([picked('prHead'), picked('prBase')], [['dev'], ['feat/<x>']]);
+  const half = page({ dialogs: [request => { half.asked = request; return false; }] });
+  await half.detail.create({ head: 'dev' });
+  form.innerHTML = half.asked.bodyHTML;
+  assert.deepStrictEqual([picked('prHead'), picked('prBase')], [['dev'], ['main']], 'a side not chosen is the one offered');
+});
+
 /* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
 process.exitCode = 1;
 (async () => {

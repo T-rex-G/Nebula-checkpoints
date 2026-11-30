@@ -65,8 +65,12 @@ export interface PullDetailDeps {
 export interface PullDetail {
   /* The detail of pull request `number`, drawn into `box` from the server's answer. */
   draw(box: HTMLElement, pull: unknown, number: number): void;
-  /* A pull request opened from the list's button, once the reader has said what it is. */
-  create(): Promise<void>;
+  /*
+   * A pull request opened from the list's button, or from a comparison with
+   * the two branches it compared already chosen, once the reader has said
+   * what it is.
+   */
+  create(chosen?: { readonly head?: string; readonly base?: string }): Promise<void>;
 }
 
 /* The detail drawn last: its pull request, its repository, its comments' place, and the read last asked for there. */
@@ -248,17 +252,19 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
     });
   }
 
-  async function create(): Promise<void> {
+  async function create(chosen: { readonly head?: string; readonly base?: string } = {}): Promise<void> {
     const offered = deps.branches();
     const names = offered.names.map(name => String(name));
+    const head = chosen.head ?? offered.head;
+    const base = chosen.base ?? offered.base;
     const ok = await deps.confirm({
       title: 'New pull request',
       bodyHTML: `
       <label class="field-label" for="prTitle">Title</label><input id="prTitle" type="text" spellcheck="false">
       <label class="field-label" for="prHead">Head (your changes)</label>
-      <select id="prHead">${names.map(name => `<option ${name === offered.head ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>
+      <select id="prHead">${names.map(name => `<option ${name === head ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>
       <label class="field-label" for="prBase">Base (merge into)</label>
-      <select id="prBase">${names.map(name => `<option ${name === offered.base ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>
+      <select id="prBase">${names.map(name => `<option ${name === base ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</select>
       <label class="field-label" for="prDesc">Description</label><textarea id="prDesc" placeholder="Optional"></textarea>
       <label class="check"><input type="checkbox" id="prDraft"> Draft</label>`,
       okText: 'Open PR \u2726'

@@ -70,6 +70,8 @@ import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.
 import { createPullDetail } from '../features/workbench/pull-detail.ts';
 import { createIssueList } from '../features/workbench/issue-list.ts';
 import { createIssueDetail } from '../features/workbench/issue-detail.ts';
+import { createReleaseList } from '../features/workbench/release-list.ts';
+import { createComparison } from '../features/workbench/compare-view.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -1095,10 +1097,12 @@ const repositoryOpener = createRepositoryOpener({
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
-    ['#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    ['#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
     commitList.clear();
     pullList.clear();
     issueList.clear();
+    releaseList.clear();
+    comparison.clear();
     batchCommit.clear();
   },
   name: (owner, repo) => nameRepository($('#workRepoName'), document, owner, repo),
@@ -2668,84 +2672,39 @@ const issueDetail = createIssueDetail({
 $('#newIssueBtn').addEventListener('click', () => issueDetail.create());
 
 /* ================= RELEASES ================= */
-async function loadReleases() {
-  const host = $('#releaseList');
-  host.innerHTML = '<div class="skeleton" style="height:80px"></div>'.repeat(2);
-  try {
-    const rels = await apiCached(`/api/repo/${wPath()}/releases`);
-    host.innerHTML = '';
-    if (!rels.length) {
-      host.innerHTML = `<div class="card editor-empty"><div class="empty-icon">${EMPTY_ICON.releases}</div><p>No releases yet.<br>Tag your first launch with “New release”.</p></div>`;
-      return;
-    }
-    rels.forEach((r, i) => {
-      const el = document.createElement('div');
-      el.className = 'card list-item';
-      el.style.animationDelay = Math.min(i * 40, 360) + 'ms';
-      el.innerHTML = `
-        <div class="li-head">
-          <span class="state-pill ${r.prerelease ? 'state-draft' : 'state-open'}">${r.draft ? 'draft' : r.prerelease ? 'pre' : 'release'}</span>
-          <span class="li-title"></span>
-          <span class="mono" style="color:var(--teal);font-size:.76rem">${esc(r.tag)}</span>
-        </div>
-        <div class="li-meta"><span>${timeAgo(r.created_at)}</span>
-          ${r.assets.length ? `<span>${r.assets.length} asset${r.assets.length > 1 ? 's' : ''}</span>` : ''}</div>
-        ${r.body ? '<div class="detail-body rel-body"></div>' : ''}`;
-      el.querySelector('.li-title').textContent = r.name || r.tag;
-      if (r.body) renderMarkdownInto(el.querySelector('.rel-body'), r.body.length > 1200 ? `${r.body.slice(0, 1200)}…` : r.body);
-      host.appendChild(el);
-    });
-  } catch (e) { host.innerHTML = ''; toast(e.message, 'err'); }
-}
-$('#newReleaseBtn').addEventListener('click', async () => {
-  const ok = await modal({
-    title: 'New release',
-    bodyHTML: `
-      <label class="field-label" for="relTag">Tag</label><input id="relTag" type="text" placeholder="v1.0.0" autocapitalize="off" autocorrect="off" spellcheck="false">
-      <label class="field-label" for="relName">Title</label><input id="relName" type="text" placeholder="Defaults to tag" spellcheck="false">
-      <label class="field-label" for="relBody">Notes</label><textarea id="relBody" placeholder="What changed?"></textarea>
-      <label class="check"><input type="checkbox" id="relPre"> Pre-release</label>
-      <p class="hint">Tag will be created from <b>${esc(state.work.branch)}</b> if it doesn't exist.</p>`,
-    okText: 'Publish ✦'
-  });
-  if (!ok) return;
-  const tag = $('#relTag').value.trim();
-  if (!tag) return toast('Tag required', 'err');
-  try {
-    await api(`/api/repo/${wPath()}/releases`, {
-      method: 'POST',
-      body: { tag, name: $('#relName').value.trim(), body: $('#relBody').value, target: state.work.branch, prerelease: $('#relPre').checked }
-    });
-    toast(`Release ${tag} published ✦`, 'ok');
-    loadReleases();
-  } catch (e) { toast(e.message, 'err'); }
+/* The releases of the repository open, and a release published (features/workbench/release-list.ts). */
+const releaseList = createReleaseList({
+  document,
+  host: () => $('#releaseList'),
+  place: () => (state.work ? { owner: state.work.owner, repo: state.work.repo } : null),
+  releases: place => apiCached(`/api/repo/${place.owner}/${place.repo}/releases`),
+  branch: () => state.work.branch,
+  api: (path, options) => api(path, options),
+  confirm: request => modal(request),
+  field: id => document.getElementById(id),
+  markdown: (el, text) => renderMarkdownInto(el, text),
+  ago: date => timeAgo(date),
+  emptyIcon: EMPTY_ICON.releases,
+  toast: (message, kind) => toast(message, kind)
 });
+function loadReleases() { return releaseList.load(); }
+$('#newReleaseBtn').addEventListener('click', () => releaseList.create());
 
 /* ================= COMPARE ================= */
-$('#cmpGo').addEventListener('click', async () => {
-  const base = $('#cmpBase').value, head = $('#cmpHead').value;
-  const host = $('#cmpResult');
-  host.innerHTML = '<div class="skeleton" style="height:90px;margin-top:14px"></div>';
-  try {
-    const c = await api(`/api/repo/${wPath()}/compare?base=${encodeURIComponent(base)}&head=${encodeURIComponent(head)}`);
-    host.innerHTML = `
-      <div class="cmp-stats">
-        <span><b>${Number(c.ahead_by) || 0}</b> ahead</span>
-        <span><b>${Number(c.behind_by) || 0}</b> behind</span>
-        <span><b>${c.files.length}</b> files changed</span>
-        <span class="mono" style="color:var(--teal)">${esc(head)} vs ${esc(base)}</span>
-      </div>
-      ${c.ahead_by > 0 ? `<button class="btn btn-primary small" id="cmpPrBtn" style="margin:4px 0 10px">Open PR from this diff ✦</button>` : ''}
-      <div id="cmpFiles"></div>`;
-    renderDiffFiles($('#cmpFiles'), c.files);
-    if (!c.files.length) $('#cmpFiles').innerHTML = '<p class="hint">Branches are identical.</p>';
-    const prBtn = $('#cmpPrBtn');
-    if (prBtn) prBtn.addEventListener('click', () => {
-      switchTab('pulls');
-      setTimeout(() => $('#newPrBtn').click(), 100);
-    });
-  } catch (e) { host.innerHTML = `<p class="hint" style="margin-top:14px">⚠ ${esc(e.message)}</p>`; }
+/* Two branches compared, and a pull request opened from their difference (features/workbench/compare-view.ts). */
+const comparison = createComparison({
+  host: () => $('#cmpResult'),
+  where: () => (state.work && state.work.repo ? wPath() : null),
+  sides: () => ({ base: $('#cmpBase').value, head: $('#cmpHead').value }),
+  compare: (where, sides) => api(`/api/repo/${where}/compare?base=${encodeURIComponent(sides.base)}&head=${encodeURIComponent(sides.head)}`),
+  files: (host, files) => renderDiffFiles(host, files),
+  applyCapabilities: host => CapabilityUI.apply(host),
+  openPull: sides => {
+    switchTab('pulls');
+    pullDetail.create({ head: sides.head, base: sides.base });
+  }
 });
+$('#cmpGo').addEventListener('click', () => comparison.run());
 
 /* ================= OFFLINE QUEUE (PWA) ================= */
 function idb() {

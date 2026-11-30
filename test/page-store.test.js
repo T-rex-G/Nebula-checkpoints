@@ -320,7 +320,6 @@ check('the page starts from what it started from before the store', () => {
     uiEpoch: 0,
     repos: [], repoPage: 1, repoSort: 'pushed',
     work: null, opening: null, file: null, cm: null,
-    commitsPage: 1,
     staged: [],
     fileIndex: null,
     prState: 'open', issueState: 'open',

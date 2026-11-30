@@ -21,6 +21,7 @@ import OverlayMotion from '../components/overlay-motion.ts';
 import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { createModal } from '../components/modal.ts';
 import { createToasts } from '../components/toasts.ts';
+import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { createStepUp } from '../features/security/step-up.ts';
 import { createSafePassage } from '../features/governance/safe-passage.ts';
@@ -63,6 +64,7 @@ import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
+import { createCommitList } from '../features/workbench/commit-list.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -1047,7 +1049,7 @@ const workspace = createWorkspace({
     () => { const view = neuralView.loaded(); if (view) view.reset(); }
   ],
   tree: { forgetIndex: () => { state.fileIndex = null; }, load: () => loadTree('', $('#tree'), true) },
-  commits: { reset: () => { state.commitsPage = 1; $('#commitList').innerHTML = ''; }, load: () => loadCommits(true) },
+  commits: { reset: () => commitList.clear(), load: () => commitList.load(true) },
   reread: {
     pulls: () => loadPRs(),
     issues: () => loadIssues(),
@@ -1092,7 +1094,8 @@ const repositoryOpener = createRepositoryOpener({
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
-    ['#prList', '#issueList', '#releaseList', '#commitList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    ['#prList', '#issueList', '#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    commitList.clear();
     batchCommit.clear();
     $('#prDetail').hidden = true; $('#issueDetail').hidden = true;
   },
@@ -2088,7 +2091,7 @@ const sections = createSections({
     }
   },
   effects: [
-    { name: 'commits', shown: () => { if (!$('#commitList').children.length) loadCommits(true); } },
+    { name: 'commits', shown: () => { if (!$('#commitList').children.length) commitList.load(true); } },
     { name: 'pulls', shown: () => { if (!$('#prList').children.length) loadPRs(); } },
     { name: 'issues', shown: () => { if (!$('#issueList').children.length) loadIssues(); } },
     { name: 'releases', shown: () => { if (!$('#releaseList').children.length) loadReleases(); } },
@@ -2507,114 +2510,30 @@ function uploadCard(file, settings) {
 }
 
 /* ================= COMMITS ================= */
-async function loadCommits(reset) {
-  const host = $('#commitList');
-  if (reset) { state.commitsPage = 1; host.innerHTML = '<div class="skeleton" style="height:70px"></div>'.repeat(4); }
-  try {
-    const commits = await api(`/api/repo/${wPath()}/commits?ref=${encodeURIComponent(state.work.branch)}&page=${state.commitsPage}`);
-    if (reset) host.innerHTML = '';
-    commits.forEach((c, i) => {
-      const el = document.createElement('div');
-      el.className = 'card commit-item pressable';
-      el.style.animationDelay = Math.min(i * 40, 400) + 'ms';
-      el.innerHTML = `
-        <div class="commit-head">
-          ${c.avatar ? `<img class="commit-avatar" src="${escAttr(c.avatar)}" alt="">` : ''}
-          <span class="commit-msg"></span>
-        </div>
-        <div class="commit-meta"><span></span><span class="mono commit-sha">${esc(String(c.sha || '').slice(0, 7))}</span><span>${timeAgo(c.date)}</span></div>
-        <div class="commit-diff"></div>`;
-      el.querySelector('.commit-msg').textContent = c.message.split('\n')[0];
-      el.querySelector('.commit-meta span').textContent = c.author;
-      /* The row opens and closes the diff; a tap, a selection or a sideways scroll inside the diff is reading it. */
-      el.addEventListener('click', event => {
-        if (event.target.closest('.commit-diff')) return;
-        if (String(window.getSelection && window.getSelection()).length) return;
-        toggleDiff(el, c.sha);
-      });
-      host.appendChild(el);
-    });
-    $('#moreCommitsBtn').hidden = commits.length < 25;
-  } catch (e) { toast(e.message, 'err'); if (reset) host.innerHTML = ''; }
-}
-$('#moreCommitsBtn').addEventListener('click', () => { state.commitsPage++; loadCommits(false); });
-async function toggleDiff(el, sha) {
-  const box = el.querySelector('.commit-diff');
-  if (el.classList.contains('open')) return el.classList.remove('open');
-  el.classList.add('open');
-  if (box.dataset.loaded) return;
-  box.innerHTML = '<div class="skeleton" style="height:60px"></div>';
-  try {
-    const d = await api(`/api/repo/${wPath()}/commit/${sha}`);
-    box.innerHTML = ''; box.dataset.loaded = '1';
-    const capsTm = !state.caps || state.caps.tm;
-    const tm = document.createElement('div');
-    tm.className = 'detail-actions';
-    tm.style.marginTop = '4px';
-    tm.innerHTML = `
-      <button class="btn btn-ghost small" data-tm="revert"><svg class="ico" width="15" height="15" viewBox="0 0 24 24"><path d="M9.5 14.5L4 9l5.5-5.5M4 9h10a6.5 6.5 0 0 1 0 13h-3.5"/></svg>Revert this commit</button>
-      <button class="btn btn-ghost small" data-tm="restore">Restore repo to here</button>
-      <button class="btn btn-ghost small" data-tm="paths">Restore a file/folder from here…</button>
-      <button class="btn btn-ghost small danger" data-tm="reset" ${branchProtected(state.work.branch) ? 'disabled title="Branch is protected — hard reset blocked"' : ''}>Hard reset…</button>`;
-    tm.addEventListener('click', e => {
-      const b = e.target.closest('[data-tm]');
-      if (!b) return;
-      e.stopPropagation();
-      timeMachine(b.dataset.tm, sha, d.message);
-    });
-    if (capsTm) box.appendChild(tm);
-    renderDiffFiles(box, d.files);
-    if (!d.files.length) box.insertAdjacentHTML('beforeend', '<p class="hint">No file changes reported.</p>');
-  } catch (e) { box.innerHTML = `<p class="hint">⚠ ${esc(e.message)}</p>`; }
-}
-function renderDiffFiles(host, files) {
-  files.forEach(f => {
-    const df = document.createElement('div');
-    df.className = 'diff-file';
-    df.innerHTML = `
-      <div class="diff-file-head mono">
-        <span></span>
-        <span class="diff-adds">+${Number(f.additions) || 0}</span><span class="diff-dels">−${Number(f.deletions) || 0}</span>
-        <span style="margin-left:auto;color:var(--muted)">${esc(f.status)}</span>
-      </div>
-      ${f.patch ? '<div class="diff-patch mono"></div>' : ''}`;
-    df.querySelector('.diff-file-head span').textContent = f.filename;
-    if (f.patch) {
-      const pv = df.querySelector('.diff-patch');
-      const lines = f.patch.split('\n');
-      for (let li = 0; li < lines.length; li++) {
-        const line = lines[li];
-        const span = document.createElement('span');
-        if (line.startsWith('-') && lines[li + 1] && lines[li + 1].startsWith('+')) {
-          /* paired change → word-level highlight */
-          const a = line.slice(1), b = lines[li + 1].slice(1);
-          let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
-          let sA = a.length, sB = b.length;
-          while (sA > p && sB > p && a[sA - 1] === b[sB - 1]) { sA--; sB--; }
-          span.className = 'del';
-          span.append('-' + a.slice(0, p));
-          const mA = document.createElement('mark'); mA.textContent = a.slice(p, sA); span.appendChild(mA);
-          span.append(a.slice(sA));
-          pv.appendChild(span);
-          const span2 = document.createElement('span');
-          span2.className = 'add';
-          span2.append('+' + b.slice(0, p));
-          const mB = document.createElement('mark'); mB.textContent = b.slice(p, sB); span2.appendChild(mB);
-          span2.append(b.slice(sB));
-          pv.appendChild(span2);
-          li++;
-          continue;
-        }
-        span.textContent = line;
-        if (line.startsWith('+')) span.className = 'add';
-        else if (line.startsWith('-')) span.className = 'del';
-        else if (line.startsWith('@@')) span.className = 'hunk';
-        pv.appendChild(span);
-      }
-    }
-    host.appendChild(df);
-  });
-}
+/*
+ * The commits of the branch open, a page at a time, each one's diff under it
+ * with the time machine's actions (features/workbench/commit-list.ts), and
+ * the changed files of a commit, a pull request or a comparison
+ * (components/diff-view.ts).
+ */
+const commitList = createCommitList({
+  document,
+  host: () => $('#commitList'),
+  more: () => $('#moreCommitsBtn'),
+  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
+  commits: (place, page) => api(`/api/repo/${place.owner}/${place.repo}/commits?ref=${encodeURIComponent(place.branch)}&page=${page}`),
+  commit: (place, sha) => api(`/api/repo/${place.owner}/${place.repo}/commit/${sha}`),
+  ago: date => timeAgo(date),
+  selected: () => String(window.getSelection && window.getSelection()),
+  toast: (message, kind) => toast(message, kind),
+  travel: {
+    offered: () => !state.caps || !!state.caps.tm,
+    guarded: () => branchProtected(state.work.branch),
+    run: (action, sha, message) => timeMachine(action, sha, message)
+  }
+});
+$('#moreCommitsBtn').addEventListener('click', () => { commitList.more(); });
+function renderDiffFiles(host, files) { drawDiffFiles(document, host, files); }
 
 /* ================= PULL REQUESTS ================= */
 $('#prState').addEventListener('click', e => {
@@ -3568,7 +3487,7 @@ async function timeMachine(kind, sha, msg) {
     }
     state.fileIndex = null;
     loadTree('', $('#tree'), true);
-    loadCommits(true);
+    commitList.load(true);
     refreshRate();
   } catch (e) { toast(e.message, 'err'); }
 }

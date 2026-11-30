@@ -6,9 +6,10 @@
  * (parse5), and the elements answer the calls page modules make:
  * querySelector and querySelectorAll with simple selectors (#id, escaped as
  * CSS.escape writes it, .class, a tag, [attribute] or [attribute="value"]),
- * alone or apart by spaces for descendants, dataset, the form controls'
- * disabled, checked and value, textContent, listeners, click, focus,
- * contains and replaceChildren. As in Chromium, a control disabled or
+ * alone or apart by spaces for descendants, closest with a simple selector,
+ * dataset, className and classList, style, the form controls' disabled,
+ * checked and value, textContent, append, insertAdjacentHTML at the end,
+ * listeners, click, focus, contains and replaceChildren. As in Chromium, a control disabled or
  * removed while it has focus lets go of it, and click() on a disabled
  * control does nothing. A module that needs more is driven in a browser.
  */
@@ -48,6 +49,19 @@ class Element {
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   get id() { return this.getAttribute('id') || ''; }
   get className() { return this.getAttribute('class') || ''; }
+  set className(value) { this.attributes.set('class', String(value)); }
+  get classList() {
+    const names = () => this.className.split(/\s+/).filter(Boolean);
+    const write = list => this.attributes.set('class', list.join(' '));
+    return {
+      contains: name => names().includes(name),
+      add: (...more) => write([...new Set([...names(), ...more])]),
+      remove: (...less) => write(names().filter(name => !less.includes(name))),
+      toggle: (name, on = !names().includes(name)) => { if (on) write([...new Set([...names(), name])]); else write(names().filter(other => other !== name)); return on; }
+    };
+  }
+  /* What a module sets on an element's style, kept apart from its markup. */
+  get style() { if (!this.state.style) this.state.style = {}; return this.state.style; }
   get href() { return this.getAttribute('href') || ''; }
 
   get disabled() { return this.attributes.has('disabled'); }
@@ -83,6 +97,15 @@ class Element {
   }
   replaceChildren() { this.replace([]); }
   appendChild(node) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; this.childNodes.push(node); return node; }
+  append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
+  insertAdjacentHTML(where, html) {
+    if (where !== 'beforeend') throw new Error(`markup-dom inserts at the end only, not ${where}`);
+    for (const node of parseFragment(String(html)).childNodes.map(child => this.doc.adopt(child)).filter(Boolean)) this.appendChild(node);
+  }
+  closest(selector) {
+    for (let at = this; at instanceof Element; at = at.parent) if (at.matches(selector)) return at;
+    return null;
+  }
 
   contains(node) {
     for (let at = node; at; at = at.parent) if (at === this) return true;

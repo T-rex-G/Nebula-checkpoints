@@ -1463,7 +1463,7 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
 /* commits */
 .commit-list{display:flex;flex-direction:column;gap:10px;max-width:860px}
 .commit-item{padding:14px 16px;cursor:pointer;animation:rowIn .25s var(--ease) both}
-.commit-head{display:flex;align-items:center;gap:10px}
+.commit-head{display:flex;align-items:center;gap:10px;border-radius:8px}
 .commit-msg{font-size:.88rem;font-weight:500;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .commit-meta{font-size:.72rem;color:var(--muted);display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap}
 .commit-avatar{width:20px;height:20px;border-radius:50%}

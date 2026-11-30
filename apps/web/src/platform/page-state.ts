@@ -66,7 +66,6 @@ export interface PageState {
   cm: unknown;
   fileIndex: unknown;
   staged: unknown[];
-  commitsPage: number;
   prState: string;
   issueState: string;
   pendingPull: unknown;
@@ -84,7 +83,6 @@ function initialPageState(): PageState {
     uiEpoch: 0,
     repos: [], repoPage: 1, repoSort: 'pushed',
     work: null, opening: null, file: null, cm: null,
-    commitsPage: 1,
     staged: [],
     fileIndex: null,
     prState: 'open', issueState: 'open',

@@ -345,12 +345,38 @@ function runCommand(command, args, options = {}) {
  * the failed and flaky tests by name, after each one's error, so the end of
  * its output, without terminal colour codes, is the detail.
  */
-/* How many tests the candidate suite holds, as Playwright's listing of it ends by saying. */
-function listedBrowserTests(listing) {
-  const text = String(listing || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
-  const match = /^\s*Total: (\d+) tests? in \d+ files?\s*$/m.exec(text);
-  if (!match) fail('trusted browser matrix listing did not say how many tests it holds');
-  return Number(match[1]);
+/*
+ * How many tests the candidate suite holds, from Playwright's JSON listing
+ * of it, written to a file: every test of every spec counted, and the count
+ * agreeing with the report's own totals. The listing's text output was read
+ * first, from its standard output, but on a GitHub runner Playwright exits
+ * before a pipe has taken all of it, and the line with the total was cut
+ * off; a report that does not agree with itself is cut off too.
+ */
+function listedBrowserTests(report) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(report));
+  } catch {
+    fail('trusted browser matrix listing is not a Playwright report');
+  }
+  if (!parsed || !Array.isArray(parsed.suites) || !parsed.stats || typeof parsed.stats !== 'object') {
+    fail('trusted browser matrix listing is not a Playwright report');
+  }
+  if (Array.isArray(parsed.errors) && parsed.errors.length) {
+    fail(`trusted browser matrix listing reported errors: ${String(parsed.errors[0] && parsed.errors[0].message || '').slice(0, 400)}`);
+  }
+  let tests = 0;
+  const count = suite => {
+    for (const spec of Array.isArray(suite.specs) ? suite.specs : []) tests += Array.isArray(spec.tests) ? spec.tests.length : 0;
+    for (const inner of Array.isArray(suite.suites) ? suite.suites : []) count(inner);
+  };
+  parsed.suites.forEach(count);
+  const totals = ['expected', 'skipped', 'unexpected', 'flaky'].map(key => parsed.stats[key]);
+  if (!totals.every(Number.isInteger) || totals.reduce((sum, n) => sum + n, 0) !== tests) {
+    fail('trusted browser matrix listing does not agree with its own totals');
+  }
+  return tests;
 }
 
 /* How many slices a suite of `tests` runs in: at least four, each holding at most BROWSER_TESTS_PER_SLICE. */
@@ -1179,14 +1205,17 @@ function qualifyCandidateArchive(options) {
     fs.rmSync(blobRoot, { recursive: true, force: true });
     fs.mkdirSync(mergeDir, { recursive: true, mode: 0o700 });
     /* The suite is listed first, from the same extracted bytes, and cut into as many slices as its size needs. */
-    const slices = candidateBrowserSlices(listedBrowserTests(runCommand(process.execPath, [
-      playwrightCli, 'test', '--config', path.join(candidateRoot, 'playwright.config.js'), '--list', '--reporter=list'
+    const listingPath = path.join(blobRoot, 'listing.json');
+    runCommand(process.execPath, [
+      playwrightCli, 'test', '--config', path.join(candidateRoot, 'playwright.config.js'), '--list', '--reporter=json'
     ], {
       cwd: candidateRoot,
-      env: browserEnvironment,
+      env: { ...browserEnvironment, PLAYWRIGHT_JSON_OUTPUT_NAME: listingPath },
       label: 'trusted browser matrix listing',
       timeoutMs: COMMAND_TIMEOUTS_MS.gate
-    })));
+    });
+    if (!fs.existsSync(listingPath)) fail('trusted browser matrix listing wrote no report');
+    const slices = candidateBrowserSlices(listedBrowserTests(fs.readFileSync(listingPath, 'utf8')));
     for (let slice = 1; slice <= slices; slice += 1) {
       const sliceDir = path.join(blobRoot, `slice-${slice}`);
       runCommand(process.execPath, [

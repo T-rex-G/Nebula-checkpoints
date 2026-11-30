@@ -83,18 +83,39 @@ assert.deepStrictEqual([1, 300, 1200, 1201, 1706, 1800, 1801, 3000].map(candidat
 for (const none of [0, -3, 2.5, NaN, '1706', undefined]) {
   assert.throws(() => candidateBrowserSlices(none), /listed no tests/, `a suite of ${String(none)} tests is not cut into slices`);
 }
-assert.strictEqual(listedBrowserTests('  [mobile] \u203a a.spec.js:3:1 \u203a the drawer closes\nTotal: 1706 tests in 113 files\n'), 1706);
-assert.strictEqual(listedBrowserTests('\u001b[2mTotal: 1 test in 1 file\u001b[22m'), 1, 'colour codes and a single test read');
-for (const unsaid of ['', 'Error: No tests found', 'Total: many tests in 3 files']) {
-  assert.throws(() => listedBrowserTests(unsaid), /did not say how many tests it holds/);
-}
-/* The listing read is Playwright's own, of this repository's suite as it stands: its last line says how many tests there are. */
+const report = (suites, stats = {}, errors = []) => JSON.stringify({ suites, stats: { expected: 0, skipped: 0, unexpected: 0, flaky: 0, ...stats }, errors });
+const spec = n => ({ tests: Array.from({ length: n }, () => ({})) });
+assert.strictEqual(listedBrowserTests(report([{ specs: [spec(2)], suites: [{ specs: [spec(1), spec(2)] }] }, { specs: [spec(1)] }], { skipped: 6 })), 6,
+  'every test of every spec, however deep');
+for (const [unread, why] of [
+  ['Listing tests:\n  [desktop] \u203a a.spec.js:3:1 \u203a cut off', /is not a Playwright report/],
+  ['{"suites": [', /is not a Playwright report/],
+  [JSON.stringify({ stats: {} }), /is not a Playwright report/],
+  [JSON.stringify({ suites: [] }), /is not a Playwright report/],
+  ['null', /is not a Playwright report/],
+  [report([{ specs: [spec(3)] }], { skipped: 2 }), /does not agree with its own totals/],
+  [report([{ specs: [spec(3)] }], { skipped: 3, flaky: 'x' }), /does not agree with its own totals/],
+  [report([{ specs: [spec(3)] }], { skipped: 3 }, [{ message: 'SyntaxError in a.spec.js' }]), /reported errors: SyntaxError in a\.spec\.js/]
+]) assert.throws(() => listedBrowserTests(unread), why);
+/*
+ * The listing read is Playwright's own, of this repository's suite as it
+ * stands, written to a file -- and read as a GitHub runner reads it: there,
+ * the text listing on standard output was cut off before its total.
+ */
 const { NV_E2E_SHARD: _ignoredShard, ...listingEnv } = process.env;
-const listing = execFileSync(process.execPath, [path.join(repositoryRoot, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--config',
-  path.join(repositoryRoot, 'playwright.config.js'), '--list', '--reporter=list'], { cwd: repositoryRoot, env: listingEnv, encoding: 'utf8', timeout: 120000 });
-const listed = listedBrowserTests(listing);
-assert.strictEqual(listed, listing.split('\n').filter(line => /^\s+\[(desktop|mobile)\] \u203a /.test(line)).length, 'the count said is the tests listed');
-assert.ok(candidateBrowserSlices(listed) >= 4);
+const listingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-listing-'));
+try {
+  const listingFile = path.join(listingDir, 'listing.json');
+  execFileSync(process.execPath, [path.join(repositoryRoot, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--config',
+    path.join(repositoryRoot, 'playwright.config.js'), '--list', '--reporter=json'],
+  { cwd: repositoryRoot, env: { ...listingEnv, GITHUB_ACTIONS: 'true', PLAYWRIGHT_JSON_OUTPUT_NAME: listingFile }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+  const listed = listedBrowserTests(fs.readFileSync(listingFile, 'utf8'));
+  const projects = new Set(JSON.parse(fs.readFileSync(listingFile, 'utf8')).config.projects.map(project => project.name));
+  assert.ok(listed > 0 && projects.has('desktop') && projects.has('mobile'), 'the suite, on both projects');
+  assert.ok(candidateBrowserSlices(listed) >= 4);
+} finally {
+  fs.rmSync(listingDir, { recursive: true, force: true });
+}
 const processVersionDescriptor = Object.getOwnPropertyDescriptor(process, 'version');
 try {
   Object.defineProperty(process, 'version', { ...processVersionDescriptor, value: 'v22.23.0' });

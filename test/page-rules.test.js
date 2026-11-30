@@ -454,6 +454,8 @@ const HANDOFFS = Object.freeze({
   'CapabilityUI.load <- me': 'is handed the provider and authority, which are strings',
   'CodeMirror <- settings': 'takes the editor options, strings, numbers and flags, and keeps a copy of its own',
   'addNode <- me': 'takes the reader\'s login, a string, as the label of the demonstration\'s identity node',
+  'atPlace <- me': 'compares the provider, cache scope and login with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
+  'atPlace <- work': 'compares the owner, repository and branch with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
   'buildNeuralGraph <- work': 'reads the owner, repository and branch, strings, into nodes of the graph\'s own',
   'greeting <- me': 'reads the reader\'s name or login, strings, into the overview\'s greeting (features/overview/overview-core.ts)',
   'isProtectedBranch <- work': 'finds the named branch in the repository\'s list and reads whether it is protected, changing nothing (repository-branches.ts\'s branchProtected)',
@@ -465,6 +467,8 @@ const HANDOFFS = Object.freeze({
   'paintCoreLine <- me': 'reads only whether there is a reader, into the core\'s line (features/overview/overview-core.ts)',
   'paintCoreState <- me': 'reads the provider, a string, into whether the rail claims a connection (features/overview/overview-core.ts)',
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
+  'settingsFor <- me': 'reads the provider, cache scope and login into the frozen settings a queued file is sent with, and keeps nothing else (features/workbench/upload-queue.ts)',
+  'settingsFor <- work': 'reads the owner, repository and branch, strings, into the frozen settings a queued file is sent with (features/workbench/upload-queue.ts)',
   'stepUp.send <- work': 'puts the scope it is handed, the owner\'s and repository\'s names, into the step-up request as they are, and asks with the path (features/security/step-up.ts)',
   'summarize <- work': 'reads the owner and repository, strings, to find the repository\'s protected files (graph-summary.ts)',
   'viewKey <- work': 'reads the owner and repository, strings, into the key of a view\'s panel arrangement (graph-memory.ts\'s placementKey)'

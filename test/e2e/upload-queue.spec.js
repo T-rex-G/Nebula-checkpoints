@@ -616,3 +616,81 @@ test('an unapproved forced-batch entry is refused before any raw blob is queued'
   await expect(page.locator('#batchBar')).toBeHidden();
   expect(writes).toEqual([]);
 });
+
+/*
+ * One file at a time, across selections too. A second selection made while
+ * the first was uploading went out alongside it, both carrying the head the
+ * first had read: the provider refuses one of the two as stale, and the
+ * selections landed interleaved. It waits for the one before it, and says so.
+ */
+test('a selection made while another uploads waits for it, and no two files carry the same head', async ({ page }) => {
+  await openUploads(page);
+  const sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/repo/sandbox/demo/upload?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    sent.push([query.get('path'), query.get('expectedHeadSha')]);
+    if (sent.length === 1) await held;
+    return route.fulfill({ json: { ...GOOD, commit: String(sent.length).repeat(40) } });
+  });
+  await selectFiles(page, ['a1.txt', 'a2.txt']);
+  await expect.poll(() => sent.length).toBe(1);
+  await selectFiles(page, ['b1.txt', 'b2.txt']);
+  await expect(page.locator('.toast').filter({ hasText: '2 files will upload once the files before them have.' })).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(1);
+  release();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(4);
+  expect(sent).toEqual([['a1.txt', 'a'], ['a2.txt', '1'], ['b1.txt', '2'], ['b2.txt', '3']].map(([path, head]) => [path, head.repeat(40)]));
+});
+
+test('a selection of nothing but what a system leaves behind is said to hold nothing', async ({ page }) => {
+  await openUploads(page);
+  const writes = [];
+  page.on('request', request => { if (request.method() !== 'GET' && /\/api\/repo\//.test(request.url())) writes.push(request.url()); });
+  await selectFiles(page, ['.DS_Store']);
+  await expect(page.locator('.toast.err')).toContainText('Nothing to upload: the file chosen is what a system leaves behind (__MACOSX, .DS_Store, Thumbs.db).');
+  await expect(page.locator('#uploadQueue .uq-item')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('a folder chosen whole asks first, named as text: its contents sent directly when ticked, the folder kept when not', async ({ page }) => {
+  await openUploads(page);
+  const paths = [];
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => {
+    paths.push(new URL(route.request().url()).searchParams.get('path'));
+    return route.fulfill({ json: GOOD });
+  });
+  await selectFiles(page, ['site<b>x/one.txt', 'site<b>x/sub/two.txt']);
+  const ask = ui.dialog(page, 'Wrapper folder detected');
+  await expect(ask.locator('#modalBody b.mono')).toHaveText('site<b>x/');
+  await expect(ask.locator('#modalBody b.mono b')).toHaveCount(0);
+  await expect(page.locator('#stripTop')).toBeChecked();
+  await page.locator('#modalOk').click();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(2);
+  await selectFiles(page, ['site/three.txt', 'site/sub/four.txt']);
+  await expect(ui.dialog(page, 'Wrapper folder detected')).toBeVisible();
+  await page.locator('#stripTop').uncheck();
+  await page.locator('#modalOk').click();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(4);
+  expect(paths).toEqual(['one.txt', 'sub/two.txt', 'site/three.txt', 'site/sub/four.txt']);
+});
+
+test('each selection reads the repository’s folders afresh: a file the last selection landed is found unchanged', async ({ page }) => {
+  await openUploads(page);
+  const sha = createHash('sha1').update(`blob ${Buffer.byteLength(CONTENT)} ${CONTENT}`).digest('hex');
+  let landed = false;
+  const uploads = [];
+  await page.route('**/api/repo/sandbox/demo/tree?**', route => route.fulfill({ json: landed ? [{ type: 'file', name: 'one.txt', sha }] : [] }));
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => {
+    uploads.push(new URL(route.request().url()).searchParams.get('path'));
+    landed = true;
+    return route.fulfill({ json: GOOD });
+  });
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(1);
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .v-skip')).toHaveCount(1);
+  expect(uploads).toEqual(['one.txt']);
+});

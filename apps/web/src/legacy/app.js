@@ -59,6 +59,7 @@ import * as AuditReports from '../features/uranus/audit-reports.ts';
 import * as AuditSbom from '../features/uranus/audit-sbom.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
+import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2458,77 +2459,23 @@ const zipIntake = createZipIntake({
 });
 $('#zipUploadBtn').addEventListener('click', () => $('#zipPicker').click());
 $('#zipPicker').addEventListener('change', e => { if (e.target.files[0]) zipIntake.take(e.target.files[0]); e.target.value = ''; });
-async function queueEntries(entries, retrying = false) {
-  entries = entries.filter(en => !/(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$)/.test(en.rel));
-  if (!entries.length) return;
-  /* if everything sits inside one wrapper folder, offer to strip it (recommended) */
-  const tops = new Set(entries.map(en => en.rel.split('/')[0]));
-  if (!retrying && tops.size === 1 && entries.some(en => en.rel.includes('/'))) {
-    const top = [...tops][0];
-    const ok = await modal({
-      title: 'Wrapper folder detected',
-      bodyHTML: `<p style="font-size:.9rem;line-height:1.6">Everything you selected lives inside <b class="mono">${esc(top)}/</b>.</p>
-        <label class="check"><input type="checkbox" id="stripTop" checked> Upload its <b>contents</b> directly — don't create a <span class="mono">${esc(top)}/</span> folder in the repo <span class="muted">(recommended)</span></label>`,
-      okText: 'Continue'
-    });
-    if (!ok) return;
-    if ($('#stripTop') && $('#stripTop').checked) {
-      entries = entries
-        .map(en => ({ file: en.file, rel: en.rel.split('/').slice(1).join('/') }))
-        .filter(en => en.rel);
-    }
-  }
-  // Resolve destinations once, after the user's wrapper-folder choice. Retries
-  // reuse these settings even if the form has since changed.
-  entries = entries.map(en => ({ ...en, upload: en.upload || uploadSettings(en.file, en.rel) }));
-  const forcedBatch = entries.filter(en => en.upload.transport === 'lfs' && en.upload.mode === 'batch');
-  if (forcedBatch.length) {
-    const count = forcedBatch.length;
-    const approved = await modal({
-      title: 'Git LFS uses separate commits',
-      okText: 'Upload with LFS',
-      bodyHTML: `<p class="sp-lead">Choosing Git LFS cannot currently use the ordinary batch-commit route.</p>
-        <p class="sp-lead">This selection will upload one file at a time using Git LFS, creating up to <b>${count} separate commit${count === 1 ? '' : 's'}</b>. These files will not be added to an ordinary batch.</p>
-        <p class="hint">Existing queued batches are unchanged. Cancel to adjust your choices; no files from this selection have been sent.</p>`
-    });
-    if (!approved) return;
-    // The approval applies to this selection, not to other queued files or
-    // future selections. Retries keep the explicitly approved mode.
-    entries = entries.map(en => en.upload.transport === 'lfs' && en.upload.mode === 'batch'
-      ? { ...en, upload: Object.freeze({ ...en.upload, mode: 'single' }) }
-      : en);
-  }
-  _dirIndex.clear();
-  const failed = [];
-  const counts = { uploaded: 0, queued: 0, skipped: 0 };
-  for (const en of entries) {
-    try {
-      const result = await uploadOne(en.file, en.rel, en.upload);
-      if (result.status === 'failed') failed.push({ en, msg: result.message, item: result.item });
-      else counts[result.status] += 1;
-    }
-    catch (err) { failed.push({ en, msg: (err && err.message) || 'failed' }); }
-  }
-  batchCommit.paint();
-  if (failed.length) {
-    const retry = await modal({
-      title: `${failed.length} of ${entries.length} didn't upload`,
-      okText: 'Retry failed',
-      bodyHTML: `<div style="max-height:40vh;overflow-y:auto">${failed.slice(0, 30).map(f =>
-        `<p class="hint" style="margin:3px 0"><span class="mono">${esc(f.en.rel)}</span> — ${esc(f.msg)}</p>`).join('')}
-        ${failed.length > 30 ? `<p class="hint">…and ${failed.length - 30} more</p>` : ''}</div>`
-    });
-    if (retry) {
-      failed.forEach(f => { if (f.item) f.item.remove(); });
-      return queueEntries(failed.map(f => f.en), true);
-    }
-  } else if (entries.length > 1) {
-    const labels = { uploaded: 'uploaded', queued: 'queued — commit pending', skipped: 'unchanged — skipped' };
-    const summary = Object.entries(counts).filter(([, count]) => count)
-      .map(([outcome, count]) => `${count} file${count === 1 ? '' : 's'} ${labels[outcome]}`).join('; ');
-    toast(summary, counts.queued ? '' : 'ok');
-  }
-}
+/*
+ * The upload queue (features/workbench/upload-queue.ts): a selection's files
+ * given where they land and how they travel, sent one at a time once the
+ * selections before it have been, and what did not land offered again.
+ */
+const uploadQueue = createUploadQueue({
+  ask: request => modal(request),
+  strip: () => Boolean($('#stripTop') && $('#stripTop').checked),
+  settings: (file, rel) => uploadSettings(file, rel),
+  send: (file, rel, settings) => uploadOne(file, rel, settings),
+  fresh: () => _dirIndex.clear(),
+  settled: () => batchCommit.paint(),
+  discard: item => item.remove(),
+  toast: (message, kind) => toast(message, kind),
+  escape: text => esc(text)
+});
+function queueEntries(entries) { return uploadQueue.queue(entries); }
 async function getDirIndex(dir) {
   const key = `${state.me && state.me.offlineCacheScope}:${wPath()}:${state.work.branch}:${dir}`;
   if (_dirIndex.has(key)) return _dirIndex.get(key);
@@ -2552,24 +2499,10 @@ async function gitBlobSha(file) {
   return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 function uploadSettings(file, rel) {
-  const dir = $('#uploadDir').value.trim().replace(/^\/+|\/+$/g, '');
-  const targetPath = (dir ? dir + '/' : '') + (rel || file.name);
-  return Object.freeze({
-    owner: state.work.owner, repo: state.work.repo, branch: state.work.branch,
-    provider: state.me && state.me.provider,
-    account: state.me && state.me.offlineCacheScope,
-    login: state.me && state.me.login,
-    targetPath,
-    message: $('#uploadMsg').value.trim() || `Sync ${targetPath} via ${NV_PRODUCT_NAME}`,
-    transport: uploadTransportV, mode: uploadModeV
-  });
+  return settingsFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadTransportV, mode: uploadModeV },
+    state.work, state.me, NV_PRODUCT_NAME, file.name, rel);
 }
-function uploadContextMatches(settings) {
-  return state.work && state.me
-    && settings.owner === state.work.owner && settings.repo === state.work.repo
-    && settings.branch === state.work.branch && settings.provider === state.me.provider
-    && settings.account === state.me.offlineCacheScope && settings.login === state.me.login;
-}
+function uploadContextMatches(settings) { return atPlace(settings, state.work, state.me); }
 async function uploadOne(file, rel, settings = uploadSettings(file, rel)) {
   const { targetPath, message, transport, mode } = settings;
   const w = settings;

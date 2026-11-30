@@ -379,6 +379,24 @@ function listedBrowserTests(report) {
   return tests;
 }
 
+/*
+ * Lists the candidate suite into `listingPath` and answers how many tests it
+ * holds. The report path is set here, over whatever the environment carries:
+ * the browser environment names the final report's path, which Playwright
+ * prefers to any other, and the first listing was written there instead.
+ */
+function listCandidateSuite({ playwrightCli, config, cwd, env, listingPath }) {
+  fs.rmSync(listingPath, { force: true });
+  runCommand(process.execPath, [playwrightCli, 'test', '--config', config, '--list', '--reporter=json'], {
+    cwd,
+    env: { ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: listingPath },
+    label: 'trusted browser matrix listing',
+    timeoutMs: COMMAND_TIMEOUTS_MS.gate
+  });
+  if (!fs.existsSync(listingPath)) fail('trusted browser matrix listing wrote no report');
+  return listedBrowserTests(fs.readFileSync(listingPath, 'utf8'));
+}
+
 /* How many slices a suite of `tests` runs in: at least four, each holding at most BROWSER_TESTS_PER_SLICE. */
 function candidateBrowserSlices(tests) {
   if (!Number.isInteger(tests) || tests <= 0) fail('trusted browser matrix listed no tests');
@@ -1205,17 +1223,13 @@ function qualifyCandidateArchive(options) {
     fs.rmSync(blobRoot, { recursive: true, force: true });
     fs.mkdirSync(mergeDir, { recursive: true, mode: 0o700 });
     /* The suite is listed first, from the same extracted bytes, and cut into as many slices as its size needs. */
-    const listingPath = path.join(blobRoot, 'listing.json');
-    runCommand(process.execPath, [
-      playwrightCli, 'test', '--config', path.join(candidateRoot, 'playwright.config.js'), '--list', '--reporter=json'
-    ], {
+    const slices = candidateBrowserSlices(listCandidateSuite({
+      playwrightCli,
+      config: path.join(candidateRoot, 'playwright.config.js'),
       cwd: candidateRoot,
-      env: { ...browserEnvironment, PLAYWRIGHT_JSON_OUTPUT_NAME: listingPath },
-      label: 'trusted browser matrix listing',
-      timeoutMs: COMMAND_TIMEOUTS_MS.gate
-    });
-    if (!fs.existsSync(listingPath)) fail('trusted browser matrix listing wrote no report');
-    const slices = candidateBrowserSlices(listedBrowserTests(fs.readFileSync(listingPath, 'utf8')));
+      env: browserEnvironment,
+      listingPath: path.join(blobRoot, 'listing.json')
+    }));
     for (let slice = 1; slice <= slices; slice += 1) {
       const sliceDir = path.join(blobRoot, `slice-${slice}`);
       runCommand(process.execPath, [
@@ -1350,6 +1364,7 @@ module.exports = Object.freeze({
   runCommand,
   browserSliceFailureDetail,
   listedBrowserTests,
+  listCandidateSuite,
   candidateBrowserSlices,
   BROWSER_TESTS_PER_SLICE,
   hashFile,

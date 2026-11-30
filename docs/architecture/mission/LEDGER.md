@@ -3481,6 +3481,13 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Tests.** `test/qualify-candidate-archive.test.js`: tests counted however deep their suites; a cut-off text listing, cut-off or partial JSON, a report without suites or totals, totals that disagree or are not numbers, and a report with errors each refused with their reason; and this repository's own listing read as a GitHub runner reads it, both projects in it. The check failed first, in CI and then locally with `GITHUB_ACTIONS=true`, on the text listing.
 - **Checks:** the qualifier, workflow contract, CI layout and package contract tests, with `GITHUB_ACTIONS=true` and `CI=true` as well; lint, typecheck, docs, inventory.
 
+### Qualifier — the listing written where it is read
+
+- **The defect.** 3b007a7's `automated` job stopped with "trusted browser matrix listing wrote no report". The listing was asked to write its JSON report by name (`PLAYWRIGHT_JSON_OUTPUT_NAME`), but the qualifier's browser environment already names the final browser report's path (`PLAYWRIGHT_JSON_OUTPUT_FILE`), which Playwright prefers: the listing was written over the final report's path, and its own file never appeared. The unit test made its listing without that variable set, so it could not see this.
+- **The fix.** One function, `listCandidateSuite`, lists the suite and reads it back: it sets `PLAYWRIGHT_JSON_OUTPUT_FILE` to the listing's own path over whatever the environment carries, removes a listing left by an earlier run first, and refuses a listing that writes nothing. The qualifier and the unit test both use it.
+- **Tests.** `test/qualify-candidate-archive.test.js`: this repository's suite listed with the final report's path, a report name and `GITHUB_ACTIONS=true` all in the environment -- the listing read from its own file, nothing written to the path the environment named, both projects in it -- and a listing that writes nothing refused rather than read from what an earlier one left. It fails on the qualifier before this change.
+- **Checks:** the qualifier, workflow contract, CI layout and package contract tests, with `GITHUB_ACTIONS=true`, `CI=true` and neither; lint, typecheck, docs, inventory. The `automated` job on this commit is the run that proves it.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.

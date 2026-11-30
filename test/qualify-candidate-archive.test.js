@@ -14,6 +14,7 @@ const {
   BROWSER_TESTS_PER_SLICE,
   buildPackageManagerEnvironment,
   candidateBrowserSlices,
+  listCandidateSuite,
   listedBrowserTests,
   buildQualificationEnvironment,
   deriveTrustedAutomatedClaims,
@@ -99,20 +100,34 @@ for (const [unread, why] of [
 ]) assert.throws(() => listedBrowserTests(unread), why);
 /*
  * The listing read is Playwright's own, of this repository's suite as it
- * stands, written to a file -- and read as a GitHub runner reads it: there,
- * the text listing on standard output was cut off before its total.
+ * stands, made the way the qualifier makes it: written to its own file even
+ * when the environment names another report path -- the qualifier's browser
+ * environment names the final report's, which Playwright prefers, and the
+ * first listing was written there -- and read as a GitHub runner reads it,
+ * where the text listing on standard output was cut off before its total.
  */
 const { NV_E2E_SHARD: _ignoredShard, ...listingEnv } = process.env;
 const listingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-listing-'));
 try {
-  const listingFile = path.join(listingDir, 'listing.json');
-  execFileSync(process.execPath, [path.join(repositoryRoot, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--config',
-    path.join(repositoryRoot, 'playwright.config.js'), '--list', '--reporter=json'],
-  { cwd: repositoryRoot, env: { ...listingEnv, GITHUB_ACTIONS: 'true', PLAYWRIGHT_JSON_OUTPUT_NAME: listingFile }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
-  const listed = listedBrowserTests(fs.readFileSync(listingFile, 'utf8'));
-  const projects = new Set(JSON.parse(fs.readFileSync(listingFile, 'utf8')).config.projects.map(project => project.name));
+  const elsewhere = path.join(listingDir, 'final-report.json');
+  const listingPath = path.join(listingDir, 'listing.json');
+  const listed = listCandidateSuite({
+    playwrightCli: path.join(repositoryRoot, 'node_modules', '@playwright', 'test', 'cli.js'),
+    config: path.join(repositoryRoot, 'playwright.config.js'),
+    cwd: repositoryRoot,
+    env: { ...listingEnv, GITHUB_ACTIONS: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: elsewhere, PLAYWRIGHT_JSON_OUTPUT_NAME: 'named.json' },
+    listingPath
+  });
+  assert.ok(!fs.existsSync(elsewhere), 'the listing does not land on the report path the environment names');
+  const projects = new Set(JSON.parse(fs.readFileSync(listingPath, 'utf8')).config.projects.map(project => project.name));
   assert.ok(listed > 0 && projects.has('desktop') && projects.has('mobile'), 'the suite, on both projects');
   assert.ok(candidateBrowserSlices(listed) >= 4);
+  fs.writeFileSync(listingPath, 'stale');
+  const silent = path.join(listingDir, 'silent.js');
+  fs.writeFileSync(silent, 'process.exit(0);\n');
+  assert.throws(() => listCandidateSuite({
+    playwrightCli: silent, config: path.join(repositoryRoot, 'playwright.config.js'), cwd: repositoryRoot, env: listingEnv, listingPath
+  }), /listing wrote no report/, 'a listing that writes nothing is refused, not read from what an earlier one left');
 } finally {
   fs.rmSync(listingDir, { recursive: true, force: true });
 }

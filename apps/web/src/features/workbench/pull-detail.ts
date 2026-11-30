@@ -16,7 +16,8 @@
  * the same code runs on the page and under a test.
  */
 
-import { escapeAttribute, escapeHtml } from '../../platform/html.ts';
+import { escapeHtml } from '../../platform/html.ts';
+import { drawComments } from '../../components/comments.ts';
 import { field, items } from '../../platform/values.ts';
 import { pullState } from './pull-list.ts';
 
@@ -93,15 +94,7 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
       const issue = await deps.api(`/api/repo/${view.where}/issues/${view.number}`);
       if (asked !== view.asking || !current(view)) return;
       view.comments.innerHTML = '';
-      for (const comment of items(field(issue, 'comments'))) {
-        const el = doc.createElement('div');
-        el.className = 'comment';
-        const avatar = field(comment, 'avatar');
-        el.innerHTML = `<div class="comment-head">${avatar ? `<img src="${escapeAttribute(avatar)}" alt="">` : ''}<span>${escapeHtml(field(comment, 'user') || '')}</span><span>${escapeHtml(deps.ago(field(comment, 'created_at')))}</span></div>
-        <div class="comment-body"></div>`;
-        deps.markdown(el.querySelector('.comment-body') as HTMLElement, field(comment, 'body') || '');
-        view.comments.appendChild(el);
-      }
+      drawComments(doc, view.comments, field(issue, 'comments'), { markdown: deps.markdown, ago: deps.ago });
     } catch (error) {
       if (asked !== view.asking || !current(view)) return;
       view.comments.innerHTML = `<p class="hint">\u26a0 The comments could not be read: ${escapeHtml(message(error))}</p>`;

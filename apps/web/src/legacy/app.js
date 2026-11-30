@@ -69,6 +69,7 @@ import { createPullList, pullState } from '../features/workbench/pull-list.ts';
 import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
 import { createPullDetail } from '../features/workbench/pull-detail.ts';
 import { createIssueList } from '../features/workbench/issue-list.ts';
+import { createIssueDetail } from '../features/workbench/issue-detail.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2641,7 +2642,7 @@ const issueList = createIssueList({
   place: () => (state.work ? { owner: state.work.owner, repo: state.work.repo, state: state.issueState } : null),
   issues: place => apiCached(`/api/repo/${place.owner}/${place.repo}/issues?state=${place.state}`),
   issue: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/issues/${number}`),
-  draw: (box, issue, number) => drawIssue(box, issue, number),
+  draw: (box, issue, number) => issueDetail.draw(box, issue, number),
   reveal: box => revealDetail(box),
   emptyIcon: EMPTY_ICON.issues,
   commentsIcon: META_ICON.comments,
@@ -2649,68 +2650,22 @@ const issueList = createIssueList({
   toast: (message, kind) => toast(message, kind)
 });
 function loadIssues() { return issueList.load(); }
-/* An issue's detail as the list opens it: its head, body, comments, a comment added, and closing or reopening it. */
-function drawIssue(box, i, num) {
-  box.innerHTML = `
-      <div class="detail-head">
-        <span class="state-pill ${i.state === 'open' ? 'state-open' : 'state-closed'}">${esc(i.state)}</span>
-        <span class="detail-title"></span>
-        <button class="btn btn-ghost small" id="issCloseDetail" aria-label="Close">${META_ICON.close}</button>
-      </div>
-      <div class="detail-meta"><span>#${Number(i.number) || 0} by ${esc(i.user || '')}</span><span>${timeAgo(i.created_at)}</span></div>
-      <div class="detail-body" id="issBody" hidden></div>
-      <div id="issComments"></div>
-      <label class="field-label" for="issNewComment">Add a comment</label>
-      <textarea id="issNewComment" placeholder="Write a comment…"></textarea>
-      <div class="detail-actions">
-        <button class="btn btn-primary small" id="issCommentBtn">Comment ✦</button>
-        <button class="btn btn-ghost small" id="issToggleBtn">${i.state === 'open' ? 'Close issue' : 'Reopen issue'}</button>
-      </div>`;
-  box.querySelector('.detail-title').textContent = i.title;
-  if (i.body) { $('#issBody').hidden = false; renderMarkdownInto($('#issBody'), i.body); }
-  const ch = $('#issComments');
-  i.comments.forEach(c => {
-    const el = document.createElement('div');
-    el.className = 'comment';
-    el.innerHTML = `<div class="comment-head">${c.avatar ? `<img src="${escAttr(c.avatar)}" alt="">` : ''}<span>${esc(c.user || '')}</span><span>${timeAgo(c.created_at)}</span></div>
-        <div class="comment-body"></div>`;
-    renderMarkdownInto(el.querySelector('.comment-body'), c.body || '');
-    ch.appendChild(el);
-  });
-  $('#issCloseDetail').addEventListener('click', () => issueList.close());
-  $('#issCommentBtn').addEventListener('click', async () => {
-    const body = $('#issNewComment').value.trim();
-    if (!body) return;
-    try {
-      await api(`/api/repo/${wPath()}/issues/${num}/comments`, { method: 'POST', body: { body } });
-      toast('Comment posted ✦', 'ok');
-      issueList.again(num);
-    } catch (e) { toast(e.message, 'err'); }
-  });
-  $('#issToggleBtn').addEventListener('click', async () => {
-    try {
-      await api(`/api/repo/${wPath()}/issues/${num}`, { method: 'PATCH', body: { state: i.state === 'open' ? 'closed' : 'open' } });
-      toast(i.state === 'open' ? 'Issue closed' : 'Issue reopened', 'ok');
-      loadIssues();
-    } catch (e) { toast(e.message, 'err'); }
-  });
-}
-$('#newIssueBtn').addEventListener('click', async () => {
-  const ok = await modal({
-    title: 'New issue',
-    bodyHTML: `<label class="field-label" for="niTitle">Title</label><input id="niTitle" type="text" spellcheck="false">
-      <label class="field-label" for="niBody">Description</label><textarea id="niBody" placeholder="Optional"></textarea>`,
-    okText: 'Open issue ✦'
-  });
-  if (!ok) return;
-  const title = $('#niTitle').value.trim();
-  if (!title) return toast('Title required', 'err');
-  try {
-    const r = await api(`/api/repo/${wPath()}/issues`, { method: 'POST', body: { title, body: $('#niBody').value } });
-    toast(`Issue #${r.number} opened ✦`, 'ok');
-    loadIssues();
-  } catch (e) { toast(e.message, 'err'); }
+/* An issue's detail as the list opens it, its actions, and an issue opened (features/workbench/issue-detail.ts). */
+const issueDetail = createIssueDetail({
+  document,
+  where: () => wPath(),
+  api: (path, options) => api(path, options),
+  confirm: request => modal(request),
+  field: id => document.getElementById(id),
+  toast: (message, kind) => toast(message, kind),
+  markdown: (el, text) => renderMarkdownInto(el, text),
+  ago: date => timeAgo(date),
+  close: () => issueList.close(),
+  again: number => issueList.again(number),
+  reload: () => loadIssues(),
+  closeIcon: META_ICON.close
 });
+$('#newIssueBtn').addEventListener('click', () => issueDetail.create());
 
 /* ================= RELEASES ================= */
 async function loadReleases() {

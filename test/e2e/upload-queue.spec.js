@@ -677,9 +677,9 @@ test('a folder chosen whole asks first, named as text: its contents sent directl
   expect(paths).toEqual(['one.txt', 'sub/two.txt', 'site/three.txt', 'site/sub/four.txt']);
 });
 
-test('each selection reads the repository’s folders afresh: a file the last selection landed is found unchanged', async ({ page }) => {
+test('each selection reads the repository\u2019s folders afresh: a file the last selection landed is found unchanged', async ({ page }) => {
   await openUploads(page);
-  const sha = createHash('sha1').update(`blob ${Buffer.byteLength(CONTENT)} ${CONTENT}`).digest('hex');
+  const sha = createHash('sha1').update(`blob ${Buffer.byteLength(CONTENT)}\0${CONTENT}`).digest('hex');
   let landed = false;
   const uploads = [];
   await page.route('**/api/repo/sandbox/demo/tree?**', route => route.fulfill({ json: landed ? [{ type: 'file', name: 'one.txt', sha }] : [] }));

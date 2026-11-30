@@ -172,7 +172,7 @@ check('what did not land is listed and offered again, as it was first queued and
   assert.deepStrictEqual(asks.map(a => a[1]), ['Git LFS uses separate commits', "4 of 6 didn't upload"]);
   assert.ok(asks[1][3].includes('<span class="mono">x/&lt;e></span> \u2014 </p>'), 'a path with markup as text, and no words as none');
   assert.strictEqual(asks[1][2], 'Retry failed');
-  for (const said of ['<span class="mono">x/b</span> — b &lt;too> big', '<span class="mono">x/c</span> — lost', '<span class="mono">x/d</span> — failed']) {
+  for (const said of ['<span class="mono">x/b</span> \u2014 b &lt;too> big', '<span class="mono">x/c</span> \u2014 lost', '<span class="mono">x/d</span> \u2014 failed']) {
     assert.ok(asks[1][3].includes(said), said);
   }
   assert.deepStrictEqual(p.of('discard'), [['discard', 'card-b']], 'only a failure with a card has one taken away');

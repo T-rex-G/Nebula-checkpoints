@@ -67,6 +67,7 @@ import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList, pullState } from '../features/workbench/pull-list.ts';
 import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
+import { createPullDetail } from '../features/workbench/pull-detail.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2577,7 +2578,7 @@ const pullList = createPullList({
   place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, state: state.prState } : null),
   pulls: place => apiCached(`/api/repo/${place.owner}/${place.repo}/pulls?state=${place.state}`),
   pull: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/pulls/${number}`),
-  draw: (box, pull, number) => drawPull(box, pull, number),
+  draw: (box, pull, number) => pullDetail.draw(box, pull, number),
   reveal: box => revealDetail(box),
   pending: () => state.pendingPull,
   forget: () => { state.pendingPull = null; },
@@ -2609,145 +2610,29 @@ const pullGate = createPullGate({
     }
   })
 });
-/* A pull request's detail as the list opens it: its head, body, audit gate, actions, files and comments. */
-function drawPull(box, p, num) {
-    const st = pullState(p);
-    box.innerHTML = `
-      <div class="detail-head">
-        <span class="state-pill ${st[1]}">${st[0]}</span>
-        <span class="detail-title"></span>
-        <button class="btn btn-ghost small" id="prCloseDetail" aria-label="Close">${META_ICON.close}</button>
-      </div>
-      <div class="detail-meta">
-        <span>#${Number(p.number) || 0} by ${esc(p.user || '')}</span>
-        <span class="mono">${esc(p.head)} → ${esc(p.base)}</span>
-        <span class="diff-adds">+${Number(p.additions) || 0}</span><span class="diff-dels">−${Number(p.deletions) || 0}</span>
-        <span>${Number(p.changed_files) || 0} files</span>
-      </div>
-      <div class="detail-body" id="prBody" hidden></div>
-      <div class="pr-gate" id="prGate" hidden></div>
-      <div class="detail-actions" id="prActions"></div>
-      <div id="prFiles" style="margin-top:14px"></div>
-      <div id="prComments" style="margin-top:14px"></div>
-      <label class="field-label" for="prNewComment">Add a comment</label>
-      <textarea id="prNewComment" placeholder="Write a comment…"></textarea>
-      <div class="detail-actions"><button class="btn btn-primary small" id="prCommentBtn">Comment ✦</button></div>`;
-    box.querySelector('.detail-title').textContent = p.title;
-    if (p.body) { $('#prBody').hidden = false; renderMarkdownInto($('#prBody'), p.body); }
-    $('#prCloseDetail').addEventListener('click', () => pullList.close());
-    if (p.state === 'open') pullGate.paint(p, box);
-    if (p.state === 'open' && !p.draft) {
-      const act = $('#prActions');
-      [['merge', 'Merge'], ['squash', 'Squash & merge'], ['rebase', 'Rebase & merge']].forEach(([m, label]) => {
-        const b = document.createElement('button');
-        b.className = m === 'merge' ? 'btn btn-primary small' : 'btn btn-ghost small';
-        b.textContent = label;
-        b.addEventListener('click', async () => {
-          const sure = await modal({ title: label,
-            bodyHTML: `<p style="font-size:.9rem;line-height:1.5">${label} PR #${Number(p.number) || 0} <b class="mono">${esc(p.head)}</b> into <b class="mono">${esc(p.base)}</b>?</p>`,
-            okText: label });
-          if (!sure) return;
-          try {
-            const merged = await stepUpApi('pull.merge', {
-              owner: state.work.owner, repo: state.work.repo, pullNumber: p.number, method: m
-            }, `/api/repo/${wPath()}/pulls/${p.number}/merge`, {
-              method: 'PUT',
-              /* The head on screen is the head that merges; the server
-                 refuses the merge if the branch has moved since. */
-              body: p.headSha ? { method: m, expectedHeadSha: p.headSha } : { method: m }
-            }, `${label} PR #${p.number}`);
-            if (!merged) return;
-            if (p.base === state.work.branch) rememberHead(merged.sha, p.base);
-            await refreshRepoMetadata().catch(() => {});
-            toast(`PR #${p.number} merged ✦`, 'ok');
-            loadPRs();
-          } catch (e) { toast(e.message, 'err'); }
-        });
-        act.appendChild(b);
-      });
-      if (p.mergeable === false) act.insertAdjacentHTML('beforeend',
-        `<span class="hint" style="margin:0;align-self:center">⚠ Conflicts with base — resolve before merging.</span>`);
-    }
-    if (p.state === 'open') {
-      const act = $('#prActions');
-      [['APPROVE', '✓ Approve'], ['REQUEST_CHANGES', 'Request changes']].forEach(([ev, label]) => {
-        const b = document.createElement('button');
-        b.className = 'btn btn-ghost small';
-        b.textContent = label;
-        b.addEventListener('click', async () => {
-          const ok = await modal({
-            title: label,
-            bodyHTML: `<label class="field-label" for="rvBody">Review comment ${ev === 'REQUEST_CHANGES' ? '(required)' : '(optional)'}</label>
-              <textarea id="rvBody" placeholder="Feedback for the author…"></textarea>`,
-            okText: label
-          });
-          if (!ok) return;
-          const body = $('#rvBody').value.trim();
-          if (ev === 'REQUEST_CHANGES' && !body) return toast('A comment is required to request changes', 'err');
-          try {
-            await api(`/api/repo/${wPath()}/pulls/${p.number}/reviews`, { method: 'POST', body: { event: ev, body } });
-            toast(`Review submitted ✦`, 'ok');
-            loadPRComments(p.number);
-          } catch (e) { toast(e.message, 'err'); }
-        });
-        act.appendChild(b);
-      });
-    }
-    renderDiffFiles($('#prFiles'), p.files || []);
-    loadPRComments(num);
-    $('#prCommentBtn').addEventListener('click', async () => {
-      const body = $('#prNewComment').value.trim();
-      if (!body) return;
-      try {
-        await api(`/api/repo/${wPath()}/issues/${num}/comments`, { method: 'POST', body: { body } });
-        $('#prNewComment').value = '';
-        toast('Comment posted ✦', 'ok');
-        loadPRComments(num);
-      } catch (e) { toast(e.message, 'err'); }
-    });
-}
-async function loadPRComments(num) {
-  const host = $('#prComments');
-  if (!host) return;
-  try {
-    const i = await api(`/api/repo/${wPath()}/issues/${num}`);
-    host.innerHTML = '';
-    i.comments.forEach(c => {
-      const el = document.createElement('div');
-      el.className = 'comment';
-      el.innerHTML = `<div class="comment-head">${c.avatar ? `<img src="${escAttr(c.avatar)}" alt="">` : ''}<span>${esc(c.user || '')}</span><span>${timeAgo(c.created_at)}</span></div>
-        <div class="comment-body"></div>`;
-      renderMarkdownInto(el.querySelector('.comment-body'), c.body || '');
-      host.appendChild(el);
-    });
-  } catch {}
-}
-$('#newPrBtn').addEventListener('click', async () => {
-  const names = state.work.branches.map(b => b.name);
-  const ok = await modal({
-    title: 'New pull request',
-    bodyHTML: `
-      <label class="field-label" for="prTitle">Title</label><input id="prTitle" type="text" spellcheck="false">
-      <label class="field-label" for="prHead">Head (your changes)</label>
-      <select id="prHead">${names.map(n => `<option ${n === state.work.branch ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <label class="field-label" for="prBase">Base (merge into)</label>
-      <select id="prBase">${names.map(n => `<option ${n === state.work.default_branch ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <label class="field-label" for="prDesc">Description</label><textarea id="prDesc" placeholder="Optional"></textarea>
-      <label class="check"><input type="checkbox" id="prDraft"> Draft</label>`,
-    okText: 'Open PR ✦'
-  });
-  if (!ok) return;
-  const title = $('#prTitle').value.trim();
-  if (!title) return toast('Title required', 'err');
-  try {
-    const r = await api(`/api/repo/${wPath()}/pulls`, {
-      method: 'POST',
-      body: { title, head: $('#prHead').value, base: $('#prBase').value, body: $('#prDesc').value, draft: $('#prDraft').checked }
-    });
-    toast(`PR #${r.number} opened ✦`, 'ok');
-    loadPRs();
-  } catch (e) { toast(e.message, 'err'); }
+/* A pull request's detail as the list opens it, its actions, and a pull request opened (features/workbench/pull-detail.ts). */
+const pullDetail = createPullDetail({
+  document,
+  where: () => wPath(),
+  scope: () => ({ owner: state.work.owner, repo: state.work.repo }),
+  branch: () => state.work.branch,
+  branches: () => ({ names: state.work.branches.map(b => b.name), head: state.work.branch, base: state.work.default_branch }),
+  api: (path, options) => api(path, options),
+  stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
+  confirm: request => modal(request),
+  field: id => document.getElementById(id),
+  toast: (message, kind) => toast(message, kind),
+  markdown: (el, text) => renderMarkdownInto(el, text),
+  files: (host, files) => renderDiffFiles(host, files),
+  gate: (p, box) => pullGate.paint(p, box),
+  close: () => pullList.close(),
+  reload: () => loadPRs(),
+  merged: (sha, branch) => rememberHead(sha, branch),
+  refresh: () => refreshRepoMetadata(),
+  ago: date => timeAgo(date),
+  closeIcon: META_ICON.close
 });
+$('#newPrBtn').addEventListener('click', () => pullDetail.create());
 
 /* ================= ISSUES ================= */
 $('#issueState').addEventListener('click', e => {

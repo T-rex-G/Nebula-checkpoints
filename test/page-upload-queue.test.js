@@ -211,7 +211,7 @@ check('a selection made while another is sent waits for it, says so, and goes ou
   await tick();
   const second = p.queue.queue(files('b1'));
   const third = p.queue.queue(files('c1', 'c2'));
-  assert.deepStrictEqual(p.of('toast'), [['toast', '1 file will upload once the files before them have.', undefined], ['toast', '2 files will upload once the files before them have.', undefined]]);
+  assert.deepStrictEqual(p.of('toast'), [['toast', '1 file will upload once the files ahead of it have.', undefined], ['toast', '2 files will upload once the files ahead of them have.', undefined]]);
   assert.deepStrictEqual(p.of('send').map(s => s[1]), ['a1'], 'nothing else sent while the first file is out');
   delete gates.a1;
   release();
@@ -220,6 +220,25 @@ check('a selection made while another is sent waits for it, says so, and goes ou
   const said = p.of('toast').length;
   await p.queue.queue(files('z'));
   assert.strictEqual(p.of('toast').length, said, 'with the queue drained, nothing before it, nothing said');
+});
+
+check('a file sent again waits for what is ahead of it, is sent as it was first queued, and asks nothing', async () => {
+  let release;
+  const p = page({ hold: rel => (rel === 'a1' ? new Promise(resolve => { release = resolve; }) : null), outcome: rel => ({ status: rel === 'again' ? 'failed' : 'uploaded', message: 'no' }) });
+  const first = p.queue.queue(files('a1', 'a2'));
+  await tick();
+  const placedBefore = settingsFor({ ...FORM, folder: 'kept', mode: 'batch' }, WORK, ME, 'Product', 'again', 'x/again');
+  const again = p.queue.retry({ file: { name: 'again' }, rel: 'x/again', upload: placedBefore });
+  assert.deepStrictEqual(p.of('toast'), [['toast', '1 file will upload once the files ahead of it have.', undefined]]);
+  assert.deepStrictEqual(p.of('send').map(s => s[1]), ['a1'], 'not sent alongside the file out');
+  release();
+  await Promise.all([first, again]);
+  assert.deepStrictEqual(p.of('send').map(s => [s[1], s[2], s[3]]), [['a1', 'a1', 'single'], ['a2', 'a2', 'single'], ['x/again', 'kept/x/again', 'batch']]);
+  assert.deepStrictEqual(p.log.slice(-3).map(e => e[0]), ['fresh', 'send', 'settled'], 'the folders read afresh, the bar painted after');
+  assert.deepStrictEqual(p.of('ask'), [], 'its failure asks nothing: its card offers Retry again');
+  const idle = page();
+  await idle.queue.retry({ file: { name: 'z' }, rel: 'z', upload: placedBefore });
+  assert.deepStrictEqual(idle.of('toast'), [], 'nothing ahead, nothing said');
 });
 
 check('a selection that ends in error does not stop the ones after it', async () => {

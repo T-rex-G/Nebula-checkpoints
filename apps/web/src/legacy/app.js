@@ -60,6 +60,7 @@ import * as AuditSbom from '../features/uranus/audit-sbom.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
+import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2417,7 +2418,9 @@ function strategyFor(size, transport) {
    * afterwards in the landed line. */
   return plan.fallback ? `${label} — ${plan.fallback.to === 'lfs' ? 'Git' : 'Git LFS'} cannot carry this` : label;
 }
-const _dirIndex = new Map();
+/* The repository's folders as a selection reads them, for the comparison before a file is sent. */
+const folderIndex = createFolderIndex((settings, dir) =>
+  api(`/api/repo/${settings.owner}/${settings.repo}/tree?ref=${encodeURIComponent(settings.branch)}&path=${encodeURIComponent(dir)}`));
 let uploadModeV = 'single';
 let uploadTransportV = 'auto';
 $('#uploadTransport').addEventListener('click', e => {
@@ -2469,206 +2472,70 @@ const uploadQueue = createUploadQueue({
   strip: () => Boolean($('#stripTop') && $('#stripTop').checked),
   settings: (file, rel) => uploadSettings(file, rel),
   send: (file, rel, settings) => uploadOne(file, rel, settings),
-  fresh: () => _dirIndex.clear(),
+  fresh: () => folderIndex.clear(),
   settled: () => batchCommit.paint(),
   discard: item => item.remove(),
   toast: (message, kind) => toast(message, kind),
   escape: text => esc(text)
 });
 function queueEntries(entries) { return uploadQueue.queue(entries); }
-async function getDirIndex(dir) {
-  const key = `${state.me && state.me.offlineCacheScope}:${wPath()}:${state.work.branch}:${dir}`;
-  if (_dirIndex.has(key)) return _dirIndex.get(key);
-  const p = (async () => {
-    const map = new Map();
-    try {
-      const items = await api(`/api/repo/${wPath()}/tree?ref=${encodeURIComponent(state.work.branch)}&path=${encodeURIComponent(dir)}`);
-      items.forEach(i => { if (i.type === 'file') map.set(i.name, i.sha); });
-    } catch {} /* 404 → folder doesn't exist yet, everything is new */
-    return map;
-  })();
-  _dirIndex.set(key, p);
-  return p;
-}
-async function gitBlobSha(file) {
-  const buf = await file.arrayBuffer();
-  const header = new TextEncoder().encode(`blob ${buf.byteLength}\u0000`);
-  const full = new Uint8Array(header.length + buf.byteLength);
-  full.set(header); full.set(new Uint8Array(buf), header.length);
-  const d = await crypto.subtle.digest('SHA-1', full);
-  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
 function uploadSettings(file, rel) {
   return settingsFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadTransportV, mode: uploadModeV },
     state.work, state.me, NV_PRODUCT_NAME, file.name, rel);
 }
 function uploadContextMatches(settings) { return atPlace(settings, state.work, state.me); }
-async function uploadOne(file, rel, settings = uploadSettings(file, rel)) {
-  const { targetPath, message, transport, mode } = settings;
-  const w = settings;
-
+/*
+ * One file's upload (features/workbench/file-upload.ts): its card, the checks
+ * before it is sent, the comparison with the repository's copy, the hand-off
+ * to the batch, and the request that carries it.
+ */
+const fileUpload = createFileUpload({
+  card: (file, settings) => uploadCard(file, settings),
+  here: settings => uploadContextMatches(settings),
+  limits: { known: () => runtimeLimitsKnown(), load: () => loadRuntimeConfig(), maxMb: () => state.runtime.uploadMaxMb },
+  plan: (size, transport) => transportPlanFor(size, transport),
+  index: (settings, dir) => folderIndex.get(settings, dir),
+  blobSha: file => file.arrayBuffer().then(gitBlobSha),
+  batch: (file, targetPath, place, card) => batchCommit.add({ file, targetPath, place, card }),
+  csrf: () => ensureCsrfToken(),
+  head: branch => currentHeadSha(branch),
+  request: () => new XMLHttpRequest(),
+  landed: (settings, commit) => {
+    rememberHead(commit, settings.branch);
+    state.fileIndex = null;
+    loadTree('', $('#tree'), true);
+    refreshRate();
+  },
+  toast: (message, kind) => toast(message, kind),
+  retry: (file, rel, settings, card) => addRetry(card.item, file, rel, settings)
+});
+function uploadOne(file, rel, settings = uploadSettings(file, rel)) { return fileUpload.send(file, rel, settings); }
+/* A queued file's card, at the top of the queue: its path, size and transport, its bar, its verdict and its words. */
+function uploadCard(file, settings) {
   const item = document.createElement('div');
   item.className = 'uq-item';
   item.innerHTML = `
     <div class="uq-top">
       <span class="uq-name"></span><span class="uq-size">${fmtSize(file.size)}</span>
       <span class="uq-verdict" hidden></span>
-      <span class="uq-strategy" data-size="${file.size}" data-transport="${transport}">${strategyFor(file.size, transport)}</span>
+      <span class="uq-strategy" data-size="${file.size}" data-transport="${settings.transport}">${strategyFor(file.size, settings.transport)}</span>
     </div>
     <div class="uq-bar"><div class="uq-fill"></div></div>
     <div class="uq-status">Comparing with repo…</div>`;
-  item.querySelector('.uq-name').textContent = targetPath;
+  item.querySelector('.uq-name').textContent = settings.targetPath;
   $('#uploadQueue').prepend(item);
   const fill = item.querySelector('.uq-fill');
   const status = item.querySelector('.uq-status');
-  const verdictEl = item.querySelector('.uq-verdict');
-  const fail = message => {
-    item.classList.add('error');
-    status.textContent = '✗ ' + message;
-    addRetry(item, file, rel, settings);
-    return { status: 'failed', message, item };
+  const verdict = item.querySelector('.uq-verdict');
+  return {
+    item,
+    fill: percent => { fill.style.width = percent + '%'; },
+    say: text => { status.textContent = text; },
+    verdict: (kind, text) => { verdict.hidden = false; verdict.textContent = text; verdict.classList.add('v-' + kind); },
+    done: () => item.classList.add('done'),
+    failed: text => { item.classList.add('error'); status.textContent = '\u2717 ' + text; },
+    fellBack: () => item.classList.add('fell-back')
   };
-  const checkContext = () => {
-    if (!uploadContextMatches(settings)) {
-      throw new Error(`Return to the original account and ${w.owner}/${w.repo} on ${w.branch} before retrying this upload.`);
-    }
-  };
-
-  try {
-    checkContext();
-    /*
-     * Refused rather than guessed. Sending a file against an assumed ceiling
-     * spends the whole transfer before the server refuses it, and names a limit
-     * that is not the one being enforced.
-     */
-    if (!runtimeLimitsKnown()) {
-      await loadRuntimeConfig();
-      if (!runtimeLimitsKnown()) {
-        return fail(`${file.name}: upload limits are unavailable, so the size cannot be checked. Retry once the service responds.`);
-      }
-    }
-    if (file.size > state.runtime.uploadMaxMb * 1048576) {
-      return fail(`${file.name}: exceeds the ${state.runtime.uploadMaxMb} MB per-file limit`);
-    }
-    if (mode === 'batch' && transport === 'lfs') {
-      return fail('Select the files again and confirm separate LFS commits before uploading.');
-    }
-
-    /* --- smart sync precheck --- */
-    try {
-      const fullDir = targetPath.includes('/') ? targetPath.slice(0, targetPath.lastIndexOf('/')) : '';
-      const baseName = targetPath.split('/').pop();
-      const dirMap = await getDirIndex(fullDir);
-      checkContext();
-      const existingSha = dirMap.get(baseName);
-      // Equal raw Git bytes do not satisfy a request to convert the file to LFS.
-      if (transport !== 'lfs' && existingSha && file.size <= 32 * 1048576) {
-        const localSha = await gitBlobSha(file);
-        if (localSha === existingSha) {
-          item.classList.add('done');
-          fill.style.width = '100%';
-          verdictEl.hidden = false; verdictEl.textContent = 'unchanged'; verdictEl.classList.add('v-skip');
-          status.textContent = '✓ Identical to the repo version — skipped, nothing to commit.';
-          return { status: 'skipped', item };
-        }
-      }
-      verdictEl.hidden = false;
-      if (existingSha) { verdictEl.textContent = 'update'; verdictEl.classList.add('v-update'); }
-      else { verdictEl.textContent = 'new'; verdictEl.classList.add('v-new'); }
-    } catch {}
-    checkContext();
-    if (mode === 'batch') {
-      /*
-       * This is the ordinary raw-blob batch route. An explicit Git LFS choice
-       * needs approval before using individual commits and cannot enter it.
-       * Oversized ordinary files still use the existing smart upload router.
-       *
-       * "Oversized" is the boundary the server publishes, read through the same
-       * plan the upload itself is routed by. It used to be a 40 written here,
-       * which is the server's number only for as long as nobody moves it.
-       */
-      let needsIndividual = true;
-      try { needsIndividual = transportPlanFor(file.size, transport).route !== 'git-data'; }
-      catch { /* Limits not known yet: let the server's own router decide. */ }
-      if (!needsIndividual) {
-        const refused = batchCommit.add({ file, targetPath, place: settings, card: batchCard(item, fill, status) });
-        if (refused) return fail(refused);
-        status.textContent = 'Queued for the batch commit.';
-        return { status: 'queued', item };
-      }
-      status.textContent = 'Big file — pushing individually via the smart router (GitHub cannot batch blobs this large)…';
-    }
-    if (mode !== 'batch') status.textContent = 'Launching…';
-
-
-    const csrf = await ensureCsrfToken();
-    checkContext();
-    const xhr = new XMLHttpRequest();
-    let outcome;
-    const qs = new URLSearchParams({ path: targetPath, branch: w.branch, message, lfs: transport });
-    const expectedHeadSha = currentHeadSha(w.branch);
-    if (expectedHeadSha) qs.set('expectedHeadSha', expectedHeadSha);
-    xhr.open('POST', `/api/repo/${w.owner}/${w.repo}/upload?${qs}`);
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('x-nv', '1');
-    xhr.setRequestHeader('x-nv-csrf', csrf);
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable) {
-        const pct = Math.round(e.loaded / e.total * 100);
-        fill.style.width = Math.min(pct, 92) + '%';
-        status.textContent = pct < 100 ? `Transmitting… ${pct}%` : 'Relay received — pushing to GitHub…';
-      }
-    };
-    xhr.onload = () => {
-      let res = {};
-      try { res = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300 && res && res.ok) {
-        fill.style.width = '100%'; item.classList.add('done');
-        const strat = { 'contents-api': 'Git Data API', 'git-data-api': 'Git Data API', 'git-push': 'native git push ⟴', 'git-data-blob': 'Git Data API', 'lfs': 'Git LFS' }[res.strategy] || res.strategy;
-        /*
-         * A transport the reader did not choose is named on the file that got
-         * it. Landing "via Git LFS" after asking for Git, with no reason given,
-         * is how the old force-only behaviour felt from the outside.
-         */
-        const swap = res.transport && res.transport.fallback;
-        const because = swap ? ` — asked for ${swap.from === 'git' ? 'Git' : 'Git LFS'}, but ${swap.reason}` : '';
-        status.textContent = `✦ Landed on ${w.branch} via ${strat}${because} — commit ${String(res.commit || '').slice(0, 7)}`;
-        if (swap) item.classList.add('fell-back');
-        outcome = { status: 'uploaded', item };
-        toast(`${file.name} pushed ✦`, 'ok');
-        if (uploadContextMatches(settings)) {
-          rememberHead(res.commit, w.branch);
-          state.fileIndex = null;
-          loadTree('', $('#tree'), true);
-          refreshRate();
-        }
-      } else {
-        outcome = fail((res && res.error) || `Upload failed (${xhr.status})`);
-      }
-    };
-    xhr.onerror = () => { outcome = fail('Network error during upload'); };
-    xhr.onabort = () => { outcome = fail('Upload cancelled'); };
-    xhr.ontimeout = () => { outcome = fail('Upload timed out'); };
-    /*
-     * Awaited, because it was not.
-     *
-     * uploadOne is an async function and the queue awaits it, but the function
-     * used to end at xhr.send() -- so the await resolved when the request was
-     * SENT, not when it completed. The loop looked sequential and was not: every
-     * file in the queue went out before the first reply came back, each carrying
-     * the expectedHeadSha read before any of them landed. One commit moved the
-     * head and the provider refused all the others as stale, which is why a zip
-     * landed one file and offered a Retry on the rest.
-     *
-     * Settling on loadend rather than load so a network failure releases the
-     * queue too. Return the actual outcome as well as updating the card so the
-     * queue cannot count failed or cancelled transfers as successful uploads.
-     */
-    await new Promise(resolve => { xhr.addEventListener('loadend', resolve, { once: true }); xhr.send(file); });
-    return outcome || fail('Upload ended without a confirmed result');
-  } catch (error) {
-    return fail((error && error.message) || 'Upload failed');
-  }
 }
 
 /* ================= COMMITS ================= */
@@ -3793,14 +3660,6 @@ const batchCommit = createBatchCommit({
   toast: (message, kind) => toast(message, kind),
   escape: text => esc(text)
 });
-/* A queued file's card, as the batch commit fills and words it. */
-function batchCard(item, fill, status) {
-  return {
-    fill: percent => { fill.style.width = percent + '%'; },
-    say: text => { status.textContent = text; },
-    done: () => item.classList.add('done')
-  };
-}
 $('#batchCommitBtn').addEventListener('click', () => batchCommit.commit());
 
 window.addEventListener('beforeunload', e => {
@@ -4066,12 +3925,11 @@ function addRetry(item, file, rel, settings) {
   b.className = 'btn btn-ghost small';
   b.textContent = 'Retry';
   b.style.marginTop = '8px';
-  b.addEventListener('click', async () => {
+  /* Sent again in turn, after any selection or retry ahead of it (features/workbench/upload-queue.ts). */
+  b.addEventListener('click', () => {
     b.disabled = true;
     item.remove();
-    _dirIndex.clear();
-    await uploadOne(file, rel, settings);
-    batchCommit.paint();
+    uploadQueue.retry({ file, rel, upload: settings });
   });
   item.appendChild(b);
 }

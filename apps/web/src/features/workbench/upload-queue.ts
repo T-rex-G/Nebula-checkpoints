@@ -9,11 +9,12 @@
  * retarget the files still waiting, and a retry is sent as it was first
  * queued. A file is sent only where it was queued (`atPlace`).
  *
- * One file at a time, across selections too. A second selection made while
- * the first was uploading went out alongside it, both carrying the head the
- * first had read, so the provider refused one of them as stale and the two
- * selections landed interleaved. A selection now waits for the one before it,
- * and says so. A selection of nothing but the files a system leaves behind
+ * One file at a time, across selections and retries too. A second selection
+ * made while the first was uploading went out alongside it, both carrying the
+ * head the first had read, so the provider refused one of them as stale and
+ * the two selections landed interleaved; a file's Retry pressed meanwhile did
+ * the same. A selection or a retry now waits for what is ahead of it, and
+ * says so. A selection of nothing but the files a system leaves behind
  * -- __MACOSX, .DS_Store, Thumbs.db -- is said to hold nothing to upload,
  * where nothing at all happened.
  */
@@ -99,8 +100,10 @@ export interface UploadQueueDeps<F> {
 }
 
 export interface UploadQueue<F> {
-  /* A selection queued: sent once the selections before it have been. */
+  /* A selection queued: sent once what is ahead of it has been. */
   queue(entries: readonly QueuedFile<F>[]): Promise<void>;
+  /* A failed file sent again on its own, as it was first queued, once what is ahead of it has been. */
+  retry(entry: QueuedFile<F> & { readonly upload: UploadSettings }): Promise<void>;
 }
 
 const files = (count: number): string => `${count} file${count === 1 ? '' : 's'}`;
@@ -187,12 +190,25 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
       if (chosen.length) deps.toast(`Nothing to upload: ${chosen.length === 1 ? 'the file chosen is' : `all ${chosen.length} files chosen are`} what a system leaves behind (__MACOSX, .DS_Store, Thumbs.db).`, 'err');
       return Promise.resolve();
     }
-    if (ahead) deps.toast(`${files(entries.length)} will upload once the files before them have.`);
+    return enqueue(entries.length, () => run(entries, false));
+  }
+
+  /* A turn after what is ahead, said when something is; one that ends in error does not stop the turns after it. */
+  function enqueue(count: number, work: () => Promise<void>): Promise<void> {
+    if (ahead) deps.toast(`${files(count)} will upload once the files ahead of ${count === 1 ? 'it' : 'them'} have.`);
     ahead += 1;
-    const turn = tail.then(() => run(entries, false)).finally(() => { ahead -= 1; });
+    const turn = tail.then(work).finally(() => { ahead -= 1; });
     tail = turn.catch(() => undefined);
     return turn;
   }
 
-  return { queue };
+  function retry(entry: QueuedFile<F> & { readonly upload: UploadSettings }): Promise<void> {
+    return enqueue(1, async () => {
+      deps.fresh();
+      await deps.send(entry.file, entry.rel, entry.upload);
+      deps.settled();
+    });
+  }
+
+  return { queue, retry };
 }

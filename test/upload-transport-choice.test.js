@@ -173,15 +173,14 @@ assert(!/size > 40 \* 1048576/.test(app),
 assert(!/#forceLfs/.test(app),
   'the one-way force checkbox must be replaced by the three-way transport choice');
 
-/* The choice reaches the server as the choice, not as a boolean. */
-assert(app.includes('message, lfs: transport })'),
-  'the upload request must carry the chosen transport');
+/*
+ * The choice reaches the server as the choice, not as a boolean, and a swap is
+ * said on the file that got it: test/page-file-upload.test.js sends a file and
+ * reads the transport its request carries, and lands one the server swapped
+ * and reads its card (features/workbench/file-upload.ts).
+ */
 assert(app.includes('transport: uploadTransportV, mode: uploadModeV'),
   'a queued file must freeze the transport it was queued with');
-
-/* A swap is said on the file that got it. */
-assert(app.includes('const swap = res.transport && res.transport.fallback;'),
-  'the landed line must read the fallback the server reported');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'index.html'), 'utf8');
 assert(!/id="forceLfs"/.test(html), 'the force checkbox must be gone from the markup');

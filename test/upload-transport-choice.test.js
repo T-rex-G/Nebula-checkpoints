@@ -152,17 +152,27 @@ const app = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'le
 
 /*
  * The label on a queued file is the server's decision read early, not a second
- * copy of it. Pinned to the exact call, because "the module is mentioned
- * somewhere in this file" is satisfied by a file that mentions it and then
- * decides for itself anyway.
+ * copy of it: the browser's plan (features/workbench/upload-choices.ts) is the
+ * shared planner's, at every boundary and for every choice, under the limits
+ * the server publishes -- asked, not looked for, because "the module is
+ * mentioned somewhere" is satisfied by a file that mentions it and then
+ * decides for itself anyway. And the page plans with the limits it was sent,
+ * routes the upload by that plan and labels the file from it.
  */
-assert(app.includes('return uploadPlanning.planUploadTransport({'),
-  'the browser must label a queued file with the shared planner');
-assert(app.includes('gitPushMaxBytes: state.runtime.nativePushMaxMb * 1048576'),
-  'the browser must plan against the ceiling the server publishes');
-assert(app.includes('gitDataMaxBytes: state.runtime.contentsMaxMb * 1048576'),
-  'the browser must plan against the Git Data boundary the server publishes');
-assert(/function strategyFor\([\s\S]{0,500}?transportPlanFor\(size, transport\)/.test(app),
+const choices = require('../apps/web/src/features/workbench/upload-choices.ts');
+const published = { nativePushMaxMb: GIT_PUSH_MAX / MB, contentsMaxMb: GIT_DATA_MAX / MB };
+for (const size of [0, MB, GIT_DATA_MAX, GIT_DATA_MAX + 1, GIT_PUSH_MAX, GIT_PUSH_MAX + 1, 3000 * MB]) {
+  for (const requested of TRANSPORT_CHOICES) {
+    assert.deepStrictEqual(choices.transportPlan(published, 'github', size, requested), plan(size, requested),
+      `the browser must plan ${size} bytes by ${requested} as the shared planner does`);
+    assert.deepStrictEqual(choices.transportPlan(published, 'gitlab', size, requested), plan(size, requested, false));
+  }
+}
+assert(app.includes('limits: () => state.runtime,'),
+  'the browser must plan against the limits the server publishes');
+assert(app.includes('plan: (size, transport) => uploadChoices.plan(size, transport),'),
+  'the upload must be routed by the plan the file is labelled with');
+assert(app.includes('${uploadChoices.label(file.size, settings.transport)}'),
   'the queued-file label must be read from the plan');
 
 /* The boundary it plans against is published, not written down twice: test/composition.test.js asks the composed server what it publishes. */
@@ -179,7 +189,7 @@ assert(!/#forceLfs/.test(app),
  * reads the transport its request carries, and lands one the server swapped
  * and reads its card (features/workbench/file-upload.ts).
  */
-assert(app.includes('transport: uploadTransportV, mode: uploadModeV'),
+assert(app.includes('transport: uploadChoices.transport(), mode: uploadChoices.mode() }'),
   'a queued file must freeze the transport it was queued with');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'index.html'), 'utf8');

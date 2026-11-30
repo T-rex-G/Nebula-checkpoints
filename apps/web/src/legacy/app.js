@@ -21,6 +21,7 @@ import OverlayMotion from '../components/overlay-motion.ts';
 import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { createModal } from '../components/modal.ts';
 import { createToasts } from '../components/toasts.ts';
+import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { createStepUp } from '../features/security/step-up.ts';
 import { createSafePassage } from '../features/governance/safe-passage.ts';
 import { createGithubApp } from '../features/settings/github-app-controller.ts';
@@ -61,6 +62,7 @@ import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.t
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
+import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -199,12 +201,15 @@ function renderGalaxyPulse(repos) {
  * places that repaint one.
  */
 function selectSegment(groupSelector, isChosen) {
-  $$(`${groupSelector} .seg-btn`).forEach((button, index) => {
-    const chosen = !!isChosen(button, index);
-    button.classList.toggle('active', chosen);
-    button.setAttribute('aria-checked', String(chosen));
-  });
+  markSegment($(groupSelector), isChosen);
 }
+/*
+ * And each is a radio group by keyboard (components/segments.ts): one stop for
+ * Tab, the choice made, and the arrow keys moving to the next choice that can
+ * be made and making it.
+ */
+for (const group of $$('.seg[role="radiogroup"]')) settleSegment(group);
+installSegmentKeys(document);
 
 /* The page's short notices (components/toasts.ts): shown, said with their tone, and gone. */
 const showToast = createToasts({
@@ -507,10 +512,7 @@ function renderLoginGuidance() {
 
 function applyCaps() {
   const caps = state.caps || { prs: 1, issues: 1, releases: 1, actions: 1, lfs: 1, tm: 1, batch: 1, search: 1, notif: 1, compare: 1 };
-  if (!caps.batch && typeof uploadModeV !== 'undefined' && uploadModeV === 'batch') {
-    uploadModeV = 'single';
-    selectSegment('#uploadMode', b2 => b2.dataset.v === 'single');
-  }
+  uploadChoices.offered({ batch: !!caps.batch });
   CapabilityUI.apply();
   /*
    * Read after apply(), because apply() is what decides whether Git LFS is
@@ -518,12 +520,8 @@ function applyCaps() {
    * upload cannot honour, so it returns to Automatic.
    */
   const lfsChoice = $('#uploadTransport .seg-btn[data-v="lfs"]');
-  if (lfsChoice && lfsChoice.dataset.capabilityBlocked === 'true'
-    && typeof uploadTransportV !== 'undefined' && uploadTransportV === 'lfs') {
-    uploadTransportV = 'auto';
-    selectSegment('#uploadTransport', b3 => b3.dataset.v === 'auto');
-  }
-  refreshQueuedStrategies();
+  uploadChoices.offered({ lfs: !(lfsChoice && lfsChoice.dataset.capabilityBlocked === 'true') });
+  uploadChoices.relabel();
 }
 async function loadProviderCapabilities() {
   const provider = state.me && state.me.provider || 'github';
@@ -568,7 +566,7 @@ async function loadRuntimeConfig(attempt = 0) {
     const c = await api('/api/config');
     oauthOn = !!c.oauth;
     state.runtime = { ...state.runtime, ...c };
-    refreshQueuedStrategies();
+    uploadChoices.relabel();
     $('#oauthBtn').hidden = !c.oauth;
     renderLoginGuidance();
   } catch {
@@ -2382,57 +2380,27 @@ dz.addEventListener('drop', async e => {
 });
 $('#filePicker').addEventListener('change', e => { zipIntake.pick(e.target.files); e.target.value = ''; });
 /*
- * The label on a queued file is the server's own decision, not a second copy of
- * it. Both call planUploadTransport, so what the reader is shown before the
- * upload and what actually carries it cannot disagree.
+ * How the next files are sent -- a commit for each or one for all, by Git, Git
+ * LFS or by size -- and the route each queued file is labelled with, read
+ * again when the deployment's limits arrive (features/workbench/upload-choices.ts).
  */
-function transportPlanFor(size, transport) {
-  return uploadPlanning.planUploadTransport({
-    size,
-    requested: transport,
-    lfsAvailable: (state.me && state.me.provider ? state.me.provider : 'github') === 'github',
-    gitPushMaxBytes: state.runtime.nativePushMaxMb * 1048576,
-    gitDataMaxBytes: state.runtime.contentsMaxMb * 1048576
-  });
-}
-/*
- * Each queued file keeps the choice it was queued with, so this re-reads that
- * choice rather than the control's current position: changing the control must
- * not rewrite the label of a file already on its way.
- */
-function refreshQueuedStrategies() {
-  for (const el of $$('#uploadQueue .uq-strategy')) {
-    const size = Number(el.dataset.size);
-    if (!Number.isFinite(size)) continue;
-    el.textContent = strategyFor(size, el.dataset.transport || 'auto');
-  }
-}
-const ROUTE_LABEL = { 'git-data': 'Git Data API', 'git-push': 'native git push', lfs: 'Git LFS ✦' };
-function strategyFor(size, transport) {
-  let plan;
-  try { plan = transportPlanFor(size, transport); }
-  catch { return 'checking limits…'; }
-  if (plan.refusal) return 'too large for this deployment';
-  const label = ROUTE_LABEL[plan.route] || plan.route;
-  /* A swap the reader did not ask for is said on the file, not discovered
-   * afterwards in the landed line. */
-  return plan.fallback ? `${label} — ${plan.fallback.to === 'lfs' ? 'Git' : 'Git LFS'} cannot carry this` : label;
-}
+const uploadChoices = createUploadChoices({
+  paint: (control, value) => selectSegment(control === 'mode' ? '#uploadMode' : '#uploadTransport', button => button.dataset.v === value),
+  limits: () => state.runtime,
+  provider: () => state.me && state.me.provider,
+  queued: () => $$('#uploadQueue .uq-strategy')
+});
 /* The repository's folders as a selection reads them, for the comparison before a file is sent. */
 const folderIndex = createFolderIndex((settings, dir) =>
   api(`/api/repo/${settings.owner}/${settings.repo}/tree?ref=${encodeURIComponent(settings.branch)}&path=${encodeURIComponent(dir)}`));
-let uploadModeV = 'single';
-let uploadTransportV = 'auto';
 $('#uploadTransport').addEventListener('click', e => {
   const b = e.target.closest('.seg-btn');
   if (!b || b.dataset.capabilityBlocked === 'true') return;
-  selectSegment('#uploadTransport', x => x === b);
-  uploadTransportV = uploadPlanning.normalizeTransportChoice(b.dataset.v);
+  uploadChoices.chooseTransport(b.dataset.v);
 });
 $('#uploadMode').addEventListener('click', e => {
   const b = e.target.closest('.seg-btn'); if (!b) return;
-  selectSegment('#uploadMode', x => x === b);
-  uploadModeV = b.dataset.v;
+  uploadChoices.chooseMode(b.dataset.v);
 });
 $('#folderPickBtn').addEventListener('click', () => $('#folderPicker').click());
 $('#folderPicker').addEventListener('change', e => {
@@ -2453,8 +2421,8 @@ const zipIntake = createZipIntake({
   fileOf: (data, name) => new File([data], name),
   queue: entries => queueEntries(entries),
   batch: {
-    chosen: () => uploadModeV === 'batch',
-    choose: () => { uploadModeV = 'batch'; selectSegment('#uploadMode', b => b.dataset.v === 'batch'); }
+    chosen: () => uploadChoices.mode() === 'batch',
+    choose: () => uploadChoices.chooseMode('batch')
   },
   toast: (message, kind) => toast(message, kind),
   size: bytes => fmtSize(bytes),
@@ -2480,7 +2448,7 @@ const uploadQueue = createUploadQueue({
 });
 function queueEntries(entries) { return uploadQueue.queue(entries); }
 function uploadSettings(file, rel) {
-  return settingsFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadTransportV, mode: uploadModeV },
+  return settingsFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadChoices.transport(), mode: uploadChoices.mode() },
     state.work, state.me, NV_PRODUCT_NAME, file.name, rel);
 }
 function uploadContextMatches(settings) { return atPlace(settings, state.work, state.me); }
@@ -2493,7 +2461,7 @@ const fileUpload = createFileUpload({
   card: (file, settings) => uploadCard(file, settings),
   here: settings => uploadContextMatches(settings),
   limits: { known: () => runtimeLimitsKnown(), load: () => loadRuntimeConfig(), maxMb: () => state.runtime.uploadMaxMb },
-  plan: (size, transport) => transportPlanFor(size, transport),
+  plan: (size, transport) => uploadChoices.plan(size, transport),
   index: (settings, dir) => folderIndex.get(settings, dir),
   blobSha: file => file.arrayBuffer().then(gitBlobSha),
   batch: (file, targetPath, place, card) => batchCommit.add({ file, targetPath, place, card }),
@@ -2518,7 +2486,7 @@ function uploadCard(file, settings) {
     <div class="uq-top">
       <span class="uq-name"></span><span class="uq-size">${fmtSize(file.size)}</span>
       <span class="uq-verdict" hidden></span>
-      <span class="uq-strategy" data-size="${file.size}" data-transport="${settings.transport}">${strategyFor(file.size, settings.transport)}</span>
+      <span class="uq-strategy" data-size="${file.size}" data-transport="${settings.transport}">${uploadChoices.label(file.size, settings.transport)}</span>
     </div>
     <div class="uq-bar"><div class="uq-fill"></div></div>
     <div class="uq-status">Comparing with repo…</div>`;

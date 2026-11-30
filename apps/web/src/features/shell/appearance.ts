@@ -90,9 +90,5 @@ export function revealCircle(box: { readonly left: number; readonly top: number;
   return { x, y, radius: Math.hypot(Math.max(x, width - x), Math.max(y, height - y)) };
 }
 
-/* An arrow key in a radio group: one choice on (right, down) or back (left, up), or none. */
-export function radioStep(key: string): -1 | 0 | 1 {
-  if (key === 'ArrowRight' || key === 'ArrowDown') return 1;
-  if (key === 'ArrowLeft' || key === 'ArrowUp') return -1;
-  return 0;
-}
+/* An arrow key in a radio group, stepped as every radio group on the page steps (components/segments.ts). */
+export { radioStep } from '../../components/segments.ts';

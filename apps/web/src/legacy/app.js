@@ -66,6 +66,7 @@ import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/wor
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList, pullState } from '../features/workbench/pull-list.ts';
+import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2094,7 +2095,7 @@ const sections = createSections({
   },
   effects: [
     { name: 'commits', shown: () => { if (!$('#commitList').children.length) commitList.load(true); } },
-    { name: 'pulls', shown: () => { if (!$('#prList').children.length) loadPRs(); } },
+    { name: 'pulls', shown: () => { if (!$('#prList').children.length) loadPRs(); else pullGate.refresh(); } },
     { name: 'issues', shown: () => { if (!$('#issueList').children.length) loadIssues(); } },
     { name: 'releases', shown: () => { if (!$('#releaseList').children.length) loadReleases(); } },
     { name: 'actions', shown: () => { if (!$('#actionsList').children.length) loadActions(); } },
@@ -2592,130 +2593,22 @@ function loadPRs() { return pullList.load(); }
  * travel inside the merge itself, where the policy is applied; this only
  * shows them first, so a refusal is never the first the reader hears of it.
  */
-let pullGateRequest = 0;
-const GATE_REASON = Object.freeze({
-  critical: () => 'An open confirmed critical finding',
-  serious: () => 'Open confirmed serious findings',
-  exploited: gate => `${gate.exploited === 1 ? 'A dependency' : `${gate.exploited} dependencies`} exploited in the wild, in code that ships`,
-  secret: () => 'A credential in the code',
-  overdue: gate => `${gate.overdue} ${gate.overdue === 1 ? 'finding' : 'findings'} past ${gate.overdue === 1 ? 'its' : 'their'} deadline`,
-  introduced: gate => `${gate.introduced} serious or critical ${gate.introduced === 1 ? 'finding' : 'findings'} not on the base branch`
+const pullGate = createPullGate({
+  offered: () => CapabilityUI.decision('code-audit').status === 'Supported',
+  where: () => wPath(),
+  read: (where, number) => api(`/api/repo/${where}/code-audit/gate?pull=${encodeURIComponent(number)}`),
+  draw: (host, p, answer) => renderPullGate(document, host, p, answer, {
+    ago: date => timeAgo(date),
+    moment: date => auditMoment(date),
+    branchKnown: name => [...$('#branchSelect').options].some(option => option.value === name),
+    audit: head => {
+      $('#branchSelect').value = head;
+      $('#branchSelect').dispatchEvent(new Event('change'));
+      switchTab('audit');
+      runAudit();
+    }
+  })
 });
-const GATE_EFFECT = Object.freeze({
-  deny: mode => (mode === 'block' ? 'refuses this merge' : mode === 'warn' ? 'warns against this merge and records it' : 'records that it would refuse this merge'),
-  'require-approval': mode => (mode === 'block' ? 'holds this merge for approval' : mode === 'warn' ? 'warns that this merge needs approval' : 'records that this merge would need approval'),
-  allow: () => 'allows this merge'
-});
-async function paintPullGate(p, box) {
-  const host = box.querySelector('#prGate');
-  if (!host || CapabilityUI.decision('code-audit').status !== 'Supported') return;
-  const token = ++pullGateRequest;
-  const repoPath = wPath();
-  try {
-    const answer = await api(`/api/repo/${repoPath}/code-audit/gate?pull=${encodeURIComponent(p.number)}`);
-    if (token !== pullGateRequest || !host.isConnected || repoPath !== wPath()) return;
-    renderPullGate(host, p, answer);
-  } catch (error) {
-    if (token !== pullGateRequest || !host.isConnected) return;
-    /* A reader who is not a collaborator cannot merge either: there is nothing to show them. */
-    if (error.status === 403) return;
-    renderPullGate(host, p, null);
-  }
-}
-function renderPullGate(host, p, answer) {
-  const node = (tag, className, text) => {
-    const el = document.createElement(tag);
-    if (className) el.className = className;
-    if (text !== undefined) el.textContent = text;
-    return el;
-  };
-  host.replaceChildren();
-  const gate = answer && answer.gate;
-  const head = node('div', 'pr-gate-head');
-  head.appendChild(node('span', 'pr-gate-title', 'Audit gate'));
-  let state = 'unavailable';
-  let word = 'Not read';
-  if (answer && answer.available === false) { state = 'unavailable'; word = 'No history'; }
-  else if (gate && gate.state === 'current') { state = gate.blocking.length ? 'hold' : 'pass'; word = gate.blocking.length ? `${gate.blocking.length} ${gate.blocking.length === 1 ? 'reason' : 'reasons'} to hold` : 'Passes'; }
-  else if (gate && gate.state === 'stale') { state = 'stale'; word = 'Audit is behind the head'; }
-  else if (gate && gate.state === 'missing') { state = 'missing'; word = 'Not audited'; }
-  else if (gate && gate.state === 'unavailable' && gate.complete === false) { state = 'incomplete'; word = 'Audit incomplete'; }
-  const badge = node('span', 'nv-chip pr-gate-chip');
-  badge.dataset.tone = state === 'pass' ? 'good' : state === 'hold' ? 'critical' : 'pending';
-  badge.appendChild(node('span', null, word));
-  head.appendChild(badge);
-  host.dataset.state = state;
-  host.appendChild(head);
-  const line = (text, className = 'pr-gate-line') => host.appendChild(node('p', className, text));
-  if (!answer) line('The audit gate could not be read just now. The merge is still judged by any active policy when it runs.');
-  else if (answer.available === false) line('This server keeps no audit history, so there is no audit of this head to judge it by.');
-  else if (gate.state === 'missing') {
-    line(answer.pull && answer.pull.fork
-      ? 'This pull request comes from a fork, so no audit of this repository describes its head.'
-      : `You have not audited ${p.head}. Audit it before merging, so the merge is judged by what it brings in.`);
-  } else if (gate.state === 'stale') {
-    line(`Your latest audit of ${p.head} is of ${String(gate.commitSha || '').slice(0, 7)}; the head is now ${String(answer.pull.headSha || '').slice(0, 7)}. Audit it again before merging.`);
-  } else if (gate.state === 'unavailable' && gate.complete === false) {
-    /*
-     * The kept audit was read; it is the evidence in it that falls short. An
-     * audit kept before audits recorded their own completeness is cured by
-     * auditing again; a recorded gap waits on an approval.
-     */
-    const sha = String(gate.commitSha || '').slice(0, 7);
-    line(gate.evidence === 'unrecorded'
-      ? `Your audit of ${p.head} at ${sha} was kept before audits recorded how complete they were. Audit it again so the gate can judge it; until then the merge waits on an approval.`
-      : `Part of your audit of ${p.head} at ${sha} could not be completed: some files, findings or dependency answers are missing. The gate cannot clear this head on its own, so the merge waits on an approval.`);
-  } else if (gate.state === 'unavailable') {
-    line('The kept audits could not be read just now.');
-  } else {
-    const open = gate.open || {};
-    const counts = ['critical', 'serious', 'warning'].filter(severity => open[severity]).map(severity => `${open[severity]} ${severity}`);
-    /* When, as long ago as it was, with the moment on hover; which commit, as code. */
-    const facts = node('p', 'pr-gate-line');
-    const when = node('time', null, timeAgo(gate.auditedAt));
-    when.dateTime = String(gate.auditedAt || '');
-    when.title = auditMoment(gate.auditedAt);
-    facts.append(`Grade ${gate.grade} · audited `, when, ' at ', node('code', 'pr-gate-sha', String(gate.commitSha || '').slice(0, 7)),
-      ` · ${counts.length ? `${counts.join(', ')} open` : 'nothing open'}${gate.base === 'missing' ? ` · ${p.base} not audited, so nothing is compared with it` : ''}`);
-    host.appendChild(facts);
-    if (gate.blocking.length) {
-      const list = node('ul', 'pr-gate-reasons');
-      for (const reason of gate.blocking) if (GATE_REASON[reason]) list.appendChild(node('li', null, GATE_REASON[reason](gate)));
-      host.appendChild(list);
-    }
-    if (gate.complete === false) line('Part of this audit could not be completed, so there may be more than this.', 'pr-gate-line pr-gate-muted');
-  }
-  const policies = answer && answer.enforcement && Array.isArray(answer.enforcement.policies) ? answer.enforcement.policies : [];
-  const acting = policies.filter(policy => policy.effect !== 'allow');
-  if (acting.length) {
-    for (const policy of acting) {
-      const effect = (GATE_EFFECT[policy.effect] || GATE_EFFECT.allow)(policy.mode);
-      const sentence = node('p', 'pr-gate-policy');
-      sentence.dataset.mode = policy.mode;
-      sentence.dataset.effect = policy.effect;
-      const rule = policy.rules.find(item => item.description);
-      sentence.textContent = `Policy ${policy.policyKey} (${policy.mode}) ${effect}${rule ? `: ${rule.description}` : '.'}`;
-      host.appendChild(sentence);
-    }
-  } else if (gate && (state === 'hold' || state === 'missing' || state === 'stale' || state === 'incomplete') && answer.enforcement && answer.enforcement.available) {
-    line('No active policy acts on the gate yet. The Audit merge gate template in Governance does.', 'pr-gate-line pr-gate-muted');
-  }
-  if (gate && (gate.state === 'missing' || gate.state === 'stale' || gate.evidence === 'unrecorded') && !(answer.pull && answer.pull.fork)) {
-    const branchKnown = [...$('#branchSelect').options].some(option => option.value === p.head);
-    if (branchKnown) {
-      const go = node('button', 'btn btn-ghost small pr-gate-audit', 'Audit this head');
-      go.type = 'button';
-      go.addEventListener('click', () => {
-        $('#branchSelect').value = p.head;
-        $('#branchSelect').dispatchEvent(new Event('change'));
-        switchTab('audit');
-        runAudit();
-      });
-      host.appendChild(go);
-    }
-  }
-  host.hidden = false;
-}
 /* A pull request's detail as the list opens it: its head, body, audit gate, actions, files and comments. */
 function drawPull(box, p, num) {
     const st = pullState(p);
@@ -2742,7 +2635,7 @@ function drawPull(box, p, num) {
     box.querySelector('.detail-title').textContent = p.title;
     if (p.body) { $('#prBody').hidden = false; renderMarkdownInto($('#prBody'), p.body); }
     $('#prCloseDetail').addEventListener('click', () => pullList.close());
-    if (p.state === 'open') paintPullGate(p, box);
+    if (p.state === 'open') pullGate.paint(p, box);
     if (p.state === 'open' && !p.draft) {
       const act = $('#prActions');
       [['merge', 'Merge'], ['squash', 'Squash & merge'], ['rebase', 'Rebase & merge']].forEach(([m, label]) => {

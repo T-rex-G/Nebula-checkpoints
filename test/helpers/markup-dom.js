@@ -5,10 +5,11 @@
  * What a module writes as innerHTML is parsed as the browser parses it
  * (parse5), and the elements answer the calls page modules make:
  * querySelector and querySelectorAll with simple selectors (#id, escaped as
- * CSS.escape writes it, .class, a tag, [attribute] or [attribute="value"]),
+ * CSS.escape writes it, .class, a tag, [attribute] or [attribute="value"],
+ * or a tag at a place among its parent's elements, tag:nth-child(n)),
  * alone or apart by spaces for descendants, closest with a simple selector,
  * dataset, className and classList, style, the form controls' disabled,
- * checked and value, textContent, append, insertAdjacentHTML at the end,
+ * checked and value, textContent, append, after, insertAdjacentHTML at the end,
  * listeners, click, focus, contains and replaceChildren. As in Chromium, a control disabled or
  * removed while it has focus lets go of it, and click() on a disabled
  * control does nothing. A module that needs more is driven in a browser.
@@ -98,6 +99,14 @@ class Element {
   replaceChildren() { this.replace([]); }
   appendChild(node) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; this.childNodes.push(node); return node; }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
+  /* `node` moved to just after this element, under the same parent. */
+  after(node) {
+    const parent = this.parent;
+    if (!parent) return;
+    if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node);
+    node.parent = parent;
+    parent.childNodes.splice(parent.childNodes.indexOf(this) + 1, 0, node);
+  }
   insertAdjacentHTML(where, html) {
     if (where !== 'beforeend') throw new Error(`markup-dom inserts at the end only, not ${where}`);
     for (const node of parseFragment(String(html)).childNodes.map(child => this.doc.adopt(child)).filter(Boolean)) this.appendChild(node);
@@ -120,6 +129,8 @@ class Element {
     const attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
     if (attribute) return this.attributes.has(attribute[1]) && (attribute[2] === undefined || this.attributes.get(attribute[1]) === attribute[2]);
     if (/^[a-z][\w-]*$/.test(selector)) return this.localName === selector;
+    const nth = /^([a-z][\w-]*)?:nth-child\((\d+)\)$/.exec(selector);
+    if (nth) return (!nth[1] || this.localName === nth[1]) && !!this.parent && this.parent.children.indexOf(this) === Number(nth[2]) - 1;
     throw new Error(`markup-dom reads one simple selector, not ${JSON.stringify(selector)}`);
   }
   /* One simple selector, or several apart by spaces, each matched by an ancestor of the next, as a browser reads them. */

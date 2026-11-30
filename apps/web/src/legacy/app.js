@@ -65,6 +65,7 @@ import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/u
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
+import { createPullList, pullState } from '../features/workbench/pull-list.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -1094,10 +1095,11 @@ const repositoryOpener = createRepositoryOpener({
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
-    ['#prList', '#issueList', '#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    ['#issueList', '#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
     commitList.clear();
+    pullList.clear();
     batchCommit.clear();
-    $('#prDetail').hidden = true; $('#issueDetail').hidden = true;
+    $('#issueDetail').hidden = true;
   },
   name: (owner, repo) => nameRepository($('#workRepoName'), document, owner, repo),
   badges: (privateRepo, visitor) => {
@@ -2544,10 +2546,9 @@ $('#prState').addEventListener('click', e => {
 });
 /*
  * A detail opens directly under the row it belongs to, rather than after the
- * whole list: from the thirtieth pull request the reader used to land at the
- * bottom of the page with the detail half off screen and the list behind
- * them. A reload parks it back after the list first, so clearing the list
- * never takes the detail's element with it.
+ * whole list. A reload parks it back after the list first, so clearing the
+ * list never takes the detail's element with it. (The issues' list; the pull
+ * requests' does the same in its module.)
  */
 function parkDetail(box, host) {
   box.hidden = true;
@@ -2557,6 +2558,10 @@ function placeDetail(box, anchor) {
   if (anchor && anchor.isConnected) anchor.after(box);
   box.hidden = false;
 }
+/*
+ * The pull requests of the repository open, in the state chosen, each row's
+ * head a button opening its detail under it (features/workbench/pull-list.ts).
+ */
 function revealDetail(box) {
   /* Its head is what the reader needs first: a detail taller than the screen starts at its top, a short one just comes into view. */
   requestAnimationFrame(() => {
@@ -2564,40 +2569,22 @@ function revealDetail(box) {
     box.scrollIntoView({ behavior: state.settings.motion === false ? 'auto' : 'smooth', block: tall ? 'start' : 'nearest' });
   });
 }
-async function loadPRs() {
-  const host = $('#prList');
-  parkDetail($('#prDetail'), host);
-  host.innerHTML = '<div class="skeleton" style="height:66px"></div>'.repeat(3);
-  try {
-    const prs = await apiCached(`/api/repo/${wPath()}/pulls?state=${state.prState}`);
-    host.innerHTML = '';
-    if (!prs.length) {
-      host.innerHTML = `<div class="card editor-empty"><div class="empty-icon">${EMPTY_ICON.pulls}</div><p>No ${state.prState === 'all' ? '' : state.prState + ' '}pull requests.</p></div>`;
-      return;
-    }
-    prs.forEach((p, i) => {
-      const el = document.createElement('div');
-      el.className = 'card list-item pressable';
-      el.style.animationDelay = Math.min(i * 40, 360) + 'ms';
-      const st = p.merged ? ['merged', 'state-merged'] : p.draft ? ['draft', 'state-draft'] : p.state === 'open' ? ['open', 'state-open'] : ['closed', 'state-closed'];
-      el.innerHTML = `
-        <div class="li-head"><span class="state-pill ${st[1]}">${st[0]}</span><span class="li-title"></span></div>
-        <div class="li-meta"><span>#${Number(p.number) || 0}</span><span></span><span class="mono">${esc(p.head)} → ${esc(p.base)}</span><span>${timeAgo(p.updated_at)}</span></div>`;
-      el.querySelector('.li-title').textContent = p.title;
-      el.querySelector('.li-meta span:nth-child(2)').textContent = p.user || '';
-      el.addEventListener('click', () => openPR(p.number, el));
-      host.appendChild(el);
-    });
-    /* A card on the Overview's board asked for this pull request: open it under its row. */
-    const pending = state.pendingPull;
-    if (pending && pending.key === String(wPath() || '').toLowerCase()) {
-      state.pendingPull = null;
-      const index = prs.findIndex(p => Number(p.number) === pending.number);
-      if (index >= 0) openPR(pending.number, host.children[index]);
-      else toast(`Pull request #${pending.number} is no longer in this list`, 'err');
-    }
-  } catch (e) { host.innerHTML = ''; toast(e.message, 'err'); }
-}
+const pullList = createPullList({
+  document,
+  host: () => $('#prList'),
+  box: () => $('#prDetail'),
+  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, state: state.prState } : null),
+  pulls: place => apiCached(`/api/repo/${place.owner}/${place.repo}/pulls?state=${place.state}`),
+  pull: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/pulls/${number}`),
+  draw: (box, pull, number) => drawPull(box, pull, number),
+  reveal: box => revealDetail(box),
+  pending: () => state.pendingPull,
+  forget: () => { state.pendingPull = null; },
+  emptyIcon: EMPTY_ICON.pulls,
+  ago: date => timeAgo(date),
+  toast: (message, kind) => toast(message, kind)
+});
+function loadPRs() { return pullList.load(); }
 /*
  * The audit gate on a pull request: what your latest audit of its head says
  * about merging it, after the team's decisions, and what the repository's
@@ -2729,14 +2716,9 @@ function renderPullGate(host, p, answer) {
   }
   host.hidden = false;
 }
-async function openPR(num, anchor) {
-  const box = $('#prDetail');
-  placeDetail(box, anchor);
-  box.innerHTML = '<div class="skeleton" style="height:120px"></div>';
-  revealDetail(box);
-  try {
-    const p = await api(`/api/repo/${wPath()}/pulls/${num}`);
-    const st = p.merged ? ['merged', 'state-merged'] : p.draft ? ['draft', 'state-draft'] : p.state === 'open' ? ['open', 'state-open'] : ['closed', 'state-closed'];
+/* A pull request's detail as the list opens it: its head, body, audit gate, actions, files and comments. */
+function drawPull(box, p, num) {
+    const st = pullState(p);
     box.innerHTML = `
       <div class="detail-head">
         <span class="state-pill ${st[1]}">${st[0]}</span>
@@ -2759,8 +2741,7 @@ async function openPR(num, anchor) {
       <div class="detail-actions"><button class="btn btn-primary small" id="prCommentBtn">Comment ✦</button></div>`;
     box.querySelector('.detail-title').textContent = p.title;
     if (p.body) { $('#prBody').hidden = false; renderMarkdownInto($('#prBody'), p.body); }
-    $('#prCloseDetail').addEventListener('click', () => { box.hidden = true; });
-    revealDetail(box);
+    $('#prCloseDetail').addEventListener('click', () => pullList.close());
     if (p.state === 'open') paintPullGate(p, box);
     if (p.state === 'open' && !p.draft) {
       const act = $('#prActions');
@@ -2831,7 +2812,6 @@ async function openPR(num, anchor) {
         loadPRComments(num);
       } catch (e) { toast(e.message, 'err'); }
     });
-  } catch (e) { box.innerHTML = `<p class="hint">⚠ ${esc(e.message)}</p>`; }
 }
 async function loadPRComments(num) {
   const host = $('#prComments');

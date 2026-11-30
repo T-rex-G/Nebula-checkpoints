@@ -109,6 +109,7 @@
  "[data-nav]",
  "[data-tab]",
  "[data-v]",
+ "[role=button]",
  "[role=radio]",
  "[role=radiogroup]",
  "[role=status]"

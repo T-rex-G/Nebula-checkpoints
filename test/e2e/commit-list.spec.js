@@ -215,7 +215,7 @@ test('a commit\'s time machine acts on that commit and reads the list again once
   await row.locator('.commit-msg').click();
   await expect(row.locator('.commit-head')).toHaveAttribute('aria-expanded', 'true');
   /* The diff read is the commit's own. */
-  expect(details).toEqual([second]);
+  await expect.poll(() => details).toEqual([second]);
   expect(second.slice(0, 7)).toBe(sha);
   const before = lists;
   await row.getByRole('button', { name: 'Revert this commit' }).click();

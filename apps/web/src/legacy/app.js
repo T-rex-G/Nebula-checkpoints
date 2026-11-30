@@ -68,6 +68,7 @@ import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList, pullState } from '../features/workbench/pull-list.ts';
 import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
 import { createPullDetail } from '../features/workbench/pull-detail.ts';
+import { createIssueList } from '../features/workbench/issue-list.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -183,10 +184,6 @@ function escAttr(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[ch]);
-}
-function safeHexColor(value, fallback = '8a8fa8') {
-  const color = String(value || '').replace(/^#/, '');
-  return /^[0-9a-f]{6}$/i.test(color) ? color : fallback;
 }
 /*
  * The pulse over the repository list (features/repositories/GalaxyPulse.tsx):
@@ -1097,11 +1094,11 @@ const repositoryOpener = createRepositoryOpener({
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
-    ['#issueList', '#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
+    ['#releaseList', '#cmpResult', '#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
     commitList.clear();
     pullList.clear();
+    issueList.clear();
     batchCommit.clear();
-    $('#issueDetail').hidden = true;
   },
   name: (owner, repo) => nameRepository($('#workRepoName'), document, owner, repo),
   badges: (privateRepo, visitor) => {
@@ -2552,14 +2549,6 @@ $('#prState').addEventListener('click', e => {
  * list never takes the detail's element with it. (The issues' list; the pull
  * requests' does the same in its module.)
  */
-function parkDetail(box, host) {
-  box.hidden = true;
-  if (host.contains(box)) host.after(box);
-}
-function placeDetail(box, anchor) {
-  if (anchor && anchor.isConnected) anchor.after(box);
-  box.hidden = false;
-}
 /*
  * The pull requests of the repository open, in the state chosen, each row's
  * head a button opening its detail under it (features/workbench/pull-list.ts).
@@ -2641,46 +2630,28 @@ $('#issueState').addEventListener('click', e => {
   state.issueState = b.dataset.v;
   loadIssues();
 });
-async function loadIssues() {
-  const host = $('#issueList');
-  parkDetail($('#issueDetail'), host);
-  host.innerHTML = '<div class="skeleton" style="height:66px"></div>'.repeat(3);
-  try {
-    const issues = await apiCached(`/api/repo/${wPath()}/issues?state=${state.issueState}`);
-    host.innerHTML = '';
-    if (!issues.length) {
-      host.innerHTML = `<div class="card editor-empty"><div class="empty-icon">${EMPTY_ICON.issues}</div><p>No ${state.issueState} issues. Peace in the galaxy.</p></div>`;
-      return;
-    }
-    issues.forEach((it, i) => {
-      const el = document.createElement('div');
-      el.className = 'card list-item pressable';
-      el.style.animationDelay = Math.min(i * 40, 360) + 'ms';
-      el.innerHTML = `
-        <div class="li-head">
-          <span class="state-pill ${it.state === 'open' ? 'state-open' : 'state-closed'}">${esc(it.state)}</span>
-          <span class="li-title"></span>
-        </div>
-        <div class="li-meta">
-          <span>#${Number(it.number) || 0}</span><span></span>
-          ${it.labels.map(l => { const color = safeHexColor(l.color); return `<span class="label-pill" style="border-color:#${color}88;color:#${color}">${esc(l.name)}</span>`; }).join('')}
-          <span>${META_ICON.comments} ${Number(it.comments) || 0}</span><span>${timeAgo(it.updated_at)}</span>
-        </div>`;
-      el.querySelector('.li-title').textContent = it.title;
-      el.querySelector('.li-meta span:nth-child(2)').textContent = it.user || '';
-      el.addEventListener('click', () => openIssue(it.number, el));
-      host.appendChild(el);
-    });
-  } catch (e) { host.innerHTML = ''; toast(e.message, 'err'); }
-}
-async function openIssue(num, anchor) {
-  const box = $('#issueDetail');
-  placeDetail(box, anchor);
-  box.innerHTML = '<div class="skeleton" style="height:120px"></div>';
-  revealDetail(box);
-  try {
-    const i = await api(`/api/repo/${wPath()}/issues/${num}`);
-    box.innerHTML = `
+/*
+ * The issues of the repository open, in the state chosen, each row's head a
+ * button opening its detail under it (features/workbench/issue-list.ts).
+ */
+const issueList = createIssueList({
+  document,
+  host: () => $('#issueList'),
+  box: () => $('#issueDetail'),
+  place: () => (state.work ? { owner: state.work.owner, repo: state.work.repo, state: state.issueState } : null),
+  issues: place => apiCached(`/api/repo/${place.owner}/${place.repo}/issues?state=${place.state}`),
+  issue: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/issues/${number}`),
+  draw: (box, issue, number) => drawIssue(box, issue, number),
+  reveal: box => revealDetail(box),
+  emptyIcon: EMPTY_ICON.issues,
+  commentsIcon: META_ICON.comments,
+  ago: date => timeAgo(date),
+  toast: (message, kind) => toast(message, kind)
+});
+function loadIssues() { return issueList.load(); }
+/* An issue's detail as the list opens it: its head, body, comments, a comment added, and closing or reopening it. */
+function drawIssue(box, i, num) {
+  box.innerHTML = `
       <div class="detail-head">
         <span class="state-pill ${i.state === 'open' ? 'state-open' : 'state-closed'}">${esc(i.state)}</span>
         <span class="detail-title"></span>
@@ -2695,36 +2666,34 @@ async function openIssue(num, anchor) {
         <button class="btn btn-primary small" id="issCommentBtn">Comment ✦</button>
         <button class="btn btn-ghost small" id="issToggleBtn">${i.state === 'open' ? 'Close issue' : 'Reopen issue'}</button>
       </div>`;
-    box.querySelector('.detail-title').textContent = i.title;
-    if (i.body) { $('#issBody').hidden = false; renderMarkdownInto($('#issBody'), i.body); }
-    const ch = $('#issComments');
-    i.comments.forEach(c => {
-      const el = document.createElement('div');
-      el.className = 'comment';
-      el.innerHTML = `<div class="comment-head">${c.avatar ? `<img src="${escAttr(c.avatar)}" alt="">` : ''}<span>${esc(c.user || '')}</span><span>${timeAgo(c.created_at)}</span></div>
+  box.querySelector('.detail-title').textContent = i.title;
+  if (i.body) { $('#issBody').hidden = false; renderMarkdownInto($('#issBody'), i.body); }
+  const ch = $('#issComments');
+  i.comments.forEach(c => {
+    const el = document.createElement('div');
+    el.className = 'comment';
+    el.innerHTML = `<div class="comment-head">${c.avatar ? `<img src="${escAttr(c.avatar)}" alt="">` : ''}<span>${esc(c.user || '')}</span><span>${timeAgo(c.created_at)}</span></div>
         <div class="comment-body"></div>`;
-      renderMarkdownInto(el.querySelector('.comment-body'), c.body || '');
-      ch.appendChild(el);
-    });
-    $('#issCloseDetail').addEventListener('click', () => { box.hidden = true; });
-    revealDetail(box);
-    $('#issCommentBtn').addEventListener('click', async () => {
-      const body = $('#issNewComment').value.trim();
-      if (!body) return;
-      try {
-        await api(`/api/repo/${wPath()}/issues/${num}/comments`, { method: 'POST', body: { body } });
-        toast('Comment posted ✦', 'ok');
-        openIssue(num);
-      } catch (e) { toast(e.message, 'err'); }
-    });
-    $('#issToggleBtn').addEventListener('click', async () => {
-      try {
-        await api(`/api/repo/${wPath()}/issues/${num}`, { method: 'PATCH', body: { state: i.state === 'open' ? 'closed' : 'open' } });
-        toast(i.state === 'open' ? 'Issue closed' : 'Issue reopened', 'ok');
-        loadIssues();
-      } catch (e) { toast(e.message, 'err'); }
-    });
-  } catch (e) { box.innerHTML = `<p class="hint">⚠ ${esc(e.message)}</p>`; }
+    renderMarkdownInto(el.querySelector('.comment-body'), c.body || '');
+    ch.appendChild(el);
+  });
+  $('#issCloseDetail').addEventListener('click', () => issueList.close());
+  $('#issCommentBtn').addEventListener('click', async () => {
+    const body = $('#issNewComment').value.trim();
+    if (!body) return;
+    try {
+      await api(`/api/repo/${wPath()}/issues/${num}/comments`, { method: 'POST', body: { body } });
+      toast('Comment posted ✦', 'ok');
+      issueList.again(num);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#issToggleBtn').addEventListener('click', async () => {
+    try {
+      await api(`/api/repo/${wPath()}/issues/${num}`, { method: 'PATCH', body: { state: i.state === 'open' ? 'closed' : 'open' } });
+      toast(i.state === 'open' ? 'Issue closed' : 'Issue reopened', 'ok');
+      loadIssues();
+    } catch (e) { toast(e.message, 'err'); }
+  });
 }
 $('#newIssueBtn').addEventListener('click', async () => {
   const ok = await modal({

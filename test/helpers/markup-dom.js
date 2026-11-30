@@ -20,21 +20,29 @@ const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input'
 const attributeText = value => String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const plainText = value => String(value).replace(/[&<>\u00a0]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\u00a0': '&nbsp;' })[ch]);
 const dataName = key => 'data-' + key.replace(/[A-Z]/g, ch => '-' + ch.toLowerCase());
+/*
+ * A node's links up -- to its parent and its document -- are kept out of
+ * sight of anything that walks a node's own fields. A failed assertion
+ * comparing two elements walks both, and every element links to the whole
+ * document again: seen, that walk grew without end and the process was
+ * killed for memory instead of failing with its message.
+ */
+const hidden = (node, name, value) => Object.defineProperty(node, name, { value, writable: true, enumerable: false, configurable: true });
 
 class Text {
-  constructor(text) { this.text = text; this.parent = null; }
+  constructor(text) { this.text = text; hidden(this, 'parent', null); }
   get textContent() { return this.text; }
   [Symbol.for('nodejs.util.inspect.custom')]() { return JSON.stringify(this.text); }
 }
 
 class Element {
   constructor(doc, tag, attributes = []) {
-    this.doc = doc;
+    hidden(this, 'doc', doc);
     this.localName = tag.toLowerCase();
     this.tagName = tag.toUpperCase();
     this.attributes = new Map(attributes.map(({ name, value }) => [name, value]));
     this.childNodes = [];
-    this.parent = null;
+    hidden(this, 'parent', null);
     this.listeners = [];
     this.state = {};
     const element = this;

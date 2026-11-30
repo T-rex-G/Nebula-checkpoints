@@ -79,7 +79,12 @@ assert(graphOf({ deps: { scanned: 9, vulnerable: [], osv: { available: false } }
   const { isPrivateStorageKey } = require('../apps/web/src/features/access/account-boundary.ts');
   assert(isPrivateStorageKey('nv_draft:o/r:f') && isPrivateStorageKey('nv_recent:o/r'), 'Sign-out/account switching must clear repository drafts and recent-file history');
 }
-assert(app.includes('function escAttr') && app.includes('function safeHexColor'), 'Provider-controlled avatar URLs and label colors must be constrained before HTML insertion');
+/* A label's colour is the issue list's to constrain (features/workbench/issue-list.ts), its rows drawn with it in test/page-issue-list.test.js; an avatar is a quoted attribute. */
+{
+  const { labelColor } = require('../apps/web/src/features/workbench/issue-list.ts');
+  const constrained = ['"><script>', 'red;background:url(x)', '#12345g'].every(value => labelColor(value) === '8a8fa8') && labelColor('#D73A4A') === 'D73A4A';
+  assert(app.includes('function escAttr') && constrained, 'Provider-controlled avatar URLs and label colors must be constrained before HTML insertion');
+}
 /*
  * The zip reader's refusals -- a split archive by any of its counts, an entry
  * encrypted by either flag in its record or its local header -- and names that

@@ -11,7 +11,10 @@ const {
   assertTrustedQualificationPrograms,
   AUTOMATED_CLAIM_REQUIREMENTS,
   browserSliceFailureDetail,
+  BROWSER_TESTS_PER_SLICE,
   buildPackageManagerEnvironment,
+  candidateBrowserSlices,
+  listedBrowserTests,
   buildQualificationEnvironment,
   deriveTrustedAutomatedClaims,
   MINIMUM_MATRIX_TESTS,
@@ -70,6 +73,28 @@ assert.throws(
 );
 assert.strictEqual(browserSliceFailureDetail({ stdout: '', stderr: 'only a warning' }), 'only a warning',
   'a slice that printed no summary still reports what it wrote');
+/*
+ * The candidate suite runs in as many slices as its size needs: never fewer
+ * than four, and each holding at most BROWSER_TESTS_PER_SLICE tests. Four
+ * fixed slices were outgrown when the first of them ran past its bound.
+ */
+assert.strictEqual(BROWSER_TESTS_PER_SLICE, 300);
+assert.deepStrictEqual([1, 300, 1200, 1201, 1706, 1800, 1801, 3000].map(candidateBrowserSlices), [4, 4, 4, 5, 6, 6, 7, 10]);
+for (const none of [0, -3, 2.5, NaN, '1706', undefined]) {
+  assert.throws(() => candidateBrowserSlices(none), /listed no tests/, `a suite of ${String(none)} tests is not cut into slices`);
+}
+assert.strictEqual(listedBrowserTests('  [mobile] \u203a a.spec.js:3:1 \u203a the drawer closes\nTotal: 1706 tests in 113 files\n'), 1706);
+assert.strictEqual(listedBrowserTests('\u001b[2mTotal: 1 test in 1 file\u001b[22m'), 1, 'colour codes and a single test read');
+for (const unsaid of ['', 'Error: No tests found', 'Total: many tests in 3 files']) {
+  assert.throws(() => listedBrowserTests(unsaid), /did not say how many tests it holds/);
+}
+/* The listing read is Playwright's own, of this repository's suite as it stands: its last line says how many tests there are. */
+const { NV_E2E_SHARD: _ignoredShard, ...listingEnv } = process.env;
+const listing = execFileSync(process.execPath, [path.join(repositoryRoot, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--config',
+  path.join(repositoryRoot, 'playwright.config.js'), '--list', '--reporter=list'], { cwd: repositoryRoot, env: listingEnv, encoding: 'utf8', timeout: 120000 });
+const listed = listedBrowserTests(listing);
+assert.strictEqual(listed, listing.split('\n').filter(line => /^\s+\[(desktop|mobile)\] \u203a /.test(line)).length, 'the count said is the tests listed');
+assert.ok(candidateBrowserSlices(listed) >= 4);
 const processVersionDescriptor = Object.getOwnPropertyDescriptor(process, 'version');
 try {
   Object.defineProperty(process, 'version', { ...processVersionDescriptor, value: 'v22.23.0' });

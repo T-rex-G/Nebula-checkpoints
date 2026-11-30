@@ -34,12 +34,23 @@ const COMMAND_TIMEOUTS_MS = Object.freeze({
   // 45. A single bound the honest suite outgrows fails every candidate for its
   // size rather than for a defect, so the suite runs in fixed slices, each
   // with its own bound, from the same extracted bytes, and the slices' reports
-  // are merged into the one report this gate validates.
+  // are merged into the one report this gate validates. Four fixed slices
+  // were outgrown in turn: 66bab16's first slice ran past its 25 minutes,
+  // 431 tests at about three seconds each, on a suite whose four slices had
+  // taken 78 to 85 minutes together on the three commits before it. So the
+  // number of slices follows the suite's size (candidateBrowserSlices), and
+  // each slice keeps its own bound.
   browser: 50 * 60 * 1000,
   browserSlice: 25 * 60 * 1000
 });
-/* Slices of the trusted candidate suite, run one after another on this runner. */
-const CANDIDATE_BROWSER_SLICES = 4;
+/*
+ * Slices of the trusted candidate suite, run one after another on this
+ * runner: never fewer than four, and as many more as keep each to at most
+ * BROWSER_TESTS_PER_SLICE tests -- about a quarter of an hour on an ordinary
+ * runner, and inside the slice's bound on one 40% slower.
+ */
+const CANDIDATE_BROWSER_SLICES_AT_LEAST = 4;
+const BROWSER_TESTS_PER_SLICE = 300;
 /* No single candidate command may run longer than this, whatever it is given. */
 const MAX_COMMAND_TIMEOUT_MS = 60 * 60 * 1000;
 /*
@@ -334,6 +345,20 @@ function runCommand(command, args, options = {}) {
  * the failed and flaky tests by name, after each one's error, so the end of
  * its output, without terminal colour codes, is the detail.
  */
+/* How many tests the candidate suite holds, as Playwright's listing of it ends by saying. */
+function listedBrowserTests(listing) {
+  const text = String(listing || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+  const match = /^\s*Total: (\d+) tests? in \d+ files?\s*$/m.exec(text);
+  if (!match) fail('trusted browser matrix listing did not say how many tests it holds');
+  return Number(match[1]);
+}
+
+/* How many slices a suite of `tests` runs in: at least four, each holding at most BROWSER_TESTS_PER_SLICE. */
+function candidateBrowserSlices(tests) {
+  if (!Number.isInteger(tests) || tests <= 0) fail('trusted browser matrix listed no tests');
+  return Math.max(CANDIDATE_BROWSER_SLICES_AT_LEAST, Math.ceil(tests / BROWSER_TESTS_PER_SLICE));
+}
+
 function browserSliceFailureDetail(result) {
   const stdout = String(result && result.stdout || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').trim();
   if (stdout) return stdout.slice(-4000);
@@ -1153,14 +1178,23 @@ function qualifyCandidateArchive(options) {
     const mergeDir = path.join(blobRoot, 'merge');
     fs.rmSync(blobRoot, { recursive: true, force: true });
     fs.mkdirSync(mergeDir, { recursive: true, mode: 0o700 });
-    for (let slice = 1; slice <= CANDIDATE_BROWSER_SLICES; slice += 1) {
+    /* The suite is listed first, from the same extracted bytes, and cut into as many slices as its size needs. */
+    const slices = candidateBrowserSlices(listedBrowserTests(runCommand(process.execPath, [
+      playwrightCli, 'test', '--config', path.join(candidateRoot, 'playwright.config.js'), '--list', '--reporter=list'
+    ], {
+      cwd: candidateRoot,
+      env: browserEnvironment,
+      label: 'trusted browser matrix listing',
+      timeoutMs: COMMAND_TIMEOUTS_MS.gate
+    })));
+    for (let slice = 1; slice <= slices; slice += 1) {
       const sliceDir = path.join(blobRoot, `slice-${slice}`);
       runCommand(process.execPath, [
         playwrightCli, 'test', '--config', path.join(candidateRoot, 'playwright.config.js'), '--reporter=blob,line'
       ], {
         cwd: candidateRoot,
-        env: { ...browserEnvironment, NV_E2E_SHARD: `${slice}/${CANDIDATE_BROWSER_SLICES}`, PLAYWRIGHT_BLOB_OUTPUT_DIR: sliceDir },
-        label: `trusted browser matrix slice ${slice}/${CANDIDATE_BROWSER_SLICES}`,
+        env: { ...browserEnvironment, NV_E2E_SHARD: `${slice}/${slices}`, PLAYWRIGHT_BLOB_OUTPUT_DIR: sliceDir },
+        label: `trusted browser matrix slice ${slice}/${slices}`,
         timeoutMs: COMMAND_TIMEOUTS_MS.browserSlice,
         failureDetail: browserSliceFailureDetail
       });
@@ -1286,6 +1320,9 @@ module.exports = Object.freeze({
   COMMAND_TIMEOUTS_MS,
   runCommand,
   browserSliceFailureDetail,
+  listedBrowserTests,
+  candidateBrowserSlices,
+  BROWSER_TESTS_PER_SLICE,
   hashFile,
   filesEqual,
   validateArchiveEntries,

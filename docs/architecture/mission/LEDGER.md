@@ -3457,6 +3457,13 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4j-4, the releases and the comparison.
 - **Checks:** the unit gate (package-release in the main checkout) and the issue detail, issue list, pull detail, pull list, code audit triage, overview pull board, commit list, workbench sections, workbench reading, DOM contract, shell chrome, page dialogs, accessible name uniqueness, task 20 accessibility, public alpha accessibility and account change browser specs on desktop and mobile, on Node 22.23.5 (347 passed). Every verify-job gate and the whole browser suite are CI's, on this commit.
 
+### Qualifier — the candidate suite cut into as many slices as its size needs
+
+- **The defect.** On 66bab16 the alpha17 `automated` job failed: "trusted browser matrix slice 1/4 timed out after 1500000 ms". No test had stalled -- each has its own timeout, and a stalled one fails rather than holding its slice -- the slice had outgrown its bound. The suite is 1,706 tests; four fixed slices held about 430 each, at about three seconds a test; the four had taken 85, 80 and 78 minutes together on 7efe16e, fe8898e and bcf43c2, about 20 minutes each against 25, and on a slower runner the first ran past it. Four fixed slices were themselves the answer to a single bound outgrown three times, and the suite grows with every step.
+- **The fix.** The qualifier now lists the candidate suite first, from the same extracted bytes, reads how many tests it holds from Playwright's own listing, and runs it in as many slices as keep each to at most 300 tests, never fewer than four: today six of 281 to 287, about 14 minutes each on an ordinary runner and under 20 on one 40% slower. Each slice keeps its 25-minute bound, and the slices still run one after another on one worker, so the job takes as long as it did. A listing that does not say how many tests it holds, or says none, stops the qualification.
+- **Tests.** `test/qualify-candidate-archive.test.js`: the slices for suites of 1 to 3,000 tests, a suite of none or of no number refused, the count read through colour codes and refused when unsaid, and this repository's own listing read, its count equal to the tests it lists.
+- **Checks:** the qualifier, workflow contract, CI layout and package contract tests; lint, typecheck, docs and inventory. The `automated` job on this commit is the run that proves it.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.

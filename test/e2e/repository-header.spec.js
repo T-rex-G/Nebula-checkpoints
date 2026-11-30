@@ -148,6 +148,12 @@ test('a commit to a protected branch asks first, and the question is not asked a
   await expect(page.locator('#branchShield')).toBeVisible();
   await ui.openFileByName(page, 'README.md');
   await expect(page.locator('.CodeMirror')).toBeVisible();
+  /*
+   * Edited once it has opened: until the file is read the editor says
+   * "Loading...", and the file read replaces an edit made then. Its size is
+   * written as the text it was read with is put in the editor.
+   */
+  await expect(page.locator('#fileSize')).toHaveText(/\S/);
   await page.evaluate(() => document.querySelector('.CodeMirror').CodeMirror.setValue('# demo\n\nA change.\n'));
   await page.locator('#commitFileBtn').click();
   const warning = ui.dialog(page, 'Protected branch');

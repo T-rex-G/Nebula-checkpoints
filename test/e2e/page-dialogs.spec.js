@@ -24,6 +24,12 @@ async function openReadme(page) {
   await expect(page.locator('#page-work')).toHaveClass(/active/);
   await ui.openFileByName(page, 'README.md');
   await expect(page.locator('.CodeMirror')).toBeVisible();
+  /*
+   * Opened, not opening: until the file is read the editor says "Loading...",
+   * and the file read replaces an edit made then. Its size is written as the
+   * text it was read with is put in the editor.
+   */
+  await expect(page.locator('#fileSize')).toHaveText(/\S/);
 }
 
 test('a change refused for approval goes down Safe Passage byte for byte, and says so in words', async ({ page }) => {

@@ -72,6 +72,7 @@ import { createIssueList } from '../features/workbench/issue-list.ts';
 import { createIssueDetail } from '../features/workbench/issue-detail.ts';
 import { createReleaseList } from '../features/workbench/release-list.ts';
 import { createComparison } from '../features/workbench/compare-view.ts';
+import { createReveal } from '../components/reveal.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -2558,13 +2559,23 @@ $('#prState').addEventListener('click', e => {
  * The pull requests of the repository open, in the state chosen, each row's
  * head a button opening its detail under it (features/workbench/pull-list.ts).
  */
-function revealDetail(box) {
-  /* Its head is what the reader needs first: a detail taller than the screen starts at its top, a short one just comes into view. */
-  requestAnimationFrame(() => {
-    const tall = box.getBoundingClientRect().height > window.innerHeight * 0.6;
-    box.scrollIntoView({ behavior: state.settings.motion === false ? 'auto' : 'smooth', block: tall ? 'start' : 'nearest' });
-  });
-}
+/*
+ * A detail opened under its row brought into view, its head where the reader
+ * can see it once the scrolling stops (components/reveal.ts).
+ */
+const revealDetail = createReveal({
+  frame: run => requestAnimationFrame(run),
+  cancelFrame: handle => cancelAnimationFrame(handle),
+  later: (run, ms) => setTimeout(run, ms),
+  cancelLater: handle => clearTimeout(handle),
+  listen: (type, handler) => {
+    window.addEventListener(type, handler, { capture: true, passive: true });
+    return () => window.removeEventListener(type, handler, { capture: true });
+  },
+  smooth: () => state.settings.motion !== false,
+  viewportHeight: () => window.innerHeight,
+  scrolls: el => /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)
+});
 const pullList = createPullList({
   document,
   host: () => $('#prList'),

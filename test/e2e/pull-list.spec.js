@@ -174,6 +174,108 @@ test('a detail opened far down the list is brought into view, its comments its o
   await expect.poll(() => comments).toEqual([30]);
 });
 
+/*
+ * Where a smooth scroll ends is not always where it was aimed: content that
+ * arrives while it moves, and the browser keeping what it shows in place,
+ * can carry it past the detail's head. Here the scroll is carried on, as
+ * that would, until the head sits just above what scrolls it -- inside the
+ * window on a desk, where only the pane cuts it off. Once the scrolling
+ * stops the head is in view; but a reader who turns the wheel meanwhile has
+ * taken the scroll, and the page does not pull it back.
+ */
+async function openCarried(page, { reader = false, short = false } = {}) {
+  let answer;
+  const answered = new Promise(resolve => { answer = resolve; });
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.route('**/api/repo/sandbox/demo/pulls?**', route => route.fulfill({ json: Array.from({ length: 60 }, (_, i) => pull(i + 1, `Pull ${i + 1}`)) }));
+  await page.route('**/api/repo/sandbox/demo/pulls/*', async route => {
+    await answered;
+    const number = Number(new URL(route.request().url()).pathname.split('/').pop());
+    return route.fulfill({ json: { ...pull(number, `Pull ${number}`, { body: Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} of a long description.`).join('\n\n') }), additions: 1, deletions: 0, changed_files: 1, files: [] } });
+  });
+  await page.goto('/#/sandbox/demo@main/pulls');
+  await expect(page.locator('#prList .list-item')).toHaveCount(60);
+  await page.locator('#prList .list-item').nth(29).locator('.li-head').focus();
+  await page.keyboard.press('Enter');
+  /* The placeholder brought into view first, and that scroll left to stop. */
+  await expect(page.locator('#prDetail .skeleton')).toBeVisible();
+  await page.waitForTimeout(800);
+  /*
+   * Then the detail drawn, taller than the screen, and -- two frames on, once
+   * the scroll that brings its top into view has begun -- whatever scrolls it
+   * carried on until its head is 80 pixels above what it can show.
+   */
+  await page.evaluate(([reading, back]) => {
+    const box = document.getElementById('prDetail');
+    const watch = new MutationObserver(() => {
+      if (!box.querySelector('.detail-title')?.textContent) return;
+      watch.disconnect();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        let scroller = box.parentElement;
+        while (scroller && !(/^(auto|scroll)$/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement;
+        scroller = scroller || document.scrollingElement;
+        const shown = scroller === document.scrollingElement ? { top: 0, bottom: innerHeight } : scroller.getBoundingClientRect();
+        const head = box.querySelector('.detail-head').getBoundingClientRect().top;
+        /* Past its head, to 80 pixels above what shows it; or, carried back, to 80 pixels below. */
+        scroller.scrollTop += back ? head - shown.bottom - 80 : head - shown.top + 80;
+        if (reading) window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }));
+        window.__carried = scroller.scrollTop;
+      }));
+    });
+    watch.observe(box, { childList: true, subtree: true, characterData: true });
+  }, [reader, short]);
+  answer();
+  await expect(page.locator('#prDetail .detail-title')).toHaveText('Pull 30');
+  await expect.poll(() => page.evaluate(() => window.__carried)).toBeGreaterThan(0);
+}
+
+test('a detail carried past its head while it is brought into view ends with its head in view', async ({ page }) => {
+  await openCarried(page);
+  await expect(page.locator('#prDetail .detail-head')).toBeInViewport({ ratio: 1 });
+});
+
+test('a detail carried back short of its head while it is brought into view ends with its head in view', async ({ page }) => {
+  await openCarried(page, { short: true });
+  await expect(page.locator('#prDetail .detail-head')).toBeInViewport({ ratio: 1 });
+});
+
+test('a reader who takes the scroll while a detail is brought into view is not pulled back to it', async ({ page }) => {
+  await openCarried(page, { reader: true });
+  /* Longer than a reveal waits for the scrolling to stop, at most. */
+  await page.waitForTimeout(2500);
+  await expect(page.locator('#prDetail .detail-head')).not.toBeInViewport();
+});
+
+/* A detail taller than most of the screen starts at its top, wherever its row was: here, from a row near the middle of the screen. */
+test('a detail taller than the screen, opened from the middle of it, starts at its top', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.route('**/api/repo/sandbox/demo/pulls?**', route => route.fulfill({ json: Array.from({ length: 60 }, (_, i) => pull(i + 1, `Pull ${i + 1}`)) }));
+  await page.route('**/api/repo/sandbox/demo/pulls/*', route => {
+    const number = Number(new URL(route.request().url()).pathname.split('/').pop());
+    return route.fulfill({ json: { ...pull(number, `Pull ${number}`, { body: Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} of a long description.`).join('\n\n') }), additions: 1, deletions: 0, changed_files: 1, files: [] } });
+  });
+  await page.goto('/#/sandbox/demo@main/pulls');
+  await expect(page.locator('#prList .list-item')).toHaveCount(60);
+  /* What shows the list, and the row whose head sits nearest the middle of it. */
+  const { index, port } = await page.evaluate(() => {
+    let scroller = document.getElementById('prList').parentElement;
+    while (scroller && !(/^(auto|scroll)$/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement;
+    const shown = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    const middle = (shown.top + shown.bottom) / 2;
+    const heads = [...document.querySelectorAll('#prList .list-item .li-head')];
+    const distance = head => Math.abs(head.getBoundingClientRect().top - middle);
+    const nearest = heads.reduce((best, head, i) => (distance(head) < distance(heads[best]) ? i : best), 0);
+    return { index: nearest, port: { top: shown.top, height: shown.bottom - shown.top } };
+  });
+  await page.locator('#prList .list-item').nth(index).locator('.li-head').click();
+  await expect(page.locator('#prDetail .detail-title')).toHaveText(`Pull ${index + 1}`);
+  await expect.poll(async () => {
+    const top = await page.locator('#prDetail .detail-head').evaluate(head => head.getBoundingClientRect().top);
+    return top - port.top < port.height * 0.25;
+  }, { message: 'the head brought up to the top of what shows the list' }).toBe(true);
+  await expect(page.locator('#prDetail .detail-head')).toBeInViewport({ ratio: 1 });
+});
+
 test('a list of pull requests that cannot be read says why', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.route('**/api/repo/sandbox/demo/pulls?**', route => route.fulfill({ status: 503, json: { error: 'GitHub did not answer' } }));

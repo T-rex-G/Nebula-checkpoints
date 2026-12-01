@@ -73,6 +73,8 @@ import { createIssueDetail } from '../features/workbench/issue-detail.ts';
 import { createReleaseList } from '../features/workbench/release-list.ts';
 import { createComparison } from '../features/workbench/compare-view.ts';
 import { createReveal } from '../components/reveal.ts';
+import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
+import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
@@ -698,7 +700,8 @@ const accountBoundary = createAccountBoundary({
   sessionStorage: () => sessionStorage,
   localStorage: () => localStorage,
   serviceWorker: () => navigator.serviceWorker.controller,
-  openQueue: () => idb(),
+  openQueue: () => openQueueDatabase(indexedDB),
+  queueCleared: () => { void updateNetBar(); },
   find: selector => $(selector),
   forgetReads: () => transport.cache.clear(),
   channel: () => (typeof BroadcastChannel === 'function' ? new BroadcastChannel(IDENTITY_BOUNDARY_CHANNEL) : null),
@@ -2720,124 +2723,38 @@ const comparison = createComparison({
 $('#cmpGo').addEventListener('click', () => comparison.run());
 
 /* ================= OFFLINE QUEUE (PWA) ================= */
-function idb() {
-  return new Promise((res, rej) => {
-    const r = indexedDB.open('nebulaverse', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('queue', { keyPath: 'id', autoIncrement: true });
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
-}
-async function qAdd(op) {
-  const db = await idb();
-  await new Promise((res, rej) => {
-    const tx = db.transaction('queue', 'readwrite');
-    tx.objectStore('queue').add({ ...op, ts: Date.now() });
-    tx.oncomplete = res; tx.onerror = () => rej(tx.error);
-  });
-  updateNetBar();
-}
-async function qAll() {
-  const db = await idb();
-  return new Promise((res, rej) => {
-    const rq = db.transaction('queue').objectStore('queue').getAll();
-    rq.onsuccess = () => res(rq.result || []); rq.onerror = () => rej(rq.error);
-  });
-}
-async function qDel(id) {
-  const db = await idb();
-  await new Promise((res, rej) => {
-    const tx = db.transaction('queue', 'readwrite');
-    tx.objectStore('queue').delete(id);
-    tx.oncomplete = res; tx.onerror = () => rej(tx.error);
-  });
-  updateNetBar();
-}
-function isOfflineError(e) {
-  return !navigator.onLine || /failed to fetch|networkerror|load failed|offline/i.test((e && e.message) || '');
-}
-async function queueCommit(op, e) {
-  if (!isOfflineError(e)) return false;
-  await qAdd(op);
-  toast('No connection — commit saved to the offline queue ✦', 'ok');
-  return true;
-}
-let _flushing = false;
-async function flushQueue(manual) {
-  if (!manual && state.safety && state.safety.freezeSync) return;
-  if (_flushing || !navigator.onLine) return;
-  const items = (await qAll().catch(() => [])).filter(x => !x.err);
-  if (!items.length) return updateNetBar();
-  _flushing = true;
-  updateNetBar('sync');
-  let done = 0;
-  for (const it of items) {
-    try {
-      if (it.kind === 'put') {
-        const out = await api(`/api/repo/${it.owner}/${it.repo}/file`, {
-          method: 'PUT',
-          body: { path: it.path, content: it.content, message: it.message, branch: it.branch, sha: it.sha, expectedHeadSha: it.expectedHeadSha || '' }
-        });
-        if (state.work && state.work.owner === it.owner && state.work.repo === it.repo) rememberHead(out.commit, it.branch);
-      } else if (it.kind === 'batch') {
-        const out = await api(`/api/repo/${it.owner}/${it.repo}/batch`, {
-          method: 'POST', body: { branch: it.branch, message: it.message, ops: it.ops, expectedHeadSha: it.expectedHeadSha || '' }
-        });
-        if (state.work && state.work.owner === it.owner && state.work.repo === it.repo) rememberHead(out.commit, it.branch);
-      }
-      await qDel(it.id);
-      done++;
-    } catch (e) {
-      if (isOfflineError(e)) break;
-      if (/not signed in|401|403/i.test(e.message || '')) break;
-      it.err = e.message || 'failed';
-      const db = await idb();
-      await new Promise(r => { const tx = db.transaction('queue', 'readwrite'); tx.objectStore('queue').put(it); tx.oncomplete = r; });
-    }
-  }
-  _flushing = false;
-  updateNetBar();
-  if (done) {
-    toast(`✦ Synced ${done} queued commit${done > 1 ? 's' : ''}`, 'ok');
-    if (state.work.repo) { state.fileIndex = null; loadTree('', $('#tree'), true); }
-  }
-}
-async function updateNetBar(mode) {
-  const bar = $('#netBar');
-  const items = await qAll().catch(() => []);
-  const n = items.length;
-  const offline = !navigator.onLine;
-  bar.hidden = !offline && n === 0;
-  bar.classList.toggle('sync', mode === 'sync');
-  $('#netBarText').textContent = mode === 'sync' ? 'Back online — syncing queue…'
-    : offline ? 'Offline — commits will be queued ✦'
-    : `${n} queued commit${n > 1 ? 's' : ''} pending`;
-  $('#queueOpenBtn').hidden = n === 0;
-  $('#queueCount').textContent = n;
-}
+/*
+ * Commits made while offline, kept in this browser until they can be sent
+ * (features/workbench/offline-queue.ts; the store, which the account
+ * boundary also clears, in features/workbench/commit-queue-store.ts).
+ */
+const commitQueue = createQueueStore(() => openQueueDatabase(indexedDB));
+function isOfflineError(e) { return offlineError(e, navigator.onLine); }
+const offlineQueue = createOfflineQueue({
+  document,
+  store: commitQueue,
+  online: () => navigator.onLine,
+  frozen: () => !!(state.safety && state.safety.freezeSync),
+  now: () => Date.now(),
+  api: (path, options) => api(path, options),
+  committed: (commit, answer) => {
+    if (state.work && state.work.owner === commit.owner && state.work.repo === commit.repo) rememberHead(answer && answer.commit, commit.branch);
+  },
+  synced: () => {
+    if (state.work && state.work.repo) { state.fileIndex = null; loadTree('', $('#tree'), true); }
+  },
+  toast: (message, kind) => toast(message, kind),
+  bar: () => ({ root: $('#netBar'), text: $('#netBarText'), open: $('#queueOpenBtn'), count: $('#queueCount') }),
+  modal: options => modal(options),
+  modalBody: () => $('#modalBody'),
+  closeModal: () => closeModal(false)
+});
+function queueCommit(op, e) { return offlineQueue.queue(op, e); }
+function flushQueue(manual) { return offlineQueue.sync(manual); }
+function updateNetBar(mode) { return offlineQueue.paint(mode); }
 window.addEventListener('online', () => { updateNetBar(); flushQueue(); });
 window.addEventListener('offline', () => updateNetBar());
-$('#queueOpenBtn').addEventListener('click', async () => {
-  const items = await qAll().catch(() => []);
-  modal({ title: 'Offline commit queue', okText: 'Close', bodyHTML: items.length ? '' : '<p class="hint">Queue is empty.</p>' });
-  items.forEach(it => {
-    const el = document.createElement('div');
-    el.className = 'br-row';
-    el.innerHTML = `<span class="mono" style="flex:1"></span>
-      ${it.err ? `<span class="br-tag" style="color:var(--red)">failed</span>` : '<span class="br-tag">pending</span>'}
-      <button class="btn btn-ghost small danger">Discard</button>`;
-    el.querySelector('.mono').textContent = it.kind === 'batch' ? `${it.ops.length} files → ${it.owner}/${it.repo}@${it.branch}` : `${it.path} → ${it.branch}`;
-    if (it.err) el.title = it.err;
-    el.querySelector('button').addEventListener('click', async () => { await qDel(it.id); el.remove(); });
-    $('#modalBody').appendChild(el);
-  });
-  if (items.some(x => !x.err)) {
-    const b = document.createElement('button');
-    b.className = 'btn btn-primary small'; b.style.marginTop = '12px'; b.textContent = 'Sync now';
-    b.addEventListener('click', () => { closeModal(false); flushQueue(true); });
-    $('#modalBody').appendChild(b);
-  }
-});
+$('#queueOpenBtn').addEventListener('click', () => offlineQueue.show());
 
 /* ================= VISUAL TIME MACHINE ================= */
 const tmv = { commits: [], idx: 0, snaps: new Map(), headSha: null, playing: false, fetching: 0 };

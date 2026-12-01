@@ -107,6 +107,8 @@ class Element {
   replaceChildren() { this.replace([]); }
   appendChild(node) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; this.childNodes.push(node); return node; }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
+  /* Taken out of its parent, as the browser's remove() does; nothing when it has none. */
+  remove() { if (this.parent) { this.parent.childNodes = this.parent.childNodes.filter(other => other !== this); this.parent = null; } }
   /* `node` moved to just after this element, under the same parent. */
   after(node) {
     const parent = this.parent;

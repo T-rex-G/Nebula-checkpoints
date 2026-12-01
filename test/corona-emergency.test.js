@@ -107,7 +107,7 @@ function browser(options = {}) {
     forgetRepositoryWork: sandbox.forgetRepositoryWork,
     cacheNames: async () => { await sandbox.purgePrivateCaches(); return []; }, deleteCache: async () => {},
     sessionStorage: () => sandbox.sessionStorage, localStorage: () => sandbox.localStorage, serviceWorker: () => sandbox.navigator.serviceWorker.controller,
-    openQueue: () => sandbox.idb(), find: selector => sandbox.$(selector), forgetReads: () => sandbox.transport.cache.clear(),
+    openQueue: () => sandbox.idb(), queueCleared: () => {}, find: selector => sandbox.$(selector), forgetReads: () => sandbox.transport.cache.clear(),
     channel: () => null, writeStorage: () => {}, onStorage: () => {}, marker: () => '', reload: () => {}
   });
   sandbox.purgeLocalData = full => boundary.purge(full);

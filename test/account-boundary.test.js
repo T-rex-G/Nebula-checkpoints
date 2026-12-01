@@ -42,7 +42,7 @@ const tabsOn = order => {
     state: { uiEpoch: 0 }, discardHeldRepaints: () => order.push('purge'), clearActivityFeed() {}, clearPosture() {}, paintUnread() {}, clearCsrfToken() {},
     clearGovernanceState() {}, clearExposureState() {}, clearAuditState() {}, clearSiteScanState() {}, forgetRepositoryWork() {},
     cacheNames: async () => [], deleteCache: async () => {}, sessionStorage: () => ({ clear() {} }), localStorage: () => ({ removeItem() {} }),
-    serviceWorker: () => null, openQueue: async () => { throw new Error('none'); }, find: () => null, forgetReads: () => order.push('purged-fully'),
+    serviceWorker: () => null, openQueue: async () => { throw new Error('none'); }, queueCleared() {}, find: () => null, forgetReads: () => order.push('purged-fully'),
     channel: () => ({ postMessage: message => order.push(`posted:${message.type}`), addEventListener: (type, listener) => { heard.channel = listener; } }),
     writeStorage: key => order.push(`stored:${key}`), onStorage: listener => { heard.storage = listener; }, marker: () => 'm', reload: () => order.push('reload')
   });

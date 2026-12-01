@@ -65,6 +65,7 @@ function boundaryWorld(over = {}) {
         return tx;
       } };
     },
+    queueCleared: () => log.push(['queue-painted']),
     find: selector => fields.get(selector) || null,
     forgetReads: () => log.push(['reads']),
     channel: () => {
@@ -115,6 +116,7 @@ check('a purge lets go of everything in its order: the epoch and the held repain
   }
   assert.deepStrictEqual(['nv_theme', 'nv_settings', 'nv_identity_boundary_event'].map(key => key in local), [true, true, true], 'the page\'s look and the boundary\'s own word stay');
   assert.ok(kinds.indexOf('queue-clear') > kinds.indexOf('local-remove') && kinds.lastIndexOf('local-remove') > kinds.indexOf('queue-clear'), 'the queue, then the shared identity of old');
+  assert.deepStrictEqual([kinds.filter(kind => kind === 'queue-painted').length, kinds.indexOf('queue-painted') > kinds.indexOf('queue-clear')], [1, true], 'the queue\'s bar drawn again once the queue is cleared');
   assert.deepStrictEqual(log.find(entry => entry[0] === 'editor-value'), ['editor-value', '', null], 'the file is let go before the editor is emptied, so the emptying is no draft of it');
   assert.ok(kinds.indexOf('editor-history') > kinds.indexOf('editor-value'));
   assert.deepStrictEqual(log.find(entry => entry[0] === 'work'), ['work', true], 'a repository still opening is abandoned before the open one is let go');
@@ -133,8 +135,8 @@ check('a switch keeps the page\'s memory of reads, but lets go of the offline qu
   const { boundary, log } = boundaryWorld();
   await boundary.purge(false);
   assert.ok(!log.some(entry => entry[0] === 'reads'));
-  assert.deepStrictEqual(log.filter(entry => entry[0].startsWith('queue')), [['queue-open', 'queue', 'readwrite'], ['queue-clear', 'queue']],
-    'a write queued for one account is never replayed with another\'s credentials');
+  assert.deepStrictEqual(log.filter(entry => entry[0].startsWith('queue')), [['queue-open', 'queue', 'readwrite'], ['queue-clear', 'queue'], ['queue-painted']],
+    'a write queued for one account is never replayed with another\'s credentials, nor counted once it is gone');
 });
 
 check('whatever the browser refuses, the rest of the purge goes on', async () => {
@@ -143,6 +145,7 @@ check('whatever the browser refuses, the rest of the purge goes on', async () =>
     await boundary.purge(true);
     assert.deepStrictEqual([state.me, state.work, state.file], [null, null, null], JSON.stringify(over));
     assert.deepStrictEqual(log[log.length - 1], ['reads'], JSON.stringify(over));
+    assert.strictEqual(log.filter(entry => entry[0] === 'queue-painted').length, 1, `the queue's bar drawn as it stands: ${JSON.stringify(over)}`);
   }
 });
 

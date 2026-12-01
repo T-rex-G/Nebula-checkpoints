@@ -92,6 +92,8 @@ export interface AccountBoundaryDeps {
   readonly localStorage: () => KeyedStorage & Record<string, unknown>;
   readonly serviceWorker: () => { postMessage(message: unknown): void } | null | undefined;
   readonly openQueue: () => Promise<{ transaction(store: string, mode: 'readwrite'): QueueTransaction }>;
+  /* The queue's bar drawn again once the queue is cleared, so it counts no commit that is gone. */
+  readonly queueCleared: () => void;
   readonly find: (selector: string) => Field | null;
   /* The page's memory of reads (platform/transport.ts). */
   readonly forgetReads: () => void;
@@ -169,6 +171,7 @@ export function createAccountBoundary(deps: AccountBoundaryDeps): AccountBoundar
       for (const key of Object.keys(local)) if (isPrivateStorageKey(key)) local.removeItem(key);
     } catch { /* Blocked storage holds nothing. */ }
     await clearOfflineQueue();
+    deps.queueCleared();
     /* The identity once kept here for every tab, before it was kept per tab. */
     try { deps.localStorage().removeItem('nv_me'); } catch { /* Blocked storage holds nothing. */ }
     state.file = null;

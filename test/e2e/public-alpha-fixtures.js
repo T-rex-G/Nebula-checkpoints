@@ -200,6 +200,8 @@ function normalizedScenario(input = {}) {
     ready: input.ready || 'ready',
     provider: input.provider || 'github',
     capabilities: input.capabilities || 'available',
+    /* What the provider's account says it can do, over the defaults: { tm: false } for one without the history. */
+    caps: input.caps || {},
     demote: Array.isArray(input.demote) ? input.demote : [],
     securityPosture: input.securityPosture || 'ready',
     findingsInbox: input.findingsInbox || 'ready',
@@ -526,7 +528,7 @@ async function mockPublicAlphaApi(page, inputScenario = {}) {
       return fulfill({
         login: scenario.login || 'alpha-tester', name: 'Alpha Tester', avatar: '', provider: scenario.provider,
         authMethod: scenario.authMethod || 'token', offlineCacheScope: SCOPE,
-        caps: { prs: true, issues: true, releases: true, actions: true, lfs: true, tm: true, batch: true, search: true, notif: true, compare: true }
+        caps: { prs: true, issues: true, releases: true, actions: true, lfs: true, tm: true, batch: true, search: true, notif: true, compare: true, ...scenario.caps }
       });
     }
     if (pathname === '/api/capabilities' || pathname === '/api/account/capabilities') return fulfill(capabilityProjection(scenario.provider, scenario.authMethod, scenario.capabilities, scenario.demote));

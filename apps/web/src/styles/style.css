@@ -2214,6 +2214,8 @@ html.vt-reveal::view-transition-new(root){z-index:2}
 .tm-scrub input[type=range]::-webkit-slider-thumb{appearance:none;width:26px;height:26px;margin-top:-9px;
   border-radius:50%;background:#fff;border:3px solid var(--accent);
   box-shadow:0 0 16px rgba(139,92,246,.8)}
+/* While the timeline is read the slider waits with the buttons beside it, and looks it. */
+.tm-scrub input[type=range]:disabled{opacity:.45;cursor:not-allowed}
 .tm-scrub-row{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:8px}
 .tm-stats{display:flex;gap:8px;flex-wrap:wrap}
 .tm-stat{font-size:.74rem;font-weight:600;padding:6px 12px;border-radius:99px;border:1px solid var(--glass-border)}

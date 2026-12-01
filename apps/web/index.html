@@ -2064,13 +2064,13 @@
     </div>
   </div>
 </div>
-<div class="tm-overlay" id="tmOverlay" hidden>
+<div class="tm-overlay" id="tmOverlay" role="dialog" aria-modal="true" aria-labelledby="tmTitle" hidden>
   <div class="tm-head">
     <div>
-      <div class="tm-title">✦ Time Machine</div>
+      <div class="tm-title" id="tmTitle"><span aria-hidden="true">✦ </span>Time Machine</div>
       <div class="tm-sub mono" id="tmSub"></div>
     </div>
-    <button class="btn btn-ghost icon-btn" id="tmClose" aria-label="Close"><svg class="ico" width="18" height="18" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button class="btn btn-ghost icon-btn" id="tmClose" aria-label="Close the Time Machine"><svg class="ico" width="18" height="18" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="tm-card">
     <div class="tm-msg" id="tmMsg"></div>
@@ -2084,7 +2084,7 @@
       <button class="btn btn-ghost small icon-btn" id="tmNext" aria-label="Newer"><svg class="ico" width="15" height="15" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
     </div>
   </div>
-  <div class="tm-stats" id="tmStats"></div>
+  <div class="tm-stats" id="tmStats" aria-live="polite"></div>
   <div class="tm-files" id="tmFiles"></div>
   <div class="detail-actions tm-actions">
     <button class="btn btn-ghost small" id="tmRevertBtn">Revert this commit</button>

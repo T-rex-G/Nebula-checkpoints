@@ -14,6 +14,7 @@ import { lineDiff } from '../features/workbench/line-diff.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
+import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -346,7 +347,11 @@ if ($('.gx-hero') && $('#gxHeroArt') && window.matchMedia && window.matchMedia('
 }
 
 /* Settles once the screen is the one showing. */
-function showPage(name) { return pages.show(name); }
+function showPage(name) {
+  /* The Time Machine belongs to the workbench: any other screen closes it. */
+  if (name !== 'work') timeMachine.close();
+  return pages.show(name);
+}
 /* The address and the workbench, kept in step (features/shell/route-sync.ts). */
 const routes = createRouteSync({
   page: () => pages.current(),
@@ -2367,6 +2372,7 @@ const pageKeys = createPageKeys({
   layers: [
     { isOpen: () => overlayOpen($('#paletteScrim')), close: () => closePalette() },
     { isOpen: () => overlayOpen($('#stageScrim')), close: () => closeStagePanel() },
+    { isOpen: () => timeMachine.isOpen(), close: () => timeMachine.close(), tab: shift => timeMachineLayer.tab(shift) },
     sheet,
     drawer
   ],
@@ -2539,7 +2545,7 @@ const commitList = createCommitList({
   travel: {
     offered: () => !state.caps || !!state.caps.tm,
     guarded: () => branchProtected(state.work.branch),
-    run: (action, sha, message) => timeMachine(action, sha, message)
+    run: (action, sha, message) => historyAction(action, sha, message)
   }
 });
 $('#moreCommitsBtn').addEventListener('click', () => { commitList.more(); });
@@ -2757,131 +2763,46 @@ window.addEventListener('offline', () => updateNetBar());
 $('#queueOpenBtn').addEventListener('click', () => offlineQueue.show());
 
 /* ================= VISUAL TIME MACHINE ================= */
-const tmv = { commits: [], idx: 0, snaps: new Map(), headSha: null, playing: false, fetching: 0 };
+/*
+ * The Time Machine (features/workbench/time-machine.ts): the branch's last
+ * commits on a timeline, each compared with the repository now, a file
+ * brought back by its own button; a layer that takes focus, keeps Tab and
+ * answers Escape, and closes when the reader leaves the repository.
+ */
+const timeMachineLayer = createLayer({
+  applies: () => true,
+  ui: {
+    isOpen: () => !$('#tmOverlay').hidden,
+    open: () => { $('#tmOverlay').hidden = false; },
+    close: () => { $('#tmOverlay').hidden = true; },
+    first: () => $('#tmClose'),
+    stops: () => $$('#tmOverlay button, #tmOverlay input').filter(shown),
+    ...focusWithin(() => $('#tmOverlay'))
+  }
+});
+const timeMachine = createTimeMachine({
+  document,
+  elements: () => ({
+    sub: $('#tmSub'), message: $('#tmMsg'), meta: $('#tmMeta'), range: $('#tmRange'), prev: $('#tmPrev'), next: $('#tmNext'), play: $('#tmPlay'),
+    stats: $('#tmStats'), files: $('#tmFiles'), revert: $('#tmRevertBtn'), restore: $('#tmRestoreBtn'), close: $('#tmClose')
+  }),
+  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
+  supported: () => !(state.caps && !state.caps.tm),
+  api: (path, options) => api(path, options),
+  guarded: (body, branch) => guardedWrite(body, branch),
+  committed: (commit, branch) => rememberHead(commit, branch),
+  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); },
+  history: (kind, sha, message) => historyAction(kind, sha, message),
+  toast: (message, kind) => toast(message, kind),
+  timeAgo: date => timeAgo(date),
+  layer: timeMachineLayer,
+  later: (run, ms) => setTimeout(run, ms),
+  cancel: timer => clearTimeout(timer)
+});
 $('#tmOpenBtn').addEventListener('click', () => openTimeMachine());
-$('#tmClose').addEventListener('click', closeTimeMachine);
-async function openTimeMachine() {
-  if (state.caps && !state.caps.tm) return toast('The Time Machine currently supports GitHub repos', 'err');
-  if (!state.work.repo) return;
-  $('#tmOverlay').hidden = false;
-  $('#tmSub').textContent = `${wPath()} @ ${state.work.branch} — last commits, oldest → newest`;
-  $('#tmMsg').textContent = 'Charting the timeline…';
-  $('#tmMeta').textContent = ''; $('#tmStats').innerHTML = ''; $('#tmFiles').innerHTML = '';
-  try {
-    const list = await api(`/api/repo/${wPath()}/commits?ref=${encodeURIComponent(state.work.branch)}`);
-    if (!list.length) { toast('No commits on this branch yet', 'err'); return closeTimeMachine(); }
-    tmv.commits = list.slice().reverse();          /* oldest → newest */
-    tmv.headSha = list[0].sha;
-    tmv.snaps.clear();
-    const r = $('#tmRange');
-    r.max = String(tmv.commits.length - 1);
-    r.value = r.max;                                /* start at "now" */
-    tmSelect(tmv.commits.length - 1);
-  } catch (e) { toast(e.message, 'err'); closeTimeMachine(); }
-}
-function closeTimeMachine() { tmv.playing = false; $('#tmOverlay').hidden = true; }
-async function tmSnapshot(sha) {
-  if (tmv.snaps.has(sha)) return tmv.snaps.get(sha);
-  const p = api(`/api/repo/${wPath()}/snapshot?sha=${sha}`).then(s => {
-    const map = new Map(s.files.map(f => [f.path, f.sha]));
-    return { map, count: s.count, truncated: s.truncated };
-  });
-  tmv.snaps.set(sha, p);
-  return p;
-}
-let _tmToken = 0;
-async function tmSelect(i) {
-  tmv.idx = Math.max(0, Math.min(i, tmv.commits.length - 1));
-  const c = tmv.commits[tmv.idx];
-  const r = $('#tmRange');
-  r.value = String(tmv.idx);
-  r.style.setProperty('--tmfill', (tmv.idx / Math.max(1, tmv.commits.length - 1) * 100) + '%');
-  $('#tmMsg').textContent = (c.message || '').split('\n')[0];
-  const isHead = c.sha === tmv.headSha;
-  $('#tmMeta').textContent = `${c.sha.slice(0, 7)} · ${(c.author && c.author.name) || '?'} · ${timeAgo(c.author && c.author.date)} · ${tmv.idx + 1}/${tmv.commits.length}${isHead ? ' · NOW' : ''}`;
-  $('#tmRevertBtn').disabled = false;
-  $('#tmRestoreBtn').disabled = isHead;
-  const my = ++_tmToken;
-  $('#tmStats').innerHTML = '<span class="tm-stat same">comparing with now…</span>';
-  $('#tmFiles').innerHTML = '';
-  try {
-    const [head, snap] = await Promise.all([tmSnapshot(tmv.headSha), tmSnapshot(c.sha)]);
-    if (my !== _tmToken) return;                    /* stale scrub */
-    if (isHead) {
-      $('#tmStats').innerHTML = `<span class="tm-stat same">You are at the present — ${snap.count} files</span>`;
-      return;
-    }
-    const added = [], removed = [], modified = [];
-    head.map.forEach((sha, p2) => { if (!snap.map.has(p2)) added.push(p2); else if (snap.map.get(p2) !== sha) modified.push(p2); });
-    snap.map.forEach((sha, p2) => { if (!head.map.has(p2)) removed.push(p2); });
-    $('#tmStats').innerHTML =
-      `<span class="tm-stat add">+${added.length} since here</span>` +
-      `<span class="tm-stat del">−${removed.length} deleted after</span>` +
-      `<span class="tm-stat mod">~${modified.length} changed after</span>` +
-      ((head.truncated || snap.truncated) ? '<span class="tm-stat same">large repo — partial</span>' : '');
-    const rows = [
-      ...removed.map(p2 => ({ p: p2, k: 'v-skip', label: 'existed here', restorable: true })),
-      ...modified.map(p2 => ({ p: p2, k: 'v-update', label: 'was different', restorable: true })),
-      ...added.map(p2 => ({ p: p2, k: 'v-new', label: 'not yet born', restorable: false }))
-    ].slice(0, 60);
-    const host = $('#tmFiles');
-    rows.forEach(row => {
-      const el = document.createElement('div');
-      el.className = 'tm-file';
-      el.innerHTML = `<span class="mono"></span><span class="uq-verdict ${row.k}">${row.label}</span>` +
-        (row.restorable ? '<button class="btn btn-ghost small">Restore</button>' : '');
-      el.querySelector('.mono').textContent = row.p;
-      if (row.restorable) el.querySelector('button').addEventListener('click', async () => {
-        try {
-          const out = await api(`/api/repo/${wPath()}/restore-paths`, {
-            method: 'POST', body: guardedWrite({ sha: c.sha, branch: state.work.branch, prefix: row.p })
-          });
-          rememberHead(out.commit);
-          toast(`Restored ${row.p} from ${c.sha.slice(0, 7)} ✦`, 'ok');
-          tmv.snaps.delete(tmv.headSha);
-          state.fileIndex = null; loadTree('', $('#tree'), true);
-        } catch (e2) { toast(e2.message, 'err'); }
-      });
-      host.appendChild(el);
-    });
-  } catch (e) {
-    if (my === _tmToken) $('#tmStats').innerHTML = `<span class="tm-stat same">⚠ ${esc(e.message)}</span>`;
-  }
-}
-let _tmDeb = null;
-$('#tmRange').addEventListener('input', e => {
-  tmv.playing = false;
-  const i = +e.target.value;
-  const c = tmv.commits[i];
-  if (c) { $('#tmMsg').textContent = (c.message || '').split('\n')[0]; }
-  e.target.style.setProperty('--tmfill', (i / Math.max(1, tmv.commits.length - 1) * 100) + '%');
-  clearTimeout(_tmDeb);
-  _tmDeb = setTimeout(() => tmSelect(i), 220);
-});
-$('#tmPrev').addEventListener('click', () => { tmv.playing = false; tmSelect(tmv.idx - 1); });
-$('#tmNext').addEventListener('click', () => { tmv.playing = false; tmSelect(tmv.idx + 1); });
-$('#tmPlay').addEventListener('click', async () => {
-  if (tmv.playing) { tmv.playing = false; $('#tmPlay').textContent = 'Play history'; return; }
-  tmv.playing = true;
-  $('#tmPlay').textContent = 'Stop';
-  for (let i = 0; i < tmv.commits.length; i++) {
-    if (!tmv.playing || $('#tmOverlay').hidden) break;
-    await tmSelect(i);
-    await new Promise(r2 => setTimeout(r2, 650));
-  }
-  tmv.playing = false;
-  $('#tmPlay').textContent = 'Play history';
-});
-$('#tmRevertBtn').addEventListener('click', () => {
-  const c = tmv.commits[tmv.idx];
-  closeTimeMachine();
-  timeMachine('revert', c.sha, c.message);
-});
-$('#tmRestoreBtn').addEventListener('click', () => {
-  const c = tmv.commits[tmv.idx];
-  closeTimeMachine();
-  timeMachine('restore', c.sha, c.message);
-});
+function openTimeMachine() { return timeMachine.open(); }
+/* Back, Forward or an address typed: the reader has gone somewhere, and the timeline was for where they were. */
+onRouteChange(() => timeMachine.close());
 
 /* ================= FIND & REPLACE ================= */
 const find = { q: '', cs: false, re: false, matches: [], idx: -1, marks: [] };
@@ -2995,7 +2916,7 @@ $('#replaceAll').addEventListener('click', () => {
 });
 
 /* ================= TIME MACHINE ================= */
-async function timeMachine(kind, sha, msg) {
+async function historyAction(kind, sha, msg) {
   const short = sha.slice(0, 7);
   const first = (msg || '').split('\n')[0];
   const br = state.work.branch;
@@ -3411,6 +3332,7 @@ window.addEventListener('nebula:alpha-access-gated', () => {
   paintRail('alpha-access');
   paintFloatingAction('alpha-access');
   closeNavMenu();
+  timeMachine.close();
 });
 AlphaUI.boot().then(result => {
   if (result.allowed) {

@@ -8,7 +8,7 @@
  * CSS.escape writes it, .class, a tag, [attribute] or [attribute="value"],
  * or a tag at a place among its parent's elements, tag:nth-child(n)),
  * alone or apart by spaces for descendants, closest with a simple selector,
- * dataset, className and classList, style, the form controls' disabled,
+ * dataset, className and classList, style and its setProperty, removeAttribute, the form controls' disabled,
  * checked and value, textContent, append, after, insertAdjacentHTML at the end,
  * listeners, click, focus, contains and replaceChildren. As in Chromium, a control disabled or
  * removed while it has focus lets go of it, and click() on a disabled
@@ -56,6 +56,7 @@ class Element {
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   hasAttribute(name) { return this.attributes.has(name); }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
   get id() { return this.getAttribute('id') || ''; }
   get className() { return this.getAttribute('class') || ''; }
   set className(value) { this.attributes.set('class', String(value)); }
@@ -70,7 +71,14 @@ class Element {
     };
   }
   /* What a module sets on an element's style, kept apart from its markup. */
-  get style() { if (!this.state.style) this.state.style = {}; return this.state.style; }
+  get style() {
+    if (!this.state.style) {
+      this.state.style = {};
+      /* A custom property set the browser's way lands with the rest, under its own name. */
+      Object.defineProperty(this.state.style, 'setProperty', { value(name, value) { this[name] = String(value); }, enumerable: false });
+    }
+    return this.state.style;
+  }
   get href() { return this.getAttribute('href') || ''; }
 
   get disabled() { return this.attributes.has('disabled'); }
@@ -104,7 +112,12 @@ class Element {
     this.childNodes = nodes;
     for (const node of nodes) node.parent = this;
   }
-  replaceChildren() { this.replace([]); }
+  /* The children given, taken out of wherever they were, in place of those it had. */
+  replaceChildren(...nodes) {
+    const given = nodes.map(node => (typeof node === 'string' ? new Text(node) : node));
+    for (const node of given) if (node.parent && node.parent !== this) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node);
+    this.replace(given);
+  }
   appendChild(node) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; this.childNodes.push(node); return node; }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
   /* Taken out of its parent, as the browser's remove() does; nothing when it has none. */

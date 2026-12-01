@@ -60,6 +60,8 @@ export interface PullDetailDeps {
   readonly refresh: () => Promise<unknown>;
   readonly ago: (date: unknown) => string;
   readonly closeIcon: string;
+  /* The page's capabilities applied to the detail drawn: its write controls offered only where pull requests can be written. */
+  readonly applyCapabilities: (root: HTMLElement) => void;
 }
 
 export interface PullDetail {
@@ -120,6 +122,7 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
       const button = doc.createElement('button') as HTMLButtonElement;
       button.className = method === 'merge' ? 'btn btn-primary small' : 'btn btn-ghost small';
       button.textContent = label;
+      button.setAttribute('data-feature', 'pulls.write');
       button.addEventListener('click', async () => {
         wait(true);
         let done = false;
@@ -162,6 +165,7 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
       const button = doc.createElement('button') as HTMLButtonElement;
       button.className = 'btn btn-ghost small';
       button.textContent = label;
+      button.setAttribute('data-feature', 'pulls.write');
       button.addEventListener('click', async () => {
         wait(true);
         try {
@@ -211,9 +215,11 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
       <div class="detail-actions" id="prActions"></div>
       <div id="prFiles" style="margin-top:14px"></div>
       <div id="prComments" style="margin-top:14px"></div>
-      <label class="field-label" for="prNewComment">Add a comment</label>
-      <textarea id="prNewComment" placeholder="Write a comment\u2026"></textarea>
-      <div class="detail-actions"><button class="btn btn-primary small" id="prCommentBtn">Comment \u2726</button></div>`;
+      <div class="detail-compose" data-feature="pulls.write">
+        <label class="field-label" for="prNewComment">Add a comment</label>
+        <textarea id="prNewComment" placeholder="Write a comment\u2026"></textarea>
+        <div class="detail-actions"><button class="btn btn-primary small" id="prCommentBtn">Comment \u2726</button></div>
+      </div>`;
     const part = <T extends HTMLElement = HTMLElement>(selector: string): T => box.querySelector(selector) as T;
     const view: View = { box, number, where: deps.where(), comments: part('#prComments'), asking: 0 };
     shown = view;
@@ -250,6 +256,7 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
         send.disabled = false;
       }
     });
+    deps.applyCapabilities(box);
   }
 
   async function create(chosen: { readonly head?: string; readonly base?: string } = {}): Promise<void> {

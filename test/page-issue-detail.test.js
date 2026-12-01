@@ -33,6 +33,7 @@ function page({ answer = null, dialogs = [], fields = {}, where = 'sandbox/demo'
   const held = [];
   const at = { where };
   const asked = [...dialogs];
+  const applied = [];
   const detail = createIssueDetail({
     document: doc,
     where: () => at.where,
@@ -56,13 +57,15 @@ function page({ answer = null, dialogs = [], fields = {}, where = 'sandbox/demo'
     close: () => log.push(['close']),
     again: number => log.push(['again', number]),
     reload: () => log.push(['reload']),
-    closeIcon: '<svg class="x"></svg>'
+    closeIcon: '<svg class="x"></svg>',
+    /* What declares a feature when the capabilities are applied, and where. */
+    applyCapabilities: root => applied.push([root === box, root.querySelectorAll('[data-feature]').map(el => [el.className === 'detail-compose' ? 'compose' : el.textContent, el.getAttribute('data-feature')])]),
   });
   const answerHeld = value => {
     const request = held.shift();
     if (value instanceof Error) request.reject(value); else request.resolve(value);
   };
-  return { doc, box, detail, log, held, at, answerHeld, part: selector => box.querySelector(selector) };
+  return { doc, box, detail, log, held, at, applied, answerHeld, part: selector => box.querySelector(selector) };
 }
 const kinds = (log, kind) => log.filter(entry => entry[0] === kind);
 
@@ -190,6 +193,15 @@ check('an issue is opened from what the reader wrote, or not without a title', a
   const refused = page({ answer: () => new Error('Gone'), dialogs: [true], fields });
   await refused.detail.create();
   assert.deepStrictEqual([kinds(refused.log, 'toast'), kinds(refused.log, 'reload')], [[['toast', 'Gone', 'err']], []]);
+});
+
+check('its write controls declare that they write issues, and the page\'s capabilities are applied once it is drawn', () => {
+  const p = page({ answer: () => ({ ok: true }) });
+  p.detail.draw(p.box, ISSUE, 3);
+  p.detail.draw(p.box, { ...ISSUE, state: 'closed' }, 3);
+  assert.deepStrictEqual(p.applied, [[true, [['compose', 'issues.write']]], [true, [['compose', 'issues.write']]]]);
+  assert.ok(p.part('.detail-compose #issNewComment') && p.part('.detail-compose #issCommentBtn') && p.part('.detail-compose #issToggleBtn'));
+  assert.ok(!p.part('.detail-compose #issCloseDetail') && !p.part('.detail-compose #issComments'), 'reading and closing the detail are not writes');
 });
 
 /* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */

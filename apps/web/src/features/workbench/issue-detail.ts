@@ -41,6 +41,8 @@ export interface IssueDetailDeps {
   /* The list read again, after an issue closed, reopened or opened. */
   readonly reload: () => void;
   readonly closeIcon: string;
+  /* The page's capabilities applied to the detail drawn: its write controls offered only where issues can be written. */
+  readonly applyCapabilities: (root: HTMLElement) => void;
 }
 
 export interface IssueDetail {
@@ -65,11 +67,13 @@ export function createIssueDetail(deps: IssueDetailDeps): IssueDetail {
       <div class="detail-meta"><span>#${Number(field(issue, 'number')) || 0} by ${escapeHtml(field(issue, 'user') || '')}</span><span>${escapeHtml(deps.ago(field(issue, 'created_at')))}</span></div>
       <div class="detail-body" id="issBody" hidden></div>
       <div id="issComments"></div>
-      <label class="field-label" for="issNewComment">Add a comment</label>
-      <textarea id="issNewComment" placeholder="Write a comment\u2026"></textarea>
-      <div class="detail-actions">
-        <button class="btn btn-primary small" id="issCommentBtn">Comment \u2726</button>
-        <button class="btn btn-ghost small" id="issToggleBtn">${open ? 'Close issue' : 'Reopen issue'}</button>
+      <div class="detail-compose" data-feature="issues.write">
+        <label class="field-label" for="issNewComment">Add a comment</label>
+        <textarea id="issNewComment" placeholder="Write a comment\u2026"></textarea>
+        <div class="detail-actions">
+          <button class="btn btn-primary small" id="issCommentBtn">Comment \u2726</button>
+          <button class="btn btn-ghost small" id="issToggleBtn">${open ? 'Close issue' : 'Reopen issue'}</button>
+        </div>
       </div>`;
     const part = <T extends HTMLElement = HTMLElement>(selector: string): T => box.querySelector(selector) as T;
     const where = deps.where();
@@ -110,6 +114,7 @@ export function createIssueDetail(deps: IssueDetailDeps): IssueDetail {
         toggle.disabled = false;
       }
     });
+    deps.applyCapabilities(box);
   }
 
   async function create(): Promise<void> {

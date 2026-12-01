@@ -39,6 +39,7 @@ function page({ answer = null, dialogs = [], stepUp = null, branch = 'main', whe
   const held = [];
   const at = { where, branch };
   const asked = [...dialogs];
+  const applied = [];
   const detail = createPullDetail({
     document: doc,
     where: () => at.where,
@@ -74,7 +75,9 @@ function page({ answer = null, dialogs = [], stepUp = null, branch = 'main', whe
     merged: (sha, onto) => log.push(['merged', sha, onto]),
     refresh: async () => { log.push(['refresh']); if (refreshFails) throw new Error('Not read again'); },
     ago: date => `ago(${date})`,
-    closeIcon: '<svg class="x"></svg>'
+    closeIcon: '<svg class="x"></svg>',
+    /* What declares a feature when the capabilities are applied, and where. */
+    applyCapabilities: root => applied.push([root === box, root.querySelectorAll('[data-feature]').map(el => [el.className === 'detail-compose' ? 'compose' : el.textContent, el.getAttribute('data-feature')])]),
   });
   const answerHeld = (pathPart, value) => {
     const index = held.findIndex(request => request.path.includes(pathPart));
@@ -82,7 +85,7 @@ function page({ answer = null, dialogs = [], stepUp = null, branch = 'main', whe
     const [request] = held.splice(index, 1);
     if (value instanceof Error) request.reject(value); else request.resolve(value);
   };
-  return { doc, box, detail, log, held, at, answerHeld, part: selector => box.querySelector(selector) };
+  return { doc, box, detail, log, held, at, applied, answerHeld, part: selector => box.querySelector(selector) };
 }
 const kinds = (log, kind) => log.filter(entry => entry[0] === kind);
 const buttons = p => p.part('#prActions').querySelectorAll('button');
@@ -450,6 +453,20 @@ check('a pull request opened from two branches compared has them chosen as its h
   await half.detail.create({ head: 'dev' });
   form.innerHTML = half.asked.bodyHTML;
   assert.deepStrictEqual([picked('prHead'), picked('prBase')], [['dev'], ['main']], 'a side not chosen is the one offered');
+});
+
+check('its write controls declare that they write pull requests, and the page\'s capabilities are applied once it is drawn', () => {
+  const p = page({ answer: () => ({ comments: [] }) });
+  const writes = labels => labels.map(label => [label, 'pulls.write']);
+  p.detail.draw(p.box, PULL, 7);
+  p.detail.draw(p.box, { ...PULL, draft: true }, 7);
+  p.detail.draw(p.box, { ...PULL, state: 'closed' }, 7);
+  assert.deepStrictEqual(p.applied, [
+    [true, writes(['Merge', 'Squash & merge', 'Rebase & merge', '\u2713 Approve', 'Request changes', 'compose'])],
+    [true, writes(['\u2713 Approve', 'Request changes', 'compose'])],
+    [true, writes(['compose'])]
+  ], 'merging, reviewing and commenting; the comment box with its button; and nothing that only reads');
+  assert.ok(p.part('.detail-compose #prNewComment') && p.part('.detail-compose #prCommentBtn'));
 });
 
 /* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */

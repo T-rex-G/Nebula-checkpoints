@@ -1076,6 +1076,8 @@ input:is([type="checkbox"],[type="radio"]):is(:focus,:focus-visible){box-shadow:
 input::placeholder,textarea::placeholder{color:var(--muted)}
 .field-label{display:block;font-size:.78rem;font-weight:500;color:var(--text2);margin:14px 0 6px}
 .field-label:first-child{margin-top:0}
+/* A detail's comment box, held together so its capability covers it whole: its label leads it, so the gap above is the box's. */
+.detail-compose{margin-top:14px}
 .hint{font-size:.75rem;color:var(--muted);margin-top:12px;line-height:1.55}
 /* A link in guidance reads as the text it sits in, marked by its underline -- never the browser's blue. */
 .hint a{color:var(--text);text-decoration:underline;text-decoration-thickness:1px;text-decoration-color:color-mix(in oklab,var(--accent) 65%,transparent);text-underline-offset:3px}

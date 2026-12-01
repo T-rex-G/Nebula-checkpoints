@@ -2635,7 +2635,8 @@ const pullDetail = createPullDetail({
   merged: (sha, branch) => rememberHead(sha, branch),
   refresh: () => refreshRepoMetadata(),
   ago: date => timeAgo(date),
-  closeIcon: META_ICON.close
+  closeIcon: META_ICON.close,
+  applyCapabilities: root => CapabilityUI.apply(root)
 });
 $('#newPrBtn').addEventListener('click', () => pullDetail.create());
 
@@ -2678,7 +2679,8 @@ const issueDetail = createIssueDetail({
   close: () => issueList.close(),
   again: number => issueList.again(number),
   reload: () => loadIssues(),
-  closeIcon: META_ICON.close
+  closeIcon: META_ICON.close,
+  applyCapabilities: root => CapabilityUI.apply(root)
 });
 $('#newIssueBtn').addEventListener('click', () => issueDetail.create());
 

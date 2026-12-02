@@ -1,7 +1,10 @@
+import { JavaLocals } from './uranus-java-locals.ts';
+import { JAVA_UNKNOWN, JAVA_UNTRUSTED } from './uranus-java-values.ts';
 import { MAX_STEPS, alternatives, extend, joinArms, merge, taint, type Guard, type Scope, type Value } from './uranus-cfamily-values.ts';
+import { walkJava } from './uranus-java-control.ts';
 import { SANITISERS, contractOf, sanitised } from './uranus-sanitise.ts';
 import type { Route, RouteUse } from './uranus-surface.ts';
-import { absentName, argumentsOf, at, calleeAt, closing, decorationsBefore, functionsOf, isPunc, isWord, lex, nestedFunctions, parametersOf, table } from './uranus-cfamily-lex.ts';
+import { ternary, absentName, argumentsOf, at, branchBodyEnd, calleeAt, caseBodies, closing, decorationsBefore, functionsOf, isPunc, isWord, lex, nestedFunctions, parametersOf, table } from './uranus-cfamily-lex.ts';
 import type { CToken, Callee, FunctionInfo, Language, Parameter, Span, Tokens } from './uranus-cfamily-lex.ts';
 export type { Language, FunctionInfo, CToken } from './uranus-cfamily-lex.ts';
 export { lex, functionsOf } from './uranus-cfamily-lex.ts';
@@ -73,6 +76,7 @@ interface HelperSink {
 }
 interface Summary {
   returns: Set<number>;
+  conditionalReturns?: Set<number>;
   sinks: HelperSink[];
   file?: string;
 }
@@ -283,6 +287,7 @@ interface Settled {
 type Guards = Map<string, Guard>;
 type Nested = Map<number, FunctionInfo>;
 interface Assignment {
+  start: number;
   names: string[];
   valueStart: number;
   valueEnd: number;
@@ -306,8 +311,17 @@ class Walker {
   readonly settled: Settled[];
   currentScope: Scope | undefined;
 
+  readonly javaLocals?: JavaLocals;
+  javaExpression(from: number, to: number, scope: Scope) {
+    return this.javaOpaque ? JAVA_UNKNOWN : this.javaLocals?.read(from, to, scope) ?? JAVA_UNKNOWN;
+  }
+  forgetJavaFacts(scope: Scope, from: number, to: number): void {
+    this.javaLocals?.forget(scope, from, to);
+  }
+
   constructor(file: CFile, language: Language, tokens: Tokens, program: Program | null) {
     this.file = file;
+    if (language === 'java' && !/\\u+[a-f\d]{4}/i.test(file.text)) this.javaLocals = new JavaLocals(tokens);
     this.path = file.path;
     this.language = language;
     this.tokens = tokens;
@@ -353,11 +367,19 @@ class Walker {
       }
     };
     mark(positive, blockFrom, blockTo);
-    if (negative.size && this.exits(blockFrom, blockTo)) mark(negative, blockTo + 1, fnEnd);
+    if (negative.size && this.exits(blockFrom, blockTo)) {
+      const end = this.javaLocals ? this.javaLocals.guardEnd(conditionFrom - 2, blockFrom) : fnEnd;
+      mark(negative, blockTo + 1, end);
+    }
   }
 
   /* Whether a block leaves: a return, a throw, an exit, a die, an abort. */
   exits(from: number, to: number): boolean {
+    if (this.javaLocals) {
+      const first = this.tokens[from + Number(isPunc(this.tokens[from], '{'))];
+      return isWord(first, 'return') || isWord(first, 'throw');
+    }
+
     for (let k = from; k <= to && k < this.tokens.length; k += 1) {
       const token = at(this.tokens, k);
       if (token.t === 'id' && /^(return|throw|exit|die|abort|continue|break|panic|http\.Error)$/.test(token.v)) return true;
@@ -504,6 +526,7 @@ class Walker {
   /* Roles of a function's parameters, and the values they start with. */
   enter(fn: FunctionInfo, scope: Scope, summaryMode: { index: number } | null): { roles: Roles; params: Parameter[] } {
     const roles: Roles = { request: new Set(), writer: new Set(), gin: new Set(), echo: new Set(), fiber: new Set(), response: new Set() };
+    this.javaLocals?.reset(scope);
     const params = parametersOf(this.tokens, fn.params, this.language);
     /* Go lists `a, b string`: a bare name takes the next parameter's type. */
     if (this.language === 'go') {
@@ -558,9 +581,14 @@ class Walker {
   evaluate(from: number, to: number, scope: Scope, roles: Roles): Value | null {
     const tokens = this.tokens;
     /* `cond ? a : b` is a or b, never the condition; PHP's `a ?: b` is a or b */
-    const choice = this.language === 'go' ? null : this.ternary(from, to);
+    if (this.javaLocals && isPunc(tokens[from], '(') && closing(tokens, from) === to - 1) {
+      while (isPunc(tokens[from], '(') && closing(tokens, from) === to - 1) { from++; to--; }
+    }
+    const choice = this.language === 'go' ? null : ternary(tokens, from, to);
     if (choice) {
       const [question, colon] = choice;
+      const decision = this.javaExpression(from, question, scope);
+      if (decision.kind === 'boolean') return decision.value ? this.evaluate(question + 1, colon, scope, roles) : this.evaluate(colon + 1, to, scope, roles);
       const left = colon === question + 1 ? this.evaluate(from, question, scope, roles) : this.evaluate(question + 1, colon, scope, roles);
       const right = this.evaluate(colon + 1, to, scope, roles);
       const fallback = absentName(tokens, from, question);
@@ -643,7 +671,7 @@ class Walker {
           if (helper && helper.returns.size) {
             for (const index of helper.returns) {
               const arg = argsValue.each[index] ?? null;
-              if (arg) value = merge(value, extend(arg, this.path, token.line, `returned by ${name}`));
+              if (arg) value = merge(value, extend(arg, this.path, token.line, `returned by ${name}`, helper.conditionalReturns?.has(index) ? { conditional: true } : {}));
             }
           }
           /* a request object's own fields: dto.getName(), form.Name(), $input->name() */
@@ -668,24 +696,6 @@ class Walker {
     }
     if (!value || comparison) return null;
     return { ...value, built: value.built || built, sql: value.sql || SQL_WORDS.test(literal), html: value.html || HTML_TEXT.test(literal), lead: leadLiteral !== null ? leadLiteral : value.lead };
-  }
-
-  /* The `?` and `:` of a conditional expression at the top of [from, to), or null. */
-  ternary(from: number, to: number): readonly [number, number] | null {
-    const tokens = this.tokens;
-    let depth = 0;
-    let question = -1;
-    let pending = 0;
-    for (let k = from; k < to; k += 1) {
-      const token = at(tokens, k);
-      if (token.t !== 'punc') continue;
-      if (token.v === '(' || token.v === '[' || token.v === '{') depth += 1;
-      else if (token.v === ')' || token.v === ']' || token.v === '}') depth -= 1;
-      else if (depth !== 0) continue;
-      else if (token.v === '?') { if (question === -1) question = k; else pending += 1; }
-      else if (token.v === ':' && question !== -1) { if (pending === 0) return [question, k]; pending -= 1; }
-    }
-    return null;
   }
 
   /* `m.get("k")` on a local that holds a value under "k": that value; undefined when the call is not one. */
@@ -800,7 +810,39 @@ class Walker {
    * is followed after it. A function inside is walked on its own with the
    * scope it closes over; one marked skipOnly is stepped over.
    */
+  javaConditional = false;
+  javaOpaque = false;
+
   walkRange(from: number, to: number, scope: Scope, roles: Roles, nested: Nested, guards: Guards, fn: WalkFn): void {
+    const locals = this.javaLocals;
+    if (!locals || this.javaOpaque) {
+      this.walkLegacyRange(from, to, scope, roles, nested, guards, fn);
+      return;
+    }
+    const inherited = this.javaConditional;
+    const saved = this.currentScope;
+    try {
+      walkJava(this.tokens, from, to, scope, {
+        copy: s => locals.copy(s), join: (s, arms, covered) => locals.join(s, arms, covered),
+        value: (a, b, s) => this.javaExpression(a, b, s),
+        head: (a, b, s, conditional) => {
+          this.currentScope = s;
+          this.javaConditional = inherited || conditional;
+          this.header(a, b, s, roles, guards, fn);
+        },
+        leaf: (a, b, s, conditional, opaque) => {
+          this.javaConditional = inherited || conditional;
+          this.javaOpaque = opaque;
+          if (opaque) this.forgetJavaFacts(s, a, b);
+          this.walkLegacyRange(a, b, s, roles, nested, guards, fn);
+          if (opaque) this.forgetJavaFacts(s, a, b);
+          this.javaOpaque = false;
+        }
+      });
+    } finally { this.javaConditional = inherited; this.javaOpaque = false; this.currentScope = saved; }
+  }
+
+  walkLegacyRange(from: number, to: number, scope: Scope, roles: Roles, nested: Nested, guards: Guards, fn: WalkFn): void {
     const tokens = this.tokens;
     const saved = this.currentScope;
     this.currentScope = scope;
@@ -917,15 +959,7 @@ class Walker {
 
   /* Where the body starting at `start` ends: past its closing brace, or past the one statement; -1 when it cannot be bounded. */
   bodyEnd(start: number, to: number): number {
-    const tokens = this.tokens;
-    if (isPunc(tokens[start], '{')) {
-      const close = closing(tokens, start);
-      return close === -1 || close >= to ? -1 : close + 1;
-    }
-    const first = tokens[start];
-    if (this.language === 'go' || !first || isPunc(first, ':') || (first.t === 'id' && /^(if|while|for|foreach|switch|try|do|else|elseif)$/.test(first.v))) return -1;
-    const end = this.statementEnd(start, to);
-    return isPunc(tokens[end], ';') ? end + 1 : end;
+    return branchBodyEnd(this.tokens, this.language, start, to, (from, end) => this.statementEnd(from, end));
   }
 
   arm(start: number, end: number, scope: Scope, roles: Roles, nested: Nested, guards: Guards, fn: WalkFn): Scope {
@@ -937,25 +971,9 @@ class Walker {
 
   /* A switch's cases between its braces, each an arm added to `arms`; true when there is a default. */
   caseArms(open: number, end: number, scope: Scope, roles: Roles, nested: Nested, guards: Guards, fn: WalkFn, arms: Scope[]): boolean {
-    const tokens = this.tokens;
-    const close = end - 1;
-    const labels: number[] = [];
-    let depth = 0;
-    for (let m = open + 1; m < close; m += 1) {
-      const token = at(tokens, m);
-      if (token.t === 'punc' && (token.v === '(' || token.v === '[' || token.v === '{')) depth += 1;
-      else if (token.t === 'punc' && (token.v === ')' || token.v === ']' || token.v === '}')) depth -= 1;
-      else if (depth === 0 && (isWord(token, 'case') || isWord(token, 'default'))) labels.push(m);
-    }
-    if (!labels.length) { arms.push(this.arm(open + 1, close, scope, roles, nested, guards, fn)); return false; }
-    labels.forEach((label, position) => {
-      const next = labels[position + 1] ?? close;
-      /* the label ends at its colon (`case 'a':`, PHP's `case 'a';` too) or Java's arrow */
-      let body = label + 1;
-      while (body < next && !isPunc(tokens[body], ':') && !isPunc(tokens[body], ';') && !(this.language === 'java' && isPunc(tokens[body], '->'))) body += 1;
-      arms.push(this.arm(Math.min(body + 1, next), next, scope, roles, nested, guards, fn));
-    });
-    return labels.some(label => isWord(tokens[label], 'default'));
+    const groups = caseBodies(this.tokens, open, end, this.language);
+    for (const [start, stop] of groups.bodies) arms.push(this.arm(start, stop, scope, roles, nested, guards, fn));
+    return groups.covered;
   }
 
   /* Functions written inside a statement -- a handler passed inline -- walked with the scope they close over. */
@@ -974,7 +992,9 @@ class Walker {
   assign(assigned: Assignment, scope: Scope, roles: Roles, guards: Guards, fn: WalkFn): void {
     const { names, valueStart, valueEnd, append } = assigned;
     const tokens = this.tokens;
+    this.forgetJavaFacts(scope, valueStart, valueEnd);
     const value = this.evaluate(valueStart, valueEnd, scope, roles);
+    const fact = this.javaLocals && !append ? this.javaExpression(valueStart, valueEnd, scope) : JAVA_UNKNOWN;
     this.sinksIn(valueStart, valueEnd, scope, roles, guards, fn);
     const line = tokens[valueStart] ? at(tokens, valueStart).line : tokens[valueEnd - 1] ? at(tokens, valueEnd - 1).line : 0;
     for (const name of names) {
@@ -986,6 +1006,7 @@ class Walker {
       /* `via`: the names a value was held in on its way here, so a check on one settles what was built from it */
       scope.set(name, merge(previous, value ? { ...extend(value, this.path, line, `assigned to ${name}`), via: [...(value.via || []), name].slice(-12) } : null));
     }
+    this.javaLocals?.assign(scope, assigned.start, valueStart - 1, fact.kind === 'unknown' && value ? JAVA_UNTRUSTED : fact);
     this.binders(valueStart, valueEnd, scope, roles);
   }
 
@@ -1097,7 +1118,7 @@ class Walker {
     if (isPunc(tokens[m + 1], '=') || isPunc(tokens[m + 1], '>')) return null;
     const valueStart = m + 1;
     const valueEnd = this.statementEnd(valueStart, close);
-    return { names, valueStart, valueEnd, append: op.v === '.=' || op.v === '+=' || op.v === '??=' };
+    return { start: k, names, valueStart, valueEnd, append: op.v === '.=' || op.v === '+=' || op.v === '??=' };
   }
 
   /* json.NewDecoder(r.Body).Decode(&x), c.ShouldBindJSON(&x), $x populated by a binder */
@@ -1161,6 +1182,8 @@ class Walker {
   statement(from: number, to: number, scope: Scope, roles: Roles, guards: Guards, fn: WalkFn): void {
     const tokens = this.tokens;
     const first = tokens[from];
+    this.javaLocals?.declare(scope, from, to);
+    this.forgetJavaFacts(scope, from, to);
     if (this.language === 'php' && first && first.t === 'id' && ['echo', 'print'].includes(first.v)) {
       const value = this.evaluate(from + 1, to, scope, roles);
       if (value) this.report('html', value, first.line, guards, from + 1, to);
@@ -1171,7 +1194,10 @@ class Walker {
     }
     if (first && isWord(first, 'return')) {
       const value = this.evaluate(from + 1, to, scope, roles);
-      if (value && this.summary && typeof value.param === 'number' && Number.isInteger(value.param)) this.summary.returns.add(value.param);
+      if (value && this.summary && typeof value.param === 'number' && Number.isInteger(value.param)) {
+        this.summary.returns.add(value.param);
+        if (this.javaLocals && (this.javaConditional || value.conditional)) (this.summary.conditionalReturns ??= new Set()).add(value.param);
+      }
       /* Spring: return "redirect:" + x; a @ResponseBody string of HTML */
       if (value && this.language === 'java') {
         const literal = tokens[from + 1] && at(tokens, from + 1).t === 'str' ? at(tokens, from + 1).v : '';
@@ -1188,6 +1214,12 @@ class Walker {
 
   /* Every call in [from, to) checked against the sinks. */
   sinksIn(from: number, to: number, scope: Scope, roles: Roles, guards: Guards, fn: WalkFn): void {
+    this.forgetJavaFacts(scope, from, to);
+    const inherited = this.javaConditional;
+    if (!this.javaOpaque && this.javaLocals?.visitChoice(scope, from, to, (a, b, conditional) => {
+      this.javaConditional = inherited || conditional;
+      try { this.sinksIn(a, b, scope, roles, guards, fn); } finally { this.javaConditional = inherited; }
+    })) return;
     const tokens = this.tokens;
     for (let k = from; k < to; k += 1) {
       const shell = at(tokens, k);
@@ -1211,7 +1243,7 @@ class Walker {
           const value = this.evaluate(arg[0], arg[1], scope, roles);
           if (!value || (value.cleared && value.cleared.has(sink.kind))) continue;
           const through = extend(value, this.path, at(tokens, k).line, `passed to ${helperName}`);
-          const flags = { conditional: Boolean(through.conditional || sink.flags.conditional), built: Boolean(through.built || sink.flags.built), sql: Boolean(through.sql || sink.flags.sql), html: Boolean(through.html || sink.flags.html) };
+          const flags = { conditional: Boolean(this.javaConditional || through.conditional || sink.flags.conditional), built: Boolean(through.built || sink.flags.built), sql: Boolean(through.sql || sink.flags.sql), html: Boolean(through.html || sink.flags.html) };
           /* a sink that needs a built string: the caller's value must be one, or carry the need on */
           const unmet = sink.requires === 'built' && !(through.built || through.sql || through.whole);
           if (unmet && !(this.summary && through.kind === 'parameter')) continue;
@@ -1459,7 +1491,7 @@ class Walker {
   report(kind: SinkKind, value: Value | null, line: number, guards: Guards, from: number, to: number): void {
     if (!value || (value.cleared && value.cleared.has(kind))) return;
     if (this.summary && value.param !== undefined && value.param !== null && value.kind === 'parameter') {
-      if (this.summary.sinks.length < 8) this.summary.sinks.push({ kind, param: value.param, path: this.path, line, steps: [{ path: this.path, line, role: 'sink', note: `used in ${SINKS[kind].label}` }], flags: { built: value.built, sql: value.sql, html: value.html, conditional: Boolean(value.conditional) }, requires: value.requires || null });
+      if (this.summary.sinks.length < 8) this.summary.sinks.push({ kind, param: value.param, path: this.path, line, steps: [{ path: this.path, line, role: 'sink', note: `used in ${SINKS[kind].label}` }], flags: { built: value.built, sql: value.sql, html: value.html, conditional: Boolean(this.javaConditional || value.conditional) }, requires: value.requires || null });
       return;
     }
     if (value.kind === 'parameter') return;
@@ -1477,8 +1509,9 @@ class Walker {
     if (!steps.some(step => step.role === 'sink')) steps.push({ path, line, role: 'sink', note: `used in ${spec.label}` });
     const judgement = JUDGEMENT_SINKS.has(kind);
     const weak = Boolean(value.weakRoute);
-    const verdict = guard || judgement || weak || value.conditional ? 'needs-validation' : 'confirmed';
-    const blocker: Blocker | null = guard ? { reason: 'guarded', path: guard.path, line: guard.line } : judgement ? { reason: kind } : weak ? { reason: 'weak-source' } : value.conditional ? { reason: 'conditional' } : null;
+    const conditional = this.javaConditional || value.conditional;
+    const verdict = guard || judgement || weak || conditional ? 'needs-validation' : 'confirmed';
+    const blocker: Blocker | null = guard ? { reason: 'guarded', path: guard.path, line: guard.line } : judgement ? { reason: kind } : weak ? { reason: 'weak-source' } : conditional ? { reason: 'conditional' } : null;
     this.flows.push({ rule: spec.rule, kind, severity: spec.severity, path, line, source: value.kind, verdict, blocker, trace: steps, viaHelper });
   }
 }
@@ -1845,6 +1878,7 @@ class Program {
       const nested: Nested = new Map(entry.functions.filter(fn => fn !== pick.fn && fn.body[0] > pick.fn.body[0] && fn.body[1] < pick.fn.body[1]).map(fn => [this.headerStart(entry.tokens, fn), fn]));
       try { walker.walk(pick.fn, scope, roles, nested); } catch { continue; }
       for (const returned of own.returns) if (returned === param.index) summary.returns.add(param.index);
+      if (own.conditionalReturns?.has(param.index)) (summary.conditionalReturns ??= new Set()).add(param.index);
       for (const sink of own.sinks) if (sink.param === param.index) summary.sinks.push(sink);
     }
     return summary;

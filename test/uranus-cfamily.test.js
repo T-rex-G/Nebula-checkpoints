@@ -266,6 +266,8 @@ func stats(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }`);
 
 /* ---- Java ------------------------------------------------------------------------- */
 
+require('./helpers/uranus-java-feasibility.js').checkJavaFeasibility(analyseCFamily);
+
 function controller(body, imports = '') {
   return `package com.example;\n\nimport org.springframework.web.bind.annotation.*;\n${imports}\n@RestController\n@RequestMapping("/api")\npublic class UserController {\n${body}\n}\n`;
 }

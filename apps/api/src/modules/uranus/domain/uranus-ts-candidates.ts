@@ -36,8 +36,12 @@ export function mayUseChildProcess(text: string): boolean {
   return childProcessModule.test(text) || text.includes('\\');
 }
 
+export function mayUseKoa(text: string): boolean {
+  return /['"`]koa['"`]/.test(text) || text.includes('\\');
+}
+
 export function hasNamedSemanticSink(text: string): boolean {
-  return MARKUP_PROPERTIES.test(text) || mongooseModule.test(text) ||
+  return MARKUP_PROPERTIES.test(text) || mongooseModule.test(text) || (/\bredirect\b/.test(text) && mayUseKoa(text)) ||
     (childProcessModule.test(text) && /\b(?:spawn|execFile)(?:Sync)?\b/.test(text)) || (filesystemModule.test(text) && filesystemOperation.test(text)) || /\b(?:write|writeln|query|execute)\b/.test(text);
 }
 

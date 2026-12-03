@@ -1,5 +1,17 @@
 # Uranus 3.0 qualification
 
+## Koa middleware and Java replay
+
+At baseline `36c153f`, PR CI, push CI and alpha.17 qualification passed. The Java replay reproduced every case decision and finding identity in the 2,038-case pinned OWASP sample. Java F1 improved from 56.5% at `bef3dd9` to 63.2% at `36c153f`, with recall at 51.1%. Confirmed-only recall fell from 16.0% to 8.1%. [Java confusion matrices and verdict counts](uranus-java-before-after.tsv)
+
+The Koa checkpoint binds the receiver of registered generator middleware and the first parameter of modern middleware to the application instance. On 16 pinned OpenSSF pairs, exact vulnerable-site recall rose from 2/16 to 3/16. Confirmed recall stayed at 1/16. Ten patched sites had comparable exact labels, with one alert on each version of the engine. Precision on those labelled observations rose from 2/3 to 3/4. Vulnerable-site hit plus quiet patched hunk improved from one pair to two. The gain was a review lead in the development split. The four held-out vulnerable sites remained undetected.
+
+On the cross-file application subset, both versions found five of eight labelled sinks and four of eight exact source/sink paths. Two of five held-out sinks were found. This corpus supplies positive labels only. The Halloween fixture's label JSON could not be parsed. Unknown leading URL expressions, host trust, dynamic registration and opaque helper returns remain open questions. A quiet patched hunk does not establish that the application is safe. The candidate emitted ten additional unlabelled alerts across the OpenSSF snapshots. Their correctness is unknown. [Pins, file filters, scoring and results](uranus-3.0-results.json)
+
+For Claude integration, consume the PR #84 head after validating its merge tree against the current PR #82 head. Keep the engine at 3.0.0. Regenerate the ruleset digest and repeat the qualification gates if the analyzer input graph changes.
+
+## Original 3.0 qualification
+
 Uranus 3.0 corrected five verdicts on eight controlled JavaScript/TypeScript transformations. Four previously silent flows now retain a review lead, and a confirmed alert on genuinely escaped HTML text disappeared. Across 2,938 independently labelled cases and controls, **zero case outcomes changed**. The release also lets an authorized audit owner export the recorded coverage decision for an exact revision and verify it offline. Uranus remains suitable for advisory review. Independent recall is too low to treat a quiet scan as release clearance.
 
 The comparison begins at 2.5 commit `61654dfc588a972ed4e88fcf9652aabcf7cb2586`. The candidate was frozen at `b761f86a8917e6b9144be6e09ac6fb8799a67914` before the held-back labels were opened. A subsequent file-size check required moving the identical member-chain parser into the token-shape module. The full evaluation was rerun on the combined product at `96ba4641da016190a7957e2dffa68906bf118d86`, ruleset `07fa4da9fc33ce964763a62eacbd76a3790b0464d23b67877bd17a3f1128673c`. The two fingerprints identify distinct source graphs. The held-back set was blind for the first freeze only. [Machine-readable results](uranus-3.0-results.json) · [Architecture and four investment decisions](../architecture/URANUS_SEMANTIC_EVIDENCE.md)

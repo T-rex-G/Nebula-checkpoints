@@ -1,7 +1,8 @@
 /* Bounded semantic evidence for JavaScript and TypeScript rendering and server-side calls. */
 import ts from 'typescript';
-import { MONGO_METHODS, mayContainMarkupSink, mayContainSemanticSink, mayUseChildProcess, mayUseMongoose, mayUseNodeFilesystem } from './uranus-ts-candidates.ts';
+import { MONGO_METHODS, mayContainMarkupSink, mayContainSemanticSink, mayUseChildProcess, mayUseKoa, mayUseMongoose, mayUseNodeFilesystem } from './uranus-ts-candidates.ts';
 import { isOrdinaryHtmlReceiver, semanticSink } from './uranus-ts-framework.ts';
+import { koaRedirect, redirectValue } from './uranus-ts-koa.ts';
 import { commandCall, type CommandBlocker, type Shell } from './uranus-ts-child-process.ts';
 import { filesystemPaths, fixedPathChoice } from './uranus-ts-filesystem.ts';
 import { restrictedDirectory } from './uranus-ts-path-guard.ts';
@@ -13,7 +14,7 @@ import { createSemanticReader, type SemanticValue } from './uranus-ts-values.ts'
 import type { FlowFile, FlowRecord, CallSites, TracedFlowRecord } from './uranus-flow.ts';
 import type { Step } from './uranus-cfamily.ts';
 
-export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | CommandBlocker;
+export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | 'redirect-authority' | CommandBlocker;
 export interface SemanticStats {
   files: number;
   nodes: number;
@@ -84,7 +85,7 @@ function browserRoot(node: ts.Node): ts.Identifier | null {
   return ts.isIdentifier(root) && ['window', 'document', 'globalThis', 'self'].includes(root.text) ? root : null;
 }
 
-function traced(value: SemanticValue, path: string, line: number, kind: 'sql' | 'dom' | 'path' | 'nosql' | 'command', label: string,
+function traced(value: SemanticValue, path: string, line: number, kind: 'sql' | 'dom' | 'path' | 'nosql' | 'command' | 'redirect', label: string,
   blocker: SemanticReason | null, pathOf: (node: ts.Node) => string): FlowRecord | null {
   if (value.kind !== 'input' || !value.origin) return null;
   const origin = value.origin;
@@ -100,7 +101,7 @@ function traced(value: SemanticValue, path: string, line: number, kind: 'sql' | 
   trace.push({ path, line, role: 'sink', note: label });
   const valueReason = value.reason === 'declared-input' || value.reason === 'unverified-tag' ? value.reason : null;
   const reason = (kind === 'nosql' ? 'nosql' : blocker) ?? valueReason ?? (value.conditional ? 'conditional' : null);
-  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011' }[kind], kind, severity: kind === 'sql' || kind === 'command' ? 'critical' : 'serious', path, line,
+  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011', redirect: 'SEC-020' }[kind], kind, severity: kind === 'sql' || kind === 'command' ? 'critical' : kind === 'redirect' ? 'warning' : 'serious', path, line,
     source: 'a modeled application input', verdict: reason ? 'needs-validation' : 'confirmed',
     blocker: reason ? { reason } : null, trace, viaHelper: trace.some(step => step.path !== path) ? 'file' : null };
 }
@@ -132,6 +133,7 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
     let reader: ReturnType<typeof createSemanticReader> | undefined;
     const values = () => reader ??= createSemanticReader(checker, project.pathOf, stop, project.files);
     let visited = 0, interrupted = false;
+    const koa = project.files.some(file => mayUseKoa(file.text));
     const mongoose = project.files.some(file => mayUseMongoose(file.text));
     for (const file of project.files) {
       const path = project.pathOf(file);
@@ -221,6 +223,16 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
             const at = file.getLineAndCharacterOfPosition(node.arguments.pos - 1).line + 1;
             const flow = traced(argument.value, path, at, 'command', 'supplied in the child process argument position', argument.blocker, project.pathOf);
             if (flow && admit('SEC-011', at)) analyzed.push(flow);
+          }
+        }
+        if (koa && ts.isCallExpression(node)) {
+          const argument = koaRedirect(node, checker);
+          if (argument && values().reachable(node)) {
+            const at = lineOf(nameOfSite(node));
+            const value = redirectValue(argument, values().read);
+            const flow = traced(value, path, at, 'redirect', 'supplied as the Koa redirect destination', 'redirect-authority', project.pathOf);
+            if (flow && admit('SEC-020', at)) analyzed.push(flow);
+            if (value.kind === 'unknown') stats.unresolvedOperations++;
           }
         }
         if (filesystem && ts.isCallExpression(node)) {

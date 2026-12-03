@@ -30,6 +30,10 @@ const writesByFile = new WeakMap<ts.SourceFile, Writes>();
 const platformClasses = new Set(['DOMParser', 'Document', 'HTMLDocument', 'Element', 'HTMLElement', 'ShadowRoot', 'Range', 'Function', 'String']);
 function receiverKey(expr: ts.Expression, checker: ts.TypeChecker, depth = 0): string {
   const node = unwrap(expr);
+  if (node.kind === ts.SyntaxKind.ThisKeyword) {
+    for (let p: ts.Node = node.parent; p && !ts.isSourceFile(p); p = p.parent)
+      if (ts.isClassLike(p) || (ts.isFunctionLike(p) && !ts.isArrowFunction(p))) return p.getSourceFile().fileName + ':this:' + p.pos;
+  }
   if (depth < 12) {
     if (ts.isIdentifier(node)) {
       const decl = checker.getSymbolAtLocation(node)?.valueDeclaration;

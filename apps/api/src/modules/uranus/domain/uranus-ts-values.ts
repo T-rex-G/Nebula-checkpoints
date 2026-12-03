@@ -3,6 +3,8 @@ import ts from 'typescript';
 import { constantTruth, controlReader, guardedComparison, primitive, runtimeFunction, subtractGuards, type ControlFacts } from './uranus-ts-control.ts';
 import { constructedPath, fixedPathChoice, pathOperation } from './uranus-ts-filesystem.ts';
 import { frameworkValue } from './uranus-ts-framework.ts';
+import { mayUseKoa } from './uranus-ts-candidates.ts';
+import { koaInput } from './uranus-ts-koa.ts';
 import { firstExpressHandler, semanticRequestInput } from './uranus-ts-sql.ts';
 import { constInitializer, member, unwrap } from './uranus-ts-symbols.ts';
 import { htmlTextPieces } from './uranus-sanitise.ts';
@@ -102,6 +104,7 @@ function staticName(node: ts.PropertyName | ts.Expression): string | undefined {
 
 export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.Node) => string,
     stop: () => boolean, files: readonly ts.SourceFile[] = []) {
+  const koa = files.some(file => mayUseKoa(file.text));
   const definitions = new Map<ts.Symbol, Definition[]>();
   const calls = new Map<RuntimeFunction, ts.CallExpression[]>();
   const routeParameters = new Set<ts.Symbol>();
@@ -692,6 +695,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       const id = symbol(parameter.name);
       return !!id && routeParameters.has(id) && !env.has(id);
     });
+    if (koa && !request && koaInput(node, checker)) return { kind: 'input', origin: node };
     if (request) return { kind: 'input', origin: node, conditional: request.conditional, filterOperand: request.objectInput ? node : undefined };
     if (ts.isObjectLiteralExpression(node)) return record(node, env);
     if (ts.isIdentifier(node)) {

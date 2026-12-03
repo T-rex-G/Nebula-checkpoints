@@ -177,6 +177,19 @@ export function methodReplaced(site: ts.Node, receiver: ts.Expression, name: str
   return !!(own?.has(name) || own?.has('*') || patch?.has(name) || patch?.has('*'));
 }
 
+// The same global constructor is visible from every module in the virtual project.
+export function queryPlatformChanged(file: ts.SourceFile, checker: ts.TypeChecker): boolean {
+  if (!/URLSearchParams|globalThis|window|self|\\/.test(file.text)) return false;
+  const writes = writesIn(file, checker);
+  if (writes.globals.has('URLSearchParams')) return true;
+  for (const global of ['global/URLSearchParams', 'global/window/URLSearchParams',
+    'global/self/URLSearchParams', 'global/globalThis/URLSearchParams']) {
+    const proto = writes.members.get(global + '/prototype'), ctor = writes.members.get(global);
+    if (proto?.has('get') || proto?.has('*') || ctor?.has('prototype') || ctor?.has('*')) return true;
+  }
+  return false;
+}
+
 /* Resolve the lexical import itself. A locally declared lookalike or a
  * type-only import used as a value has no runtime library identity. */
 function importedName(node: ts.Identifier, checker: ts.TypeChecker, use: ImportUse): ImportOrigin | null {

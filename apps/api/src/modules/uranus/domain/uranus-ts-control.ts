@@ -204,3 +204,10 @@ export function guardedComparison(expression: ts.Expression, guards: ReadonlyMap
   }
   return false;
 }
+
+export function scalarOperand(left: ts.Expression, right: ts.Expression): ts.Expression | undefined {
+  const type = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
+  const tag = type === left ? right : left;
+  return type && ts.isStringLiteralLike(tag) && ['string', 'number', 'boolean', 'bigint'].includes(tag.text)
+    ? unwrap(type.expression) : undefined;
+}

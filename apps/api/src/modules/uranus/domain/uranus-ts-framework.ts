@@ -12,7 +12,7 @@ type FrameworkRole = 'route' | 'snapshot' | 'params' | 'param-map' | 'sanitizer'
   'declared-route' | 'declared-snapshot' | 'declared-params' | 'declared-param-map';
 type Role = BrowserRole | FrameworkRole;
 type InputModel = 'input' | 'possible-input';
-type ValueModel = InputModel | 'encoded-text' | 'scalar';
+type ValueModel = InputModel | 'page-query' | 'encoded-text' | 'scalar';
 
 export interface SemanticSink {
   readonly site?: ts.Node;
@@ -141,7 +141,6 @@ function roleOf(expression: ts.Expression, checker: ts.TypeChecker, depth = 0): 
           roleOf(qualified.base, checker, depth + 1) === 'window') return 'dom-parser';
     }
     if (node.arguments?.[0] && inputOf(node.arguments[0], checker, depth + 1) === 'input') {
-      if (globalName(constructor, 'URLSearchParams', checker)) return 'external-search';
       if (globalName(constructor, 'URL', checker)) return 'external-url';
     }
   }
@@ -181,6 +180,10 @@ function inputOf(expression: ts.Expression, checker: ts.TypeChecker, depth: numb
 export function frameworkValue(expression: ts.Expression, checker: ts.TypeChecker): ValueModel | null {
   const node = unwrap(expression);
   const source = inputOf(node, checker, 0);
+  if (source === 'input') {
+    const key = member(node, checker);
+    if (key?.name === 'search' && roleOf(key.base, checker) === 'location' && !methodReplaced(node, key.base, 'search', checker)) return 'page-query';
+  }
   if (source) return source;
   if (!ts.isCallExpression(node)) return null;
   const callee = unwrap(node.expression);

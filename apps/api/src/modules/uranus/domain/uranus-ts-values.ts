@@ -1,12 +1,13 @@
 // Demand-driven reaching definitions and call-site return values for the bounded JS/TS project.
 import ts from 'typescript';
-import { constantTruth, controlReader, guardedComparison, primitive, runtimeFunction, subtractGuards, type ControlFacts } from './uranus-ts-control.ts';
+import { constantTruth, scalarOperand, controlReader, guardedComparison, primitive, runtimeFunction, subtractGuards, type ControlFacts } from './uranus-ts-control.ts';
 import { constructedPath, fixedPathChoice, pathOperation } from './uranus-ts-filesystem.ts';
+import { queryProjection } from './uranus-ts-query.ts';
 import { frameworkValue } from './uranus-ts-framework.ts';
 import { mayUseKoa } from './uranus-ts-candidates.ts';
 import { koaInput } from './uranus-ts-koa.ts';
 import { firstExpressHandler, semanticRequestInput } from './uranus-ts-sql.ts';
-import { constInitializer, member, unwrap } from './uranus-ts-symbols.ts';
+import { constInitializer, member, queryPlatformChanged, unwrap } from './uranus-ts-symbols.ts';
 import { htmlTextPieces } from './uranus-sanitise.ts';
 
 export interface SemanticValue {
@@ -14,6 +15,8 @@ export interface SemanticValue {
   readonly origin?: ts.Node;
   readonly steps?: readonly ts.Node[];
   readonly conditional?: boolean;
+  readonly wholeQuery?: true;
+  readonly unresolvedReturn?: true;
   readonly pathConstruction?: true;
   /** Runtime shape for query fields. A node witnesses an unrestricted Express field. */
   readonly filterOperand?: ts.Node | 'primitive';
@@ -52,13 +55,6 @@ interface Definition {
   readonly value?: SemanticValue;
 }
 type RuntimeFunction = ts.FunctionLikeDeclaration & { body: ts.ConciseBody };
-
-function scalarOperand(left: ts.Expression, right: ts.Expression): ts.Expression | undefined {
-  const type = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
-  const tag = type === left ? right : left;
-  return type && ts.isStringLiteralLike(tag) && ['string', 'number', 'boolean', 'bigint'].includes(tag.text)
-    ? unwrap(type.expression) : undefined;
-}
 
 function through(value: SemanticValue, node: ts.Node): SemanticValue {
   const project = value.project;
@@ -139,11 +135,11 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       const open = values.find(v => v.filterOperand && v.filterOperand !== 'primitive');
       const filterOperand = open?.filterOperand ?? (values.every(v => v.filterOperand === 'primitive' || v.kind === 'scalar' ||
         v.kind === 'literal') ? 'primitive' : undefined);
-      return { ...source, conditional: source.conditional || conditional, filterOperand };
+      return { ...source, conditional: source.conditional || conditional, filterOperand, wholeQuery: values.every(v => v.wholeQuery) || undefined };
     }
     const first = values[0];
+    if (first && values.length === 1) return first;
     if (values.some(value => value.project)) {
-      if (values.length === 1 && first) return first;
       return { kind: 'unknown', truth: values.every(value => value.truth === true) ? true : undefined,
         project(name, depth) {
             if (depth >= MAX_DEPTH || !visit()) return cutoff();
@@ -593,7 +589,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
 
   function concatenate(parts: readonly SemanticValue[], text: readonly string[] | undefined): SemanticValue {
     const source = parts.find(value => value.kind === 'input');
-    if (source) return { ...source, filterOperand: 'primitive' };
+    if (source) return { ...source, wholeQuery: undefined, filterOperand: 'primitive' };
     if (parts.some(v => v.reason === 'unresolved-tag')) return unresolvedTag;
     if (parts.some(v => v.reason === 'unresolved-call')) return unresolvedCall;
     if (parts.some(v => v.reason === 'unresolved-member') &&
@@ -603,7 +599,11 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
     return unknown;
   }
 
+  let queryIntact: boolean | undefined;
   function invocation(node: ts.CallExpression, env: Environment, depth: number): SemanticValue {
+    const projection = queryProjection(node, checker, argumentInitializer, arg => read(arg, env, depth + 1),
+      () => queryIntact ??= !files.some(file => queryPlatformChanged(file, checker)));
+    if (projection) return through(projection, node);
     if (results === pathValues) {
       const op = pathOperation(node.expression, checker);
       if (op?.name === 'join' || op?.name === 'resolve') {
@@ -642,7 +642,9 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
           args.set(key, through(defaulted(value, param.initializer, args, depth), node));
         }
       }
-      if (!ts.isBlock(fn.body)) return through(through(read(fn.body, args, depth + 1), fn.body), node);
+      const returned = (value: SemanticValue) => value.kind === 'unknown' && !value.project && fn.getSourceFile() !== node.getSourceFile()
+        ? { ...value, unresolvedReturn: true as const } : through(value, node);
+      if (!ts.isBlock(fn.body)) return returned(through(read(fn.body, args, depth + 1), fn.body));
       const values: SemanticValue[] = [];
       const exits = returns.get(fn) ?? [];
       if (exits.length > MAX_DEFINITIONS) return cutoff();
@@ -659,7 +661,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
         if (point === fn) values.push(ret.expression ? through(read(ret.expression, args, depth + 1), ret) : undefinedValue);
       }
       if (!control.exits(fn.body, 0, decides)) values.push(undefinedValue);
-      return through(alternatives(values), node);
+      return returned(alternatives(values));
     } finally { activeCalls.delete(fn); }
   }
 
@@ -689,6 +691,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       plain: typeof constant !== 'string' || /^[a-z0-9 _.-]*$/i.test(constant) };
     if (ts.isBigIntLiteral(node)) return literal;
     const modeled = frameworkValue(node, checker);
+    if (modeled === 'page-query') return { kind: 'input', wholeQuery: true, origin: node };
     if (modeled === 'possible-input') return { kind: 'input', origin: node, conditional: true, reason: 'declared-input' };
     if (modeled) return modeled === 'input' ? { kind: 'input', origin: node } : { kind: modeled };
     const request = semanticRequestInput(node, checker, parameter => {

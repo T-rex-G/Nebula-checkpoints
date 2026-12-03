@@ -1,5 +1,21 @@
 # Uranus 3.0 qualification
 
+## Context recovery at Uranus 3.0.0
+
+Compared with `3a12e7b`, the engine recovered the originating query read on one historical cross-file application trace. Exact source and sink matches increased from 4/8 to 5/8. Both versions found five labelled sinks, three confirmed. All 122 finding IDs and verdicts across the historical application and CVE panels matched. Two authored cases now have confirmed traces through an imported query helper, and four unsupported confirmations became review leads. A 192-file pressure test recovered a confirmed path by admitting a runtime importer ahead of type-only consumers. Both runs reported incomplete coverage.
+
+The four modern advisories span 2024–2026. Three pinned repairs changed eligible source. Both engines found zero expected-rule matches in their vulnerable and patched hunks. One of two held-out repositories was scorable. Its result was unchanged. The other pinned repair updated a dependency. These labels identify changed code and supply no repository-wide safety verdict. Across 17 snapshots, median summed CPU time moved from 22.17 to 22.68 s, elapsed analysis time from 12.99 to 13.65 s, and peak RSS from 221.4 to 222.8 MiB.
+
+Full eligible context resolved eight missing imports in one vulnerable snapshot, while the application with 80 unresolved imports kept all 80. Its source references Vue components outside the JS/TS filter. Another application retained three asset imports. The Hono slice activated no semantic sink. One historical SQL label identifies a statement argument one line after the reported call. The original exact-line scoring still applies. [Revisions, input digests and measurements](uranus-3.0-results.json)
+
+Replay each registered subject against a bare input repository with Node 22.23.5. Use `pre` or `post` for pairs and `app` for application fixtures. The optional final argument selects a separate trusted engine checkout.
+
+```sh
+timeout 150 node --max-old-space-size=512 scripts/uranus-context-qualification.mts CVE-2024-43796 pre /path/to/express.git small
+```
+
+For Claude integration, use the qualified PR #84 commit and verify its merge tree against PR #82. The PR description identifies the tested base and CI runs. Keep the version at 3.0.0 and requalify if the base changes.
+
 ## Koa middleware and Java replay
 
 At baseline `36c153f`, PR CI, push CI and alpha.17 qualification passed. The Java replay reproduced every case decision and finding identity in the 2,038-case pinned OWASP sample. Java F1 improved from 56.5% at `bef3dd9` to 63.2% at `36c153f`, with recall at 51.1%. Confirmed-only recall fell from 16.0% to 8.1%. [Java confusion matrices and verdict counts](uranus-java-before-after.tsv)

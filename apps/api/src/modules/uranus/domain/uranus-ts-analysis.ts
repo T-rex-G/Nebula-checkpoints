@@ -34,6 +34,7 @@ interface LineEvidence {
   start: number;
   operations: number;
   safe: boolean;
+  unresolvedReturn?: boolean;
   leads: SemanticLead[];
   flows: FlowRecord[];
 }
@@ -167,12 +168,13 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
               if (value.kind === 'literal' || value.kind === 'scalar' || value.kind === 'trusted-html' ||
                   (value.kind === 'encoded-text' && sink.context === 'text')) continue;
               line.safe = false;
+              if (value.unresolvedReturn) { line.unresolvedReturn = true; stats.unresolvedOperations++; }
               const obstacle = sink.policy;
               // An opaque tag without a witnessed substitution supplies no origin.
               // An opaque call on an unresolved rendering boundary also lacks a witness.
               if (value.reason === 'unresolved-tag' || (obstacle === 'unknown-receiver' &&
                   (value.reason === 'unresolved-call' || value.reason === 'unresolved-member'))) {
-                stats.unresolvedOperations++;
+                if (!value.unresolvedReturn) stats.unresolvedOperations++;
                 continue;
               }
               if (!admit('SEC-002', line.line)) continue;
@@ -301,5 +303,10 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
   });
   const reconciled = kept.map(flow => flow.verdict === 'confirmed' && shellModes.has(flow)
     ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'shell-option' as const } } : flow);
-  return { flows: [...reconciled, ...analyzed], sites, leads, stats };
+  const flows = reconciled.map(flow => {
+    const line = flow.rule === 'SEC-002' && flow.verdict === 'confirmed' && covered.get(keyOf(flow.path, flow.line));
+    return line && line.unresolvedReturn && line.operations === 1 && !line.flows.length
+      ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'unknown-origin' as const } } : flow;
+  });
+  return { flows: [...flows, ...analyzed], sites, leads, stats };
 }

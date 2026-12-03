@@ -101,6 +101,7 @@ function typeOnlyReference(literal: ts.StringLiteralLike): boolean {
 function callerRoots(primary: readonly string[], possible: readonly string[], sources: ReadonlyMap<string, SourceText>,
   ordered: readonly string[], stop: () => boolean, unindexed: Set<string>): { names: string[]; priorityCount: number } {
   const callers = new Map<string, Set<string>>();
+  const typeCallers = new Map<string, Set<string>>();
   const primarySet = new Set(primary);
   let indexBytes = 0, indexed = 0;
   for (const path of ordered) {
@@ -122,8 +123,14 @@ function callerRoots(primary: readonly string[], possible: readonly string[], so
     for (const ref of ts.preProcessFile(file.text, true, true).importedFiles) {
       const target = localModule(ref.fileName, path, sources)?.resolvedFileName;
       if (!target) continue;
-      let from = callers.get(target);
-      if (!from) { from = new Set(); callers.set(target, from); }
+      // preProcessFile gives the position of the actual module specifier. Delay
+      // only simple, explicit type-only declarations. Uncertain syntax keeps
+      // its ordinary priority and both kinds remain in the compiler project.
+      const prefix = file.text.slice(Math.max(0, ref.pos - 256), ref.pos);
+      const typeOnly = /(?:^|[;\n\r])\s*(?:import|export)\s+type\s+(?:[\w$]+|\*\s+as\s+[\w$]+|\{[\w$,\s]*\})\s+from\s*$/.test(prefix);
+      const edges = typeOnly ? typeCallers : callers;
+      let from = edges.get(target);
+      if (!from) { from = new Set(); edges.set(target, from); }
       from.add(path);
     }
   }
@@ -140,6 +147,14 @@ function callerRoots(primary: readonly string[], possible: readonly string[], so
       for (const path of callers.get(selected[i] ?? '') ?? []) add(path);
     }
     if (seeds === primary) priorityCount = selected.length;
+  }
+  // Complete each runtime closure before spending remaining slots on callers
+  // connected only by type declarations and their own reverse dependencies.
+  const runtimeCount = selected.length;
+  for (let i = 0; typeCallers.size && i < selected.length && !stop(); i++) {
+    const path = selected[i] ?? '';
+    for (const caller of typeCallers.get(path) ?? []) add(caller);
+    if (i >= runtimeCount) for (const caller of callers.get(path) ?? []) add(caller);
   }
   return { names: selected, priorityCount };
 }

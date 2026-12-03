@@ -1,5 +1,6 @@
 // Demand-driven reaching definitions and call-site return values for the bounded JS/TS project.
 import ts from 'typescript';
+import { callTargets, hasBody, type RuntimeFunction } from './uranus-ts-call-targets.ts';
 import { constantTruth, scalarOperand, controlReader, guardedComparison, primitive, runtimeFunction, subtractGuards, type ControlFacts } from './uranus-ts-control.ts';
 import { constructedPath, fixedPathChoice, pathOperation } from './uranus-ts-filesystem.ts';
 import { queryProjection } from './uranus-ts-query.ts';
@@ -54,7 +55,6 @@ interface Definition {
   readonly logical?: ts.SyntaxKind;
   readonly value?: SemanticValue;
 }
-type RuntimeFunction = ts.FunctionLikeDeclaration & { body: ts.ConciseBody };
 
 function through(value: SemanticValue, node: ts.Node): SemanticValue {
   const project = value.project;
@@ -189,31 +189,11 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
     else definitions.set(id, [definition]);
   }
 
-  /* Only direct lexical functions and literal module namespaces have an exact
-   * call identity. A type signature on a dynamic instance does not identify
-   * the implementation that will run. */
-  function target(expression: ts.Expression, depth = 0): RuntimeFunction | undefined {
-    if (depth > 8 || !visit()) return undefined;
-    const node = unwrap(expression);
-    if (ts.isFunctionExpression(node) || ts.isArrowFunction(node)) return node;
-    const access = member(node);
-    if (access) {
-      if (!ts.isIdentifier(access.base)) return undefined;
-      const decls = checker.getSymbolAtLocation(access.base)?.declarations;
-      if (decls?.length !== 1 || !decls[0] || !ts.isNamespaceImport(decls[0]) || decls[0].parent.isTypeOnly) return undefined;
-    } else if (!ts.isIdentifier(node)) return undefined;
-    const id = symbol(access?.key ?? node);
-    const fn = id?.valueDeclaration;
-    if (!id || definitions.get(id)?.some(d => d.node !== fn)) return undefined;
-    if (fn && ts.isFunctionDeclaration(fn) && hasBody(fn)) return fn;
-    if (fn && ts.isVariableDeclaration(fn) && ts.isVariableDeclarationList(fn.parent)
-        && (fn.parent.flags & ts.NodeFlags.Const) && fn.initializer) return target(fn.initializer, depth + 1);
-    return undefined;
-  }
+  const target = callTargets(checker, symbol, id => definitions.get(id)?.some(d => d.node !== id.valueDeclaration) ?? false,
+    argumentInitializer, visit);
   function fnWithBody(fn: ts.FunctionLikeDeclaration): RuntimeFunction | undefined {
     return fn.body && hasBody(fn) ? fn : undefined;
   }
-  function hasBody(fn: ts.FunctionLikeDeclaration): fn is RuntimeFunction { return fn.body !== undefined; }
 
   function writeTarget(left: ts.Expression, definition: Definition): void {
     const node = unwrap(left);

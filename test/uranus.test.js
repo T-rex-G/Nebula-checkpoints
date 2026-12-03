@@ -536,6 +536,7 @@ require('./helpers/uranus-semantic-sql').checkSemanticSql(audit.analyse, audit.a
 require('./helpers/uranus-semantic-filesystem').checkSemanticFilesystem(audit.analyse, audit.analyseFlows);
 require('./helpers/uranus-semantic-koa')(audit.analyseFlows);
 require('./helpers/uranus-semantic-query')(audit.analyseFlows);
+require('./helpers/uranus-semantic-dispatch')(audit.analyseFlows);
 require('./helpers/uranus-semantic-child-process').checkSemanticChildProcess(audit.analyse);
 require('./helpers/uranus-semantic-records').checkSemanticRecords(audit.analyse);
 require('./helpers/uranus-semantic-methods').checkSemanticMethods(audit.analyse);

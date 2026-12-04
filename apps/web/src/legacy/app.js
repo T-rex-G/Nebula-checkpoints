@@ -17,6 +17,7 @@ import { createLayer, createPageKeys, keepTab } from '../features/workbench/work
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import { createFindReplace } from '../features/workbench/find-replace.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
+import { createBranchManager } from '../features/workbench/branch-manager.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -3143,44 +3144,30 @@ async function loadActions() {
 $('#actionsRefreshBtn').addEventListener('click', () => { transport.cache.clear(); loadActions(); });
 
 /* ---- branch manager ---- */
-async function openBranchManager() {
-  modal({ title: 'Branches', okText: 'Done', bodyHTML: '<div class="skeleton" style="height:80px"></div>' });
-  const ownsModal = modalOwner();
-  const work = state.work;
-  try {
-    const info = await api(`/api/repo/${wPath()}`);
-    if (!ownsModal() || state.work !== work) return;
-    pageStore.mutate('work', () => { work.branches = info.branches; });
-    const host = $('#modalBody');
-    host.innerHTML = '';
-    info.branches.forEach(b => {
-      const row = document.createElement('div');
-      row.className = 'br-row';
-      const isDefault = b.name === info.default_branch;
-      const isCurrent = b.name === state.work.branch;
-      row.innerHTML = `<span class="mono"></span>
-        ${isDefault ? '<span class="br-tag">default</span>' : ''}
-        ${isCurrent ? '<span class="br-tag">current</span>' : ''}
-        ${b.protected ? '<span class="br-tag">protected</span>' : ''}
-        ${!isDefault && !isCurrent && !b.protected ? '<button class="btn btn-ghost small danger">Delete</button>' : ''}`;
-      row.querySelector('.mono').textContent = b.name;
-      const del = row.querySelector('button');
-      if (del) del.addEventListener('click', async () => {
-        del.disabled = true;
-        try {
-          await api(`/api/repo/${wPath()}/branches/${encodeURIComponent(b.name)}`, { method: 'DELETE' });
-          row.remove();
-          ['#branchSelect', '#cmpBase', '#cmpHead'].forEach(s => {
-            const o = [...$(s).options].find(o => o.value === b.name);
-            if (o) o.remove();
-          });
-          toast(`Branch ${b.name} deleted`, 'ok');
-        } catch (e) { del.disabled = false; toast(e.message, 'err'); }
-      });
-      host.appendChild(row);
+/*
+ * The repository's branches in a dialog, each deletable by a second press
+ * (features/workbench/branch-manager.ts); a deleted branch leaves every list
+ * the page offers.
+ */
+const branchManager = createBranchManager({
+  document,
+  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
+  opened: () => state.work,
+  open: request => { modal(request); },
+  owns: () => modalOwner(),
+  body: () => $('#modalBody'),
+  api: (path, options) => api(path, options),
+  listed: branches => pageStore.mutate('work', work => { work.branches = branches; }),
+  removed: name => {
+    ['#branchSelect', '#cmpBase', '#cmpHead'].forEach(s => {
+      const o = [...$(s).options].find(o => o.value === name);
+      if (o) o.remove();
     });
-  } catch (e) { if (ownsModal()) $('#modalBody').innerHTML = `<p class="hint">⚠ ${esc(e.message)}</p>`; }
-}
+    pageStore.mutate('work', work => { work.branches = (work.branches || []).filter(b => b.name !== name); });
+  },
+  toast: (message, kind) => toast(message, kind)
+});
+function openBranchManager() { return branchManager.open(); }
 
 /* ---- upload retry ---- */
 function addRetry(item, file, rel, settings) {

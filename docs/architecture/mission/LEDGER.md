@@ -3542,9 +3542,16 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Same output.** Under the page's own configuration, lifted from `app.js`, 3.4.17 and 3.5.1 were run side by side in Chromium over 3,108 inputs: Markdown rendered by the pinned marked, raw HTML, generated documents and a fixed set of hostile fragments (script, event handlers, `javascript:` and `data:` links, SVG and MathML, forms, frames, `style`, `srcdoc`, clobbering names, template expressions, nested forms). Every output was identical.
 - **The change.** The pins in `package.json`, the lockfile and `scripts/verify.js`, the vendored copy at `public/vendor/dompurify/3.5.1/`, the vendor route's allowlist and `scripts/copy-vendor.js`. The package contract now names 3.5.1 and also refuses a 3.4.17 asset left behind; it failed with one restored.
 - **Not moved:**
-  - `cross-spawn` 7.0.6, rated critical. It reaches only ESLint, in development. Both advisories are about spawning on Windows, and every job here runs on Ubuntu. The fixed releases are under a week old, and taking one would add supply-chain risk for a flaw this repository cannot reach.
+  - `cross-spawn` 7.0.6, rated critical. It was left here as out of reach; the next entry moves it, because the automated job's development audit refuses it.
   - `minimatch` 10.2.5, moderate. It reaches only development tools: ESLint, typescript-eslint, and the release packager through `archiver`. They match the repository's own fixed patterns, never input from a user, and `archiver`'s chain has no fixed release.
 - **Checks:** the production audit, the package contract, build verification, lint, typecheck, the web build, the reading browser spec (a Markdown preview with scripted content) on desktop and mobile, and the server smoke, platform route and composition tests that serve the vendor route.
+
+### Dependency — cross-spawn 7.0.6 → 7.1.2 (development)
+
+- **The defect.** On d2519b5 the qualification workflow's `automated` job failed at its development audit, which refuses any high or critical advisory in the development tree as well. `cross-spawn` 7.0.6, which ESLint takes, has two critical advisories published at the end of November: GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh, command and argument injection through batch files on Windows. The entry above was wrong to leave it: the gate covers development dependencies too.
+- **Reach.** None at runtime: ESLint is a development tool, every job runs on Ubuntu, and on anything but Windows the library hands the command to Node unchanged.
+- **The change.** The lockfile only. ESLint's `^7.0.6` takes 7.1.2. Its difference from 7.0.6 was read before it was taken: Windows escaping for batch files (line breaks refused, `%` neutralised, quoting per the C runtime), `cmd.exe` started with command extensions on and delayed expansion off, a file descriptor always closed, and `PATHEXT` read from the child's environment. It adds no imports and no install scripts, and it is the same maintainer's signed release. The installed files are the ones read, and the tarball's digest is the lockfile's.
+- **Checks:** the development audit (11 moderate, no high or critical) and the production audit.
 
 ### E4 — what remains, in order
 

@@ -1435,6 +1435,10 @@ input::placeholder,textarea::placeholder{color:var(--muted)}
   stroke-linecap:round;stroke-linejoin:round}
 .dz-title{font-size:.96rem;font-weight:500}
 .dz-browse{color:var(--teal);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+/* A button, so a keyboard reaches it, drawn as the words around it. */
+button.dz-browse{background:none;border:0;padding:0;margin:0;font:inherit;line-height:inherit;border-radius:3px}
+/* Its ring kept within the space before it, off the word "or". */
+button.dz-browse:focus-visible{outline-width:2px;outline-offset:1px}
 .dz-sub{font-size:.8rem;color:var(--text2);margin-top:6px}
 .strategy-row{display:flex;gap:8px;justify-content:center;margin-top:14px;flex-wrap:wrap}
 .strategy{display:flex;flex-direction:column;gap:2px;font-size:.7rem;color:var(--text2);

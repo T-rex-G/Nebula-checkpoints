@@ -201,7 +201,7 @@ test('individual Retry preserves folder, message, LFS choice and commit mode', a
   await page.locator('#uploadMsg').fill('Different message');
   await chooseTransport(page, 'auto');
   await page.locator('#uploadMode [data-v="batch"]').click();
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry original/alpha/nested/one.txt', exact: true }).click();
   await expect.poll(() => requests.length).toBe(3);
   expect(requests[2]).toMatchObject({
     path: 'original/alpha/nested/one.txt', branch: 'main', message: 'Original upload', lfs: 'lfs'
@@ -337,7 +337,7 @@ test('security-context failure is retryable and is never counted as uploaded', a
     token: 'upload-retry-fixture', expiresAt: new Date(Date.now() + 600000).toISOString()
   } }));
   await page.route('**/api/repo/sandbox/demo/upload?**', route => route.fulfill({ json: GOOD }));
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry one.txt', exact: true }).click();
   await expect(page.locator('#uploadQueue .done')).toHaveCount(1);
 });
 
@@ -779,7 +779,7 @@ test('a Retry pressed while a selection uploads waits its turn, and no two files
   await page.locator('#modalCancel').click();
   await selectFiles(page, ['a1.txt', 'a2.txt']);
   await expect.poll(() => sent.length).toBe(2);
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry bad.txt', exact: true }).click();
   await expect(page.locator('.toast').filter({ hasText: '1 file will upload once the files ahead of it have.' })).toHaveCount(1);
   await page.waitForTimeout(300);
   expect(sent).toHaveLength(2);

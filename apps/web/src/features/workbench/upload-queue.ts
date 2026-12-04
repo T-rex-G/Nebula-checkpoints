@@ -16,7 +16,8 @@
  * the same. A selection or a retry now waits for what is ahead of it, and
  * says so. A selection of nothing but the files a system leaves behind
  * -- __MACOSX, .DS_Store, Thumbs.db -- is said to hold nothing to upload,
- * where nothing at all happened.
+ * where nothing at all happened. A file sent again on its own that does not
+ * land is said, as a selection's files are, not only shown on its card.
  */
 
 /* Where a file lands and how it travels, fixed as it is queued. */
@@ -102,7 +103,7 @@ export interface UploadQueueDeps<F> {
 export interface UploadQueue<F> {
   /* A selection queued: sent once what is ahead of it has been. */
   queue(entries: readonly QueuedFile<F>[]): Promise<void>;
-  /* A failed file sent again on its own, as it was first queued, once what is ahead of it has been. */
+  /* A failed file sent again on its own, as it was first queued, once what is ahead of it has been; said if it fails again. */
   retry(entry: QueuedFile<F> & { readonly upload: UploadSettings }): Promise<void>;
 }
 
@@ -205,8 +206,13 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
   function retry(entry: QueuedFile<F> & { readonly upload: UploadSettings }): Promise<void> {
     return enqueue(1, async () => {
       deps.fresh();
-      await deps.send(entry.file, entry.rel, entry.upload);
+      const result = await deps.send(entry.file, entry.rel, entry.upload);
       deps.settled();
+      /* Said as well as shown on its card: no summary follows a file sent again on its own. */
+      if (result.status === 'failed') {
+        const why = result.message === undefined || result.message === null ? '' : String(result.message);
+        deps.toast(`${entry.upload.targetPath} didn't upload${why ? `: ${why}` : '.'}`, 'err');
+      }
     });
   }
 

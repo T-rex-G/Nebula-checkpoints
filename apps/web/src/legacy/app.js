@@ -68,6 +68,7 @@ import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.t
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
+import { createUploadDrop, createUploadCards } from '../features/workbench/upload-panel.ts';
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList, pullState } from '../features/workbench/pull-list.ts';
@@ -2394,17 +2395,13 @@ const pageKeys = createPageKeys({
 document.addEventListener('keydown', e => { if (pageKeys.press(e)) e.preventDefault(); });
 
 /* ================= UPLOAD ================= */
-const dz = $('#dropzone');
-dz.addEventListener('click', e => { if (e.target.tagName !== 'LABEL') $('#filePicker').click(); });
-;['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
-;['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
-dz.addEventListener('drop', async e => {
-  const items = [...(e.dataTransfer.items || [])];
-  const entries = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  if (entries.length && entries.some(en => en.isDirectory)) queueEntries(await walkDropped(entries));
-  else zipIntake.pick(e.dataTransfer.files);
+/* The drop zone (features/workbench/upload-panel.ts): files dropped or chosen, a folder dropped read whole. */
+createUploadDrop({
+  zone: $('#dropzone'),
+  picker: $('#filePicker'),
+  files: files => zipIntake.pick(files),
+  folders: entries => walkDropped(entries).then(found => queueEntries(found))
 });
-$('#filePicker').addEventListener('change', e => { zipIntake.pick(e.target.files); e.target.value = ''; });
 /*
  * How the next files are sent -- a commit for each or one for all, by Git, Git
  * LFS or by size -- and the route each queued file is labelled with, read
@@ -2484,7 +2481,7 @@ function uploadContextMatches(settings) { return atPlace(settings, state.work, s
  * to the batch, and the request that carries it.
  */
 const fileUpload = createFileUpload({
-  card: (file, settings) => uploadCard(file, settings),
+  card: (file, settings) => uploadCards.card(file, settings),
   here: settings => uploadContextMatches(settings),
   limits: { known: () => runtimeLimitsKnown(), load: () => loadRuntimeConfig(), maxMb: () => state.runtime.uploadMaxMb },
   plan: (size, transport) => uploadChoices.plan(size, transport),
@@ -2501,36 +2498,22 @@ const fileUpload = createFileUpload({
     refreshRate();
   },
   toast: (message, kind) => toast(message, kind),
-  retry: (file, rel, settings, card) => addRetry(card.item, file, rel, settings)
+  retry: (file, rel, settings, card) => uploadCards.retry(file, rel, settings, card)
 });
 function uploadOne(file, rel, settings = uploadSettings(file, rel)) { return fileUpload.send(file, rel, settings); }
-/* A queued file's card, at the top of the queue: its path, size and transport, its bar, its verdict and its words. */
-function uploadCard(file, settings) {
-  const item = document.createElement('div');
-  item.className = 'uq-item';
-  item.innerHTML = `
-    <div class="uq-top">
-      <span class="uq-name"></span><span class="uq-size">${fmtSize(file.size)}</span>
-      <span class="uq-verdict" hidden></span>
-      <span class="uq-strategy" data-size="${file.size}" data-transport="${settings.transport}">${uploadChoices.label(file.size, settings.transport)}</span>
-    </div>
-    <div class="uq-bar"><div class="uq-fill"></div></div>
-    <div class="uq-status">Comparing with repo…</div>`;
-  item.querySelector('.uq-name').textContent = settings.targetPath;
-  $('#uploadQueue').prepend(item);
-  const fill = item.querySelector('.uq-fill');
-  const status = item.querySelector('.uq-status');
-  const verdict = item.querySelector('.uq-verdict');
-  return {
-    item,
-    fill: percent => { fill.style.width = percent + '%'; },
-    say: text => { status.textContent = text; },
-    verdict: (kind, text) => { verdict.hidden = false; verdict.textContent = text; verdict.classList.add('v-' + kind); },
-    done: () => item.classList.add('done'),
-    failed: text => { item.classList.add('error'); status.textContent = '\u2717 ' + text; },
-    fellBack: () => item.classList.add('fell-back')
-  };
-}
+/*
+ * A queued file's card, at the top of the queue: its path, size and route,
+ * its bar, its verdict and its words; a failed one's Retry, named for its
+ * file, keeps the focus on its card until the file is sent again
+ * (features/workbench/upload-panel.ts).
+ */
+const uploadCards = createUploadCards({
+  document,
+  queue: () => $('#uploadQueue'),
+  size: bytes => fmtSize(bytes),
+  route: (size, transport) => uploadChoices.label(size, transport),
+  again: entry => uploadQueue.retry(entry)
+});
 
 /* ================= COMMITS ================= */
 /*
@@ -3102,21 +3085,6 @@ const branchManager = createBranchManager({
   toast: (message, kind) => toast(message, kind)
 });
 function openBranchManager() { return branchManager.open(); }
-
-/* ---- upload retry ---- */
-function addRetry(item, file, rel, settings) {
-  const b = document.createElement('button');
-  b.className = 'btn btn-ghost small';
-  b.textContent = 'Retry';
-  b.style.marginTop = '8px';
-  /* Sent again in turn, after any selection or retry ahead of it (features/workbench/upload-queue.ts). */
-  b.addEventListener('click', () => {
-    b.disabled = true;
-    item.remove();
-    uploadQueue.retry({ file, rel, upload: settings });
-  });
-  item.appendChild(b);
-}
 
 
 let alphaBootStarted = false;

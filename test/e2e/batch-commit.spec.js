@@ -187,7 +187,7 @@ test('a batch waits for the branch it was queued on: named there, committed only
   expect(sent.commits.map(body => [body.branch, body.expectedHeadSha, body.message, body.ops.map(op => op.path)])).toEqual([['main', 'a'.repeat(40), 'Sync 1 file via Nebulaverse-X', ['one.txt']]]);
   /* Back on dev, the refused file retried starts that branch's own batch. */
   await page.locator('#branchSelect').selectOption('dev');
-  await refused.getByRole('button', { name: 'Retry', exact: true }).click();
+  await refused.getByRole('button', { name: 'Retry two.txt', exact: true }).click();
   await expect(page.locator('#batchInfo')).toHaveText('1 file ready \u2014 will land as one commit on dev');
   await page.locator('#batchCommitBtn').click();
   await expect(page.locator('#uploadQueue .uq-item').filter({ hasText: 'two.txt' }).locator('.uq-status')).toHaveText('\u2726 Committed in ddddddd (one atomic commit)');

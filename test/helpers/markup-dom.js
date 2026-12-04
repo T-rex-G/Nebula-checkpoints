@@ -9,7 +9,7 @@
  * or a tag at a place among its parent's elements, tag:nth-child(n)),
  * alone or apart by spaces for descendants, closest with a simple selector,
  * dataset, className and classList, style and its setProperty, removeAttribute, the form controls' disabled,
- * checked and value, textContent, append, after, insertAdjacentHTML at the end,
+ * checked and value, textContent, append, prepend, after, insertAdjacentHTML at the end,
  * listeners, click, focus, contains and replaceChildren. As in Chromium, a control disabled or
  * removed while it has focus lets go of it, and click() on a disabled
  * control does nothing. A module that needs more is driven in a browser.
@@ -120,8 +120,19 @@ class Element {
   }
   appendChild(node) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; this.childNodes.push(node); return node; }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
-  /* Taken out of its parent, as the browser's remove() does; nothing when it has none. */
-  remove() { if (this.parent) { this.parent.childNodes = this.parent.childNodes.filter(other => other !== this); this.parent = null; } }
+  /* The nodes given, taken out of wherever they were, before its first child. */
+  prepend(...nodes) {
+    const given = nodes.map(node => (typeof node === 'string' ? new Text(node) : node));
+    for (const node of given) { if (node.parent) node.parent.childNodes = node.parent.childNodes.filter(other => other !== node); node.parent = this; }
+    this.childNodes = [...given, ...this.childNodes];
+  }
+  /* Taken out of its parent, as the browser's remove() does, letting go of focus held in it; nothing when it has none. */
+  remove() {
+    if (!this.parent) return;
+    if (this.contains(this.doc.activeElement)) this.doc.activeElement = this.doc.body;
+    this.parent.childNodes = this.parent.childNodes.filter(other => other !== this);
+    this.parent = null;
+  }
   /* `node` moved to just after this element, under the same parent. */
   after(node) {
     const parent = this.parent;

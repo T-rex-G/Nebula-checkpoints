@@ -157,6 +157,7 @@
  ".upload-queue",
  ".workspace",
  "[aria-label=Back to repositories]",
+ "[aria-label=Browse for files to upload]",
  "[aria-label=Collapse the sidebar]",
  "[aria-label=Command palette]",
  "[aria-label=Files]",

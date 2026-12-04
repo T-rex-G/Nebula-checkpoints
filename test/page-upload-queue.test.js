@@ -222,9 +222,9 @@ check('a selection made while another is sent waits for it, says so, and goes ou
   assert.strictEqual(p.of('toast').length, said, 'with the queue drained, nothing before it, nothing said');
 });
 
-check('a file sent again waits for what is ahead of it, is sent as it was first queued, and asks nothing', async () => {
+check('a file sent again waits for what is ahead of it, is sent as it was first queued, asks nothing, and is said if it fails again', async () => {
   let release;
-  const p = page({ hold: rel => (rel === 'a1' ? new Promise(resolve => { release = resolve; }) : null), outcome: rel => ({ status: rel === 'again' ? 'failed' : 'uploaded', message: 'no' }) });
+  const p = page({ hold: rel => (rel === 'a1' ? new Promise(resolve => { release = resolve; }) : null), outcome: rel => ({ status: rel === 'x/again' ? 'failed' : 'uploaded', message: 'no' }) });
   const first = p.queue.queue(files('a1', 'a2'));
   await tick();
   const placedBefore = settingsFor({ ...FORM, folder: 'kept', mode: 'batch' }, WORK, ME, 'Product', 'again', 'x/again');
@@ -234,11 +234,22 @@ check('a file sent again waits for what is ahead of it, is sent as it was first 
   release();
   await Promise.all([first, again]);
   assert.deepStrictEqual(p.of('send').map(s => [s[1], s[2], s[3]]), [['a1', 'a1', 'single'], ['a2', 'a2', 'single'], ['x/again', 'kept/x/again', 'batch']]);
-  assert.deepStrictEqual(p.log.slice(-3).map(e => e[0]), ['fresh', 'send', 'settled'], 'the folders read afresh, the bar painted after');
+  assert.deepStrictEqual(p.log.slice(-4).map(e => e[0]), ['fresh', 'send', 'settled', 'toast'], 'the folders read afresh, the bar painted after');
   assert.deepStrictEqual(p.of('ask'), [], 'its failure asks nothing: its card offers Retry again');
+  assert.deepStrictEqual(p.log[p.log.length - 1], ['toast', "kept/x/again didn't upload: no", 'err'], 'and is said where it lands, with why');
   const idle = page();
   await idle.queue.retry({ file: { name: 'z' }, rel: 'z', upload: placedBefore });
-  assert.deepStrictEqual(idle.of('toast'), [], 'nothing ahead, nothing said');
+  assert.deepStrictEqual(idle.of('toast'), [], 'nothing ahead, nothing said, and nothing when it lands');
+  for (const [message, said] of [[undefined, "kept/x/again didn't upload."], [null, "kept/x/again didn't upload."], ['', "kept/x/again didn't upload."], [409, "kept/x/again didn't upload: 409"]]) {
+    const failing = page({ outcome: () => ({ status: 'failed', message }) });
+    await failing.queue.retry({ file: { name: 'again' }, rel: 'x/again', upload: placedBefore });
+    assert.deepStrictEqual(failing.of('toast'), [['toast', said, 'err']], `a failure said without words it was not given: ${message}`);
+  }
+  for (const status of ['queued', 'skipped']) {
+    const landed = page({ outcome: () => ({ status }) });
+    await landed.queue.retry({ file: { name: 'again' }, rel: 'x/again', upload: placedBefore });
+    assert.deepStrictEqual(landed.of('toast'), [], `${status}: shown on its card, nothing said`);
+  }
 });
 
 check('a selection that ends in error does not stop the ones after it', async () => {

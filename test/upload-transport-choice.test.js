@@ -172,8 +172,12 @@ assert(app.includes('limits: () => state.runtime,'),
   'the browser must plan against the limits the server publishes');
 assert(app.includes('plan: (size, transport) => uploadChoices.plan(size, transport),'),
   'the upload must be routed by the plan the file is labelled with');
-assert(app.includes('${uploadChoices.label(file.size, settings.transport)}'),
-  'the queued-file label must be read from the plan');
+/*
+ * The queued file's label is read from the plan: test/page-upload-panel.test.js
+ * draws a card through the route it is given, with the file's size and the
+ * transport it was queued with, and test/e2e/upload-panel.spec.js reads a
+ * queued file's route as the page's plan names it.
+ */
 
 /* The boundary it plans against is published, not written down twice: test/composition.test.js asks the composed server what it publishes. */
 

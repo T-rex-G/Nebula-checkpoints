@@ -16,6 +16,7 @@ import { createSections, createLazyView } from '../features/workbench/sections.t
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import { createFindReplace } from '../features/workbench/find-replace.ts';
+import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -2846,74 +2847,26 @@ $('#findRegex').addEventListener('click', () => findReplace.toggleRegex());
 $('#replaceOne').addEventListener('click', () => findReplace.replaceOne());
 $('#replaceAll').addEventListener('click', () => findReplace.replaceAll());
 
-/* ================= TIME MACHINE ================= */
-async function historyAction(kind, sha, msg) {
-  const short = sha.slice(0, 7);
-  const first = (msg || '').split('\n')[0];
-  const br = state.work.branch;
-  try {
-    if (kind === 'revert') {
-      const ok = await modal({
-        title: 'Revert commit',
-        bodyHTML: `<p style="font-size:.9rem;line-height:1.6">Creates a <b>new commit</b> on <b>${esc(br)}</b> that undoes <b class="mono">${short}</b> — “${esc(first)}”.<br><br>Files it touched go back to how they were just before it. History stays intact. If later commits changed the same files, those changes are rolled back too.</p>`,
-        okText: 'Revert ✦'
-      });
-      if (!ok) return;
-      const out = await api(`/api/repo/${wPath()}/revert`, { method: 'POST', body: guardedWrite({ sha, branch: br }, br) });
-      rememberHead(out.commit, br);
-      toast(`Reverted — ${out.changed} path${out.changed > 1 ? 's' : ''} restored in ${String(out.commit).slice(0, 7)}`, 'ok');
-    }
-    else if (kind === 'restore') {
-      const ok = await modal({
-        title: 'Restore repository to this point',
-        bodyHTML: `<p style="font-size:.9rem;line-height:1.6">Makes the <b>entire repo</b> on <b>${esc(br)}</b> exactly as it was at <b class="mono">${short}</b> — “${esc(first)}” — via a <b>new commit</b>.<br><br>Everything committed after that point is undone in content, but <b>history is fully preserved</b>: you can always come back forward.</p>`,
-        okText: 'Restore ✦'
-      });
-      if (!ok) return;
-      const out = await api(`/api/repo/${wPath()}/restore`, { method: 'POST', body: guardedWrite({ sha, branch: br }, br) });
-      rememberHead(out.commit, br);
-      toast(`Repository restored to ${short} in ${String(out.commit).slice(0, 7)} ✦`, 'ok');
-    }
-    else if (kind === 'paths') {
-      const ok = await modal({
-        title: 'Restore from this commit',
-        bodyHTML: `<p style="font-size:.9rem;line-height:1.6">Bring back a file or a whole folder <b>as it was at</b> <b class="mono">${short}</b>, without touching anything else. Perfect for un-deleting.</p>
-          <label class="field-label" for="tmPath">Path to restore <span class="muted">(e.g. <span class="mono">public</span> or <span class="mono">src/app.js</span>)</span></label>
-          <input id="tmPath" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">`,
-        okText: 'Restore path ✦'
-      });
-      if (!ok) return;
-      const prefix = ($('#tmPath') ? $('#tmPath').value : '').trim().replace(/^\/+|\/+$/g, '');
-      if (!prefix) return;
-      const out = await api(`/api/repo/${wPath()}/restore-paths`, { method: 'POST', body: guardedWrite({ sha, branch: br, prefix }, br) });
-      rememberHead(out.commit, br);
-      toast(`Restored ${out.restored} file${out.restored > 1 ? 's' : ''} from ${short} ✦`, 'ok');
-    }
-    else if (kind === 'reset') {
-      const ok = await modal({
-        title: 'Hard reset — destructive',
-        bodyHTML: `<p style="font-size:.9rem;line-height:1.6">Moves <b>${esc(br)}</b> back to <b class="mono">${short}</b> and <b style="color:var(--red)">erases every later commit from this branch</b> — they vanish from its history. Use Revert or Restore instead unless you truly need history rewritten.</p>
-          <label class="field-label" for="tmReset">Type the branch name <b class="mono">${esc(br)}</b> to confirm</label>
-          <input id="tmReset" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off">`,
-        okText: 'Hard reset', danger: true
-      });
-      if (!ok) return;
-      if (($('#tmReset') ? $('#tmReset').value : '').trim() !== br) return toast('Branch name mismatch — aborted', 'err');
-      const resetBody = guardedWrite({ sha, branch: br }, br);
-      const reset = await stepUpApi('branch.reset', {
-        owner: state.work.owner, repo: state.work.repo, branch: br,
-        targetSha: sha, expectedHeadSha: resetBody.expectedHeadSha || ''
-      }, `/api/repo/${wPath()}/reset`, { method: 'POST', body: resetBody }, `Hard reset ${br} to ${short}`);
-      if (!reset) return;
-      rememberHead(sha, br);
-      toast(`Branch ${br} hard-reset to ${short}`, 'ok');
-    }
-    state.fileIndex = null;
-    loadTree('', $('#tree'), true);
-    commitList.load(true);
-    refreshRate();
-  } catch (e) { toast(e.message, 'err'); }
-}
+/* ================= THE HISTORY'S OWN ACTIONS ================= */
+/*
+ * A commit reverted, the repository restored to it, a file or folder
+ * restored from it, or the branch hard-reset to it
+ * (features/workbench/history-actions.ts), asked from the commit list and
+ * the Time Machine; each for the repository and branch it was asked on.
+ */
+const historyActions = createHistoryActions({
+  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
+  confirm: options => modal(options),
+  value: id => { const input = $('#' + id); return input ? input.value : null; },
+  api: (path, options) => api(path, options),
+  stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
+  guarded: (body, branch) => guardedWrite(body, branch),
+  committed: (commit, branch) => rememberHead(commit, branch),
+  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); commitList.load(true); refreshRate(); },
+  toast: (message, kind) => toast(message, kind),
+  escape: text => esc(text)
+});
+function historyAction(kind, sha, msg) { return historyActions.run(kind, sha, msg); }
 
 /* ---------------- utils ---------------- */
 function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }

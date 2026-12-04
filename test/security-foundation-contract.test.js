@@ -64,7 +64,7 @@ assert.strictEqual(typeof stepUpModule.createStepUp, 'function', 'client must re
 assert.strictEqual(stepUpModule.STEP_UP_HEADER, 'x-nv-step-up', 'sensitive mutations must carry the one-time step-up grant');
 /* That the raw uploads -- a file pushed on its own, and a batch's blobs -- carry the request-security token is test/e2e/upload-queue.spec.js's, read off each request, and test/page-batch-commit.test.js's for every blob. */
 assert(/repository\.delete[\s\S]+method: 'DELETE'/.test(app), 'repository deletion must use step-up authorization');
-assert(/branch\.reset[\s\S]+\/reset/.test(app), 'hard reset must use step-up authorization');
+/* That a hard reset goes through the step up -- action, scope and path -- is test/page-history-actions.test.js's, asked of features/workbench/history-actions.ts, and test/e2e/history-actions.spec.js's, read off the reset request's grant. */
 /* A pull request's merge is the detail's (features/workbench/pull-detail.ts), and the page hands it the step-up. */
 const pullDetail = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'features', 'workbench', 'pull-detail.ts'), 'utf8');
 assert(/stepUp\('pull\.merge'[\s\S]+pulls\/\$\{view\.number\}\/merge/.test(pullDetail) && /const pullDetail = createPullDetail\(\{(?:(?!\n\}\);)[\s\S])*stepUp: \(action, scope, path, options, label\) => stepUpApi\(action, scope, path, options, label\)/.test(app), 'PR merge must use step-up authorization');

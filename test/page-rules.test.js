@@ -469,7 +469,6 @@ const HANDOFFS = Object.freeze({
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
   'settingsFor <- me': 'reads the provider, cache scope and login into the frozen settings a queued file is sent with, and keeps nothing else (features/workbench/upload-queue.ts)',
   'settingsFor <- work': 'reads the owner, repository and branch, strings, into the frozen settings a queued file is sent with (features/workbench/upload-queue.ts)',
-  'stepUp.send <- work': 'puts the scope it is handed, the owner\'s and repository\'s names, into the step-up request as they are, and asks with the path (features/security/step-up.ts)',
   'summarize <- work': 'reads the owner and repository, strings, to find the repository\'s protected files (graph-summary.ts)',
   'viewKey <- work': 'reads the owner and repository, strings, into the key of a view\'s panel arrangement (graph-memory.ts\'s placementKey)'
 });

@@ -45,14 +45,23 @@ function slicesOf(source, name, divisor) {
   return count;
 }
 
-/* The tests Playwright lists for `shard` ('i/n'), or for the whole suite. */
+/*
+ * The tests Playwright lists for `shard` ('i/n'), or for the whole suite.
+ *
+ * Every listing compiles the spec files through one transform cache, which
+ * Playwright writes in place: a listing that reads an entry while another
+ * writes it reads it empty, and that spec then lists no tests -- with no
+ * error and a zero exit. So the cache is this check's own, and filled by the
+ * whole suite's listing, alone, before the slices are listed side by side
+ * from it, reading only.
+ */
 function listed(scratch, shard) {
   const file = path.join(scratch, `${shard ? shard.replace('/', '-of-') : 'all'}.json`);
   const args = [require.resolve('@playwright/test/cli'), 'test', '--config', path.join(root, 'playwright.config.js'), '--list', '--reporter=json'];
   if (shard) args.push(`--shard=${shard}`);
   return new Promise((resolve, reject) => {
     /* The whole suite or the slice asked for, whatever slice the environment names. */
-    const child = spawn(process.execPath, args, { cwd: root, env: { ...process.env, NV_E2E_SHARD: '', PLAYWRIGHT_JSON_OUTPUT_FILE: file }, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(process.execPath, args, { cwd: root, env: { ...process.env, NV_E2E_SHARD: '', PLAYWRIGHT_JSON_OUTPUT_FILE: file, PWTEST_CACHE_DIR: path.join(scratch, 'transform-cache') }, stdio: ['ignore', 'ignore', 'pipe'] });
     let errors = '';
     child.stderr.on('data', chunk => { errors += chunk; });
     child.on('error', reject);
@@ -74,10 +83,8 @@ process.exitCode = 1;
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-budget-'));
   try {
     const totals = [...new Set(Object.values(sliced))];
-    const [tests, ...shares] = await Promise.all([
-      listed(scratch, null),
-      ...totals.map(total => Promise.all(Array.from({ length: total }, (_, i) => listed(scratch, `${i + 1}/${total}`))))
-    ]);
+    const tests = await listed(scratch, null);
+    const shares = await Promise.all(totals.map(total => Promise.all(Array.from({ length: total }, (_, i) => listed(scratch, `${i + 1}/${total}`)))));
     assert(tests > 0, 'the browser suite lists no tests');
     const largest = {};
     totals.forEach((total, at) => {

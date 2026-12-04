@@ -3553,6 +3553,14 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **The change.** The lockfile only. ESLint's `^7.0.6` takes 7.1.2. Its difference from 7.0.6 was read before it was taken: Windows escaping for batch files (line breaks refused, `%` neutralised, quoting per the C runtime), `cmd.exe` started with command extensions on and delayed expansion off, a file descriptor always closed, and `PATHEXT` read from the child's environment. It adds no imports and no install scripts, and it is the same maintainer's signed release. The installed files are the ones read, and the tarball's digest is the lockfile's.
 - **Checks:** the development audit (11 moderate, no high or critical) and the production audit.
 
+### CI — the slice check lists from a cache it fills first
+
+- **The defect.** On bab1e94 and d2519b5 the unit gate failed in both workflows' verify jobs at `test/browser-slice-budget.test.js`. The slices together held 1,761 tests against the suite's 1,772 in one job, and 1,767 against 1,742 in the other: the counts moved from run to run. Here the check passed every time.
+- **The cause.** The check lists the suite and its twelve slices side by side, thirteen Playwright processes compiling the same spec files through one transform cache. Playwright writes a cache entry in place, truncating it first, so a process that reads an entry while another writes it reads it empty. That spec then defines no tests, and the listing exits 0 with no error. A fresh runner starts with a cold cache, so the processes race on every entry. Shown directly: one entry emptied by hand, and the spec's 18 tests left the listing with exit 0 and no error. Reproduced here as well, on one core with a cold shared cache: one run in three failed the same way (1,802 against 1,784).
+- **The fix.** The check gives its listings a cache of their own. It lists the whole suite alone first, which fills the cache, and only then lists the slices side by side, reading only. Six cold runs on one core passed, each in about twelve seconds.
+- **Not affected:** the browser jobs themselves, each slice on its own runner with its own cache, and the qualifier, which lists the suite once.
+- **Checks:** the slice check, cold and warm, and lint.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.

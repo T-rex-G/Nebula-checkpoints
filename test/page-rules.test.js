@@ -467,6 +467,8 @@ const HANDOFFS = Object.freeze({
   'paintCoreLine <- me': 'reads only whether there is a reader, into the core\'s line (features/overview/overview-core.ts)',
   'paintCoreState <- me': 'reads the provider, a string, into whether the rail claims a connection (features/overview/overview-core.ts)',
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
+  'recentFiles <- work': 'reads the owner and repository, strings, into the key the repository\'s recent files are kept under, and keeps nothing (features/workbench/drafts.ts)',
+  'rememberRecentFile <- work': 'reads the owner and repository, strings, into the key it writes the repository\'s recent files under, and keeps nothing (features/workbench/drafts.ts)',
   'settingsFor <- me': 'reads the provider, cache scope and login into the frozen settings a queued file is sent with, and keeps nothing else (features/workbench/upload-queue.ts)',
   'settingsFor <- work': 'reads the owner, repository and branch, strings, into the frozen settings a queued file is sent with (features/workbench/upload-queue.ts)',
   'summarize <- work': 'reads the owner and repository, strings, to find the repository\'s protected files (graph-summary.ts)',

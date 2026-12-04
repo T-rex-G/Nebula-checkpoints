@@ -18,6 +18,7 @@ import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import { createFindReplace } from '../features/workbench/find-replace.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import { createBranchManager } from '../features/workbench/branch-manager.ts';
+import { createDrafts, recentFiles, rememberRecent as rememberRecentFile } from '../features/workbench/drafts.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -1972,7 +1973,7 @@ const fileActions = createFileActions({
   refreshRate: () => refreshRate(),
   drafts: {
     clear: path => dropDraft(path),
-    keep: (path, text) => { try { localStorage.setItem(draftKey(path), JSON.stringify({ content: text, t: Date.now() })); } catch {} },
+    keep: (path, text) => drafts.keep(path, text),
     removeBar: () => removeDraftBar()
   },
   commitable: on => { $('#commitFileBtn').disabled = !on; $('#stageFileBtn').disabled = !on; },
@@ -2933,78 +2934,42 @@ window.addEventListener('resize', () => { if (!isMobile()) { $('#side').classLis
 
 /* ================= v3 MODULES ================= */
 
-/* ---- unsaved drafts (localStorage, per repo@branch:path) ---- */
+/* ---- unsaved drafts and recent files ---- */
 /*
- * A draft is written a moment after the last edit, under the repository,
- * branch and file it was typed in, fixed at the edit. One still waiting when
- * another file takes that one's place, or when the page is left, is written
- * then: written later, it took the next file's "Loading..." as that file's
- * draft and lost the edit, and a branch or repository changed meanwhile would
- * have had it filed under the wrong one. One for a file whose draft is
- * cleared -- staged, committed or renamed away -- goes with it, and one
- * still waiting when the reader signs out is never written: the sign-out
- * has just swept the reader's drafts from this browser.
+ * A file's unsaved draft, kept under its repository, branch and path and
+ * offered when the file opens again, and the files a repository had open
+ * lately (features/workbench/drafts.ts).
  */
-let _draftTimer = null;
-let _draft = null;
-const draftKey = p => `nv_draft:${wPath()}@${state.work.branch}:${p}`;
-function writeDraft() {
-  const { file, key, epoch } = _draft;
-  clearTimeout(_draftTimer);
-  _draftTimer = null; _draft = null;
-  if (state.uiEpoch !== epoch) return;
-  try {
-    const content = state.cm.getValue();
-    if (content === file.original) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify({ content, t: Date.now() }));
-  } catch {}
-}
-function saveDraft() {
-  clearTimeout(_draftTimer);
-  _draft = { file: state.file, key: draftKey(state.file.path), epoch: state.uiEpoch };
-  _draftTimer = setTimeout(writeDraft, 600);
-}
-function flushDraft() { if (_draft) writeDraft(); }
-/* A draft can be waiting only for the file open, the one whose draft is cleared. */
-function dropDraft(p) {
-  clearTimeout(_draftTimer); _draftTimer = null; _draft = null;
-  clearDraft(p);
-}
-window.addEventListener('pagehide', () => flushDraft());
-function clearDraft(p) { try { localStorage.removeItem(draftKey(p)); } catch {} }
-function removeDraftBar() { const b = $('#draftBar'); if (b) b.remove(); }
-function offerDraft(p, loadedText) {
-  let d = null;
-  try { d = JSON.parse(localStorage.getItem(draftKey(p)) || 'null'); } catch {}
-  if (!d || d.content === loadedText) { if (d) clearDraft(p); return; }
-  removeDraftBar();
-  const bar = document.createElement('div');
-  bar.className = 'draft-bar'; bar.id = 'draftBar';
-  bar.innerHTML = `<span>Unsaved draft from ${timeAgo(new Date(d.t).toISOString())}</span>
-    <button class="btn btn-ghost" id="draftRestore">Restore</button>
-    <button class="btn btn-ghost" id="draftDiscard">Discard</button>`;
-  $('.editor-bar').after(bar);
-  $('#draftRestore').addEventListener('click', () => {
-    state.cm.setValue(d.content);
+const workPlace = () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null);
+const drafts = createDrafts({
+  storage: () => offlineStorage(),
+  place: () => workPlace(),
+  epoch: () => state.uiEpoch,
+  file: () => state.file,
+  text: () => state.cm.getValue(),
+  now: () => Date.now(),
+  later: (run, ms) => setTimeout(run, ms),
+  cancel: timer => clearTimeout(timer),
+  document,
+  anchor: () => $('.editor-bar'),
+  ago: iso => timeAgo(iso),
+  restored: content => {
+    state.cm.setValue(content);
     pageStore.mutate('file', file => { file.dirty = true; });
     $('#commitFileBtn').disabled = false; $('#stageFileBtn').disabled = false; $('#diffBtn').disabled = false;
-    removeDraftBar();
     toast('Draft restored', 'ok');
-  });
-  $('#draftDiscard').addEventListener('click', () => { clearDraft(p); removeDraftBar(); });
-}
-
-/* ---- recent files ---- */
-function getRecents() {
-  try { return JSON.parse(localStorage.getItem(`nv_recent:${wPath()}`) || '[]'); } catch { return []; }
-}
-function rememberRecent(p) {
-  try {
-    const list = getRecents().filter(x => x !== p);
-    list.unshift(p);
-    localStorage.setItem(`nv_recent:${wPath()}`, JSON.stringify(list.slice(0, 8)));
-  } catch {}
-}
+  }
+});
+function saveDraft() { drafts.save(); }
+function flushDraft() { drafts.flush(); }
+function dropDraft(p) { drafts.drop(p); }
+function removeDraftBar() { drafts.removeBar(); }
+function offerDraft(p, loadedText) { drafts.offer(p, loadedText); }
+/* A page hidden can be ended without being told it is left: a waiting draft is written as it is hidden, too. */
+window.addEventListener('pagehide', () => flushDraft());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
+function getRecents() { return recentFiles(offlineStorage(), workPlace()); }
+function rememberRecent(p) { rememberRecentFile(offlineStorage(), workPlace(), p); }
 
 /* ---- live diff of unsaved edits ---- */
 $('#diffBtn').addEventListener('click', () => {

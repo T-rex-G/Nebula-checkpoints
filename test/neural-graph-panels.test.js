@@ -191,6 +191,11 @@ const GUARDED = { ...SNAP, safety: { protected: { 'acme/widget': ['a'] } } };
   assert.equal(sum({ safety: { readOnly: true } }).emergency, false);
   assert.equal(sum({ safety: { freezeSync: true } }).emergency, false);
   assert.equal(sum({ safety: { readOnly: true } }).readOnlyLabel, 'Disable read-only');
+  /* Read-only is offered where the reader may switch it, and shown as it stands, not offered, where the deployment owns it. */
+  assert.deepEqual([bare.readOnlyManaged, bare.readOnlyTitle], [false, '']);
+  assert.deepEqual(['readOnlyLabel', 'readOnlyManaged', 'readOnlyTitle'].map(key => sum({ safety: { readOnly: true, globalControls: false } })[key]),
+    ['Disable read-only', true, 'Set by the deployment in the hosted alpha']);
+  assert.deepEqual(['readOnlyManaged', 'readOnlyTitle'].map(key => sum({ safety: { globalControls: true } })[key]), [false, '']);
 
   /* The live control. */
   assert.deepEqual(sum({ live: { available: true, connected: false } }).live, { disabled: false, label: 'Connect verified live events', short: 'Live events', title: '' });

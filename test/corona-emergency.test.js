@@ -1,10 +1,8 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
 const { createAccountBoundary } = require('../apps/web/src/features/access/account-boundary.ts');
+const { createNeuralActions } = require('../apps/web/src/features/neural/neural-actions.ts');
 
 /* Whether the FREEZE field, as the confirmation dialog drew it, declines autocorrect and autocapitalise. */
 function freezeDeclinesKeyboard(effects) {
@@ -13,20 +11,10 @@ function freezeDeclinesKeyboard(effects) {
   return Boolean(field) && ['autocorrect="off"', 'autocapitalize="off"', 'spellcheck="false"'].every(attribute => field[0].includes(attribute));
 }
 
-const root = path.join(__dirname, '..');
-const neural = fs.readFileSync(path.join(root, 'apps/web/src/visualizations/neural.js'), 'utf8');
-
-function declaration(source, name, indent = '') {
-  const start = source.indexOf(`${indent}async function ${name}(`);
-  const end = source.indexOf(`\n${indent}}\n`, start);
-  assert(start >= 0 && end > start, `${name} must be an executable function declaration`);
-  return source.slice(start, end + indent.length + 2);
-}
-
 function browser(options = {}) {
   const effects = [];
   const state = {
-    work: { owner: 'incident-owner', repo: 'incident-repo', branch: 'incident-branch' },
+    work: options.work || { owner: 'incident-owner', repo: 'incident-repo', branch: 'incident-branch' },
     me: { login: 'incident-operator' }, uiEpoch: 0
   };
   const stored = new Map();
@@ -37,16 +25,15 @@ function browser(options = {}) {
     manifest: {
       kind: 'nebulaverse-emergency-manifest', owner: 'incident-owner', repo: 'incident-repo',
       refs: [{ name: 'incident-branch', sha: 'a'.repeat(40) }],
-      controls: { readOnly: true, freezeSync: true, sessionsRevoked: 2, sessionRevocationAvailable: true }
+      controls: options.controls || { readOnly: true, freezeSync: true, sessionsRevoked: 2, sessionRevocationAvailable: true }
     }
   };
   const sandbox = {
     state,
-    NVN: { data: { safety: { globalControls: options.globalControls !== false } } },
-    window: {},
-    workPath: () => `${state.work.owner}/${state.work.repo}`,
+    reading: { safety: { globalControls: options.globalControls !== false } },
     modal: async input => {
       effects.push(['modal', input]);
+      if (/^(Emergency containment active|Containment status needs review)$/.test(input.title) && options.duringReport) options.duringReport(state);
       if (input.title === 'Activate Emergency Shield') {
         if (options.beforeConfirmation) options.beforeConfirmation(state);
         return options.cancelConfirmation !== true;
@@ -54,7 +41,7 @@ function browser(options = {}) {
       return true;
     },
     document: {
-      getElementById: id => id === 'neuralEmergencyConfirm' ? { value: 'FREEZE' } : button,
+      getElementById: id => id === 'neuralEmergencyConfirm' ? { value: options.confirmValue === undefined ? 'FREEZE' : options.confirmValue } : button,
       body: { classList: { toggle: (...args) => effects.push(['class', ...args]) } }
     },
     stepUpApi: async (...args) => {
@@ -66,8 +53,6 @@ function browser(options = {}) {
     api: async url => { effects.push(['activity', url]); return { commits: [] }; },
     setStream: (...args) => effects.push(['stream', ...args]),
     toast: (...args) => effects.push(['toast', ...args]),
-    nEsc: value => String(value),
-    nNum: value => Number(value),
     localStorage: {
       setItem(key, value) {
         if (options.storageError) throw new Error('Browser storage is full');
@@ -110,10 +95,18 @@ function browser(options = {}) {
     openQueue: () => sandbox.idb(), queueCleared: () => {}, find: selector => sandbox.$(selector), forgetReads: () => sandbox.transport.cache.clear(),
     channel: () => null, writeStorage: () => {}, onStorage: () => {}, marker: () => '', reload: () => {}
   });
-  sandbox.purgeLocalData = full => boundary.purge(full);
-  vm.createContext(sandbox);
-  vm.runInContext(`${declaration(neural, 'emergencyShield', '  ')}\nthis.run = emergencyShield;`, sandbox);
-  return { run: sandbox.run, state, effects, stored, button };
+  sandbox.purgeLocalData = full => { effects.push(['purgeFull', full]); return boundary.purge(full); };
+  /* The shield as the neural map raises it (features/neural/neural-actions.ts), over the page above. */
+  const actions = createNeuralActions({
+    state, reading: () => sandbox.reading, api: sandbox.api, stepUp: sandbox.stepUpApi, setSafety: async () => {},
+    modal: sandbox.modal, toast: sandbox.toast, find: id => sandbox.document.getElementById(id),
+    mark: (name, on) => sandbox.document.body.classList.toggle(name, on), storage: () => sandbox.localStorage,
+    download: sandbox.dlFile, purge: sandbox.purgeLocalData, reload: sandbox.location.reload,
+    now: () => Date.now(), iso: () => new Date().toISOString(), load: async () => {}, closeLiveStream: () => {},
+    setStream: sandbox.setStream, openFile: () => {}, switchTab: () => {}, securityScan: () => {}, recovery: () => {},
+    safeguards: () => {}, stageExpanded: () => false, collapseStage: () => {}, explain: () => {}, open: () => {}
+  });
+  return { run: () => actions.emergencyShield(), state, effects, stored, button };
 }
 
 (async () => {
@@ -138,6 +131,10 @@ function browser(options = {}) {
   assert(success.effects.some(([kind, dialog]) => kind === 'modal' && dialog.title === 'Emergency containment active') && freezeDeclinesKeyboard(success.effects),
     'containment is said once done, and FREEZE, typed exactly, is asked in a field that declines what a phone keyboard would correct or capitalise');
   assert(success.effects.some(([kind]) => kind === 'reload'), 'reload reconstructs the current authorized session after the purge');
+  assert.deepStrictEqual(success.effects.filter(([kind]) => kind === 'contain').map(([, action, , url]) => [action, url]),
+    [['sessions.revoke-others', '/api/repo/incident-owner/incident-repo/emergency-manifest']],
+    'the signed containment transaction is asked once, through step-up for revoking the other sessions');
+  assert(!success.effects.some(([kind, url]) => kind === 'activity' && /emergency-manifest/.test(url)), 'the containment never bypasses step-up');
   assert.strictEqual(success.button.disabled, false);
 
   const switchedRepo = browser({ beforeConfirmation(state) {
@@ -156,11 +153,58 @@ function browser(options = {}) {
     assert(!changed.effects.some(([kind]) => ['download', 'reload'].includes(kind)), `${phase}: never deliver a stale incident to the next session`);
   }
 
+  /* The page is marked while containment holds, the purge keeps the sign-in, and the evidence is said to be kept and handed over when it was. */
+  assert.deepStrictEqual(success.effects.filter(([kind]) => kind === 'class'), [['class', 'neural-emergency-active', true]]);
+  assert.deepStrictEqual(success.effects.filter(([kind]) => kind === 'purgeFull').map(([, full]) => full), [false]);
+  const kept = success.stored.get('nv_snap_incident-owner/incident-repo');
+  assert(kept && kept.owner === 'incident-owner' && kept.refs.length === 1, 'the containment snapshot is kept for its repository');
+  const said = success.effects.filter(([kind]) => kind === 'modal').at(-1)[1].bodyHTML;
+  assert(said.includes('saved in this browser') && !said.includes('not saved') && said.includes('download requested'));
+
+  /* FREEZE, in any case and with spaces around it, confirms; anything else asks nothing. */
+  for (const value of [' freeze ', 'Freeze']) {
+    const typed = browser({ confirmValue: value });
+    await typed.run();
+    assert(typed.effects.some(([kind]) => kind === 'contain'), `${JSON.stringify(value)} confirms`);
+  }
+  for (const value of ['FREEZ', 'freeze it', '']) {
+    const wrong = browser({ confirmValue: value });
+    await wrong.run();
+    assert(!wrong.effects.some(([kind]) => ['contain', 'activity'].includes(kind)), `${JSON.stringify(value)} asks nothing`);
+    assert(wrong.effects.some(([kind, message]) => kind === 'toast' && message === 'Emergency confirmation did not match'));
+  }
+
+  /* Another repository or account opened during the dialog: nothing is asked. During the containment: nothing is purged. */
+  const movedInDialog = browser({ beforeConfirmation(state) { state.uiEpoch++; } });
+  await movedInDialog.run();
+  assert(!movedInDialog.effects.some(([kind]) => ['contain', 'activity'].includes(kind)));
+  const movedInContainment = browser({ afterContainment(state) { state.uiEpoch++; } });
+  await movedInContainment.run();
+  assert(!movedInContainment.effects.some(([kind]) => ['purge', 'purgeFull'].includes(kind)));
+  /* Or while its report is read: the session is not reloaded into the one opened since. */
+  const movedInReport = browser({ duringReport(state) { state.uiEpoch++; } });
+  await movedInReport.run();
+  assert(movedInReport.stored.size > 0 && !movedInReport.effects.some(([kind]) => kind === 'reload'));
+
+  /* One control confirmed is not containment, and the page is not marked as contained. */
+  const partial = browser({ controls: { readOnly: true, freezeSync: false, sessionRevocationAvailable: false } });
+  await partial.run();
+  assert.strictEqual(partial.effects.filter(([kind]) => kind === 'modal').at(-1)[1].title, 'Containment status needs review');
+  assert.deepStrictEqual(partial.effects.filter(([kind]) => kind === 'class'), [['class', 'neural-emergency-active', false]]);
+
+  /* A repository's name is shown as text. */
+  const named = browser({ work: { owner: '<b>o</b>', repo: 'r', branch: 'main' } });
+  await named.run();
+  const asked = named.effects.find(([kind]) => kind === 'modal')[1].bodyHTML;
+  assert(asked.includes('&lt;b&gt;o&lt;/b&gt;/r') && !asked.includes('<b>o</b>'));
+
   for (const flag of ['cancelConfirmation', 'cancelStepUp']) {
     const cancelled = browser({ [flag]: true });
     await cancelled.run();
     assert(cancelled.state.work, 'cancelling must not purge repository state');
     assert(!cancelled.effects.some(([kind]) => ['purge', 'download', 'reload'].includes(kind)));
+    assert(!cancelled.effects.some(([kind]) => kind === 'toast'), 'a cancellation is not reported as a failure');
+    if (flag === 'cancelStepUp') assert(cancelled.effects.some(([kind, label]) => kind === 'stream' && label === 'AUTHORIZATION CANCELLED'));
   }
 
   const unavailableDelivery = browser({ storageError: true, downloadError: true });

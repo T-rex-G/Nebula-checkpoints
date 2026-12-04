@@ -428,7 +428,7 @@ const neural = read('apps/web/src/visualizations/neural.js');
 /* "Explain this connection": the shortest chain of relations (features/neural/graph-path.ts) is test/neural-graph-interaction.test.js's, and the dialog it opens test/e2e/neural-safety.spec.js's. */
 /* The verified live stream -- an EventSource the map calls live only once it is ready, and opens again on return -- is test/pulsar-reliability.test.js's; its words, test/neural-graph-panels.test.js's. */
 must(neural.includes('catchUpIntelligence') && neural.includes('after=${encodeURIComponent(after)}'), 'Cursor-based Neural event catch-up is missing');
-must(neural.includes('/emergency-manifest'), 'Signed Emergency Shield transaction is missing from the Neural client');
+/* The signed Emergency Shield transaction, asked through step-up: test/corona-emergency.test.js's. */
 /* That an upload carrying a malware signature is refused, MALWARE_DETECTED, is test/composition.test.js's. */
 /* That the composed mutation context binds a restore to its preview is test/composition-postgres.test.js's. */
 /*

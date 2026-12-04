@@ -31,6 +31,7 @@ import { timelineIndex, timelineCaption, eventStrip } from '../features/neural/g
 import { legendModel } from '../features/neural/graph-legend.ts';
 import { CARD_WIDTH, cardMode as cardModeOf, cardModel, cardPlacement, leaderLine, announcement } from '../features/neural/graph-card.ts';
 import { renderCard as drawCard, renderLegend as drawLegend, renderEvents, clearPanel } from '../features/neural/NeuralPanels.tsx';
+import { createNeuralActions, markup } from '../features/neural/neural-actions.ts';
 
 const neuralGraph = (() => {
 
@@ -114,15 +115,6 @@ const neuralGraph = (() => {
     liveStatus: 'disconnected'
   };
 
-  function nEsc(value) {
-    return String(value == null ? '' : value).replace(/[&<>'"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[ch]);
-  }
-  /* A count from a server response, as it may appear in markup: a number,
-   * whatever the response held. */
-  function nNum(value) {
-    const n = Number(value);
-    return Number.isFinite(n) ? Math.round(n) : 0;
-  }
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
   function workPath() {
     const w = state && state.work;
@@ -374,7 +366,7 @@ const neuralGraph = (() => {
     document.body.classList.toggle('neural-emergency-active', summary.emergency);
     NVN.emergency = summary.emergency;
     const roBtn = document.getElementById('neuralReadOnlyBtn');
-    if (roBtn) roBtn.textContent = summary.readOnlyLabel;
+    if (roBtn) { roBtn.textContent = summary.readOnlyLabel; roBtn.disabled = summary.readOnlyManaged; roBtn.title = summary.readOnlyTitle; }
     const liveBtn = document.getElementById('neuralLiveBtn');
     if (liveBtn) {
       liveBtn.disabled = summary.live.disabled;
@@ -1471,31 +1463,6 @@ const neuralGraph = (() => {
     };
   }
 
-  async function liveConnectionFlow() {
-    if (!NVN.data || !NVN.data.live || !NVN.data.live.available) {
-      if (typeof toast === 'function') toast((NVN.data && NVN.data.live && NVN.data.live.reason) || 'Verified live events require Neon and a GitHub repository', 'err');
-      return;
-    }
-    if (NVN.data.live.connected) {
-      const ok = await modal({ title: 'Disconnect verified live events?', danger: true, okText: 'Disconnect', bodyHTML: '<p class="hint">Nebulaverse-X will remove its repository webhook. Existing evidence events remain in Neon.</p>' });
-      if (!ok) return;
-      await api(`/api/repo/${workPath()}/live-events`, { method: 'DELETE' });
-      closeLiveStream();
-      if (typeof toast === 'function') toast('Verified live events disconnected', 'ok');
-      return load(true);
-    }
-    const ok = await modal({
-      title: 'Connect verified live events', okText: 'Create GitHub webhook',
-      bodyHTML: '<div class="neural-report-banner"><b>Signature-verified event stream</b><p>Nebulaverse-X creates a repository webhook for pushes, pull requests, workflows, issues, releases, references and deployments. Payloads are authenticated with HMAC-SHA256 and only a minimized event record is stored.</p></div><p class="hint">Your GitHub token needs repository administration access and <b>Webhooks: write</b>. No Render database or paid AI service is added.</p>'
-    });
-    if (!ok) return;
-    try {
-      await api(`/api/repo/${workPath()}/live-events/connect`, { method: 'POST', body: {} });
-      if (typeof toast === 'function') toast('Verified live events connected', 'ok');
-      await load(true);
-    } catch (e) { if (typeof toast === 'function') toast(e.message, 'err'); }
-  }
-
   async function explainFromSelected() {
     const node = NVN.selected;
     if (!node) { if (typeof toast === 'function') toast('Select a node first', 'err'); return; }
@@ -1519,12 +1486,12 @@ const neuralGraph = (() => {
     const steps = result.edges.map((edge, i) => {
       const from = nodeById(result.nodeIds[i]), to = nodeById(result.nodeIds[i + 1]);
       const direction = edge.reversed ? `${to && to.label} ← ${edge.type} ← ${from && from.label}` : `${from && from.label} → ${edge.type} → ${to && to.label}`;
-      return `<div class="neural-rel"><b>${i + 1}.</b> ${nEsc(direction)}${edge.meta && edge.meta.verified ? ' <span class="neural-risk-pill normal">verified</span>' : ''}</div>`;
+      return `<div class="neural-rel"><b>${i + 1}.</b> ${markup(direction)}${edge.meta && edge.meta.verified ? ' <span class="neural-risk-pill normal">verified</span>' : ''}</div>`;
     }).join('');
     const critical = result.edges.filter(e => e.severity === 'critical').length;
     await modal({
       title: 'Explain this connection', okText: 'Keep path highlighted',
-      bodyHTML: `<div class="neural-report-banner"><b>${nEsc(startNode && startNode.label)} → ${nEsc(node.label)}</b><p>${result.edges.length} relationship step(s) · ${critical} critical edge(s). This explanation is deterministic and uses the graph evidence—no AI API.</p></div><div class="neural-rel-list" style="margin-top:10px">${steps}</div>`
+      bodyHTML: `<div class="neural-report-banner"><b>${markup(startNode && startNode.label)} → ${markup(node.label)}</b><p>${result.edges.length} relationship step(s) · ${critical} critical edge(s). This explanation is deterministic and uses the graph evidence—no AI API.</p></div><div class="neural-rel-list" style="margin-top:10px">${steps}</div>`
     });
     NVN.explainStart = null;
     renderInspector(node);
@@ -1547,7 +1514,7 @@ const neuralGraph = (() => {
        * match is what gets selected. */
       const matches = visibleNodes().filter(n => n.match); if (NVN.search && matches.length) selectNode(matches[0], { fly: true }); else if (!NVN.search) fitGraph(true);
     });
-    document.getElementById('neuralLiveBtn')?.addEventListener('click', liveConnectionFlow);
+    document.getElementById('neuralLiveBtn')?.addEventListener('click', () => actions.liveConnection());
     document.getElementById('neuralRefreshBtn')?.addEventListener('click', () => load(true));
     document.getElementById('neuralFitBtn')?.addEventListener('click', () => fitGraph(true));
     document.getElementById('neuralResetLayout')?.addEventListener('click', () => resetPlacements());
@@ -1555,9 +1522,9 @@ const neuralGraph = (() => {
     document.getElementById('neuralPlayBtn')?.addEventListener('click', togglePause);
     document.getElementById('neuralExplainBtn')?.addEventListener('click', explainFromSelected);
     document.getElementById('neuralDemoBtn')?.addEventListener('click', () => injectDemo(false));
-    document.getElementById('neuralEmergencyBtn')?.addEventListener('click', emergencyShield);
-    document.getElementById('neuralReadOnlyBtn')?.addEventListener('click', toggleReadOnly);
-    document.getElementById('neuralSnapshotBtn')?.addEventListener('click', async () => { await captureSnapshot(false); await load(true); });
+    document.getElementById('neuralEmergencyBtn')?.addEventListener('click', () => actions.emergencyShield());
+    document.getElementById('neuralReadOnlyBtn')?.addEventListener('click', () => actions.toggleReadOnly());
+    document.getElementById('neuralSnapshotBtn')?.addEventListener('click', async () => { await actions.captureSnapshot(false); await load(true); });
     document.getElementById('neuralSecurityScanBtn')?.addEventListener('click', () => typeof securityScanFlow === 'function' && securityScanFlow());
     document.getElementById('neuralExportBtn')?.addEventListener('click', () => typeof exportActivityFlow === 'function' && exportActivityFlow());
     document.getElementById('neuralTimeline')?.addEventListener('input', e => setTimeline(+e.target.value));
@@ -1592,27 +1559,44 @@ const neuralGraph = (() => {
     setStream(NVN.paused ? 'PAUSED' : 'LIVE TOPOLOGY', !NVN.paused); updateVisibleCount();
   }
 
-  /* What a card's action does (graph-card.ts says which a node offers). */
-  async function cardAction({ action, path, branch, url }) {
-    if (action === 'open-file' && typeof openFile === 'function') { switchTab('editor'); openFile(path); }
-    else if (action === 'branch') switchBranchFromGraph(branch);
-    else if (['commits', 'pulls', 'issues', 'actions'].includes(action)) switchTab(action);
-    else if (action === 'security-scan' && typeof securityScanFlow === 'function') securityScanFlow();
-    else if (action === 'snapshot') { await captureSnapshot(false); await load(true); }
-    else if (action === 'recovery-preview') previewSelectedRecovery();
-    else if (action === 'recovery' && typeof recoveryFlow === 'function') recoveryFlow();
-    else if (action === 'safeguards' && typeof openSafeguards === 'function') openSafeguards();
-    else if (action === 'exposure' && typeof switchTab === 'function') { if (stageExpanded()) setStageExpanded(false); switchTab('exposure'); }
-    else if (action === 'revoke') revokeOtherSessions(true);
-    else if (action === 'external-url' && /^https:\/\//.test(url || '')) window.open(url, '_blank', 'noopener');
-    else if (action === 'explain') explainFromSelected();
-    else if (action === 'refresh') load(true);
-  }
+  /*
+   * What the map does to the repository it shows (features/neural/neural-actions.ts):
+   * each through the workbench's own calls, the map read again after.
+   */
+  const actions = createNeuralActions({
+    state,
+    reading: () => NVN.data,
+    api: (path, init) => api(path, init),
+    stepUp: (action, scope, path, init, label) => stepUpApi(action, scope, path, init, label),
+    setSafety: patch => setSafety(patch),
+    modal: request => modal(request),
+    toast: (message, kind) => toast(message, kind),
+    find: id => document.getElementById(id),
+    mark: (name, on) => document.body.classList.toggle(name, on),
+    storage: () => localStorage,
+    download: (name, text, type) => dlFile(name, text, type),
+    purge: full => purgeLocalData(full),
+    reload: () => location.reload(),
+    now: () => Date.now(),
+    iso: () => new Date().toISOString(),
+    load: force => load(force),
+    closeLiveStream: () => closeLiveStream(),
+    setStream: (label, live) => setStream(label, live),
+    openFile: path => openFile(path),
+    switchTab: tab => switchTab(tab),
+    securityScan: () => securityScanFlow(),
+    recovery: () => recoveryFlow(),
+    safeguards: () => openSafeguards(),
+    stageExpanded: () => stageExpanded(),
+    collapseStage: () => setStageExpanded(false),
+    explain: () => explainFromSelected(),
+    open: url => window.open(url, '_blank', 'noopener')
+  });
   /* What the panels do when the reader presses in them (NeuralPanels.tsx). */
   const CARD_HANDLERS = Object.freeze({
     onClose() { selectNode(null); NVN.canvas?.focus({ preventScroll: true }); },
     onGoto(id) { const node = nodeById(id); if (node) selectNode(node, { fly: true, announce: true }); },
-    onAction(action) { void cardAction(action); }
+    onAction(action) { void actions.cardAction(action); }
   });
   const LEGEND_HANDLERS = Object.freeze({
     onToggle(type) { setGroupHidden(type, !NVN.hiddenGroups.has(type)); },
@@ -1624,12 +1608,6 @@ const neuralGraph = (() => {
     /* A hidden group's name brings it back, lit. */
     onGroup(type) { if (NVN.hiddenGroups.has(type)) setGroupHidden(type, false); focusGroup(type); }
   });
-
-  function switchBranchFromGraph(name) {
-    const select = document.getElementById('branchSelect');
-    if (!select || ![...select.options].some(o => o.value === name)) { if (typeof toast === 'function') toast('Branch is not available in the current selector', 'err'); return; }
-    select.value = name; select.dispatchEvent(new Event('change', { bubbles: true })); switchTab('editor');
-  }
 
   function updateTimeline(toLatest) {
     const range = document.getElementById('neuralTimeline');
@@ -1655,149 +1633,6 @@ const neuralGraph = (() => {
   function renderEventStrip() {
     const host = document.getElementById('neuralEventStrip'); if (!host) return;
     renderEvents(host, eventStrip(NVN.events, NVN.timelineIndex, Date.now()), setTimeline);
-  }
-
-  async function toggleReadOnly() {
-    if (!NVN.data) return;
-    const next = !NVN.data.safety.readOnly;
-    try {
-      await setSafety({ readOnly: next });
-      if (typeof toast === 'function') toast(next ? 'Read-only containment enabled' : 'Read-only mode disabled', 'ok');
-      await load(true);
-    } catch (e) { if (typeof toast === 'function') toast(e.message, 'err'); }
-  }
-
-  async function previewSelectedRecovery() {
-    const signed = NVN.data && NVN.data.signedSnapshots && NVN.data.signedSnapshots.snapshots && NVN.data.signedSnapshots.snapshots[0];
-    const snapshot = signed && signed.snapshot || (NVN.data && NVN.data.storedSnapshot);
-    if (!snapshot) { if (typeof toast === 'function') toast('Capture a recovery snapshot first', 'err'); return; }
-    try {
-      const preview = await api(`/api/repo/${workPath()}/restore-preview`, { method: 'POST', body: { snapshot } });
-      const c = preview.counts || {};
-      await modal({
-        title: 'Recovery impact preview', okText: 'Close',
-        bodyHTML: `<div class="neural-report-banner"><b>No repository changes were made.</b><p>${nNum(c.refsToMove)} branch(es) would move, ${nNum(c.refsToRecreate)} would be recreated and ${nNum(c.newerRefsPreserved)} newer branch(es) would be preserved.</p></div>
-          <p class="hint">Files changed since the snapshot: ${nNum(c.filesModified)} modified, ${nNum(c.filesToRestore)} missing from the current tree, ${nNum(c.newerFilesPreserved)} newer file(s) preserved.</p>
-          ${(preview.warnings || []).map(warning => `<p class="hint">⚠ ${nEsc(warning)}</p>`).join('')}`
-      });
-    } catch (error) { if (typeof toast === 'function') toast(error.message, 'err'); }
-  }
-
-  async function captureSnapshot(silent) {
-    if (!state.work) return null;
-    try {
-      if (!silent && typeof toast === 'function') toast('Capturing branch refs and repository manifest…', 'ok');
-      let signed = null;
-      try { signed = await api(`/api/repo/${workPath()}/signed-snapshot`, { method: 'POST', body: { manifest: true } }); } catch {}
-      const snap = signed && signed.snapshot ? signed.snapshot : await api(`/api/repo/${workPath()}/refs-snapshot?manifest=1`);
-      const storageKey = `nv_snap_${state.work.owner}/${state.work.repo}`;
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(snap));
-      } catch {
-        const compact = { ...snap, manifest: snap.manifest ? { branch: snap.manifest.branch, truncated: snap.manifest.truncated, fileCount: (snap.manifest.files || []).length } : null };
-        try { localStorage.setItem(storageKey, JSON.stringify(compact)); } catch {}
-      }
-      if (!silent && typeof toast === 'function') toast(`${snap.refs.length} refs captured${signed ? ' and cryptographically signed' : ''} for recovery`, 'ok');
-      return snap;
-    } catch (e) { if (!silent && typeof toast === 'function') toast(e.message, 'err'); throw e; }
-  }
-
-  async function revokeOtherSessions(showResult) {
-    try {
-      const out = await stepUpApi('sessions.revoke-others', {}, '/api/security/revoke-others', {
-        method: 'POST', body: { confirm: true }
-      }, 'Revoke every other active session');
-      if (!out) return { available: false, revoked: 0, cancelled: true };
-      if (showResult && typeof modal === 'function') await modal({ title: 'Session containment', okText: 'Done', bodyHTML: `<p class="hint">${out.available ? `<b>${nNum(out.revoked)}</b> other session(s) revoked for <span class="mono">${nEsc(out.login || '')}</span>.` : `Session inventory is unavailable because this deployment is using cookie-only sessions. Connect Neon to enable cross-device revocation.`}</p>` });
-      return out;
-    } catch (e) { if (showResult && typeof toast === 'function') toast(e.message, 'err'); return { available: false, revoked: 0, error: e.message }; }
-  }
-
-  async function emergencyShield() {
-    if (!state.work || typeof modal !== 'function') return;
-    if (NVN.data?.safety?.globalControls === false) {
-      if (typeof toast === 'function') toast('Identity-wide Emergency Shield is unavailable in hosted alpha. Use repository Safeguards and session revocation.', 'err');
-      return;
-    }
-    const operation = Object.freeze({
-      owner: state.work.owner, repo: state.work.repo, branch: state.work.branch,
-      path: workPath(), epoch: state.uiEpoch
-    });
-    const repository = `${operation.owner}/${operation.repo}`;
-    const ok = await modal({
-      title: 'Activate Emergency Shield', danger: true, okText: 'Contain incident',
-      bodyHTML: `<div class="neural-report-banner"><b>Activate containment for ${nEsc(repository)}.</b><p>Nebulaverse-X captures repository references and a file manifest, enables read-only mode, freezes synchronization, revokes other database-backed sessions and records tamper-evident evidence. These steps can complete separately; an interrupted request may leave controls active.</p></div>
-        <label class="field-label">Type <span class="mono">FREEZE</span> to confirm</label><input id="neuralEmergencyConfirm" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="FREEZE">
-        <p class="hint">This is a Recovery Snapshot Lite and incident manifest. It is not a complete off-platform mirror of Git and LFS objects.</p>`
-    });
-    if (!ok || state.uiEpoch !== operation.epoch) return;
-    const confirm = document.getElementById('neuralEmergencyConfirm');
-    if (!confirm || confirm.value.trim().toUpperCase() !== 'FREEZE') { if (typeof toast === 'function') toast('Emergency confirmation did not match', 'err'); return; }
-    const button = document.getElementById('neuralEmergencyBtn'); if (button) button.disabled = true;
-    setStream('CONTAINING INCIDENT', false);
-    let confirmed = false;
-    try {
-      const [containment, activityResult] = await Promise.all([
-        stepUpApi('sessions.revoke-others', {}, `/api/repo/${operation.path}/emergency-manifest`, {
-          method: 'POST', body: { confirm: 'FREEZE' }
-        }, 'Activate Emergency Shield and revoke other sessions'),
-        api(`/api/repo/${operation.path}/activity?days=30`).catch(error => ({ error: error.message }))
-      ]);
-      if (state.uiEpoch !== operation.epoch) return;
-      if (!containment) {
-        setStream('AUTHORIZATION CANCELLED', false);
-        return;
-      }
-      confirmed = true;
-      const manifest = containment.manifest || {};
-      /* The privacy purge clears state.work and the displayed identity. Keep
-         the incident bound to its original repository, and never restore the
-         cleared identity from a response that may predate an account change. */
-      let purgeFailed = false;
-      try { await purgeLocalData(false); } catch { purgeFailed = true; }
-      const epochAfterPurge = operation.epoch + 1;
-      if (state.uiEpoch !== epochAfterPurge) return;
-      const report = {
-        kind: 'nebulaverse-emergency-containment-report', version: 2, generatedAt: new Date().toISOString(),
-        repository, branch: operation.branch,
-        manifestId: containment.manifestId || '', signature: containment.signature || '',
-        persisted: !!containment.persisted, evidence: containment.evidence || null,
-        controls: manifest.controls || {}, snapshot: manifest, activity: activityResult
-      };
-      let stored = false;
-      try {
-        localStorage.setItem(`nv_incident_${repository}`, JSON.stringify(report));
-        localStorage.setItem(`nv_snap_${repository}`, JSON.stringify(manifest));
-        stored = true;
-      } catch {
-        const compact = { ...report, snapshot: { ...manifest, manifest: manifest.manifest ? { branch: manifest.manifest.branch, fileCount: (manifest.manifest.files || []).length, truncated: !!manifest.manifest.truncated } : null } };
-        try { localStorage.setItem(`nv_incident_${repository}`, JSON.stringify(compact)); } catch {}
-      }
-      let downloaded = false;
-      try {
-        if (typeof dlFile === 'function') {
-          dlFile(`nebulaverse-emergency-${operation.owner}-${operation.repo}-${Date.now()}.json`, JSON.stringify(report, null, 2), 'application/json');
-          downloaded = true;
-        }
-      } catch { /* Evidence delivery cannot undo confirmed server controls. */ }
-      const controls = manifest.controls || {};
-      const active = controls.readOnly === true && controls.freezeSync === true;
-      document.body.classList.toggle('neural-emergency-active', active);
-      const refs = Array.isArray(manifest.refs) ? manifest.refs.length : 0;
-      await modal({
-        title: active ? 'Emergency containment active' : 'Containment status needs review', okText: 'Reload current session',
-        bodyHTML: `<div class="neural-report-banner"><b>${nEsc(repository)}</b><p>${active ? 'Read-only mode and synchronization freeze are active.' : 'The response did not confirm both containment controls. Check Safeguards before retrying.'} ${controls.sessionRevocationAvailable ? `${nNum(controls.sessionsRevoked)} other session(s) were revoked.` : 'Cross-device session revocation was unavailable.'}</p></div>
-          <p class="hint">Reference snapshot: ${refs} branch ref(s) captured · ${containment.persisted ? 'stored in Neon' : stored ? 'saved in this browser' : 'not saved in this browser'} · ${downloaded ? 'download requested' : 'download unavailable'} · evidence ${containment.evidence ? 'recorded' : 'unavailable'}.</p>
-          ${purgeFailed ? '<p class="hint">Private browser data cleanup could not be completed. Reload the current session before continuing.</p>' : ''}
-          <p class="hint">Review the downloaded JSON evidence, protected files and recovery preview before making restore decisions.</p>`
-      });
-      if (state.uiEpoch === epochAfterPurge) location.reload();
-    } catch (e) {
-      if (typeof toast === 'function') toast(confirmed
-        ? `Containment responded, but its report could not be displayed: ${e.message}. Reload Safeguards to check the controls.`
-        : `Emergency Shield completion could not be confirmed: ${e.message}. Controls may already be active; check Safeguards before retrying.`, 'err');
-    }
-    finally { if (button) button.disabled = false; }
   }
 
   function injectDemo(initialFallback) {
@@ -1874,7 +1709,7 @@ const neuralGraph = (() => {
   window.addEventListener('resize', resize);
   /* What the browser suite may read of the graph: copies, and only under the test harness. */
   probeSource('neural', () => NVN);
-  return { activate, deactivate, reset, refresh: () => load(true), emergencyShield, injectDemo, state: NVN };
+  return { activate, deactivate, reset, refresh: () => load(true), emergencyShield: () => actions.emergencyShield(), injectDemo, state: NVN };
 })();
 
 export default neuralGraph;

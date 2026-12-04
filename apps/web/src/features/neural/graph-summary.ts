@@ -66,7 +66,12 @@ export function dataGaps(data: unknown, catchUpError: boolean): string[] {
 
 export type Level = 'critical' | 'warning' | 'good';
 
-/* The four summary cards, the read-only and live controls, and whether the emergency containment is on. */
+/*
+ * The four summary cards, the read-only and live controls, and whether the
+ * emergency containment is on. Where the deployment owns the global switches
+ * (the hosted alpha), read-only is shown as it stands and not offered: the
+ * server refuses it there, as the Safeguards screen already says.
+ */
 export interface Summary {
   readonly risk: { readonly text: string; readonly level: Level; readonly hint: string; readonly score: number };
   readonly signals: string;
@@ -74,6 +79,8 @@ export interface Summary {
   readonly recovery: { readonly text: string; readonly level: Level; readonly hint: string };
   readonly emergency: boolean;
   readonly readOnlyLabel: string;
+  readonly readOnlyManaged: boolean;
+  readonly readOnlyTitle: string;
   readonly live: { readonly disabled: boolean; readonly label: string; readonly short: string; readonly title: string };
 }
 
@@ -151,6 +158,8 @@ export function summarize(input: SummaryInput): Summary {
     recovery: { text: recoveryText, level: hasSnapshot && !invalidSnapshot ? 'good' : 'warning', hint: recoveryHint },
     emergency: truthy(field(safety, 'readOnly') && field(safety, 'freezeSync')),
     readOnlyLabel: field(safety, 'readOnly') ? 'Disable read-only' : 'Enable read-only',
+    readOnlyManaged: field(safety, 'globalControls') === false,
+    readOnlyTitle: field(safety, 'globalControls') === false ? 'Set by the deployment in the hosted alpha' : '',
     live: {
       disabled: !available,
       label: connected ? 'Disconnect verified live events' : 'Connect verified live events',

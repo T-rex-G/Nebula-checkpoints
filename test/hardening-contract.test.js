@@ -43,7 +43,7 @@ const app = fs.readFileSync(require('path').join(__dirname, '..', 'apps', 'web',
 
 assert(neural.includes('catchUpIntelligence'), 'Neural SSE reconnect must catch up missed persisted events');
 assert(neural.includes('after=${encodeURIComponent(after)}') && neural.includes('hasMore'), 'Neural catch-up must page from a persisted event cursor');
-assert(neural.includes('/emergency-manifest'), 'Emergency Shield must use the signed server-side containment transaction');
+/* The Emergency Shield's signed server-side containment transaction (emergency-manifest) is test/corona-emergency.test.js's. */
 assert(neural.includes('/access-surface'), 'Neural Shadow Access Radar data source is missing');
 assert(neural.includes('/api/security/scanner-status'), 'Neural dependency/security view must read the upload scanner posture');
 /* What the map makes of the readings is its graph model's: asked, not read. */

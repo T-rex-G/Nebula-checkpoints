@@ -3721,8 +3721,23 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-2, the stylesheet's checks over its syntax tree.
 - **Checks:** the unit gate (package-release in the main checkout), the build verification, and the PWA, accessibility (public alpha and task 20), page session, session end, offline queue, no globals and golden path browser specs, which run with the worker installed, on desktop and mobile, on Node 22.23.5: 72 passed. Every verify-job gate and the whole browser suite are CI's, on this commit.
 
+### E4l-2 — The stylesheet's checks ask its syntax tree
+
+- **What changed.** `test/helpers/stylesheet.js` (new) parses the page's stylesheet with postcss, as a browser reads it, once per run. It answers with every rule in source order (its selectors, what it declares with the last of each winning, and the queries around it), every declaration, the steps of a keyframes by name, the at-rules of a kind, and the custom properties a value calls for. `postcss` is a development dependency, at the version the build already installs. Seven tests that matched the stylesheet's text with patterns now ask the tree: the overlay and motion checks, the alpha fonts, the public assets, the governance, GitHub App and neural tool styles, and the landing map. The page-read census counts a file handed to a parser as not read for its text, as it already did for TypeScript's. It goes from 272 to 122.
+- **Why.** A pattern over the text answered for how a rule was written, not for what it declares. A space after a colon, a line break, a comment, or two declarations in another order failed a check while the page was the same. Worse, a pattern found the first declaration of a property where the cascade takes the last, and a rule's text where a later rule overrides it.
+- **Found and fixed (in the checks).** Each is a stylesheet change the old checks passed.
+  - *A later rule for the landing bar in a state of its own* (`.lp-nav.is-stuck{padding-top:8px}`) wrote its top edge back under the status bar. The check read only rules whose selector was exactly `.lp-nav`. It now reads every rule whose subject is the bar, in any state, under any query, beside any other selector, and `padding-block-start` with the rest.
+  - *The overview's cards revealed on `cover`.* The rule declares `animation-range` three times and the last one wins. The check read the first. It now reads the one the cascade takes.
+  - *An exit that names an origin of its own.* `[data-closing] .modal{transform-origin:50% 50%}` overrides the origin its panel grew from, and the check passed because the open rule still read it. Each exit that scales is now held to the origin it names, or, naming none, to its panel's.
+- **Mutants.** 51 stylesheet changes, each against the checks that should catch it, and 8 changes of form only.
+  - 44 of the 51 are caught. The other 7 are equivalent, and each was checked. In three, a declaration is changed where a later one in the same rule overrides it. In one, a second `animation-range` is removed with a third after it. In three, a governance class, its narrow query or its reduced-motion query is still held by another rule.
+  - Four pass the old checks: the bar's state, the reveal on `cover`, and the modal's and the palette's exits with an origin of their own. The new checks catch all four.
+  - The 8 changes of form only (spaces, line breaks, a comment, declarations in another order, a selector list on two lines) pass the new checks. Seven of them fail the old ones.
+- **Next:** E4l-3, `neural.js` as typed modules.
+- **Checks:** the unit gate (package-release in the main checkout). The stylesheet is unchanged, so no browser spec reads anything new. Every verify-job gate and the whole browser suite are CI's, on this commit.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `main.tsx`; `app.js` gone; the page-read census at zero; Gate E. The service worker went first, as E4l-1.
+- **E4l** — `neural.js` and `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker and the stylesheet's checks went first, as E4l-1 and E4l-2.

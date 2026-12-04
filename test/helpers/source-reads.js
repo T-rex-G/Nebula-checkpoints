@@ -10,8 +10,8 @@
  * or a string that merely names a file reads nothing. Loading a module with
  * require() reads nothing: that is asking it, and so is running a page module
  * whole against a stand-in browser (test/helpers/page-module.js). Text handed
- * straight to the TypeScript parser is read for its syntax tree, and reads no
- * text either.
+ * straight to the TypeScript parser, or a stylesheet straight to postcss's, is
+ * read for its syntax tree, and reads no text either.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -33,8 +33,12 @@ function sourceReads(pattern, census) {
 
   const calleeName = node => ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : '';
   const isReadFile = node => ts.isCallExpression(node) && calleeName(node) === 'readFileSync';
-  /* Text handed to the parser is read for its syntax tree: a rule over that tree reads no text. */
-  const isParse = node => ts.isCallExpression(node) && calleeName(node) === 'createSourceFile';
+  /*
+   * Text handed to a parser is read for its syntax tree: a rule over that tree reads no text. The
+   * TypeScript parser for code, postcss's for a stylesheet (test/helpers/stylesheet.js).
+   */
+  const isParse = node => ts.isCallExpression(node)
+    && (calleeName(node) === 'createSourceFile' || (ts.isPropertyAccessExpression(node.expression) && node.expression.getText() === 'postcss.parse'));
   const parsed = node => {
     for (let at = node.parent; at; at = at.parent) {
       if (isParse(at)) return true;

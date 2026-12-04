@@ -5,18 +5,22 @@ const fs = require('fs');
 const path = require('path');
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
+const { rules } = require('./helpers/stylesheet');
 for (const marker of [
   'data-tab="governance"', 'id="tab-governance"', 'id="govRoot"', 'id="govLive"',
   'aria-labelledby="govTabLabel"', 'data-act="governance"'
 ]) assert(html.includes(marker), `governance interface shell missing ${marker}`);
 assert(loadsInShell('apps/web/src/features/governance/GovernanceView.tsx'), 'governance view must be part of the page');
 assert(html.includes('role="status"') && html.includes('aria-live="polite"'), 'governance interface needs an ARIA live region');
-for (const selector of ['.gov-shell', '.gov-summary-grid', '.gov-policy-card', '.gov-banner', '.gov-history-grid']) {
-  assert(css.includes(selector), `governance interface styles missing ${selector}`);
+/* The stylesheet as its syntax tree (test/helpers/stylesheet.js): each class styled by a rule of its own, and the governance rules held by the narrow and reduced-motion queries. */
+const styled = rules();
+const names = className => rule => rule.selectors.some(selector => new RegExp(`\\${className}(?![\\w-])`).test(selector));
+for (const className of ['.gov-shell', '.gov-summary-grid', '.gov-policy-card', '.gov-banner', '.gov-history-grid']) {
+  assert(styled.some(rule => names(className)(rule) && rule.declarations.length), `governance interface styles missing ${className}`);
 }
-assert(css.includes('@media(max-width:900px)') || css.includes('@media (max-width:900px)'), 'governance interface must participate in responsive styling');
-assert(css.includes('@media(prefers-reduced-motion:reduce)') || css.includes('@media (prefers-reduced-motion: reduce)'), 'governance interface must respect reduced motion');
+const governance = styled.filter(rule => rule.selectors.some(selector => /\.gov-/.test(selector)));
+assert(governance.some(rule => rule.within.some(query => /^media\s*\(max-width:\s*900px\)$/.test(query))), 'governance interface must participate in responsive styling');
+assert(governance.some(rule => rule.within.some(query => /^media\s*\(prefers-reduced-motion:\s*reduce\)$/.test(query))), 'governance interface must respect reduced motion');
 /* The shell's list is the build's, written into the worker as it is built: test/service-worker.test.js installs the worker as served and reads what it keeps. */
 
 assert(html.includes('role="dialog"') && html.includes('aria-labelledby="modalTitle"'), 'governance workflows need a labelled modal dialog');

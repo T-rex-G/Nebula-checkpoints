@@ -67,10 +67,7 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
 /* ---- CSS and HTML ------------------------------------------------------------------------- */
 {
   assert.strictEqual(stripCssComments('/* head */\na{b:c} /* tail */\ne::after{content:"/* kept */"}\n'), 'a{b:c}  \ne::after{content:"/* kept */"}\n');
-  const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
-  const cssOut = stripCssComments(css);
-  assert(!cssOut.includes('/*'), 'the stylesheet ships no comment');
-  assert.strictEqual(cssOut.replace(/\s+/g, ''), css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ''), 'only comments and the whitespace around them were removed');
+  /* What the stripper leaves of the page's own stylesheets is asked of the built sheet's syntax tree, below. */
 
   assert.strictEqual(stripHtmlComments('<a>\n  <!-- one -->\n<b><!-- two --></b> <!-- three --> <i>\n'), '<a>\n<b></b>  <i>\n');
   assert.strictEqual(stripHtmlComments('<!-- a --> <p>kept</p>\n<!-- b -->\n'), ' <p>kept</p>\n', 'a comment never swallows the markup up to the next one');
@@ -116,15 +113,32 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
  * build gives fonts hashed names.
  */
 {
+  const ts = require('typescript');
+  const postcss = require('postcss');
+  /* The sheets the entry imports, in order, read from its syntax tree. */
   const entry = path.join(root, 'apps', 'web', 'src', 'main.js');
-  const sheets = [...fs.readFileSync(entry, 'utf8').matchAll(/^import '([^']+\.css)';$/gm)]
-    .map(match => (match[1].startsWith('.') ? path.resolve(path.dirname(entry), match[1]) : require.resolve(match[1])));
+  const program = ts.createSourceFile(entry, fs.readFileSync(entry, 'utf8'), ts.ScriptTarget.Latest);
+  const sheets = program.statements.filter(ts.isImportDeclaration).map(node => node.moduleSpecifier.text).filter(name => name.endsWith('.css'))
+    .map(name => (name.startsWith('.') ? path.resolve(path.dirname(entry), name) : require.resolve(name)));
   assert(sheets.length >= 2, 'the entry imports its stylesheets');
   const builtSheets = fs.readdirSync(path.join(built, 'build')).filter(name => name.endsWith('.css'));
   assert.strictEqual(builtSheets.length, 1, 'the page loads one stylesheet');
-  const shape = text => text.replace(/url\([^)]*\)/g, 'url()').replace(/\s+/g, '');
-  assert.strictEqual(shape(fs.readFileSync(path.join(built, 'build', builtSheets[0]), 'utf8')),
-    sheets.map(sheet => shape(stripCssComments(fs.readFileSync(sheet, 'utf8')))).join(''),
+  /* Each rule, declaration and at-rule in order, comments aside; asset URLs differ, as the build hashes fonts. */
+  const nodes = tree => {
+    const out = [];
+    tree.walk(node => {
+      if (node.type === 'rule') out.push(`rule ${node.selector}`);
+      else if (node.type === 'decl') out.push(`decl ${node.prop}:${node.value.replace(/url\([^)]*\)/g, 'url()')}${node.important ? ' !important' : ''}`);
+      else if (node.type === 'atrule') out.push(`@${node.name} ${node.params}`);
+    });
+    return out;
+  };
+  const shipped = postcss.parse(fs.readFileSync(path.join(built, 'build', builtSheets[0]), 'utf8'));
+  const kept = [];
+  /* A licence notice may ship; nothing else written as a comment does. */
+  shipped.walkComments(comment => { if (!/^!|@license|@preserve/.test(comment.text.trim())) kept.push(comment.text.slice(0, 60)); });
+  assert.deepStrictEqual(kept, [], 'the stylesheet ships no comment');
+  assert.deepStrictEqual(nodes(shipped), sheets.flatMap(sheet => nodes(postcss.parse(fs.readFileSync(sheet, 'utf8')))),
     'the built stylesheet is the written cascade, in order, less comments');
 }
 

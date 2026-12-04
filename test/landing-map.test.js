@@ -290,10 +290,13 @@ function harness({ context = true, display = 'block', layout = null } = {}) {
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps/web/index.html'), 'utf8');
 assert(loadsInShell('apps/web/src/visualizations/landing-map.ts'), 'the landing map is part of the page and therefore of its precached entry');
-const css = fs.readFileSync(path.join(root, 'apps/web/src/styles/style.css'), 'utf8');
-assert.match(css, /\.lp-frame-view\.has-fx \.lp-map-flows,\.lp-frame-view\.has-fx \.lp-map-arcs\{display:none\}/,
-  'while the layer runs, the SVG must not draw the same motion underneath it');
-assert.match(css, /\.lp-map-fx\{[^}]*pointer-events:none/);
+/* Asked of the stylesheet's syntax tree (test/helpers/stylesheet.js). */
+const styled = require('./helpers/stylesheet').rules();
+const ruleFor = selector => styled.filter(rule => rule.selectors.includes(selector) && !rule.within.length);
+for (const selector of ['.lp-frame-view.has-fx .lp-map-flows', '.lp-frame-view.has-fx .lp-map-arcs']) {
+  assert(ruleFor(selector).some(rule => rule.decl.display === 'none'), 'while the layer runs, the SVG must not draw the same motion underneath it');
+}
+assert(ruleFor('.lp-map-fx').some(rule => rule.decl['pointer-events'] === 'none'), 'the layer never takes the pointer from the map');
 console.log('landing map geometry, lifecycle, budget and delivery tests passed');
 
 /*

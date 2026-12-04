@@ -28,7 +28,8 @@ const vm = require('vm');
 const root = path.join(__dirname, '..');
 const motion = require('../apps/web/src/components/overlay-motion.ts');
 const appSource = fs.readFileSync(path.join(root, 'apps/web/src/legacy/app.js'), 'utf8');
-const cssSource = fs.readFileSync(path.join(root, 'apps/web/src/styles/style.css'), 'utf8');
+/* The page's stylesheet as its syntax tree (test/helpers/stylesheet.js): the cascade's checks below ask it what each rule declares. */
+const sheet = require('./helpers/stylesheet');
 const htmlSource = fs.readFileSync(path.join(root, 'apps/web/index.html'), 'utf8');
 const { shellImports, builtShell } = require('./helpers/web-shell');
 const { loadPageModule } = require('./helpers/page-module');
@@ -417,12 +418,14 @@ check('the page carries the overlay rules, and keeps them offline', () => {
  * either resolve or carry a fallback".
  */
 check('every custom property either resolves or carries a fallback', () => {
-  const defined = new Set([...cssSource.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1]));
+  const all = sheet.declarations();
+  const defined = new Set(all.filter(declaration => declaration.prop.startsWith('--')).map(declaration => declaration.prop));
   const orphans = new Map();
-  for (const match of cssSource.matchAll(/var\(\s*(--[\w-]+)\s*(?!,)\)/g)) {
-    const name = match[1];
-    if (defined.has(name)) continue;
-    if (!orphans.has(name)) orphans.set(name, cssSource.slice(0, match.index).split('\n').length);
+  for (const declaration of all) {
+    for (const call of sheet.varCalls(declaration.value)) {
+      if (call.fallback || defined.has(call.name)) continue;
+      if (!orphans.has(call.name)) orphans.set(call.name, declaration.decl.source.start.line);
+    }
   }
   assert.strictEqual(orphans.size, 0,
     `these are referenced with no definition and no fallback, so their declarations are dropped: ${
@@ -431,10 +434,13 @@ check('every custom property either resolves or carries a fallback', () => {
 
 /* ---------------- the cascade ---------------- */
 
-const stripped = cssSource.replace(/\/\*[\s\S]*?\*\//g, '');
-const rules = [...stripped.matchAll(/([^{}]*)\{([^{}]*)\}/g)]
-  .map(match => ({ selector: match[1].trim(), body: match[2].trim(), at: match.index }))
-  .filter(rule => rule.selector && !rule.selector.includes('@'));
+/* Every style rule in source order, keyframe steps among them, with what it declares and the queries around it. */
+const rules = sheet.rules();
+/* Whether a rule declares a property, and, given a pattern, with a value that matches it. */
+const declares = (rule, property, pattern) => Object.prototype.hasOwnProperty.call(rule.decl, property) && (!pattern || pattern.test(rule.decl[property]));
+/* The rules for one selector, exactly as written, wherever they stand; and whether any selector of the sheet matches a pattern. */
+const rulesFor = selector => rules.filter(rule => rule.selectors.includes(selector));
+const styles = pattern => rules.some(rule => rule.selectors.some(selector => pattern.test(selector)));
 
 function specificity(selector) {
   const ids = (selector.match(/#[\w-]+/g) || []).length;
@@ -457,35 +463,26 @@ function subject(selector) {
 }
 
 /*
- * The body of one @keyframes block, matched by counting braces rather than by
- * a lazy regex: the blocks are written one per line and a regex that stops at
- * the first line-leading brace swallows the three that follow it, which is how
- * a backdrop that only fades was read as a panel that moves.
+ * The steps of one @keyframes, from the tree. Its body was once matched by a
+ * lazy regex that stopped at the first line-leading brace and swallowed the
+ * three blocks that followed, which is how a backdrop that only fades was
+ * read as a panel that moves.
  */
-function keyframeBody(name) {
-  const head = stripped.search(new RegExp(`@keyframes\\s+${name}\\s*\\{`));
-  if (head < 0) return '';
-  const open = stripped.indexOf('{', head);
-  let depth = 0;
-  for (let i = open; i < stripped.length; i++) {
-    if (stripped[i] === '{') depth++;
-    else if (stripped[i] === '}' && --depth === 0) return stripped.slice(open + 1, i);
-  }
-  return '';
+function keyframeSteps(name) {
+  return sheet.keyframes(name) || [];
 }
 
 /* Split selector lists so each selector is judged on its own weight. */
 function eachSelector(rule) {
-  return rule.selector.split(',').map(one => one.trim()).filter(Boolean)
-    .map(one => ({ selector: one, body: rule.body, at: rule.at }));
+  return rule.selectors.map(one => ({ selector: one, decl: rule.decl, at: rule.at, within: rule.within }));
 }
 
 /* A rule that switches an animation off is not an exit; without this the
    motion-off and reduced-motion rules are read as exits and then checked
    for being outweighed by themselves. */
-const exits = rules.filter(rule => rule.selector.includes('[data-closing]') && /animation\s*:/.test(rule.body) && !/animation\s*:\s*none/.test(rule.body))
+const exits = rules.filter(rule => rule.selector.includes('[data-closing]') && declares(rule, 'animation') && !declares(rule, 'animation', /^none\b/))
   .flatMap(eachSelector);
-const stills = rules.filter(rule => /animation\s*:\s*none/.test(rule.body)).flatMap(eachSelector);
+const stills = rules.filter(rule => declares(rule, 'animation', /^none\b/)).flatMap(eachSelector);
 
 /* ---------------- the create mark, the way out, and depth ---------------- */
 
@@ -515,7 +512,7 @@ check('the create mark draws a closed ring, not an open arc', () => {
   assert.ok(!/class="nv-planet-ring"[^>]*transform=/.test(button[0]),
     'the ring carries a transform attribute, which the hover rule overrides rather than composes with');
   const rest = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === '.nv-planet-ring'));
-  assert.ok(rest.some(rule => /transform\s*:\s*rotate/.test(rule.body)),
+  assert.ok(rest.some(rule => declares(rule, 'transform', /^rotate/)),
     'nothing in the cascade tilts the ring, so the planet reads flat');
 });
 
@@ -543,11 +540,12 @@ check('every dialog offers a close control where a reader looks for one', () => 
   assert.ok(/<div class="modal-head">[\s\S]{0,400}id="modalClose"/.test(htmlSource),
     'the close control is outside the dialog header, so it stacks under the title');
   const head = rules.find(rule => eachSelector(rule).some(one => one.selector.trim() === '.modal-head'));
-  assert.ok(head && /display\s*:\s*flex/.test(head.body),
+  assert.ok(head && declares(head, 'display', /^flex\b/),
     'the dialog header does not lay out as a row, so the control falls below the name');
   /* 44px of reachable target, however the visible mark is sized. */
-  const mark = rules.filter(rule => /\.modal-close/.test(rule.selector)).map(rule => rule.body).join(';');
-  const reach = [...mark.matchAll(/(?:width|height)\s*:\s*(\d+)px/g)].map(match => Number(match[1]));
+  const reach = rules.filter(rule => /\.modal-close/.test(rule.selector))
+    .flatMap(rule => Object.entries(rule.decl).filter(([property]) => /(?:width|height)$/.test(property)).map(([, value]) => /^(\d+)px/.exec(value)))
+    .filter(Boolean).map(match => Number(match[1]));
   assert.ok(reach.some(value => value >= 44),
     `the close control's largest box is ${Math.max(0, ...reach)}px; a touch target needs 44`);
 });
@@ -566,11 +564,12 @@ check('a raised surface is made of different glass than the one it covers', () =
     const own = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === selector
       || one.selector.trim().endsWith(' ' + selector)));
     for (const rule of own) {
-      const direct = rule.body.match(/backdrop-filter\s*:\s*blur\(\s*([\d.]+)px/);
+      const filter = rule.decl['backdrop-filter'] || '';
+      const direct = /^blur\(\s*([\d.]+)px/.exec(filter);
       if (direct) return Number(direct[1]);
-      const token = rule.body.match(/backdrop-filter\s*:\s*blur\(\s*var\(\s*(--[\w-]+)/);
+      const token = /^blur\(\s*var\(\s*(--[\w-]+)/.exec(filter);
       if (token) {
-        const value = cssSource.match(new RegExp(`${token[1]}\\s*:\\s*([\\d.]+)px`));
+        const value = sheet.declarations().map(declaration => declaration.prop === token[1] && /^([\d.]+)px/.exec(declaration.value)).find(Boolean);
         if (value) return Number(value[1]);
       }
     }
@@ -582,8 +581,8 @@ check('a raised surface is made of different glass than the one it covers', () =
    * surfaces above it still blur more the nearer they float.
    */
   const card = blurOf('.card') ?? 0;
-  const cardRule = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === '.card')).map(rule => rule.body).join(';');
-  assert.ok(card > 0 || /background\s*:\s*var\(--surface-card\)/.test(cardRule),
+  const solid = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === '.card')).some(rule => declares(rule, 'background', /^var\(--surface-card\)/));
+  assert.ok(card > 0 || solid,
     'a resting card neither blurs nor is solid, so it is a translucent sheet with nothing behind it');
   const raised = blurOf('.sheet');
   const top = blurOf('.modal');
@@ -607,64 +606,46 @@ check('a raised surface is made of different glass than the one it covers', () =
  * scroller that actually scrolls.
  */
 check('the phone reveals are driven by scroll, and degrade to nothing', () => {
-  const stripped2 = cssSource.replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.ok(/animation-timeline\s*:\s*view\(\)/.test(stripped2),
+  const timelines = sheet.declarations().filter(declaration => declaration.prop === 'animation-timeline');
+  assert.ok(timelines.some(declaration => /^view\(\)/.test(declaration.value)),
     'nothing is driven by a view timeline, so the reveals are not tied to the scroll');
   /* Every scroll-driven declaration sits inside an @supports for the feature. */
-  const supportsBlocks = [...stripped2.matchAll(/@supports\s*\(animation-timeline:\s*(view|scroll)\(\)\)/g)];
-  assert.ok(supportsBlocks.length >= 2,
+  const gates = sheet.atRules('supports').filter(gate => /^\(animation-timeline:\s*(?:view|scroll)\(\)\)$/.test(gate.params.trim()));
+  assert.ok(gates.length >= 2,
     'the scroll-driven rules are not gated on @supports, so an unsupporting browser runs them on the clock');
   /*
-   * A declaration ends in `;` or `}`. The text inside `@supports
-   * (animation-timeline: view())` ends in `)`, and counting it as a
-   * declaration is how the first version of this check reported two
-   * ungated uses that did not exist -- it was reading its own gates.
+   * A declaration, not text. Counting text once read the gates' own
+   * `(animation-timeline: view())` as declarations and reported two ungated
+   * uses that did not exist; the tree tells a declaration from a condition.
    */
-  const DECLARED = /animation-timeline\s*:\s*(?:view|scroll)\([^()]*\)\s*[;}]/g;
-  const guarded = stripped2.split(/@supports\s*\(animation-timeline/).slice(1).join('');
-  const timelineUses = (stripped2.match(DECLARED) || []).length;
-  const guardedUses = (guarded.match(DECLARED) || []).length;
-  assert.ok(timelineUses >= 3,
-    `only ${timelineUses} scroll-driven declaration(s) found; this check has nothing to prove`);
-  assert.strictEqual(guardedUses, timelineUses,
-    `${timelineUses - guardedUses} animation-timeline declaration(s) sit outside an @supports gate`);
+  const scrollDriven = timelines.filter(declaration => /^(?:view|scroll)\(/.test(declaration.value));
+  const gated = declaration => declaration.within.some(query => /^supports\s*\(animation-timeline:/.test(query));
+  assert.ok(scrollDriven.length >= 3,
+    `only ${scrollDriven.length} scroll-driven declaration(s) found; this check has nothing to prove`);
+  assert.strictEqual(scrollDriven.filter(gated).length, scrollDriven.length,
+    `${scrollDriven.length - scrollDriven.filter(gated).length} animation-timeline declaration(s) sit outside an @supports gate`);
   /*
-   * Checked per block, not across the file. The first version asked whether a
-   * reduced-motion gate existed anywhere after the first @supports -- so
-   * stripping the gate off one of the two blocks left the other one to satisfy
-   * it, and the perturbation walked through. Every block that declares a
-   * timeline has to carry its own gate.
+   * Checked per declaration, not across the file. The first version asked
+   * whether a reduced-motion gate existed anywhere after the first @supports
+   * -- so stripping the gate off one of the two blocks left the other one to
+   * satisfy it, and the perturbation walked through. Every scroll-driven
+   * declaration has to sit inside a reduced-motion gate of its own block.
    */
-  const blockAt = index => {
-    const open = stripped2.indexOf('{', index);
-    let depth = 0;
-    for (let i = open; i < stripped2.length; i += 1) {
-      if (stripped2[i] === '{') depth += 1;
-      else if (stripped2[i] === '}' && (depth -= 1) === 0) return stripped2.slice(open + 1, i);
-    }
-    return '';
-  };
-  const gates = [...stripped2.matchAll(/@supports\s*\(animation-timeline:\s*(?:view|scroll)\(\)\)/g)];
-  assert.ok(gates.length >= 2, `only ${gates.length} support gate(s) found`);
-  gates.forEach(gate => {
-    const body = blockAt(gate.index);
-    const declared = (body.match(DECLARED) || []).length;
-    if (!declared) return;
-    assert.ok(/prefers-reduced-motion:\s*no-preference/.test(body),
-      `a @supports block declaring ${declared} scroll-driven animation(s) carries no reduced-motion gate`);
-  });
+  const unmoved = scrollDriven.filter(declaration => !declaration.within.some(query => /^media\s*\(prefers-reduced-motion:\s*no-preference\)/.test(query)));
+  assert.deepStrictEqual(unmoved.map(declaration => `${declaration.selector} { animation-timeline: ${declaration.value} }`), [],
+    'a scroll-driven animation carries no reduced-motion gate');
   /*
    * scroll(root), measured rather than assumed: at phone width the document is
    * the scroller and the overview container is not, so scroll(nearest) bound
    * to no timeline at all and the bar sat at zero from top to bottom.
    */
-  assert.ok(/animation-timeline\s*:\s*scroll\(root/.test(stripped2),
+  assert.ok(timelines.some(declaration => /^scroll\(root\b/.test(declaration.value)),
     'the page progress reads a scroller other than the root, which is not what scrolls on a phone');
-  assert.ok(!/animation-timeline\s*:\s*scroll\(nearest/.test(stripped2),
+  assert.ok(!timelines.some(declaration => /^scroll\(nearest\b/.test(declaration.value)),
     'a scroll timeline still says nearest, which resolves to no scroller here');
   /* Hidden until the feature is confirmed, so it never shows as a dead line. */
   const bar = rules.find(rule => eachSelector(rule).some(one => one.selector.trim() === '.ov-scroll-progress'));
-  assert.ok(bar && /display\s*:\s*none/.test(bar.body),
+  assert.ok(bar && declares(bar, 'display', /^none\b/),
     'the progress bar is visible by default, so a browser without scroll timelines shows an empty rule');
 });
 
@@ -710,14 +691,14 @@ check('the landing scene draws itself rather than shipping a picture', () => {
    */
   const portalRules = rules.filter(rule => eachSelector(rule).some(one => /\.lp-portal\b/.test(one.selector)));
   assert.ok(portalRules.length, 'the canvas has no styling of its own, so it has no size');
-  const gated = rules.filter(rule => /opacity\s*:\s*0(\D|$)/.test(rule.body))
+  const gated = rules.filter(rule => declares(rule, 'opacity', /^0(\D|$)/))
     .flatMap(eachSelector).map(one => one.selector)
     .filter(selector => /\.lp-(portal|stage|ground|glow)\b/.test(selector));
   assert.ok(gated.length, 'nothing holds the canvas back until it has drawn a frame');
   assert.ok(gated.every(selector => /\.lp-portal\b/.test(selector)),
     `the reveal gate reaches past the canvas itself: ${gated.join(' | ')}`);
   assert.ok(rules.some(rule => eachSelector(rule).some(one => /\.lp-portal\.is-live\b/.test(one.selector))
-      && /opacity\s*:\s*1/.test(rule.body)),
+      && declares(rule, 'opacity', /^1\b/)),
     'nothing brings the canvas back, so the scene is held at zero opacity forever');
 
   /*
@@ -1363,10 +1344,10 @@ check('the scene follows the theme rather than reading it once at load', () => {
  */
 check('no light box sits behind the vortex, and nothing moves one', () => {
   assert.ok(!/lp-glow/.test(htmlSource), 'the landing markup still carries the old bloom layer');
-  assert.ok(!/\.lp-glow\b/.test(cssSource), 'the stylesheet still styles the old bloom layer');
+  assert.ok(!styles(/\.lp-glow\b/), 'the stylesheet still styles the old bloom layer');
   const lpRules = rules.filter(rule => eachSelector(rule).some(one => /(^|\s)\.lp$/.test(one.selector.trim())));
   /* The paint only: the same rule also carries colour tokens for the copy. */
-  const painted = lpRules.map(rule => (rule.body.match(/background(?:-image)?\s*:[^;]*/g) || []).join(' ')).join(' ');
+  const painted = lpRules.flatMap(rule => ['background', 'background-image'].filter(property => declares(rule, property)).map(property => rule.decl[property])).join(' ');
   assert.ok(/radial-gradient/.test(painted), 'the landing lost its light from above as well as the disc');
   assert.ok(!/34\s*,\s*211\s*,\s*238/.test(painted),
     'the landing still paints a cyan disc behind the art column');
@@ -1484,8 +1465,7 @@ check('the floating action menu leaves the way it arrived', () => {
    * `animation:none` -- which would report an exit while there is none. The
    * rule that matters is one that actually names an animation to run.
    */
-  const fabExit = [...cssSource.matchAll(/([^{}]*\.nv-fab-menu\[data-closing\][^{}]*)\{([^}]*)\}/g)]
-    .some(rule => /animation\s*:/.test(rule[2]) && !/animation\s*:\s*none/.test(rule[2]));
+  const fabExit = rules.some(rule => rule.selector.includes('.nv-fab-menu[data-closing]') && declares(rule, 'animation') && !declares(rule, 'animation', /^none\b/));
   assert.ok(fabExit,
     'there is no exit animation for the floating action menu, so its close is instant');
 });
@@ -1541,14 +1521,14 @@ check('every focus taken on an opening layer declines the scroll', () => {
 /* ---------------- two grounds on one screen ---------------- */
 
 check('the moving ground yields where the galaxy is drawn', () => {
-  assert.ok(/#page-repos\.active\)?[^{]*#lightWaves\{[^}]*display:none/.test(cssSource),
+  const yields = screen => rules.filter(rule => rule.selectors.some(selector => selector.endsWith(`body:has(#page-${screen}.active) #lightWaves`)));
+  assert.ok(yields('repos').some(rule => declares(rule, 'display', /^none\b/)),
     'the waves still run underneath the galaxy on the repositories screen, where two full-bleed animations compete');
   /*
    * display:none, not opacity: light-waves.ts holds when it has no box to
    * measure, so removing it from the layout also ends its render loop.
    */
-  const rule = cssSource.match(/body:has\(#page-repos\.active\) #lightWaves\{([^}]*)\}/);
-  assert.ok(rule && /display:none/.test(rule[1]),
+  assert.ok(yields('repos').length && yields('repos').every(rule => declares(rule, 'display', /^none\b/)),
     'the waves are hidden by painting rather than by layout, so the loop keeps running behind the galaxy');
 });
 
@@ -1582,21 +1562,21 @@ check('the moving ground yields where the galaxy is drawn', () => {
  * fail is worse than no guard, so this pins the rule instead of the symptom.
  */
 check('the overview reveal uses a range its last card can finish', () => {
-  const block = cssSource.match(/#page-overview \.wp-card\{([^}]*)\}/);
+  const block = rulesFor('#page-overview .wp-card').find(rule => declares(rule, 'animation-timeline'));
   assert.ok(block, 'the overview card arrival rule is gone');
-  const range = block[1].match(/animation-range:([^;]+);/);
+  const range = block.decl['animation-range'];
   assert.ok(range, 'the arrival has no range, so it runs on the default cover');
-  assert.ok(!/\bcover\b/.test(range[1]),
-    `the reveal is measured in cover (${range[1].trim()}), which the last card on the page cannot finish`);
-  assert.ok(/\bentry\b/.test(range[1]),
+  assert.ok(!/\bcover\b/.test(range),
+    `the reveal is measured in cover (${range.trim()}), which the last card on the page cannot finish`);
+  assert.ok(/\bentry\b/.test(range),
     'the reveal is not measured in entry, so nothing guarantees the last card completes');
 });
 
 check('the moving ground yields where the landing draws its portal', () => {
-  const rule = cssSource.match(/body:has\(#page-alpha-access\.active\) #lightWaves\{([^}]*)\}/);
-  assert.ok(rule,
+  const rule = rules.filter(candidate => candidate.selectors.some(selector => selector.endsWith('body:has(#page-alpha-access.active) #lightWaves')));
+  assert.ok(rule.length,
     'the waves still run underneath the invitation hero, where the portal is already drawing');
-  assert.ok(/display:none/.test(rule[1]),
+  assert.ok(rule.every(candidate => declares(candidate, 'display', /^none\b/)),
     'the waves are hidden by painting rather than by layout, so the loop keeps running behind the portal');
 });
 
@@ -1669,8 +1649,7 @@ check('the bottom sheet offers a control that closes it', () => {
   assert.ok(/aria-label="[^"]+"/.test(tag), 'the sheet close control has no accessible name');
   assert.ok(/\$\('#sheetClose'\)[^\n]*addEventListener\('click', closeSheet\)/.test(appSource),
     'the sheet close control is not wired to closeSheet');
-  const head = cssSource.match(/\.sheet-head\{([^}]*)\}/);
-  assert.ok(head && /position:sticky/.test(head[1]),
+  assert.ok(rulesFor('.sheet-head').some(head => declares(head, 'position', /^sticky\b/)),
     'the sheet header is not sticky, so the way out scrolls off the top of a long menu');
 });
 
@@ -1686,11 +1665,11 @@ check('the state chips keep their names after losing their words', () => {
    * Visually hidden, not display:none. The word is what a screen reader reads;
    * removing it from the box would take the meaning with the width.
    */
-  const rule = cssSource.match(/\.ro-chip \.ro-word\{([^}]*)\}/);
-  assert.ok(rule, 'nothing hides the chip words on a narrow bar');
-  assert.ok(!/display\s*:\s*none/.test(rule[1]),
+  const rule = rulesFor('.ro-chip .ro-word');
+  assert.ok(rule.length, 'nothing hides the chip words on a narrow bar');
+  assert.ok(!rule.some(one => declares(one, 'display', /^none\b/)),
     'the chip word is display:none, which takes it out of the accessibility tree along with the layout');
-  assert.ok(/clip/.test(rule[1]), 'the chip word is not visually hidden in a way that keeps it readable');
+  assert.ok(rule.some(one => declares(one, 'clip') || declares(one, 'clip-path')), 'the chip word is not visually hidden in a way that keeps it readable');
 });
 
 /* ---------------- chrome that had to be seen to be wrong ---------------- */
@@ -1705,10 +1684,10 @@ check('a destructive confirm is filled, not red lettering on a violet fill', () 
    * on a filled one. Without a rule for the pair, every dangerous dialog drew
    * red text on the violet fill.
    */
-  assert.ok(/\.btn-primary\.danger\s*\{[^}]*background\s*:/.test(cssSource),
+  const fill = rulesFor('.btn-primary.danger').filter(rule => declares(rule, 'background'));
+  assert.ok(fill.length,
     'nothing gives the primary button a danger fill, so a destructive confirm is red text on violet');
-  const rule = cssSource.match(/\.btn-primary\.danger\s*\{([^}]*)\}/)[1];
-  assert.ok(/color\s*:\s*#fff|color\s*:\s*white/i.test(rule),
+  assert.ok(fill.some(rule => declares(rule, 'color', /^(?:#fff|white)$/i)),
     'the danger fill does not set its own text colour, so it inherits the red and disappears into the fill');
 });
 
@@ -1732,7 +1711,7 @@ check('sign out keeps its name after losing its label', () => {
 });
 
 check('a layer on its way out stops taking presses', () => {
-  const inert = rules.some(rule => rule.selector.includes('[data-closing]') && /pointer-events\s*:\s*none/.test(rule.body));
+  const inert = rules.some(rule => rule.selector.includes('[data-closing]') && declares(rule, 'pointer-events', /^none\b/));
   assert.ok(inert,
     'a dismissing overlay is still clickable, so a second press restarts a dismissal already under way');
 });
@@ -1912,9 +1891,10 @@ check('the marker follows the session in both directions', () => {
 });
 
 check('a marker with no number is a dot, not an empty box', () => {
-  const empty = cssSource.match(/\.nv-unread:empty\{([^}]*)\}/);
-  assert.ok(empty, 'nothing shrinks the marker when it carries no count');
-  assert.ok(/width\s*:/.test(empty[1]) && /height\s*:/.test(empty[1]),
+  const empty = rulesFor('.nv-unread:empty');
+  assert.ok(empty.length, 'nothing shrinks the marker when it carries no count');
+  const sized = side => empty.some(rule => Object.keys(rule.decl).some(property => property.endsWith(side)));
+  assert.ok(sized('width') && sized('height'),
     'the countless marker keeps the width of a counted one, so an empty badge sits on the bell');
 });
 
@@ -1950,7 +1930,7 @@ check('a panel grows from the control that opened it', () => {
 });
 
 check('the cascade actually reads the origin the shell writes', () => {
-  const consumers = rules.filter(rule => /transform-origin\s*:\s*var\(--nv-origin/.test(rule.body));
+  const consumers = rules.filter(rule => declares(rule, 'transform-origin', /^var\(--nv-origin\b/));
   assert.ok(consumers.length >= 3,
     `only ${consumers.length} rules read --nv-origin; the modal, the palette and the action menu all animate`);
   /*
@@ -1959,7 +1939,7 @@ check('the cascade actually reads the origin the shell writes', () => {
    * the first time a layer opens by keyboard.
    */
   consumers.forEach(rule => {
-    assert.ok(/var\(--nv-origin\s*,/.test(rule.body),
+    assert.ok(sheet.varCalls(rule.decl['transform-origin']).some(call => call.name === '--nv-origin' && call.fallback),
       `${rule.selector} reads --nv-origin with no fallback, so an unanchored open grows from the corner`);
   });
   /*
@@ -1971,15 +1951,17 @@ check('the cascade actually reads the origin the shell writes', () => {
    * fall out on their own, which is right: neither has a point to grow from.
    */
   const transforming = exits.filter(rule => {
-    const named = rule.body.match(/animation\s*:\s*([\w-]+)/);
-    return !!named && /\bscale\(|\brotate\(/.test(keyframeBody(named[1]));
+    const named = /^([\w-]+)/.exec(rule.decl.animation || '');
+    return !!named && keyframeSteps(named[1]).some(step => Object.values(step.decl).some(value => /\bscale\(|\brotate\(/.test(value)));
   });
   assert.ok(transforming.length >= 3,
     `only ${transforming.length} overlay exits scale their panel; this check has nothing left to prove`);
   const anchored = new Set(consumers.flatMap(eachSelector).map(one => subject(one.selector)));
-  new Set(transforming.map(rule => subject(rule.selector))).forEach(name => {
-    assert.ok(anchored.has(name),
-      `${name} scales on the way out from a different origin than it grew from`);
+  /* An exit that names an origin of its own overrides the one its panel grew from, so it has to name the same one. */
+  transforming.forEach(rule => {
+    const own = rule.decl['transform-origin'];
+    assert.ok(own === undefined ? anchored.has(subject(rule.selector)) : /^var\(--nv-origin\b/.test(own),
+      `${rule.selector} scales on the way out from a different origin than it grew from`);
   });
 });
 
@@ -2029,8 +2011,7 @@ check('the overview keeps a ground under the artwork it may not be able to draw'
    * beside the stage. Folding it down to a label is how the last revision lost
    * the page: a display title that no longer scales is a card, not a hero.
    */
-  const title = cssSource.match(/\.gx-title\{([^}]*)\}/);
-  assert.ok(title && /font-size\s*:\s*clamp\(/.test(title[1]),
+  assert.ok(rulesFor('.gx-title').some(rule => !rule.within.length && declares(rule, 'font-size', /^clamp\(/)),
     'the hero headline no longer scales with the viewport, so it reads as a label');
 });
 
@@ -2044,8 +2025,8 @@ check('the overview artwork is shown whole, not cropped by its panel', () => {
   const art = rules.filter(rule => rule.selector.split(',')
     .some(one => one.trim().endsWith('.ov-core-art')));
   assert.ok(art.length, '.ov-core-art has no rule at all');
-  const combined = art.map(rule => rule.body).join(';');
-  assert.ok(!/mask-image/.test(combined),
+  const said = art.flatMap(rule => rule.declarations);
+  assert.ok(!said.some(d => /^(-webkit-)?mask(-image)?$/i.test(d.prop)),
     'the mark is masked, which fades a crop rather than removing one');
   /*
    * A negative inset is the mark hanging off its ground, and the ground clips.
@@ -2053,38 +2034,40 @@ check('the overview artwork is shown whole, not cropped by its panel', () => {
    * and once with a mask drawn to hide that -- so the check is on the geometry
    * rather than on either technique.
    */
-  const negatives = combined.match(/(?:inset|top|right|bottom|left)\s*:\s*[^;}]*-\d/g) || [];
-  const bleeding = negatives.filter(one => !/translate|transform/.test(one));
+  const bleeding = said.filter(d => /^(inset|top|right|bottom|left)$/i.test(d.prop) && /(^|[\s(,])-\d/.test(d.value))
+    .map(d => `${d.prop}:${d.value}`);
   assert.ok(!bleeding.length,
     `the mark is positioned outside its stage and will be clipped: ${bleeding.join(' | ')}`);
   /*
    * The stage has to be a stage: a box with height of its own, so the mark has
    * somewhere to be drawn at full size rather than being squeezed behind copy.
    */
-  assert.ok(/height\s*:/.test(combined),
+  assert.ok(said.some(d => d.prop === 'height'),
     'the artwork ground has no height, so the mark has no room to be drawn in');
-  assert.ok(/overflow\s*:\s*hidden/.test(combined),
+  assert.ok(said.some(d => d.prop === 'overflow' && d.value === 'hidden'),
     'the stage no longer clips, so this check has nothing to protect against');
   /* The aura and the SVG emblem each fill that stage exactly -- not a corner
      of it. */
-  const fills = selector => rules.filter(rule => eachSelector(rule).some(one => subject(one.selector) === selector))
-    .map(rule => rule.body).join(';');
-  assert.ok(!/nebula-mark-3d/.test(cssSource), 'styles for the retired WebGL mark are still shipped');
-  assert.ok(/inset\s*:\s*0/.test(fills('.ov-core-glow')), 'the aura does not fill its stage');
-  assert.ok(/inset\s*:\s*0/.test(fills('.ov-core-emblem')), 'the emblem does not fill its stage');
+  const fills = selector => rules.some(rule => eachSelector(rule).some(one => subject(one.selector) === selector)
+    && declares(rule, 'inset', /^0(px)?$/));
+  assert.ok(!styles(/nebula-mark-3d/), 'styles for the retired WebGL mark are still shipped');
+  assert.ok(fills('.ov-core-glow'), 'the aura does not fill its stage');
+  assert.ok(fills('.ov-core-emblem'), 'the emblem does not fill its stage');
   assert.ok(/class="ov-core-emblem"/.test(htmlSource), 'the overview emblem is gone');
   /* It is alive -- the Trust core was reported as dead while it held still --
      and it stops for a reader who has asked for stillness. */
-  assert.ok(/\.ov-core-emblem \.oc-orbit\{animation:/.test(cssSource), 'the emblem\'s scanning orbit does not move');
+  assert.ok(rulesFor('.ov-core-emblem .oc-orbit').some(rule => !rule.within.length && declares(rule, 'animation', /^(?!none\b)\S/)),
+    'the emblem\'s scanning orbit does not move');
   /* The instrument moves; the ground under it is still and one hue. A turning
      wheel of cyan, magenta and violet was reported twice as unprofessional. */
-  const aura = cssSource.match(/\.ov-core-glow::before\{([^}]*)\}/);
-  assert.ok(aura, 'the Trust core has no ground under its mark');
-  assert.ok(!/animation\s*:/.test(aura[1]), 'the Trust core\'s ground animates');
-  assert.ok(!/conic-gradient|34,\s*211,\s*238|217,\s*70,\s*239/.test(aura[1]), 'the Trust core\'s ground mixes colours');
-  assert.ok(/\[data-motion="off"\] \.ov-core-emblem \*\{animation:none\}/.test(cssSource),
+  const aura = rulesFor('.ov-core-glow::before').flatMap(rule => rule.declarations);
+  assert.ok(aura.length, 'the Trust core has no ground under its mark');
+  assert.ok(!aura.some(d => /^animation(-name)?$/.test(d.prop)), 'the Trust core\'s ground animates');
+  assert.ok(!aura.some(d => /conic-gradient|34,\s*211,\s*238|217,\s*70,\s*239/.test(d.value)), 'the Trust core\'s ground mixes colours');
+  assert.ok(rulesFor('[data-motion="off"] .ov-core-emblem *').some(rule => !rule.within.length && declares(rule, 'animation', /^none$/)),
     'the emblem keeps moving with the product\'s motion switched off');
-  assert.ok(/prefers-reduced-motion:reduce\)\{\s*\.ov-core-emblem \*\{animation:none\}/.test(cssSource),
+  assert.ok(rulesFor('.ov-core-emblem *').some(rule => rule.within.some(at => /^media \(prefers-reduced-motion:\s*reduce\)$/.test(at))
+    && declares(rule, 'animation', /^none$/)),
     'the emblem keeps moving for a reader who asked the system for reduced motion');
 });
 
@@ -2099,16 +2082,15 @@ check('the overview artwork is shown whole, not cropped by its panel', () => {
 check('a reading is drawn as an arc, not filled in by a legend colour', () => {
   const filling = new Set();
   rules.forEach(rule => {
-    if (!/(?:^|[;{\s])fill\s*:\s*(?!none)[^;}]+/.test(rule.body)) return;
+    if (!rule.declarations.some(d => d.prop === 'fill' && !/^none\b/.test(d.value))) return;
     eachSelector(rule).forEach(one => filling.add(subject(one.selector)));
   });
   ['.wp-gauge-arc', '.wp-gauge-track', '.wp-donut-arc', '.wp-donut-track'].forEach(name => {
     const own = rules.filter(rule => eachSelector(rule).some(one => subject(one.selector) === name));
     assert.ok(own.length, `${name} has no rule, so nothing draws it`);
-    const body = own.map(rule => rule.body).join(';');
-    assert.ok(/fill\s*:\s*none/.test(body),
+    assert.ok(own.some(rule => declares(rule, 'fill', /^none$/)),
       `${name} never sets fill:none, so a class that sets fill will paint it as a disc`);
-    assert.ok(/stroke(-width)?\s*:/.test(body), `${name} is not stroked, so there is no arc to see`);
+    assert.ok(own.some(rule => declares(rule, 'stroke') || declares(rule, 'stroke-width')), `${name} is not stroked, so there is no arc to see`);
   });
 });
 
@@ -2167,8 +2149,7 @@ check('the pointer light costs nothing on a device that has no pointer', () => {
    */
   assert.deepStrictEqual(moved, ['--nv-px', '--nv-py'], 'the pointer light moves an element rather than a background position');
   assert.strictEqual(panel.style.transform, '', 'the pointer light moves an element rather than a background position');
-  const lit = rules.find(rule => rule.selector.includes('.ov-core::after'));
-  assert.ok(lit && /--nv-px/.test(lit.body),
+  assert.ok(rulesFor('.ov-core::after').some(rule => rule.declarations.some(d => sheet.varCalls(d.value).some(call => call.name === '--nv-px'))),
     'nothing in the cascade reads the pointer position the shell writes');
 });
 
@@ -2256,16 +2237,17 @@ check('the motion itself is in the cascade, gated both ways', () => {
   const written = run.styleWrites.filter(([owner]) => owner === 'the stage' || owner === 'the card');
   assert.deepStrictEqual(written, [], 'the moment writes a style directly, which no motion setting can then turn off');
 
-  const moved = rules.filter(rule => /\.is-reaching\b/.test(rule.selector)
-    && /transform\s*:|opacity\s*:/.test(rule.body));
+  const moved = rules.filter(rule => /\.is-reaching\b/.test(rule.selector) && !/\[data-motion="off"\]/.test(rule.selector)
+    && (declares(rule, 'transform', /^(?!none$)/) || declares(rule, 'opacity')));
   assert.ok(moved.length, 'nothing in the cascade answers the class the module sets');
 
   /* Every movement sits under a no-preference query. */
-  const guarded = stripped.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{([\s\S]*?)\n\}/);
-  assert.ok(guarded && /\.is-reaching[\s\S]*?transform\s*:\s*scale/.test(guarded[1]),
+  const unguarded = moved.filter(rule => !rule.within.some(at => /^media \(prefers-reduced-motion:\s*no-preference\)$/.test(at)));
+  assert.deepStrictEqual(unguarded.map(rule => rule.selector), [],
     'the push-in is not inside a prefers-reduced-motion: no-preference block');
+  assert.ok(moved.some(rule => declares(rule, 'transform', /^scale\(/)), 'the scene no longer leans in');
   const off = rules.filter(rule => /\[data-motion="off"\][\s\S]*\.is-reaching/.test(rule.selector)
-    && /transform\s*:\s*none/.test(rule.body));
+    && declares(rule, 'transform', /^none$/));
   assert.ok(off.length, 'the interface own motion switch does not stand the scene back down');
 });
 
@@ -2408,19 +2390,19 @@ check('the restore runs from the head, before anything is painted', () => {
  * The two have to add.
  */
 check('the landing bar reserves the safe area on top of its own padding', () => {
-  const rule = cssSource.match(/\.lp-nav\{([^}]*)\}/);
+  const rule = rulesFor('.lp-nav').find(one => !one.within.length && declares(one, 'position'));
   assert.ok(rule, 'the landing nav rule is gone');
   /* Fixed rather than sticky: a sticky bar is re-resolved against its
      scrollport on every frame and was reported glitching and freezing under
      a phone's scroll. The page reserves the bar's height, so nothing jumps. */
-  assert.ok(/position:fixed/.test(rule[1]),
+  assert.ok(declares(rule, 'position', /^fixed$/),
     'the landing bar no longer stays with the reader, so the theme control leaves with the hero');
-  assert.ok(/height:var\(--lp-nav-h\)/.test(rule[1]), 'the bar has no fixed height for the page to reserve');
-  assert.ok(/\.lp\{--lp-nav-h:[^}]*padding-top:var\(--lp-nav-h\)/.test(cssSource),
+  assert.ok(declares(rule, 'height', /^var\(--lp-nav-h\)$/), 'the bar has no fixed height for the page to reserve');
+  assert.ok(rulesFor('.lp').some(one => !one.within.length && declares(one, '--lp-nav-h') && declares(one, 'padding-top', /^var\(--lp-nav-h\)$/)),
     'the page does not reserve the fixed bar, so the hero starts underneath it');
-  assert.ok(/padding-top:calc\(env\(safe-area-inset-top/.test(rule[1]),
+  assert.ok(declares(rule, 'padding-top', /^calc\(env\(safe-area-inset-top\b/),
     'the safe area is not added to the padding, so the bar sits under the status bar');
-  assert.ok(/env\(safe-area-inset-top,\s*0px\)/.test(rule[1]),
+  assert.ok(declares(rule, 'padding-top', /env\(safe-area-inset-top,\s*0px\)/),
     'env() carries no fallback, so the declaration is dropped wherever the variable is unsupported');
 });
 
@@ -2440,15 +2422,14 @@ check('the landing bar reserves the safe area on top of its own padding', () => 
  * edge, whether by naming padding-top or by reaching it through a shorthand.
  */
 check('no later rule writes the landing bar top padding back down', () => {
-  const clearance = cssSource.indexOf('padding-top:calc(env(safe-area-inset-top');
-  assert.ok(clearance > 0, 'the clearance declaration is gone');
-  const offenders = [];
-  for (const match of cssSource.matchAll(/(^|[\s,{}])(\.lp-nav)\s*\{([^}]*)\}/g)) {
-    if (match.index < clearance) continue;
-    const body = match[3];
-    /* padding and padding-block both write the top edge; padding-top says so. */
-    if (/(^|;)\s*padding(-top|-block)?\s*:/.test(body)) offenders.push(body.trim());
-  }
+  const clearance = rulesFor('.lp-nav').find(one => declares(one, 'padding-top', /^calc\(env\(safe-area-inset-top\b/));
+  assert.ok(clearance, 'the clearance declaration is gone');
+  /* Every rule whose subject is the bar itself -- in any state, under any query, beside any other selector. */
+  const bar = one => /^\.lp-nav(?![\w-])(?!::)/.test(one.trim().split(/[\s>+~]+/).pop());
+  const offenders = rules.filter(one => one.at > clearance.at && one.selectors.some(bar))
+    /* padding and padding-block both write the top edge; padding-top and padding-block-start say so. */
+    .flatMap(one => one.declarations.filter(d => /^padding(-top|-block|-block-start)?$/i.test(d.prop))
+      .map(d => `${one.selector}{${d.prop}:${d.value}}`));
   assert.deepStrictEqual(offenders, [],
     `these rules reset the landing bar top edge after the clearance set it: ${offenders.join(' | ')}`);
 });
@@ -2462,7 +2443,7 @@ check('no later rule writes the landing bar top padding back down', () => {
  * rule carried the fallback and thirty-seven did not.
  */
 check('every safe-area inset carries a fallback', () => {
-  const bare = [...cssSource.matchAll(/env\(safe-area-inset-[a-z]+\s*\)/g)].map(m => m[0]);
+  const bare = sheet.declarations().flatMap(d => d.value.match(/env\(\s*safe-area-inset-[a-z]+\s*\)/g) || []);
   assert.deepStrictEqual([...new Set(bare)], [],
     `these env() uses are dropped wherever the variable is unsupported: ${[...new Set(bare)].join(', ')}`);
 });
@@ -2474,13 +2455,13 @@ check('every safe-area inset carries a fallback', () => {
  * does nothing else.
  */
 check('the sticky bar carries no filter that could cost it its stickiness', () => {
-  const rule = cssSource.match(/\.lp-nav::after\{([^}]*)\}/);
-  assert.ok(rule, 'the landing bar has no scrim, so content passes under it unreadably');
-  assert.ok(!/backdrop-filter/.test(rule[1]),
+  const said = rulesFor('.lp-nav::after').flatMap(one => one.declarations);
+  assert.ok(said.length, 'the landing bar has no scrim, so content passes under it unreadably');
+  assert.ok(!said.some(d => /backdrop-filter$/i.test(d.prop)),
     'the scrim promotes a layer inside the sticky bar, which is what takes the sticking with it');
   /* Opaque: a scrim that lets the copy it passes over show through reads as
      the bar glitching over the page, which is how it was reported. */
-  const ground = rule[1].match(/background:\s*(#[0-9a-f]{6})\b/i);
+  const ground = said.find(d => d.prop === 'background' && /^#[0-9a-f]{6}$/i.test(d.value));
   assert.ok(ground, 'the scrim is not a solid colour, so the copy under the bar shows through it');
 });
 
@@ -2528,14 +2509,14 @@ check('the root element publishes no release version', () => {
  * stays on the glyph and the word beside each reading.
  */
 check('the overview charts draw in one hue per preset, never in status colours', () => {
-  const marks = rules.filter(rule => /\.wp-(gauge|donut|meter)/.test(rule.selector) && /(^|;)\s*(stroke|background|fill)\s*:/.test(rule.body));
+  const marks = rules.filter(rule => /\.wp-(gauge|donut|meter)/.test(rule.selector) && rule.declarations.some(d => /^(stroke|background|fill)$/.test(d.prop)));
   assert.ok(marks.length, 'no chart mark rules found');
-  const painted = marks.filter(rule => /var\(--wp-(good|warning|critical)\)/.test(rule.body));
+  const painted = marks.filter(rule => rule.declarations.some(d => sheet.varCalls(d.value).some(call => /^--wp-(good|warning|critical)$/.test(call.name))));
   assert.deepStrictEqual(painted.map(rule => rule.selector), [],
     'a chart mark is painted in a status colour again');
-  const obsidian = cssSource.match(/\[data-design="obsidian"\]\{\s*--wp-series:([^;]+);/);
-  assert.ok(obsidian, 'Obsidian has no series ink of its own, so its charts draw in Nebula violet');
-  assert.ok(!/8b5cf6|9a77f7|7c3aed|a78bfa/i.test(obsidian[1]), 'Obsidian draws its charts in violet');
+  const obsidian = rulesFor('[data-design="obsidian"]').filter(rule => declares(rule, '--wp-series'));
+  assert.ok(obsidian.length, 'Obsidian has no series ink of its own, so its charts draw in Nebula violet');
+  assert.ok(!obsidian.some(rule => /8b5cf6|9a77f7|7c3aed|a78bfa/i.test(rule.decl['--wp-series'])), 'Obsidian draws its charts in violet');
 });
 
 /*
@@ -2543,14 +2524,16 @@ check('the overview charts draw in one hue per preset, never in status colours',
  * no frosted surfaces over the WebGL ring, and no blur filter inside the map.
  */
 check('the landing scrolls without frosted surfaces or filtered strokes', () => {
-  assert.ok(/\.lp \.card,\.lp \.glass\{backdrop-filter:none;-webkit-backdrop-filter:none\}/.test(cssSource),
+  assert.ok(['.lp .card', '.lp .glass'].every(one => rulesFor(one).some(rule => !rule.within.length
+    && declares(rule, 'backdrop-filter', /^none$/) && declares(rule, '-webkit-backdrop-filter', /^none$/))),
     'the landing cards are frosted again');
-  const halo = cssSource.match(/\.lp-map-halo\{([^}]*)\}/);
-  assert.ok(halo && !/filter\s*:/.test(halo[1]), 'the map halo is a blur filter again');
-  assert.ok(/@media \(hover:none\), \(max-width:720px\)\{\s*\.lp-map-flow,\.lp-map-arcs\{animation:none\}/.test(cssSource),
+  const halo = rulesFor('.lp-map-halo');
+  assert.ok(halo.length && !halo.some(rule => rule.declarations.some(d => /filter$/i.test(d.prop))), 'the map halo is a blur filter again');
+  assert.ok(['.lp-map-flow', '.lp-map-arcs'].every(one => rulesFor(one).some(rule => rule.within.length === 1
+    && /^media \(hover:\s*none\),\s*\(max-width:\s*720px\)$/.test(rule.within[0]) && declares(rule, 'animation', /^none$/))),
     'the map keeps repainting its strokes under a finger that is scrolling the page');
   /* The glass that sits over a moving scene is opaque enough not to need a blur of what moves under it. */
-  const frosted = rules.filter(rule => /backdrop-filter\s*:\s*(?!none)/.test(rule.body)
+  const frosted = rules.filter(rule => rule.declarations.some(d => /^(-webkit-)?backdrop-filter$/i.test(d.prop) && !/^none\b/.test(d.value))
     && eachSelector(rule).some(one => /\.lp-(chip|system|entry-row|play-card|step)\b/.test(one.selector)));
   assert.deepStrictEqual(frosted.map(rule => rule.selector), [],
     'a landing surface over the galaxy, the singularity or the drifting light blurs it again on every frame');
@@ -2559,13 +2542,13 @@ check('the landing scrolls without frosted surfaces or filtered strokes', () => 
    * only where the visuals loader has measured the device keeping up
    * (data-ambient="on"); drawn on a CPU it froze a WebKit build outright.
    */
-  const ambient = rules.filter(rule => /\binfinite\b/.test(rule.body)
+  const ambient = rules.filter(rule => rule.declarations.some(d => /\binfinite\b/.test(d.value))
     && eachSelector(rule).some(one => /\.lp-(eyebrow-dot|title em|entry-row|chip)\b/.test(one.selector)));
   assert.ok(ambient.length >= 4, 'the hero lost its ambient motion, or this check no longer finds it');
   assert.deepStrictEqual(ambient.filter(rule => !/\[data-ambient="on"\]/.test(rule.selector)).map(rule => rule.selector), [],
     'a never-ending hero animation runs on a device that has not shown it can keep up');
   /* The hero's light is the galaxy: no soft blobs of colour drift behind the copy, in either preset. */
-  assert.ok(!/class="lp-aurora"/.test(htmlSource) && !/\.lp-aurora\b/.test(cssSource),
+  assert.ok(!/class="lp-aurora"/.test(htmlSource) && !styles(/\.lp-aurora\b/),
     'the drifting light fields are back behind the hero');
 });
 

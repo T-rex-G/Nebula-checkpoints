@@ -62,15 +62,16 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
  * the names in the font stacks to the files on disk. This is that check.
  */
 {
-  const styles = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
-  const declared = new Set(
-    [...styles.matchAll(/@font-face\{font-family:'([^']+)'/g)].map(match => match[1])
-  );
+  /* The stylesheet's syntax tree (test/helpers/stylesheet.js): each @font-face and what it declares. */
+  const { atRules, declarations } = require('./helpers/stylesheet');
+  const unquote = value => String(value || '').trim().replace(/^(['"])(.*)\1$/, '$2');
+  const faces = atRules('font-face').map(({ node }) => Object.fromEntries(node.nodes.filter(child => child.type === 'decl').map(child => [child.prop, child.value])));
+  const declared = new Set(faces.map(face => unquote(face['font-family'])));
   assert(declared.size >= 3, 'the interface must declare its own faces rather than assume the system has them');
 
-  for (const family of declared) {
-    const rule = styles.slice(styles.indexOf(`@font-face{font-family:'${family}'`));
-    const source = /url\('([^']+)'\)/.exec(rule);
+  for (const face of faces) {
+    const family = unquote(face['font-family']);
+    const source = /url\('([^']+)'\)/.exec(face.src || '');
     assert(source, `${family} must name a file`);
     /* A file of a pinned font package, which the build ships from this origin. */
     const fontPackage = source[1].split('/').slice(0, 2).join('/');
@@ -80,8 +81,7 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
     const builtName = path.basename(source[1], '.woff2');
     assert(fs.readdirSync(path.join(root, 'dist', 'web', 'build')).some(file => file.startsWith(`${builtName}-`)),
       `${family} names ${source[1]}, which this origin does not serve`);
-    assert(/font-display:swap/.test(rule.slice(0, rule.indexOf('}'))),
-      `${family} must render in a fallback while it loads`);
+    assert.strictEqual(face['font-display'], 'swap', `${family} must render in a fallback while it loads`);
   }
 
   /*
@@ -91,8 +91,9 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
    * earlier version of this check did not read -- so it still accepted the very
    * bug it was written for. Both declaration forms are scanned now.
    */
-  const stacks = styles.replace(/@font-face\{[^}]*\}/g, '');
-  const stackDeclarations = [...stacks.matchAll(/(?:font-family|--font-[a-z-]+|--ed-family)\s*:([^;}]*)/g)];
+  const stackDeclarations = declarations()
+    .filter(declaration => !declaration.within.some(at => at.startsWith('font-face')) && /^(?:font-family|--font-[a-z-]+|--ed-family)$/.test(declaration.prop))
+    .map(declaration => [declaration.prop, declaration.value]);
   assert(
     stackDeclarations.length >= 4,
     'the font stacks must be readable as declarations for this check to mean anything'
@@ -127,12 +128,12 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
    * serve the one a reader actually picked.
    */
   const worker = require('./helpers/web-shell').builtShell().worker;
-  const coreStacks = [...styles.matchAll(/--font-(?:display|body|mono)\s*:([^;}]*)/g)];
+  const coreStacks = declarations().filter(declaration => /^--font-(?:display|body|mono)$/.test(declaration.prop)).map(declaration => [declaration.prop, declaration.value]);
   assert.strictEqual(coreStacks.length, 3, 'the three core stacks must be declared');
   for (const [, value] of coreStacks) {
     for (const [, family] of value.matchAll(/'([^']+)'/g)) {
-      const rule = styles.slice(styles.indexOf(`@font-face{font-family:'${family}'`));
-      const file = /url\('([^']+)'\)/.exec(rule)[1];
+      const face = faces.find(candidate => unquote(candidate['font-family']) === family);
+      const file = /url\('([^']+)'\)/.exec(face.src)[1];
       assert(worker.includes(`/build/${path.basename(file, '.woff2')}-`), `a first offline visit needs ${family}: ${file} is not warmed`);
     }
   }

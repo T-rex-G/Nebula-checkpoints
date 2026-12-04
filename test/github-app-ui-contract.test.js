@@ -17,7 +17,7 @@ const { createSession } = require('../apps/web/src/features/access/session.ts');
 
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
+const styled = require('./helpers/stylesheet').rules();
 
 (async () => {
   const asked = [];
@@ -54,7 +54,9 @@ const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'sty
   assert.strictEqual(callbackNotice('?githubApp=connected').tone, 'ok', 'callback result must show a connected notification');
   assert.strictEqual(callbackNotice('?githubApp=connected&code=x').query, '', 'callback result query data must be removed from the address bar');
 
-  assert(css.includes('.github-app-panel') && css.includes('.github-app-connection'), 'GitHub App management needs scoped styles');
+  for (const className of ['github-app-panel', 'github-app-connection']) {
+    assert(styled.some(rule => rule.declarations.length && rule.selectors.some(selector => new RegExp(`\\.${className}(?![\\w-])`).test(selector))), `GitHub App management needs scoped styles: .${className}`);
+  }
   const built = fs.readdirSync(path.join(root, 'dist', 'web', 'build')).filter(file => file.endsWith('.js'));
   assert(built.length, 'the page is built before this test runs');
   for (const file of built) {

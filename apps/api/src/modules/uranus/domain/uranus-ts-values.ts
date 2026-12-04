@@ -13,6 +13,8 @@ import { htmlTextPieces } from './uranus-sanitise.ts';
 
 import { literal, pending, scalar, settle, through, undefinedValue, unknown, unresolvedCall, unresolvedMember, unresolvedTag,
   valueAlternatives, type SemanticValue } from './uranus-ts-value-domain.ts';
+import { instantiateReturn } from './uranus-return-summary.ts';
+import { returnSummaries } from './uranus-ts-return-summary.ts';
 import { asyncPrefixes, exposesPromisePrototype } from './uranus-ts-async.ts';
 
 export type { SemanticValue } from './uranus-ts-value-domain.ts';
@@ -128,6 +130,8 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   const target = callTargets(checker, symbol, id => definitions.get(id)?.some(d => d.node !== id.valueDeclaration) ?? false,
     argumentInitializer, visit, privateScope);
   const prefixes = asyncPrefixes(visit);
+  const summaryFor = returnSummaries(symbol, id => !definitions.has(id),
+    site => !!frameworkValue(site, checker) || !!semanticRequestInput(site, checker, () => true) || (koa && !!koaInput(site, checker)), visit);
   function fnWithBody(fn: ts.FunctionLikeDeclaration): RuntimeFunction | undefined {
     return fn.body && hasBody(fn) ? fn : undefined;
   }
@@ -549,6 +553,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
     if (activeCalls.has(fn) || activeCalls.size >= MAX_CALLEES) return cutoff();
     const async = fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
     if (async && promiseExposed) return pending(settle(unknown));
+    const plan = !argumentsMayAlias.has(fn) && !dynamicScopes.has(fn) && depth < MAX_DEPTH - 12 && summaryFor(fn);
     activeCalls.add(fn);
     const args = new Map(env);
     try {
@@ -571,7 +576,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
             args.set(key, through(defaulted(value, element.initializer, args, depth), node));
           }
         } else {
-          const key = symbol(param.name);
+          const key = (plan && plan.slots[i]) || symbol(param.name);
           if (!key) return unresolvedCall;
           const value = input ? read(input, env, depth + 1) : undefinedValue;
           args.set(key, through(defaulted(value, param.initializer, args, depth), node));
@@ -592,6 +597,27 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
         return value.kind === 'unknown' && !value.project && !value.fulfillment && fn.getSourceFile() !== node.getSourceFile()
         ? { ...value, unresolvedReturn: true as const } : through(value, node);
       };
+      // Prefix effects, promise exposure and all argument binding have already
+      // been checked. Only the transfer from this frame to the return is shared.
+      if (plan) {
+        const value = instantiateReturn(plan.body, {
+          admit: (site, at) => at < MAX_DEPTH - 6 && !active.has(site) && visit(),
+          read: (site, at) => read(site, args, at),
+          argument(slot, site, at) {
+            const id = plan.slots[slot], supplied = id && args.get(id);
+            // A use-site scalar guard can narrow an unrestricted query operand.
+            if (!id || !supplied || (supplied.filterOperand && supplied.filterOperand !== 'primitive')) return read(site, args, at);
+            return protect(supplied, id);
+          },
+          project: (base: SemanticValue, key, site, at) => base.project ? base.project(key, at) : read(site, args, at - 2),
+          test(slot, site, at) {
+            const id = slot === undefined ? undefined : plan.slots[slot];
+            return id ? args.get(id)?.truth : truth(site, args, at);
+          },
+          join: alternatives
+        }, depth + 1);
+        return returned(through(value, plan.exit));
+      }
       if (!ts.isBlock(fn.body)) return returned(through(read(fn.body, args, depth + 1), fn.body));
       const values: SemanticValue[] = [];
       const exits = returns.get(fn) ?? [];

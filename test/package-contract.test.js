@@ -108,7 +108,12 @@ const syntaxChecks = source => {
   return syntaxGate.split(/\s*&&\s*/).includes(`node --check ${source}`);
 };
 const dependencyLock = JSON.parse(read('package-lock.json'));
-assert.strictEqual(pkg.dependencies.dompurify, '3.5.1', 'DOMPurify must match the approved sanitizer version');
+/*
+ * 3.5.1: GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j (November 2026), after
+ * 3.4.17's GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f
+ * and the alpha.17 XSS fix in 3.4.16.
+ */
+assert.strictEqual(pkg.dependencies.dompurify, '3.5.1', 'DOMPurify must include the November 2026 sanitizer fixes');
 assert.strictEqual(dependencyLock.packages['node_modules/dompurify'].version, '3.5.1');
 assert.strictEqual(dependencyLock.packages['node_modules/brace-expansion'].version, '5.0.12',
   'the release packager dependency chain must include the brace-expansion DoS fixes');

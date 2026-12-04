@@ -1,4 +1,212 @@
 {
+  "compositionalReturns": {
+    "version": "3.0.0",
+    "baseline": "c9ed1aae38cba9ffc9dc05cb8445b8f276309784",
+    "baselineRuleset": "ed7830544a61d15241d8d92b308374215d3eaf4b29da07398882843a5212fdbf",
+    "candidateRuleset": "20e9e556ef39ad413028d34975b9810c13f4dde8896f7eabc8c12c23d97ac427",
+    "protocol": "Production analyseOffThread, inert programs, 9 panels per revision. For timings: nine fresh processes per revision on each of repeated, cold and capacity, alternating order; one process per other panel. Wall/CPU measure the worker call, RSS is Linux process high-water including startup. V8 function counters collected separately with NODE_V8_COVERAGE. Findings, full traces, semantic coverage and worker stages on every panel matched the same candidate with summary lookup forced to return null. Individual source sites in the repeated panel share a program shape.",
+    "replay": "node test/helpers/uranus-semantic-sample.mts <trusted-checkout> summary-<panel> [--check]",
+    "panels": [
+      "repeated",
+      "capture",
+      "async",
+      "write",
+      "swapped",
+      "opaque",
+      "reject",
+      "cold",
+      "capacity"
+    ],
+    "scoring": "Origin precision is correct source path and line divided by confirmed findings on deterministic input sites. Origin recall uses all those sites. Fixed and unknown-guard sites are counted separately. Opaque and rejecting paths have no required origin. Cold and capacity contribute only to coverage and resource measurements.",
+    "outcomes": {
+      "base": {
+        "deterministicInputSites": 36,
+        "confirmed": 32,
+        "correctConfirmedOrigin": 16,
+        "originPrecision": 0.5,
+        "originRecall": 0.4444,
+        "fixedSites": 14,
+        "quietFixed": 14,
+        "conditionalSites": 15,
+        "conditionalReview": 14,
+        "semanticCompletePanels": 7
+      },
+      "candidate": {
+        "deterministicInputSites": 36,
+        "confirmed": 32,
+        "correctConfirmedOrigin": 32,
+        "originPrecision": 1.0,
+        "originRecall": 0.8889,
+        "fixedSites": 14,
+        "quietFixed": 14,
+        "conditionalSites": 15,
+        "conditionalReview": 15,
+        "semanticCompletePanels": 7
+      }
+    },
+    "profile": {
+      "repeated": {
+        "base": {
+          "visit": 4326,
+          "symbol": 1687,
+          "reaching": 228,
+          "invocation": 96,
+          "evaluate": 528
+        },
+        "candidate": {
+          "visit": 4071,
+          "symbol": 1317,
+          "reaching": 169,
+          "invocation": 96,
+          "evaluate": 363,
+          "instantiateReturn": 47,
+          "compileReturn": 2,
+          "lookup": 96
+        },
+        "reference": {
+          "visit": 4326,
+          "symbol": 1687,
+          "reaching": 228,
+          "invocation": 96,
+          "evaluate": 528,
+          "instantiateReturn": 0,
+          "compileReturn": 0,
+          "lookup": 96
+        }
+      },
+      "cold": {
+        "base": {
+          "visit": 13117,
+          "symbol": 3432,
+          "reaching": 390,
+          "invocation": 260,
+          "evaluate": 793
+        },
+        "candidate": {
+          "visit": 13117,
+          "symbol": 3432,
+          "reaching": 390,
+          "invocation": 260,
+          "evaluate": 793,
+          "instantiateReturn": 0,
+          "compileReturn": 0,
+          "lookup": 260
+        },
+        "reference": {
+          "visit": 13117,
+          "symbol": 3432,
+          "reaching": 390,
+          "invocation": 260,
+          "evaluate": 793,
+          "instantiateReturn": 0,
+          "compileReturn": 0,
+          "lookup": 260
+        }
+      },
+      "capacity": {
+        "base": {
+          "visit": 20527,
+          "symbol": 6032,
+          "reaching": 780,
+          "invocation": 520,
+          "evaluate": 1573
+        },
+        "candidate": {
+          "visit": 20271,
+          "symbol": 5776,
+          "reaching": 524,
+          "invocation": 520,
+          "evaluate": 1317,
+          "instantiateReturn": 256,
+          "compileReturn": 256,
+          "lookup": 520
+        },
+        "reference": {
+          "visit": 20527,
+          "symbol": 6032,
+          "reaching": 780,
+          "invocation": 520,
+          "evaluate": 1573,
+          "instantiateReturn": 0,
+          "compileReturn": 0,
+          "lookup": 520
+        }
+      }
+    },
+    "resources": {
+      "repeated": {
+        "base": {
+          "processes": 9,
+          "medianWallMs": 942.6,
+          "medianCpuMs": 1173.6,
+          "maxRssMiB": 219.4
+        },
+        "candidate": {
+          "processes": 9,
+          "medianWallMs": 835.8,
+          "medianCpuMs": 1072.1,
+          "maxRssMiB": 219.7
+        }
+      },
+      "cold": {
+        "base": {
+          "processes": 9,
+          "medianWallMs": 941.3,
+          "medianCpuMs": 1351.7,
+          "maxRssMiB": 230.9
+        },
+        "candidate": {
+          "processes": 9,
+          "medianWallMs": 950.4,
+          "medianCpuMs": 1329.8,
+          "maxRssMiB": 229.1
+        }
+      },
+      "capacity": {
+        "base": {
+          "processes": 9,
+          "medianWallMs": 939.5,
+          "medianCpuMs": 1400.8,
+          "maxRssMiB": 239.6
+        },
+        "candidate": {
+          "processes": 9,
+          "medianWallMs": 970.7,
+          "medianCpuMs": 1459.5,
+          "maxRssMiB": 239.5
+        }
+      }
+    },
+    "fallbacks": 0,
+    "failedMutants": [
+      "reuseFirstCallResult",
+      "interchangeArms",
+      "readSameField",
+      "discardCapture"
+    ],
+    "limits": "Second-call admission with a 256-entry first-observation FIFO and 256 per-project positive or negative entries. Up to 8 simple formals, 24 lowering steps and depth 6. Selection is limited to a single return expression, including parameter-based field projection and a top-level conditional. Captures and calls in residual expressions read the current frame. Mutation, default parameters, complex bodies and capacity misses use existing evaluation. Published evidence retains one witness per rule and sink line.",
+    "admissionComparison": {
+      "workload": "cold (called capacity in pilot)",
+      "eagerCandidateRuleset": "5d51c4765ee0e015e4a1574e8aa2a89b61198ae23a7d98e1932d3b0936ee5946",
+      "eagerCompilations": 256,
+      "eagerInstantiations": 256,
+      "eagerResources": {
+        "base": {
+          "processes": 9,
+          "medianWallMs": 857.8,
+          "medianCpuMs": 1249.5,
+          "maxRssMiB": 230.8
+        },
+        "candidate": {
+          "processes": 9,
+          "medianWallMs": 923.5,
+          "medianCpuMs": 1287.2,
+          "maxRssMiB": 230.2
+        }
+      },
+      "decision": "Each helper ran once. The pilot constructed 256 plans and reused none. The second observation now triggers compilation."
+    }
+  },
   "structuralSemanticCore": {
     "engineVersion": "3.0.0",
     "scope": "Inert compiler fixtures. A /trace outcome requires the fixture-labelled source, sink and selected implementation module. An empty outcome means no matching finding. Coverage is the worker semantic pass status.",

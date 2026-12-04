@@ -536,6 +536,7 @@ require('./helpers/uranus-semantic-sql').checkSemanticSql(audit.analyse, audit.a
 require('./helpers/uranus-semantic-filesystem').checkSemanticFilesystem(audit.analyse, audit.analyseFlows);
 require('./helpers/uranus-semantic-koa')(audit.analyseFlows);
 require('./helpers/uranus-semantic-query')(audit.analyseFlows);
+require('./helpers/uranus-return-summary').validate(audit.analyse);
 const asyncSemantics = require('./helpers/uranus-semantic-async');
 asyncSemantics.checkBindings();
 for (const spec of asyncSemantics.cases) {

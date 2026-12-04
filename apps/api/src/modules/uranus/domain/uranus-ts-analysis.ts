@@ -35,6 +35,7 @@ interface LineEvidence {
   operations: number;
   safe: boolean;
   unresolvedReturn?: boolean;
+  directReturn?: boolean;
   leads: SemanticLead[];
   flows: FlowRecord[];
 }
@@ -180,8 +181,13 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
               }
               if (!admit('SEC-002', line.line)) continue;
               const flow = traced(value, path, line.line, 'dom', sink.label, obstacle, project.pathOf);
-              if (flow) line.flows.push(flow);
-              else {
+              if (flow) {
+                line.flows.push(flow);
+                const root = unwrap(expression);
+                const call = ts.isAwaitExpression(root) ? unwrap(root.expression) : root;
+                if (!sink.additionalValues?.length && ts.isCallExpression(call) && value.steps?.includes(call))
+                  line.directReturn = true;
+              } else {
                 const reason: SemanticReason = value.kind === 'encoded-text' ? 'html-context' : obstacle ?? 'unknown-origin';
                 line.leads.push({ path, line: line.line, reason });
               }
@@ -301,7 +307,14 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
     if (flow.source === 'the page’s URL' && shadowed.has(sourceLine) && !ambient.has(sourceLine)) return false;
     if (line.operations !== 1) return true;
     return !line.flows.some(replacement => {
-      if (replacement.trace[0]?.path !== entry.path || replacement.trace[0]?.line !== entry.line) return false;
+      if (replacement.trace[0]?.path !== entry.path || replacement.trace[0]?.line !== entry.line) {
+        // Only one trace is published for this sink. A local lexical guess can
+        // select the wrong argument of a resolved cross-file return.
+        return !!line.directReturn && line.flows.length === 1 && flow.verdict === 'confirmed' &&
+          (replacement.verdict === 'confirmed' || replacement.blocker?.reason === 'conditional') &&
+          flow.trace.every(step => step.path === flow.path) && replacement.trace.some(step =>
+            step.role === 'propagation' && step.path !== flow.path);
+      }
       if (replacement.verdict === 'needs-validation') return true;
       return replacement.verdict === flow.verdict && replacement.trace.some(step =>
         step.role === 'propagation' && step.path !== flow.path && !flow.trace.some(old => old.path === step.path && old.line === step.line));

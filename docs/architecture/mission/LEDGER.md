@@ -3534,6 +3534,18 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Tests.** The check passes at 155 of 200, and fails for each of: either workflow back at six slices (303 a slice), and either workflow's command naming a different number of slices than its matrix. The CI layout and workflow contract tests pass unchanged.
 - **Checks:** the unit gate (package-release in the main checkout). The twelve slices of both workflows on this commit are the run that proves it.
 
+### Dependency — DOMPurify 3.4.17 → 3.5.1
+
+- **The defect.** On bab1e94 the verify job's production audit failed on two advisories published in November against the pinned DOMPurify 3.4.17: GHSA-qm7q-q8h9-jg8q (fixed in 3.4.18) and GHSA-hrxw-jjj6-2g2j (fixed in 3.5.0), both rated high. Both are ways past `SAFE_FOR_TEMPLATES`: a template expression reassembles when the sanitised output is parsed again.
+- **Reach.** None. The page sanitises Markdown with the HTML profile, a few tags and attributes forbidden, and string output; it never sets `SAFE_FOR_TEMPLATES` and has no template engine reading the output. It moves anyway, because the audit gate is right to refuse a sanitiser with known bypasses.
+- **The version.** 3.5.1, npm's fix. Its difference from 3.5.0 was read before it was taken. It is a further `IN_PLACE` fix, a mutation observer that neutralises the copies a `<selectedcontent>` mirrors; this page does not use `IN_PLACE`. The rest is a compiler helper and an unused getter removed. No install scripts.
+- **Same output.** Under the page's own configuration, lifted from `app.js`, 3.4.17 and 3.5.1 were run side by side in Chromium over 3,108 inputs: Markdown rendered by the pinned marked, raw HTML, generated documents and a fixed set of hostile fragments (script, event handlers, `javascript:` and `data:` links, SVG and MathML, forms, frames, `style`, `srcdoc`, clobbering names, template expressions, nested forms). Every output was identical.
+- **The change.** The pins in `package.json`, the lockfile and `scripts/verify.js`, the vendored copy at `public/vendor/dompurify/3.5.1/`, the vendor route's allowlist and `scripts/copy-vendor.js`. The package contract now names 3.5.1 and also refuses a 3.4.17 asset left behind; it failed with one restored.
+- **Not moved:**
+  - `cross-spawn` 7.0.6, rated critical. It reaches only ESLint, in development. Both advisories are about spawning on Windows, and every job here runs on Ubuntu. The fixed releases are under a week old, and taking one would add supply-chain risk for a flaw this repository cannot reach.
+  - `minimatch` 10.2.5, moderate. It reaches only development tools: ESLint, typescript-eslint, and the release packager through `archiver`. They match the repository's own fixed patterns, never input from a user, and `archiver`'s chain has no fixed release.
+- **Checks:** the production audit, the package contract, build verification, lint, typecheck, the web build, the reading browser spec (a Markdown preview with scripted content) on desktop and mobile, and the server smoke, platform route and composition tests that serve the vendor route.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.

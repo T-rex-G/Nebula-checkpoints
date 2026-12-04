@@ -108,9 +108,8 @@ const syntaxChecks = source => {
   return syntaxGate.split(/\s*&&\s*/).includes(`node --check ${source}`);
 };
 const dependencyLock = JSON.parse(read('package-lock.json'));
-/* 3.4.17: GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr and GHSA-c6gr-qvv4-5v3f, after the alpha.17 XSS fix in 3.4.16. */
-assert.strictEqual(pkg.dependencies.dompurify, '3.4.17', 'DOMPurify must include the October 2026 sanitizer fixes');
-assert.strictEqual(dependencyLock.packages['node_modules/dompurify'].version, '3.4.17');
+assert.strictEqual(pkg.dependencies.dompurify, '3.5.1', 'DOMPurify must match the approved sanitizer version');
+assert.strictEqual(dependencyLock.packages['node_modules/dompurify'].version, '3.5.1');
 assert.strictEqual(dependencyLock.packages['node_modules/brace-expansion'].version, '5.0.12',
   'the release packager dependency chain must include the brace-expansion DoS fixes');
 
@@ -152,19 +151,19 @@ assert.deepStrictEqual(
  * copy is the pinned version, and the built entry carries that version's own
  * licence header, which only the package's code brings with it.
  */
-assert.strictEqual(JSON.parse(read('node_modules/dompurify/package.json')).version, '3.4.17', 'the installed DOMPurify is not the pinned one');
+assert.strictEqual(JSON.parse(read('node_modules/dompurify/package.json')).version, '3.5.1', 'the installed DOMPurify is not the pinned one');
 {
   const builtEntry = fs.readdirSync(path.join(root, 'dist', 'web', 'build')).find(file => /^index-.+\.js$/.test(file));
-  assert(builtEntry && read(`dist/web/build/${builtEntry}`).includes('DOMPurify 3.4.17'), 'the built page does not carry the pinned DOMPurify');
+  assert(builtEntry && read(`dist/web/build/${builtEntry}`).includes('DOMPurify 3.5.1'), 'the built page does not carry the pinned DOMPurify');
 }
-assert(read('scripts/copy-vendor.js').includes('dompurify/3.4.17/purify.min.js'), 'scripts/copy-vendor.js has a stale DOMPurify asset path');
+assert(read('scripts/copy-vendor.js').includes('dompurify/3.5.1/purify.min.js'), 'scripts/copy-vendor.js has a stale DOMPurify asset path');
 {
   /* The vendor route serves the pinned DOMPurify and no other: its allowlist, as the route holds it. */
   const { VENDOR_ALLOWLIST } = require('../apps/api/src/http/routes/vendor.ts');
-  assert.deepStrictEqual([...VENDOR_ALLOWLIST].filter(file => file.startsWith('dompurify/')), ['dompurify/3.4.17/purify.min.js'], 'the vendor route serves a stale DOMPurify');
+  assert.deepStrictEqual([...VENDOR_ALLOWLIST].filter(file => file.startsWith('dompurify/')), ['dompurify/3.5.1/purify.min.js'], 'the vendor route serves a stale DOMPurify');
 }
-assert(fs.existsSync(path.join(root, 'public/vendor/dompurify/3.4.17/purify.min.js')));
-assert(['3.4.12', '3.4.13', '3.4.16'].every(version => !fs.existsSync(path.join(root, 'public/vendor/dompurify', version))),
+assert(fs.existsSync(path.join(root, 'public/vendor/dompurify/3.5.1/purify.min.js')));
+assert(['3.4.12', '3.4.13', '3.4.16', '3.4.17'].every(version => !fs.existsSync(path.join(root, 'public/vendor/dompurify', version))),
   'the vulnerable DOMPurify browser asset must not remain releasable');
 const task6Artifacts = [
   'apps/api/src/modules/identity-access/domain/alpha-access.ts',

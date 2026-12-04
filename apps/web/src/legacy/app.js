@@ -10,7 +10,6 @@ import { createFindingsInbox } from '../features/findings/findings-controller.ts
 import { createFileOpener } from '../features/workbench/file-opener.ts';
 import { createFileActions } from '../features/workbench/file-actions.ts';
 import { createStagedChanges } from '../features/workbench/staged-changes.ts';
-import { lineDiff } from '../features/workbench/line-diff.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
@@ -19,6 +18,7 @@ import { createFindReplace } from '../features/workbench/find-replace.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import { createBranchManager } from '../features/workbench/branch-manager.ts';
 import { createDrafts, recentFiles, rememberRecent as rememberRecentFile } from '../features/workbench/drafts.ts';
+import { createEditorViews } from '../features/workbench/editor-views.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -1889,11 +1889,10 @@ const fileOpener = createFileOpener({
       $('#editorShell').hidden = false;
       $('#filePath').textContent = path;
       $('#fileSize').textContent = '';
-      $('#mdPreview').hidden = true; $('#binaryPreview').hidden = true;
-      $('#editDiff').hidden = true; $('#diffBtn').disabled = true;
-      $('#editorHost').style.display = '';
+      $('#binaryPreview').hidden = true;
+      $('#diffBtn').disabled = true;
       $('#mdPreviewBtn').hidden = !markdown;
-      $('#mdPreviewBtn').textContent = 'Preview';
+      editorViews.reset();
     },
     closed: () => { $('#editorShell').hidden = true; $('#editorEmpty').hidden = false; },
     size: text => { $('#fileSize').textContent = text; },
@@ -1933,20 +1932,24 @@ function renderMarkdownInto(el, source) {
   el.innerHTML = DOMPurify.sanitize(marked.parse(text), MD_SANITIZE);
   el.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
 }
-$('#mdPreviewBtn').addEventListener('click', () => {
-  const pv = $('#mdPreview');
-  const showing = !pv.hidden;
-  pv.hidden = showing;
-  $('#editorHost').style.display = showing ? '' : 'none';
-  $('#mdPreviewBtn').textContent = showing ? 'Preview' : 'Edit';
-  if (!showing) {
-    const source = state.cm.getValue();
-    /* The same rules as provider text: a file's <style> or inline style would restyle the workbench around it. */
-    pv.innerHTML = DOMPurify.sanitize(marked.parse(source), MD_SANITIZE);
-    pv.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
-  }
-  else setTimeout(() => state.cm.refresh(), 30);
+/*
+ * The views of the file open -- the editor, a Markdown file's preview, the
+ * diff of unsaved edits -- one shown at a time (features/workbench/editor-views.ts).
+ */
+const editorViews = createEditorViews({
+  document,
+  elements: () => ({ host: $('#editorHost'), preview: $('#mdPreview'), previewButton: $('#mdPreviewBtn'), diff: $('#editDiff'), diffBody: $('#editDiffBody'), diffButton: $('#diffBtn') }),
+  original: () => (state.file && state.file.original) || '',
+  text: () => state.cm.getValue(),
+  /* The same rules as provider text: a file's <style> or inline style would restyle the workbench around it. */
+  markdown: (host, source) => {
+    host.innerHTML = DOMPurify.sanitize(marked.parse(source), MD_SANITIZE);
+    host.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
+  },
+  refresh: () => setTimeout(() => state.cm && state.cm.refresh(), 30)
 });
+$('#mdPreviewBtn').addEventListener('click', () => editorViews.togglePreview());
+$('#diffBtn').addEventListener('click', () => editorViews.toggleDiff());
 
 /*
  * A file's own actions in the editor (features/workbench/file-actions.ts):
@@ -2970,40 +2973,6 @@ window.addEventListener('pagehide', () => flushDraft());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
 function getRecents() { return recentFiles(offlineStorage(), workPlace()); }
 function rememberRecent(p) { rememberRecentFile(offlineStorage(), workPlace(), p); }
-
-/* ---- live diff of unsaved edits ---- */
-$('#diffBtn').addEventListener('click', () => {
-  const panel = $('#editDiff');
-  const showing = !panel.hidden;
-  panel.hidden = showing;
-  $('#editorHost').style.display = showing ? '' : 'none';
-  if (showing) { setTimeout(() => state.cm.refresh(), 30); return; }
-  const body = $('#editDiffBody');
-  body.innerHTML = '';
-  const lines = lineDiff((state.file.original || '').split('\n'), state.cm.getValue().split('\n'));
-  if (!lines.some(l => l[0] !== ' ')) { body.innerHTML = '<span style="color:var(--muted)">No changes vs the loaded version.</span>'; return; }
-  lines.forEach(([tag, text]) => {
-    if (tag === ' ') return; // only show changed lines with light context handling below
-  });
-  /* render with 2 lines of context around changes */
-  const keep = new Set();
-  lines.forEach((l, i) => { if (l[0] !== ' ') for (let k = i - 2; k <= i + 2; k++) keep.add(k); });
-  let lastShown = -2;
-  lines.forEach((l, i) => {
-    if (!keep.has(i)) return;
-    if (i > lastShown + 1) {
-      const gap = document.createElement('span');
-      gap.className = 'hunk'; gap.textContent = '···';
-      body.appendChild(gap);
-    }
-    lastShown = i;
-    const span = document.createElement('span');
-    span.textContent = (l[0] === '+' ? '+ ' : l[0] === '-' ? '− ' : '  ') + l[1];
-    if (l[0] === '+') span.className = 'add';
-    else if (l[0] === '-') span.className = 'del';
-    body.appendChild(span);
-  });
-});
 
 /* ---- Actions (CI) ---- */
 async function loadActions() {

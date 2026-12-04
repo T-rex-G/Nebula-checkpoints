@@ -248,5 +248,15 @@ export function globalName(node: ts.Node, name: string, checker: ts.TypeChecker)
   // For JavaScript the binder synthesizes a declaration-free CommonJS loader symbol.
   const implicitRequire = name === 'require' && symbol?.flags === (ts.SymbolFlags.Transient | ts.SymbolFlags.Property)
     && !symbol.declarations?.length;
-  return (symbol === undefined || implicitRequire) && !writesIn(file, checker).globals.has(name);
+  if (symbol === undefined || implicitRequire) return !writesIn(file, checker).globals.has(name);
+  // The JS binder synthesizes an assignment namespace for an undeclared root
+  // used in a nested member write. Its declaration is the reference identifier.
+  if (!(symbol.flags & ts.SymbolFlags.Assignment) || !(symbol.flags & ts.SymbolFlags.Namespace) ||
+      symbol.declarations?.length !== 1 || !/\.[cm]?jsx?$/.test(file.fileName)) return false;
+  const decl = symbol.declarations[0];
+  if (!decl || !ts.isIdentifier(decl) || decl.getSourceFile() !== file || !ts.isPropertyAccessExpression(decl.parent) ||
+      decl.parent.expression !== decl || !ts.isPropertyAccessExpression(decl.parent.parent) ||
+      decl.parent.parent.expression !== decl.parent) return false;
+  const writes = writesIn(file, checker);
+  return !writes.globals.has(name) && !writes.bindings.has(decl) && !writes.members.has(receiverKey(node, checker));
 }

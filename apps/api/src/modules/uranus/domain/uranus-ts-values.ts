@@ -1,6 +1,6 @@
 // Demand-driven reaching definitions and call-site return values for the bounded JS/TS project.
 import ts from 'typescript';
-import { callTargets, hasBody, type RuntimeFunction } from './uranus-ts-call-targets.ts';
+import { callTargets, hasBody, privateBindingScope, type RuntimeFunction } from './uranus-ts-call-targets.ts';
 import { constantTruth, scalarOperand, controlReader, guardedComparison, primitive, runtimeFunction, subtractGuards, type ControlFacts } from './uranus-ts-control.ts';
 import { constructedPath, fixedPathChoice, pathOperation } from './uranus-ts-filesystem.ts';
 import { queryProjection } from './uranus-ts-query.ts';
@@ -11,29 +11,11 @@ import { firstExpressHandler, semanticRequestInput } from './uranus-ts-sql.ts';
 import { constInitializer, member, queryPlatformChanged, unwrap } from './uranus-ts-symbols.ts';
 import { htmlTextPieces } from './uranus-sanitise.ts';
 
-export interface SemanticValue {
-  readonly kind: 'literal' | 'scalar' | 'encoded-text' | 'trusted-html' | 'input' | 'unknown';
-  readonly origin?: ts.Node;
-  readonly steps?: readonly ts.Node[];
-  readonly conditional?: boolean;
-  readonly wholeQuery?: true;
-  readonly unresolvedReturn?: true;
-  readonly pathConstruction?: true;
-  /** Runtime shape for query fields. A node witnesses an unrestricted Express field. */
-  readonly filterOperand?: ts.Node | 'primitive';
-  readonly truth?: boolean;
-  readonly atom?: string | number | boolean | null;
-  readonly plain?: boolean;
-  readonly reason?: string;
-  readonly project?: (name: string, depth: number) => SemanticValue;
-}
-const unknown: SemanticValue = { kind: 'unknown' };
-const unresolvedCall: SemanticValue = { kind: 'unknown', reason: 'unresolved-call' };
-const unresolvedTag: SemanticValue = { kind: 'unknown', reason: 'unresolved-tag' };
-const unresolvedMember: SemanticValue = { kind: 'unknown', reason: 'unresolved-member' };
-const literal: SemanticValue = { kind: 'literal' };
-const undefinedValue: SemanticValue = { kind: 'literal', truth: false, plain: true, reason: 'undefined' };
-const scalar: SemanticValue = { kind: 'scalar' };
+import { literal, pending, scalar, settle, through, undefinedValue, unknown, unresolvedCall, unresolvedMember, unresolvedTag,
+  valueAlternatives, type SemanticValue } from './uranus-ts-value-domain.ts';
+import { asyncPrefixes, exposesPromisePrototype } from './uranus-ts-async.ts';
+
+export type { SemanticValue } from './uranus-ts-value-domain.ts';
 const MAX_DEPTH = 52;
 const MAX_PATHS = 32;
 const MAX_CALLEES = 16;
@@ -54,15 +36,6 @@ interface Definition {
   readonly previous?: ts.Expression;
   readonly logical?: ts.SyntaxKind;
   readonly value?: SemanticValue;
-}
-
-function through(value: SemanticValue, node: ts.Node): SemanticValue {
-  const project = value.project;
-  if (project) return { ...value, project: (name, depth) => through(project(name, depth), node) };
-  if (value.kind !== 'input') return value;
-  const prior = value.steps ?? [];
-  if (prior.includes(node) || prior.length >= 10 || node === value.origin) return value;
-  return { ...value, steps: [...prior, node] };
 }
 
 function outerExpression(node: ts.Expression): ts.Expression {
@@ -103,6 +76,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   const koa = files.some(file => mayUseKoa(file.text));
   const definitions = new Map<ts.Symbol, Definition[]>();
   const calls = new Map<RuntimeFunction, ts.CallExpression[]>();
+  let promiseExposed = false;
   const routeParameters = new Set<ts.Symbol>();
   const returns = new Map<RuntimeFunction, ts.ReturnStatement[]>();
   const references = new Map<ts.Symbol, ts.Identifier[]>();
@@ -112,6 +86,9 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   const active = new Set<ts.Node>();
   const activeCalls = new Set<RuntimeFunction>();
   const generalValues = new WeakMap<ts.Expression, SemanticValue>();
+  // Prefix checks and the return may demand the same expression. Cache only
+  // after binding all arguments and only for the lifetime of this invocation.
+  const callValues = new WeakMap<Environment, WeakMap<ts.Expression, SemanticValue>>();
   const pathValues = new WeakMap<ts.Expression, SemanticValue>();
   let results = generalValues;
   let visits = 0, interrupted = false, limited = false;
@@ -123,49 +100,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   function cutoff(): SemanticValue { limited = true; return unknown; }
   const control = controlReader(visit);
 
-  /* A join represents alternatives. A concrete input on only one arm remains a
-   * witness, with its conditional status carried through every caller. */
-  function alternatives(values: readonly SemanticValue[]): SemanticValue {
-    if (!values.length) return unknown;
-    const witness = values.find(value => value.kind === 'input');
-    if (witness) {
-      const source = values.find(value => value.kind === 'input' && value.reason === 'unverified-tag') ??
-        values.find(value => value.kind === 'input' && !value.conditional) ?? witness;
-      const conditional = values.some(value => value.kind !== 'input' || value.conditional || value.origin !== source.origin);
-      const open = values.find(v => v.filterOperand && v.filterOperand !== 'primitive');
-      const filterOperand = open?.filterOperand ?? (values.every(v => v.filterOperand === 'primitive' || v.kind === 'scalar' ||
-        v.kind === 'literal') ? 'primitive' : undefined);
-      return { ...source, conditional: source.conditional || conditional, filterOperand, wholeQuery: values.every(v => v.wholeQuery) || undefined };
-    }
-    const first = values[0];
-    if (first && values.length === 1) return first;
-    if (values.some(value => value.project)) {
-      return { kind: 'unknown', truth: values.every(value => value.truth === true) ? true : undefined,
-        project(name, depth) {
-            if (depth >= MAX_DEPTH || !visit()) return cutoff();
-            const fields: SemanticValue[] = [];
-            for (const value of values) {
-              if (!visit()) return cutoff();
-              fields.push(value.project?.(name, depth + 1) ?? unknown);
-            }
-            return alternatives(fields);
-          } };
-    }
-    if (values.some(value => value.reason === 'unresolved-tag')) return unresolvedTag;
-    if (values.some(value => value.kind === 'unknown' && value.reason === 'unresolved-call')) return unresolvedCall;
-    if (values.some(value => value.reason === 'unresolved-member'))
-      return values.every(value => value.reason === 'unresolved-member' || value.kind === 'literal' || value.kind === 'scalar') ? unresolvedMember : unknown;
-    if (first && values.every(value => value.kind === first.kind)) {
-      if (first.kind === 'literal' || first.kind === 'scalar') return { kind: first.kind,
-        pathConstruction: values.every(value => value.pathConstruction) ? true : undefined,
-        truth: values.every(value => value.truth === first.truth) ? first.truth : undefined, plain: values.every(value => value.plain),
-        atom: values.every(value => value.atom === first.atom) ? first.atom : undefined,
-        reason: values.every(value => value.reason === first.reason) ? first.reason : undefined };
-      return first;
-    }
-    if (values.every(value => value.kind === 'literal' || value.kind === 'scalar')) return literal;
-    return unknown;
-  }
+  const alternatives = valueAlternatives(visit, cutoff, MAX_DEPTH);
 
   function symbol(node: ts.Node): ts.Symbol | undefined {
     let id = checker.getSymbolAtLocation(node);
@@ -189,8 +124,10 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
     else definitions.set(id, [definition]);
   }
 
+  const privateScope = privateBindingScope(visit);
   const target = callTargets(checker, symbol, id => definitions.get(id)?.some(d => d.node !== id.valueDeclaration) ?? false,
-    argumentInitializer, visit);
+    argumentInitializer, visit, privateScope);
+  const prefixes = asyncPrefixes(visit);
   function fnWithBody(fn: ts.FunctionLikeDeclaration): RuntimeFunction | undefined {
     return fn.body && hasBody(fn) ? fn : undefined;
   }
@@ -264,6 +201,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
         list.push(node); returns.set(fn, list);
       } else if (ts.isCallExpression(node)) callSites.push(node);
       if (ts.isIdentifier(node)) {
+        if (!promiseExposed && node.text === 'Promise') promiseExposed = exposesPromisePrototype(node, checker);
         if (node.text === 'arguments' && !checker.getSymbolAtLocation(node)?.declarations?.length) {
           const base = outerExpression(node), parent = base.parent;
           const memberRead = (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === base;
@@ -328,6 +266,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       const left = atom(node.left), right = atom(node.right);
       if (left !== undefined && right !== undefined) return node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ? left === right : left !== right;
     }
+    if (ts.isAwaitExpression(node) && !active.has(node)) return read(node, env, depth + 1).truth;
     if (env.size && member(node) && !active.has(node)) return read(node, env, depth + 1).truth;
     if (!ts.isIdentifier(node)) return undefined;
     const id = symbol(node), decl = id?.valueDeclaration;
@@ -425,6 +364,13 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   }
 
   function protect(value: SemanticValue, id: ts.Symbol, prefix: readonly string[] = []): SemanticValue {
+    if (value.fulfillment) {
+      const decl = id.valueDeclaration;
+      const uses = references.get(id);
+      if (!decl || (ts.isVariableDeclaration(decl) && !privateScope(decl)) || dynamicScopes.has(control.facts(decl).owner) || (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Export) ||
+          !uses || !withinLimit(uses.length, MAX_DEFINITIONS) || !uses.every(use => visit() && ts.isAwaitExpression(outerExpression(use).parent)))
+        return { ...unresolvedCall, unresolvedReturn: true, asyncResult: value.asyncResult };
+    }
     const project = value.project;
     if (!project) return value;
     return { kind: 'unknown', truth: value.truth, project(name, depth) {
@@ -458,6 +404,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   function field(object: ts.Expression, key: string | undefined, env: Environment, depth: number): SemanticValue {
     const base = unwrap(object), value = read(base, env, depth + 1);
     if (key !== undefined && value.project) return value.project(key, depth + 1);
+    if (value.unresolvedReturn) return { ...unresolvedMember, unresolvedReturn: true, asyncResult: value.asyncResult };
     if (value.reason === 'unresolved-member' || (ts.isIdentifier(base) && !checker.getSymbolAtLocation(base))) return unresolvedMember;
     return unknown;
   }
@@ -569,7 +516,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
 
   function concatenate(parts: readonly SemanticValue[], text: readonly string[] | undefined): SemanticValue {
     const source = parts.find(value => value.kind === 'input');
-    if (source) return { ...source, wholeQuery: undefined, filterOperand: 'primitive' };
+    if (source) return { ...source, fulfillment: undefined, primitiveInput: true, wholeQuery: undefined, filterOperand: 'primitive' };
     if (parts.some(v => v.reason === 'unresolved-tag')) return unresolvedTag;
     if (parts.some(v => v.reason === 'unresolved-call')) return unresolvedCall;
     if (parts.some(v => v.reason === 'unresolved-member') &&
@@ -597,15 +544,23 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       }
     }
     const fn = target(node.expression);
-    if (!fn || dynamicScopes.has(control.facts(fn).owner) || fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) || fn.asteriskToken ||
+    if (!fn || dynamicScopes.has(control.facts(fn).owner) || fn.asteriskToken ||
         node.arguments.some(ts.isSpreadElement) || fn.parameters.some(p => p.dotDotDotToken || ts.isArrayBindingPattern(p.name))) return unresolvedCall;
     if (activeCalls.has(fn) || activeCalls.size >= MAX_CALLEES) return cutoff();
+    const async = fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
+    if (async && promiseExposed) return pending(settle(unknown));
     activeCalls.add(fn);
+    const args = new Map(env);
     try {
-      const args = new Map(env);
       for (const [i, param] of fn.parameters.entries()) {
         const input = node.arguments[i];
+        // A default or destructuring initializer can reject before the first
+        // statement, even if the parameter is never used by the return.
+        if (async && param.initializer && primitive(param.initializer) === undefined) return pending(settle(unknown));
         if (ts.isObjectBindingPattern(param.name)) {
+          if (async && (!input || !read(input, env, depth + 1).project ||
+              param.name.elements.some(element => element.initializer && primitive(element.initializer) === undefined)))
+            return pending(settle(unknown));
           for (const element of param.name.elements) {
             if (element.dotDotDotToken || !ts.isIdentifier(element.name)) return unresolvedCall;
             const key = symbol(element.name);
@@ -622,8 +577,21 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
           args.set(key, through(defaulted(value, param.initializer, args, depth), node));
         }
       }
-      const returned = (value: SemanticValue) => value.kind === 'unknown' && !value.project && fn.getSourceFile() !== node.getSourceFile()
+      if (async) {
+        callValues.set(args, new WeakMap());
+        const checks = prefixes(fn);
+        if (!checks || checks.some(({ site, expression }) => {
+          if (!feasible(control.facts(site), args, depth)) return false;
+          if (!expression) return true;
+          const value = read(expression, args, depth + 1);
+          return (value.kind === 'unknown' && !(value.truth === true && value.fulfillment)) || value.conditional;
+        })) return pending(settle(unknown));
+      }
+      const returned = (value: SemanticValue) => {
+        if (async) return through(pending(settle(value)), node);
+        return value.kind === 'unknown' && !value.project && !value.fulfillment && fn.getSourceFile() !== node.getSourceFile()
         ? { ...value, unresolvedReturn: true as const } : through(value, node);
+      };
       if (!ts.isBlock(fn.body)) return returned(through(read(fn.body, args, depth + 1), fn.body));
       const values: SemanticValue[] = [];
       const exits = returns.get(fn) ?? [];
@@ -642,7 +610,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       }
       if (!control.exits(fn.body, 0, decides)) values.push(undefinedValue);
       return returned(alternatives(values));
-    } finally { activeCalls.delete(fn); }
+    } finally { callValues.delete(args); activeCalls.delete(fn); }
   }
 
   function defaulted(value: SemanticValue, fallback: ts.Expression | undefined, env: Environment, depth: number) {
@@ -671,7 +639,8 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       plain: typeof constant !== 'string' || /^[a-z0-9 _.-]*$/i.test(constant) };
     if (ts.isBigIntLiteral(node)) return literal;
     const modeled = frameworkValue(node, checker);
-    if (modeled === 'page-query') return { kind: 'input', wholeQuery: true, origin: node };
+    if (modeled === 'page-query') return { kind: 'input', wholeQuery: true, origin: node, primitiveInput: true };
+    if (modeled === 'string-input') return { kind: 'input', origin: node, primitiveInput: true };
     if (modeled === 'possible-input') return { kind: 'input', origin: node, conditional: true, reason: 'declared-input' };
     if (modeled) return modeled === 'input' ? { kind: 'input', origin: node } : { kind: modeled };
     const request = semanticRequestInput(node, checker, parameter => {
@@ -680,6 +649,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
     });
     if (koa && !request && koaInput(node, checker)) return { kind: 'input', origin: node };
     if (request) return { kind: 'input', origin: node, conditional: request.conditional, filterOperand: request.objectInput ? node : undefined };
+    if (ts.isAwaitExpression(node)) return through(settle(read(node.expression, env, depth + 1)), node);
     if (ts.isObjectLiteralExpression(node)) return record(node, env);
     if (ts.isIdentifier(node)) {
       const id = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node ?
@@ -691,7 +661,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
       if (!ts.isTemplateExpression(node.template)) return unresolvedTag;
       for (const span of node.template.templateSpans) {
         const part = read(span.expression, env, depth + 1);
-        if (part.kind === 'input') return through({ ...part, filterOperand: undefined, conditional: true, reason: 'unverified-tag' }, node);
+        if (part.kind === 'input') return through({ ...part, primitiveInput: undefined, fulfillment: undefined, filterOperand: undefined, conditional: true, reason: 'unverified-tag' }, node);
       }
       return unresolvedTag;
     }
@@ -735,7 +705,8 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
   function read(expression: ts.Expression, env: Environment = empty, depth = 0): SemanticValue {
     if (!visit() || depth >= MAX_DEPTH) return cutoff();
     const node = unwrap(expression);
-    const saved = env === empty && results.get(node);
+    const cache = env === empty ? results : callValues.get(env);
+    const saved = cache?.get(node);
     if (saved) return saved;
     if (active.has(node)) return cutoff();
     active.add(node);
@@ -746,7 +717,7 @@ export function createSemanticReader(checker: ts.TypeChecker, pathOf: (node: ts.
         if (!dynamicScopes.has(facts.owner) && guardedComparison(node, facts.tests, checker, scalarOperand))
           value = { ...value, filterOperand: 'primitive' };
       }
-      if (env === empty && !interrupted) results.set(node, value);
+      if (!interrupted && (env === empty || !limited)) cache?.set(node, value);
       return interrupted ? unknown : value;
     } finally { active.delete(node); }
   }

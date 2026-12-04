@@ -114,6 +114,7 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
   const stats: SemanticStats = { files: 0, nodes: 0, skippedFiles: 0, unresolvedImports: 0, unresolvedOperations: 0, truncatedFiles: 0, complete: false };
   const analyzed: FlowRecord[] = [];
   const shellModes = new Map<TracedFlowRecord, Shell>();
+  const unresolvedPaths = new Set<TracedFlowRecord>();
   const replacedPaths = new Set<TracedFlowRecord>();
   const safeFilters = new Map<string, boolean>();
   const reported = new Map<string, Set<string>>();
@@ -245,19 +246,24 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
             const value = reader.readPath(argument);
             const guards = reader.guards(node);
             const first = argument === node.arguments[0];
-            const previous = first && value.pathConstruction ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
+            const previous = first && (value.pathConstruction || value.asyncResult) ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
             const contained = value.kind === 'input' && value.pathConstruction && restrictedDirectory(argument, guards, checker);
             // The token tracer observes only the first path slot. Replace its
             // exact call only when the compiler settles that slot.
-            if (contained || (value.pathConstruction && value.kind === 'literal')) {
+            if (contained || value.kind === 'literal' || (value.asyncResult && value.kind === 'scalar')) {
               for (const flow of previous ?? []) if (flow.rule === 'SEC-022') replacedPaths.add(flow);
             }
             if (value.kind === 'literal' || value.kind === 'scalar' || fixedPathChoice(argument, guards, checker)) continue;
             const at = previous?.[0]?.line ?? lineOf(nameOfSite(node));
             const flow = traced(value, path, at, 'path', 'selects a Node filesystem pathname',
               contained ? 'path-contained' : 'path-boundary', project.pathOf);
-            if (!flow) unresolved = true;
-            else if (admit('SEC-022', at)) analyzed.push(flow);
+            if (!flow) {
+              unresolved = true;
+              if (value.asyncResult) for (const prior of previous ?? []) if (prior.rule === 'SEC-022') unresolvedPaths.add(prior);
+            } else if (admit('SEC-022', at)) {
+              analyzed.push(flow);
+              if (value.asyncResult) for (const prior of previous ?? []) if (prior.rule === 'SEC-022') replacedPaths.add(prior);
+            }
           }
           if (unresolved) stats.unresolvedOperations++;
         }
@@ -304,6 +310,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
   const reconciled = kept.map(flow => flow.verdict === 'confirmed' && shellModes.has(flow)
     ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'shell-option' as const } } : flow);
   const flows = reconciled.map(flow => {
+    if (inspected && flow.verdict === 'confirmed' && unresolvedPaths.has(flow))
+      return { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'unknown-origin' as const } };
     const line = flow.rule === 'SEC-002' && flow.verdict === 'confirmed' && covered.get(keyOf(flow.path, flow.line));
     return line && line.unresolvedReturn && line.operations === 1 && !line.flows.length
       ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'unknown-origin' as const } } : flow;

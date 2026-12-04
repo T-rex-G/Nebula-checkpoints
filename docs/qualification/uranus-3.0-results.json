@@ -1,4 +1,122 @@
 {
+  "structuralSemanticCore": {
+    "engineVersion": "3.0.0",
+    "scope": "Inert compiler fixtures. A /trace outcome requires the fixture-labelled source, sink and selected implementation module. An empty outcome means no matching finding. Coverage is the worker semantic pass status.",
+    "methodDispatch": {
+      "baseline": "8389587126cd6e0308a8a8bb5dec47139b4b3d5b",
+      "candidate": "b6ecd1d0c2d6958a5956284ec819b406049a896e",
+      "baselineRuleset": "c5ec079aba845795df43fa75bcc26dfa089061850c6f74be2a650bbad8bf6352",
+      "candidateRuleset": "75e5d8bf8edd60c8cc7718e33dce3d3512b23f6997c5866667b733a2a9cd9384",
+      "fixture": "test/helpers/uranus-semantic-dispatch.js",
+      "workerAndDirectAgreement": "22/22 revision-case comparisons",
+      "resources": {
+        "before": {
+          "workers": 11,
+          "medianWallMs": 777,
+          "medianCpuMs": 966,
+          "maxRssMiB": 217.8
+        },
+        "after": {
+          "workers": 11,
+          "medianWallMs": 757,
+          "medianCpuMs": 970,
+          "maxRssMiB": 218.8
+        }
+      },
+      "columns": ["case", "before", "after"],
+      "rows": [
+        ["method", "SEC-002/needs-validation", "SEC-002/confirmed/trace,SEC-022/needs-validation/trace"],
+        ["arrow", "SEC-002/needs-validation", "SEC-002/confirmed/trace,SEC-022/needs-validation/trace"],
+        ["imported", "SEC-002/needs-validation", "SEC-002/confirmed/trace,SEC-022/needs-validation/trace"],
+        ["short", "SEC-002/needs-validation", "SEC-002/confirmed/trace,SEC-022/needs-validation/trace"],
+        ["pressure", "SEC-002/needs-validation", "SEC-002/confirmed/trace,SEC-022/needs-validation/trace"],
+        ["fixed", "SEC-002/needs-validation", ""],
+        ["sibling", "SEC-002/needs-validation", ""],
+        ["escape", "SEC-002/needs-validation", "SEC-002/needs-validation"],
+        ["write", "SEC-002/needs-validation", "SEC-002/needs-validation"],
+        ["getter", "SEC-002/needs-validation", "SEC-002/needs-validation"],
+        ["leak", "SEC-002/needs-validation", "SEC-002/needs-validation"]
+      ]
+    },
+    "asyncReturns": {
+      "baseline": "b6ecd1d0c2d6958a5956284ec819b406049a896e",
+      "baselineRuleset": "75e5d8bf8edd60c8cc7718e33dce3d3512b23f6997c5866667b733a2a9cd9384",
+      "candidateRuleset": "ed7830544a61d15241d8d92b308374215d3eaf4b29da07398882843a5212fdbf",
+      "fixture": "test/helpers/uranus-semantic-async.js",
+      "replay": "node test/helpers/uranus-semantic-sample.mts <trusted engine checkout> <case> [--check]",
+      "protocol": "One fresh process and one production worker per case and revision. Alternate revision order by case. Wall and process CPU cover analyseOffThread; Linux maximum process RSS includes startup. --check asserts candidate outcomes. The last three fresh cases by design are js-fresh-await, js-fresh-conditional and js-fresh-rejection. Other cases include controls used during development.",
+      "node": "22.23.5",
+      "fallbacks": 0,
+      "oracle": "Preserve all 262 recorded identities across 337 historical regression cases.",
+      "resources": {
+        "before": {
+          "workers": 33,
+          "medianWallMs": 766,
+          "medianCpuMs": 950,
+          "maxRssMiB": 217.9
+        },
+        "after": {
+          "workers": 33,
+          "medianWallMs": 760,
+          "medianCpuMs": 950,
+          "maxRssMiB": 218.2
+        }
+      },
+      "scores": {
+        "before": {
+          "expectationsMet": 0,
+          "casesWithExactTrace": 0,
+          "complete": 27,
+          "unsupportedConfirmedInOpaque": 14,
+          "fixedControlsWithAlerts": 4
+        },
+        "after": {
+          "expectationsMet": 33,
+          "casesWithExactTrace": 13,
+          "complete": 17,
+          "unsupportedConfirmedInOpaque": 0,
+          "fixedControlsWithAlerts": 0
+        }
+      },
+      "limitations": "Primitive fulfillment of resolved native async functions. Thenable objects, opaque Promise APIs, visible prototype exposure and unsupported exception control retain uncertainty. This panel measures synthetic compiler behavior.",
+      "columns": ["case", "expected", "before [findings, complete, unresolved operations]", "after [findings, complete, unresolved operations]"],
+      "rows": [
+        ["selected-field", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["fixed-field", "fixed", ["SEC-002/confirmed", true, 0], ["", true, 0]],
+        ["nested-adoption", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["sync-forward", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["stored-promise", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["local-await", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["split-settlement", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["maybe-field", "conditional", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation/trace", true, 0]],
+        ["pending-object", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["replaced-method", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["rejected", "opaque", ["SEC-002/needs-validation", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["interrupted", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["finally", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["thenable", "opaque", ["SEC-002/needs-validation", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["escaped-promise", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["extra-modules", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["awaited-guard", "fixed", ["SEC-002/confirmed", true, 0], ["", true, 0]],
+        ["method-field", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["discarded-await", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["rejected-argument", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["catch-recovery", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["foreign-promise", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["guarded-rejection", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["stored-in-helper", "input", ["SEC-002/confirmed", true, 0], ["SEC-002/confirmed/trace", true, 0]],
+        ["default-rejection", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["intrinsic-exposed", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["object-assimilation", "opaque", ["SEC-002/confirmed", true, 0], ["SEC-002/needs-validation", false, 1]],
+        ["js-fresh-await", "input", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["SEC-002/confirmed/trace,SEC-022/needs-validation/trace", true, 0]],
+        ["js-fresh-conditional", "fixed", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["", true, 0]],
+        ["js-fresh-rejection", "opaque", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["SEC-002/needs-validation,SEC-022/needs-validation", false, 2]],
+        ["js-display-and-open", "input", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["SEC-002/confirmed/trace,SEC-022/needs-validation/trace", true, 0]],
+        ["js-static-name", "fixed", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["", true, 0]],
+        ["js-unknown-operation", "opaque", ["SEC-002/needs-validation,SEC-022/confirmed", false, 1], ["SEC-002/needs-validation,SEC-022/needs-validation", false, 2]]
+      ]
+    }
+  },
   "semanticContextCheckpoint": {
     "version": "3.0.0",
     "baseline": "3a12e7b13f021b5b84aaf3e1c16eeb631e1aae9f",

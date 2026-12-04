@@ -11,7 +11,7 @@ type BrowserRole = 'window' | 'document' | 'element' | 'frame' | 'raw-text-eleme
 type FrameworkRole = 'route' | 'snapshot' | 'params' | 'param-map' | 'sanitizer' |
   'declared-route' | 'declared-snapshot' | 'declared-params' | 'declared-param-map';
 type Role = BrowserRole | FrameworkRole;
-type InputModel = 'input' | 'possible-input';
+type InputModel = 'string-input' | 'input' | 'possible-input';
 type ValueModel = InputModel | 'page-query' | 'encoded-text' | 'scalar';
 
 export interface SemanticSink {
@@ -140,7 +140,8 @@ function roleOf(expression: ts.Expression, checker: ts.TypeChecker, depth = 0): 
       if (qualified?.name === 'DOMParser' && !methodReplaced(constructor, qualified.base, 'DOMParser', checker) &&
           roleOf(qualified.base, checker, depth + 1) === 'window') return 'dom-parser';
     }
-    if (node.arguments?.[0] && inputOf(node.arguments[0], checker, depth + 1) === 'input') {
+    const source = node.arguments?.[0] && inputOf(node.arguments[0], checker, depth + 1);
+    if (source === 'input' || source === 'string-input') {
       if (globalName(constructor, 'URL', checker)) return 'external-url';
     }
   }
@@ -153,11 +154,11 @@ function inputOf(expression: ts.Expression, checker: ts.TypeChecker, depth: numb
   const prop = member(node, checker);
   if (prop) {
     const host = roleOf(prop.base, checker, depth + 1);
-    if ((host === 'location' || host === 'external-url') && LOCATION_DATA.has(prop.name)) return 'input';
-    if (host === 'document' && ['URL', 'documentURI', 'referrer'].includes(prop.name)) return 'input';
-    if (host === 'window' && prop.name === 'name') return 'input';
+    if ((host === 'location' || host === 'external-url') && LOCATION_DATA.has(prop.name)) return 'string-input';
+    if (host === 'document' && ['URL', 'documentURI', 'referrer'].includes(prop.name)) return 'string-input';
+    if (host === 'window' && prop.name === 'name') return 'string-input';
     if (host === 'message' && prop.name === 'data') return 'input';
-    if (host === 'input-element' && prop.name === 'value') return 'input';
+    if (host === 'input-element' && prop.name === 'value') return 'string-input';
     if (host === 'params') return 'input';
     if (host === 'declared-params') return 'possible-input';
   }
@@ -180,7 +181,7 @@ function inputOf(expression: ts.Expression, checker: ts.TypeChecker, depth: numb
 export function frameworkValue(expression: ts.Expression, checker: ts.TypeChecker): ValueModel | null {
   const node = unwrap(expression);
   const source = inputOf(node, checker, 0);
-  if (source === 'input') {
+  if (source === 'string-input') {
     const key = member(node, checker);
     if (key?.name === 'search' && roleOf(key.base, checker) === 'location' && !methodReplaced(node, key.base, 'search', checker)) return 'page-query';
   }

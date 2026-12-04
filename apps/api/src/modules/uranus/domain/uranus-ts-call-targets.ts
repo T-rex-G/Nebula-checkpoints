@@ -7,10 +7,28 @@ export type RuntimeFunction = ts.FunctionLikeDeclaration & { body: ts.ConciseBod
 export function hasBody(fn: ts.FunctionLikeDeclaration): fn is RuntimeFunction { return fn.body !== undefined; }
 type Initializer = (use: ts.Identifier, otherRead: (ref: ts.Identifier) => boolean) => ts.Expression | null;
 
-export function callTargets(checker: ts.TypeChecker, symbol: (node: ts.Node) => ts.Symbol | undefined,
-  overwritten: (id: ts.Symbol) => boolean, initializer: Initializer, visit: () => boolean) {
-  const tables = new WeakMap<ts.ObjectLiteralExpression, ReadonlyMap<string, RuntimeFunction> | null>();
+export function privateBindingScope(visit: () => boolean) {
   const modules = new WeakMap<ts.SourceFile, boolean>();
+  // Script-level lexical bindings can be accessed by other classic scripts.
+  // The virtual compiler's forced module mode is not proof of runtime privacy.
+  return function privateScope(decl: ts.VariableDeclaration): boolean {
+    const statement = decl.parent.parent;
+    if (!ts.isSourceFile(statement.parent)) return true;
+    const file = statement.parent;
+    let known = modules.get(file);
+    if (known === undefined) {
+      known = file.statements.some(s => visit() && (ts.isImportDeclaration(s) && !s.importClause?.isTypeOnly ||
+        ts.isExportAssignment(s) || ts.isExportDeclaration(s) && !s.isTypeOnly ||
+        (ts.canHaveModifiers(s) && ts.getModifiers(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))));
+      modules.set(file, known);
+    }
+    return known;
+  };
+}
+
+export function callTargets(checker: ts.TypeChecker, symbol: (node: ts.Node) => ts.Symbol | undefined,
+  overwritten: (id: ts.Symbol) => boolean, initializer: Initializer, visit: () => boolean, privateScope: (decl: ts.VariableDeclaration) => boolean) {
+  const tables = new WeakMap<ts.ObjectLiteralExpression, ReadonlyMap<string, RuntimeFunction> | null>();
   const independent = new WeakMap<RuntimeFunction, boolean>();
 
   // An invoked sibling may leak the receiver through its implicit this binding.
@@ -30,22 +48,6 @@ export function callTargets(checker: ts.TypeChecker, symbol: (node: ts.Node) => 
     }
     independent.set(fn, true);
     return true;
-  }
-
-  // Script-level lexical bindings can be accessed by other classic scripts.
-  // The virtual compiler's forced module mode is not proof of runtime privacy.
-  function privateScope(decl: ts.VariableDeclaration): boolean {
-    const statement = decl.parent.parent;
-    if (!ts.isSourceFile(statement.parent)) return true;
-    const file = statement.parent;
-    let known = modules.get(file);
-    if (known === undefined) {
-      known = file.statements.some(s => visit() && (ts.isImportDeclaration(s) && !s.importClause?.isTypeOnly ||
-        ts.isExportAssignment(s) || ts.isExportDeclaration(s) && !s.isTypeOnly ||
-        (ts.canHaveModifiers(s) && ts.getModifiers(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))));
-      modules.set(file, known);
-    }
-    return known;
   }
 
   function method(receiver: ts.Identifier, key: string, depth: number): RuntimeFunction | undefined {

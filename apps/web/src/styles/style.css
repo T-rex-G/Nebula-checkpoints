@@ -2131,6 +2131,8 @@ html.vt-reveal::view-transition-new(root){z-index:2}
 .find-row{display:flex;align-items:center;gap:6px}
 .find-row input{flex:1;min-width:60px;min-height:36px;padding:7px 11px;font-size:.84rem}
 .find-count{font-size:.7rem;color:var(--muted);white-space:nowrap;min-width:44px;text-align:center}
+/* A pattern that is not a regular expression says so where the count would be. */
+.find-count.invalid{color:var(--red)}
 .fb-btn{display:inline-flex;align-items:center;justify-content:center;font:inherit;font-size:.72rem;font-weight:600;
   color:var(--text2);cursor:pointer;min-width:34px;min-height:34px;padding:0 8px;border-radius:9px;
   border:1px solid var(--glass-border);background:rgba(255,255,255,0.05);transition:background .15s,color .15s}

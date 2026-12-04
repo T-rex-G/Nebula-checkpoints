@@ -15,6 +15,7 @@ import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
+import { createFindReplace } from '../features/workbench/find-replace.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
@@ -2805,115 +2806,45 @@ function openTimeMachine() { return timeMachine.open(); }
 onRouteChange(() => timeMachine.close());
 
 /* ================= FIND & REPLACE ================= */
-const find = { q: '', cs: false, re: false, matches: [], idx: -1, marks: [] };
-function openFindPanel(prefill) {
-  try {
-    const bar = document.querySelector('.editor-bar');
-    /* The bar's own sticky offset, which is 0 where the editor's pane scrolls by itself. */
-    const barTop = parseFloat(getComputedStyle(bar).top);
-    const topOff = (Number.isFinite(barTop) ? barTop : 74) + bar.offsetHeight;
-    $('#findBar').style.setProperty('--findtop', topOff + 'px');
-  } catch {}
-  switchTab('editor');
-  $('#findBar').hidden = false;
-  const inp = $('#findInput');
-  if (prefill != null) inp.value = prefill;
-  else if (state.cm && state.cm.somethingSelected()) inp.value = state.cm.getSelection().slice(0, 120);
-  inp.focus(); inp.select();
-  runFind();
-}
-function closeFindPanel() {
-  $('#findBar').hidden = true;
-  clearFindMarks();
-  find.matches = []; find.idx = -1;
-}
-function clearFindMarks() { find.marks.forEach(m => m.clear()); find.marks = []; }
-function findPattern() {
-  find.q = $('#findInput').value;
-  if (!find.q) return null;
-  if (find.re) { try { return new RegExp(find.q, find.cs ? 'g' : 'gi'); } catch { return null; } }
-  return find.q;
-}
-function runFind(keepNear) {
-  if (!state.cm) return;
-  clearFindMarks();
-  const prevPos = keepNear && find.matches[find.idx] ? find.matches[find.idx].from : null;
-  find.matches = []; find.idx = -1;
-  const pat = findPattern();
-  if (pat) {
-    const cur = state.cm.getSearchCursor(pat, CodeMirror.Pos(0, 0), { caseFold: !find.cs });
-    while (cur.findNext()) {
-      find.matches.push({ from: cur.from(), to: cur.to() });
-      if (find.matches.length > 9999) break;
-    }
-    find.matches.forEach(m => find.marks.push(state.cm.markText(m.from, m.to, { className: 'cm-find-match' })));
-    if (find.matches.length) {
-      find.idx = 0;
-      if (prevPos) {
-        const i = find.matches.findIndex(m => m.from.line > prevPos.line || (m.from.line === prevPos.line && m.from.ch >= prevPos.ch));
-        if (i >= 0) find.idx = i;
-      }
-      focusMatch();
-    }
-  }
-  updateFindCount();
-}
-function focusMatch() {
-  const m = find.matches[find.idx];
-  if (!m) return;
-  state.cm.setSelection(m.from, m.to);
-  state.cm.scrollIntoView({ from: m.from, to: m.to }, 90);
-  updateFindCount();
-}
-function updateFindCount() {
-  $('#findCount').textContent = find.matches.length ? `${find.idx + 1}/${find.matches.length}` : '0/0';
-}
-function stepFind(dir) {
-  if (!find.matches.length) return;
-  find.idx = (find.idx + dir + find.matches.length) % find.matches.length;
-  focusMatch();
-}
-let _findDeb = null;
-$('#findInput').addEventListener('input', () => { clearTimeout(_findDeb); _findDeb = setTimeout(() => runFind(), 180); });
-$('#findInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
-  if (e.key === 'Escape') closeFindPanel();
+/*
+ * Find and replace in the file open (features/workbench/find-replace.ts):
+ * every match marked, stepped through either way, searched again as the
+ * file is edited; replaced one at a time or all, never in a file the reader
+ * cannot change.
+ */
+const findReplace = createFindReplace({
+  editor: () => state.cm || null,
+  elements: () => ({
+    bar: $('#findBar'), input: $('#findInput'), count: $('#findCount'), matchCase: $('#findCase'), regex: $('#findRegex'),
+    replaceRow: $('#replaceRow'), replacement: $('#replaceInput')
+  }),
+  place: () => {
+    try {
+      const bar = document.querySelector('.editor-bar');
+      /* The bar's own sticky offset, which is 0 where the editor's pane scrolls by itself. */
+      const barTop = parseFloat(getComputedStyle(bar).top);
+      const topOff = (Number.isFinite(barTop) ? barTop : 74) + bar.offsetHeight;
+      $('#findBar').style.setProperty('--findtop', topOff + 'px');
+    } catch {}
+  },
+  showEditor: () => switchTab('editor'),
+  active: () => document.activeElement,
+  toast: (message, kind) => toast(message, kind),
+  later: (run, ms) => setTimeout(run, ms),
+  cancel: timer => clearTimeout(timer)
 });
-$('#replaceInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); doReplaceOne(); }
-  if (e.key === 'Escape') closeFindPanel();
-});
-$('#findNext').addEventListener('click', () => stepFind(1));
-$('#findPrev').addEventListener('click', () => stepFind(-1));
-$('#findClose').addEventListener('click', closeFindPanel);
-$('#findCase').addEventListener('click', function () { find.cs = !find.cs; this.classList.toggle('on', find.cs); runFind(); });
-$('#findRegex').addEventListener('click', function () { find.re = !find.re; this.classList.toggle('on', find.re); runFind(); });
-function replacementFor(matchText) {
-  const r = $('#replaceInput').value;
-  if (!find.re) return r;
-  try { return matchText.replace(new RegExp(find.q, find.cs ? '' : 'i'), r); } catch { return r; }
-}
-function doReplaceOne() {
-  const m = find.matches[find.idx];
-  if (!m) return;
-  const txt = state.cm.getRange(m.from, m.to);
-  state.cm.replaceRange(replacementFor(txt), m.from, m.to);
-  runFind(true);
-}
-$('#replaceOne').addEventListener('click', doReplaceOne);
-$('#replaceAll').addEventListener('click', () => {
-  if (!find.matches.length) return;
-  const n = find.matches.length;
-  state.cm.operation(() => {
-    for (let i = find.matches.length - 1; i >= 0; i--) {
-      const m = find.matches[i];
-      const txt = state.cm.getRange(m.from, m.to);
-      state.cm.replaceRange(replacementFor(txt), m.from, m.to);
-    }
-  });
-  runFind();
-  toast(`Replaced ${n} occurrence${n > 1 ? 's' : ''} — remember to commit or stage`, 'ok');
-});
+function openFindPanel(prefill) { findReplace.open(prefill); }
+function closeFindPanel() { findReplace.close(); }
+$('#findInput').addEventListener('input', () => findReplace.typed());
+$('#findInput').addEventListener('keydown', e => { if (findReplace.key(e, false)) e.preventDefault(); });
+$('#replaceInput').addEventListener('keydown', e => { if (findReplace.key(e, true)) e.preventDefault(); });
+$('#findNext').addEventListener('click', () => findReplace.step(1));
+$('#findPrev').addEventListener('click', () => findReplace.step(-1));
+$('#findClose').addEventListener('click', () => findReplace.close());
+$('#findCase').addEventListener('click', () => findReplace.toggleCase());
+$('#findRegex').addEventListener('click', () => findReplace.toggleRegex());
+$('#replaceOne').addEventListener('click', () => findReplace.replaceOne());
+$('#replaceAll').addEventListener('click', () => findReplace.replaceAll());
 
 /* ================= TIME MACHINE ================= */
 async function historyAction(kind, sha, msg) {

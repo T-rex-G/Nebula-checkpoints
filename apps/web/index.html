@@ -1530,18 +1530,18 @@
           </div>
           <div class="find-bar" id="findBar" hidden>
             <div class="find-row">
-              <input id="findInput" type="text" placeholder="Find…" autocomplete="off" spellcheck="false">
+              <input id="findInput" type="text" placeholder="Find…" aria-label="Find in file" aria-describedby="findCount" autocomplete="off" spellcheck="false">
               <span class="find-count mono" id="findCount">0/0</span>
               <button class="fb-btn" id="findPrev" title="Previous (Shift+Enter)" aria-label="Previous match"><svg class="ico" width="14" height="14" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
               <button class="fb-btn" id="findNext" title="Next (Enter)" aria-label="Next match"><svg class="ico" width="14" height="14" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
-              <button class="fb-btn fb-tog" id="findCase" title="Match case">Aa</button>
-              <button class="fb-btn fb-tog mono" id="findRegex" title="Regular expression">.*</button>
+              <button class="fb-btn fb-tog" id="findCase" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
+              <button class="fb-btn fb-tog mono" id="findRegex" title="Regular expression" aria-label="Regular expression" aria-pressed="false">.*</button>
               <button class="fb-btn" id="findClose" title="Close (Esc)" aria-label="Close find panel"><svg class="ico" width="14" height="14" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             </div>
-            <div class="find-row">
-              <input id="replaceInput" type="text" placeholder="Replace with…" autocomplete="off" spellcheck="false">
-              <button class="fb-btn fb-word" id="replaceOne">Replace</button>
-              <button class="fb-btn fb-word" id="replaceAll">All</button>
+            <div class="find-row" id="replaceRow">
+              <input id="replaceInput" type="text" placeholder="Replace with…" aria-label="Replace with" autocomplete="off" spellcheck="false">
+              <button class="fb-btn fb-word" id="replaceOne" aria-label="Replace this match">Replace</button>
+              <button class="fb-btn fb-word" id="replaceAll" aria-label="Replace all">All</button>
             </div>
           </div>
           <div class="editor-host" id="editorHost"></div>

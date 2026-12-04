@@ -69,6 +69,7 @@ import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
 import { createUploadDrop, createUploadCards } from '../features/workbench/upload-panel.ts';
+import { createActionRuns } from '../features/workbench/action-runs.ts';
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList, pullState } from '../features/workbench/pull-list.ts';
@@ -1208,6 +1209,7 @@ const repositoryHeader = createRepositoryHeader({
   closeFile: () => closeFile(),
   reloadTree: () => reloadTree(),
   reloadView: () => reloadView(),
+  forget: () => transport.cache.clear(),
   resetCommits: () => resetCommits(),
   branchChanged: () => workspace.branchChanged(),
   refreshRate: () => refreshRate(),
@@ -2958,106 +2960,26 @@ function getRecents() { return recentFiles(offlineStorage(), workPlace()); }
 function rememberRecent(p) { rememberRecentFile(offlineStorage(), workPlace(), p); }
 
 /* ---- Actions (CI) ---- */
-async function loadActions() {
-  const host = $('#actionsList');
-  host.innerHTML = '<div class="skeleton" style="height:64px"></div>'.repeat(3);
-  try {
-    const runs = await apiCached(`/api/repo/${wPath()}/actions`, 30000);
-    host.innerHTML = '';
-    if (!runs.length) {
-      host.innerHTML = `<div class="card editor-empty"><div class="empty-icon">${EMPTY_ICON.actions}</div><p>No workflow runs yet.<br>Add a workflow under <span class="mono">.github/workflows/</span> to light up CI.</p></div>`;
-      return;
-    }
-    const tone = item => item.status !== 'completed' ? 'running' : item.conclusion === 'success' ? 'success' : item.conclusion === 'failure' ? 'failure' : 'neutral';
-    const word = item => item.status !== 'completed' ? String(item.status || 'queued').replace('_', ' ') : (item.conclusion || 'done');
-    runs.forEach((r, i) => {
-      /*
-       * A run is a card with one toggle, its header. Everything that opens
-       * under it -- the jobs, their steps, the actions -- is for reading, so a
-       * tap there, a selection or a scroll never closes the run under the
-       * reader. Jobs are disclosures of their own: the failed ones open, the
-       * rest fold to one line, so a run of eight jobs is eight lines, not a
-       * hundred and twenty.
-       */
-      const el = document.createElement('div');
-      el.className = 'card list-item run-item';
-      el.style.animationDelay = Math.min(i * 40, 360) + 'ms';
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'run-toggle';
-      toggle.setAttribute('aria-expanded', 'false');
-      toggle.innerHTML = `
-        <span class="li-head">
-          <span class="run-status"><span class="run-dot ${tone(r)}"></span></span>
-          <span class="li-title"></span>
-          <span class="badge">${esc(word(r))}</span>
-          <svg class="run-chev" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-        </span>
-        <span class="li-meta"><span>#${Number(r.number) || 0}</span><span class="mono">${esc(r.branch || '')}</span>
-          <span>${esc(r.event)}</span><span class="mono commit-sha">${esc(String(r.sha || '').slice(0, 7))}</span><span>${timeAgo(r.created_at)}</span></span>`;
-      toggle.querySelector('.li-title').textContent = r.name || 'workflow';
-      const jobsBox = document.createElement('div');
-      jobsBox.className = 'run-jobs';
-      jobsBox.hidden = true;
-      jobsBox.id = `runJobs${Number(r.id) || i}`;
-      toggle.setAttribute('aria-controls', jobsBox.id);
-      el.append(toggle, jobsBox);
-      toggle.addEventListener('click', async () => {
-        const open = !jobsBox.hidden;
-        jobsBox.hidden = open;
-        toggle.setAttribute('aria-expanded', String(!open));
-        el.classList.toggle('open', !open);
-        if (open || jobsBox.dataset.loaded) { if (!open) revealDetail(jobsBox); return; }
-        jobsBox.innerHTML = '<div class="skeleton" style="height:44px;margin-top:10px"></div>';
-        try {
-          const jobs = await api(`/api/repo/${wPath()}/actions/${r.id}/jobs`);
-          jobsBox.dataset.loaded = '1';
-          jobsBox.innerHTML = '';
-          if (!jobs.length) jobsBox.innerHTML = '<p class="hint">This run reported no jobs.</p>';
-          jobs.forEach(jb => {
-            const job = document.createElement('details');
-            job.className = 'run-job';
-            job.dataset.state = tone(jb);
-            if (tone(jb) === 'failure' || tone(jb) === 'running') job.open = true;
-            const steps = jb.steps || [];
-            const failedSteps = steps.filter(st => tone(st) === 'failure').length;
-            job.innerHTML = `<summary class="run-job-head"><span class="run-dot ${tone(jb)}"></span><b></b>
-              <span class="run-job-word">${esc(word(jb))}</span><span class="run-job-n">${steps.length} step${steps.length === 1 ? '' : 's'}${failedSteps ? ` · ${failedSteps} failed` : ''}</span></summary>`;
-            job.querySelector('b').textContent = jb.name;
-            const list = document.createElement('ol');
-            list.className = 'run-steps';
-            steps.forEach(st => {
-              const sr = document.createElement('li');
-              sr.className = 'step-row';
-              sr.dataset.state = tone(st);
-              sr.innerHTML = `<span class="run-dot ${tone(st)}"></span><span class="step-name"></span><span class="step-word">${esc(word(st))}</span>`;
-              sr.querySelector('.step-name').textContent = st.name;
-              list.appendChild(sr);
-            });
-            job.appendChild(list);
-            jobsBox.appendChild(job);
-          });
-          const acts = document.createElement('div');
-          acts.className = 'detail-actions';
-          acts.innerHTML = `<button class="btn btn-ghost small" data-rerun data-feature="workflows.rerun">Re-run</button>
-            <button class="btn btn-ghost small" data-open>Open on the provider</button>`;
-          CapabilityUI.apply(acts);
-          acts.querySelector('[data-rerun]').addEventListener('click', async () => {
-            try { await api(`/api/repo/${wPath()}/actions/${r.id}/rerun`, { method: 'POST' }); toast('Re-run requested ✦', 'ok'); }
-            catch (e3) { toast(e3.message, 'err'); }
-          });
-          /* Only a web address leaves the app; anything else a provider sends is not followed. */
-          const openButton = acts.querySelector('[data-open]');
-          if (/^https:\/\//i.test(String(r.html_url || ''))) openButton.addEventListener('click', () => window.open(r.html_url, '_blank', 'noopener'));
-          else openButton.hidden = true;
-          jobsBox.appendChild(acts);
-          revealDetail(jobsBox);
-        } catch (e4) { jobsBox.innerHTML = `<p class="hint">⚠ ${esc(e4.message)}</p>`; }
-      });
-      host.appendChild(el);
-    });
-  } catch (e) { host.innerHTML = ''; toast(e.message, 'err'); }
-}
+/*
+ * The repository's workflow runs (features/workbench/action-runs.ts): each a
+ * card whose header opens its jobs, read once; a re-run asked once at a
+ * time; a list drawn only for the repository it was read for, while open.
+ */
+const actionRuns = createActionRuns({
+  document,
+  host: () => $('#actionsList'),
+  place: () => wPath(),
+  opened: () => state.work,
+  cached: path => apiCached(path, 30000),
+  api: (path, init) => api(path, init),
+  ago: iso => timeAgo(iso),
+  escape: text => esc(text),
+  capabilities: root => CapabilityUI.apply(root),
+  reveal: box => revealDetail(box),
+  toast: (message, kind) => toast(message, kind),
+  open: url => window.open(url, '_blank', 'noopener')
+});
+function loadActions() { return actionRuns.load(); }
 $('#actionsRefreshBtn').addEventListener('click', () => { transport.cache.clear(); loadActions(); });
 
 /* ---- branch manager ---- */

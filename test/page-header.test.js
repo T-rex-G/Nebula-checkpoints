@@ -119,6 +119,7 @@ function harness({ work = { owner: 'octo', repo: 'repo', branch: 'main', default
     closeFile: () => log.push(['closeFile']),
     reloadTree: () => log.push(['tree']),
     reloadView: () => log.push(['view']),
+    forget: () => log.push(['forget']),
     resetCommits: () => log.push(['commits']),
     branchChanged: () => log.push(['branch']),
     refreshRate: () => log.push(['rate']),
@@ -208,18 +209,18 @@ check('an answer without its branches is refused with a plain reason, and nothin
   }
 });
 
-check('Refresh reads the repository, its tree and the tool open again, and says so; a failure is said and the rest still read', async () => {
+check('Refresh lets go of what was kept, then reads the repository, its tree and the tool open again, and says so; a failure is said and the rest still read', async () => {
   const h = harness();
   const done = h.header.sync();
-  assert.deepStrictEqual(h.log, [['haptic'], ['api', '/api/repo/octo/repo', null]]);
+  assert.deepStrictEqual(h.log, [['haptic'], ['forget'], ['api', '/api/repo/octo/repo', null]], 'nothing read again is answered from what was kept');
   h.pending.shift().resolve(INFO());
   await done;
-  assert.deepStrictEqual(h.log.slice(2), [['mutate'], ['tree'], ['view'], ['rate'], ['toast', 'Refreshed \u2726', 'ok']]);
+  assert.deepStrictEqual(h.log.slice(3), [['mutate'], ['tree'], ['view'], ['rate'], ['toast', 'Refreshed \u2726', 'ok']]);
   const failing = harness();
   const failed = failing.header.sync();
   failing.pending.shift().reject(new Error('rate limited'));
   await failed;
-  assert.deepStrictEqual(failing.log.slice(2), [['toast', 'rate limited', 'err'], ['tree'], ['view'], ['rate'], ['toast', 'Refreshed \u2726', 'ok']]);
+  assert.deepStrictEqual(failing.log.slice(3), [['toast', 'rate limited', 'err'], ['tree'], ['view'], ['rate'], ['toast', 'Refreshed \u2726', 'ok']]);
   for (const work of [null, {}, { owner: 'o', repo: '' }]) {
     const none = harness({ work });
     await none.header.sync();
@@ -233,7 +234,7 @@ check('a Refresh overtaken by another repository stops: the one opened was read 
   h.state.work = { owner: 'someone', repo: 'else', branch: 'trunk', branches: [] };
   h.pending.shift().resolve(INFO());
   await done;
-  assert.deepStrictEqual(h.log, [['haptic'], ['api', '/api/repo/octo/repo', null]]);
+  assert.deepStrictEqual(h.log, [['haptic'], ['forget'], ['api', '/api/repo/octo/repo', null]]);
 });
 
 check('a branch chosen is held, shielded, and read from the top with its commits and address', () => {

@@ -2,7 +2,8 @@
 
 /*
  * The repository header's controls as a reader meets them: Refresh reads the
- * repository, its tree and the tool open again and keeps the branch; an
+ * repository, its tree and the tool open again, asking the server rather
+ * than the page's memory, and keeps the branch; an
  * answer read for a repository the reader has since left is not laid over the
  * one they opened; a branch created is switched to with its shield and its
  * address; and the archive is fetched for the branch open.
@@ -10,6 +11,7 @@
 
 const { test, expect } = require('@playwright/test');
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const { mockMediumRepo } = require('./medium-repo-fixtures');
 const ui = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
@@ -55,6 +57,25 @@ test('Refresh reads the repository, its tree and the tool open again, and keeps 
   await expect(page.locator('#branchSelect')).toHaveValue('main');
   await expect(page.locator('#branchShield')).toBeHidden();
 });
+
+/*
+ * The runs, the pull requests and the issues are kept for half a minute, and
+ * Refresh said "Refreshed" over them without asking the server again.
+ */
+for (const [tab, list] of [['actions', '/actions'], ['pulls', '/pulls'], ['issues', '/issues']]) {
+  test(`Refresh asks the server again for the ${tab} shown, not the page's memory of them`, async ({ page }) => {
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+    await mockMediumRepo(page);
+    let asked = 0;
+    page.on('request', request => { if (new URL(request.url()).pathname === `/api/repo/sandbox/demo${list}`) asked += 1; });
+    await page.goto(`/#/sandbox/demo@main/${tab}`);
+    await expect.poll(() => asked).toBe(1);
+    await page.waitForTimeout(500);
+    await page.locator('#syncBtn').click();
+    await expect(page.locator('.toast').filter({ hasText: 'Refreshed \u2726' })).toBeVisible();
+    await expect.poll(() => asked).toBe(2);
+  });
+}
 
 /*
  * Refresh pressed on one repository and another opened before the answer

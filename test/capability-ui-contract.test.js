@@ -154,8 +154,8 @@ for (const [label, feature] of [
   ['Push files (upload)', 'native-push'],
   ['New branch', 'branches.write'],
   ['Emergency recovery snapshot', 'recovery'],
-  ['Security scan — vulnerable dependencies', 'dependency-audit'],
-  ['Delete this repository…', 'repository.delete']
+  ['Security scan \u2014 vulnerable dependencies', 'dependency-audit'],
+  ['Delete this repository\u2026', 'repository.delete']
 ]) {
   const command = commandObject(label);
   assert(command, `command ${label} is missing`);
@@ -193,14 +193,17 @@ for (const [label, feature] of [
     sgEvidence: 'governance'
   })) assert.strictEqual(named[id], feature, `dynamic safeguard #${id} must map to ${feature}`);
 }
-assert(app.includes('data-rerun data-feature="workflows.rerun"'),
-  'dynamic workflow rerun must declare its capability');
+/*
+ * A run's Re-run declares its capability as it is drawn: test/page-action-runs.test.js
+ * checks it names workflows.rerun and that the run's actions are handed to the
+ * capabilities, and test/e2e/action-runs.spec.js offers no Re-run where the
+ * capability is demoted.
+ */
 /*
  * The Safeguards screen gates its controls by capability as it draws them:
  * test/page-safeguards.test.js checks the gate runs in the same turn as the
  * markup, and test/e2e/safeguards.spec.js that a tile held back is not drawn.
  */
-assert(app.includes('CapabilityUI.apply(acts)'),
-  'dynamic workflow controls must receive capability state');
+/* A run's actions receive the capability state as they are drawn: see the note on its Re-run above. */
 
 console.log('capability UI contract tests passed');

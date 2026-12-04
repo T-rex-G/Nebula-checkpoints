@@ -8,6 +8,11 @@
  * An answer for a repository no longer open changes nothing on the one that
  * is: it used to be laid over it, the second repository taking the first's
  * branches, default branch and name.
+ *
+ * Refresh lets go of what the page keeps for a short while before it reads
+ * anything again. The runs, the pull requests and the issues are kept for
+ * half a minute, and Refresh said "Refreshed" over them without asking the
+ * server again.
  */
 import { escapeHtml } from '../../platform/html.ts';
 import { field } from '../../platform/values.ts';
@@ -46,6 +51,8 @@ export interface HeaderDeps {
   readonly reloadTree: () => void;
   /* The tool open read again. */
   readonly reloadView: () => void;
+  /* What the page keeps of its readings for a short while, let go of, so what is read next is asked afresh. */
+  readonly forget: () => void;
   /* The commits from their first page, read again when they are shown. */
   readonly resetCommits: () => void;
   /* Another branch shown: the tool open drawn for it, when it belongs to a branch. */
@@ -103,6 +110,7 @@ export function createRepositoryHeader(deps: HeaderDeps): RepositoryHeader {
     const work = state.work;
     if (!field(work, 'repo')) return;
     deps.haptic();
+    deps.forget();
     await refresh().catch(error => deps.toast(message(error), 'err'));
     /* Another repository was opened meanwhile: it was read for itself, and nothing here is its own. */
     if (state.work !== work) return;

@@ -1,5 +1,9 @@
-/* Nebulaverse-X service worker — versioned shell + opt-in scoped private reads. */
+/// <reference lib="webworker" />
+/* Nebulaverse-X service worker \u2014 versioned shell + opt-in scoped private reads. */
 import * as POLICY from '../../../../packages/contracts/src/offline-cache-policy.ts';
+import type { CacheDecision } from '../../../../packages/contracts/src/offline-cache-policy.ts';
+
+declare const self: ServiceWorkerGlobalScope;
 
 /*
  * The shell's file list and its version are written in by the build
@@ -10,7 +14,9 @@ import * as POLICY from '../../../../packages/contracts/src/offline-cache-policy
  * The version is a digest of what the list names, so a release that changes
  * nothing the shell holds keeps its cache.
  */
-/* global __NV_SHELL_VERSION__, __NV_PRECACHE__, __NV_WARM__ */
+declare const __NV_SHELL_VERSION__: string;
+declare const __NV_PRECACHE__: string[];
+declare const __NV_WARM__: string[];
 const VER = __NV_SHELL_VERSION__;
 const STATIC = `nv-static-${VER}`;
 const PRECACHE = __NV_PRECACHE__;
@@ -23,6 +29,9 @@ const PRECACHE = __NV_PRECACHE__;
  * the artwork keeps it offline and a reader who has not never pays for it.
  */
 const WARM = __NV_WARM__;
+
+/* The private cache's decision, once the policy has chosen to keep a reading. */
+type Kept = Extract<CacheDecision, { readonly mode: 'private-cache' }>;
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(STATIC).then(cache => cache.addAll(PRECACHE)).then(async () => {
@@ -51,14 +60,14 @@ self.addEventListener('message', event => {
   )));
 });
 
-function offlineError(message) {
+function offlineError(message: string): Response {
   return new Response(JSON.stringify({ error: message }), {
     status: 503,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
   });
 }
 
-function metadataResponse(response, body, cachedAt) {
+function metadataResponse(response: Response, body: ArrayBuffer, cachedAt: number): Response {
   const headers = new Headers(response.headers);
   headers.set('X-NV-Cached-At', String(cachedAt));
   headers.set('X-NV-Cache-Bytes', String(body.byteLength));
@@ -66,7 +75,7 @@ function metadataResponse(response, body, cachedAt) {
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
-async function cacheEligibleResponse(decision, request, response) {
+async function cacheEligibleResponse(decision: Kept, request: Request, response: Response): Promise<void> {
   if (!response.ok || response.status !== 200) return;
   if (!POLICY.responseMatchesBinding(response.headers, decision)) return;
   const contentType = String(response.headers.get('content-type') || '').toLowerCase();
@@ -80,10 +89,10 @@ async function cacheEligibleResponse(decision, request, response) {
   await prunePrivateCache(decision.cacheName);
 }
 
-async function prunePrivateCache(cacheName) {
+async function prunePrivateCache(cacheName: string): Promise<void> {
   const cache = await caches.open(cacheName);
   const keys = await cache.keys();
-  const entries = [];
+  const entries: { key: Request; cachedAt: number; bytes: number }[] = [];
   let total = 0;
   for (const key of keys) {
     const response = await cache.match(key);
@@ -107,7 +116,7 @@ async function prunePrivateCache(cacheName) {
   }
 }
 
-async function cachedFallback(cacheName, request) {
+async function cachedFallback(cacheName: string, request: Request): Promise<Response | null> {
   const cache = await caches.open(cacheName);
   const response = await cache.match(request);
   if (!response) return null;
@@ -119,7 +128,7 @@ async function cachedFallback(cacheName, request) {
   return response;
 }
 
-async function privateNetworkFirst(request, decision) {
+async function privateNetworkFirst(request: Request, decision: Kept): Promise<Response> {
   try {
     const response = await fetch(request, { cache: 'no-store' });
     if (response.ok) cacheEligibleResponse(decision, request, response).catch(() => {});
@@ -147,7 +156,7 @@ self.addEventListener('fetch', event => {
   }
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => caches.match('/')));
+    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => caches.match('/').then(hit => hit || Response.error())));
     return;
   }
 

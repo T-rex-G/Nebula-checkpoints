@@ -47,7 +47,7 @@ assert(
  * own, the server's (Node) and the page's (the DOM).
  */
 assert.strictEqual(pkg.scripts.typecheck,
-  'tsc --project jsconfig.json && tsc --project packages/contracts && tsc --project apps/api && tsc --project apps/web');
+  'tsc --project jsconfig.json && tsc --project packages/contracts && tsc --project apps/api && tsc --project apps/web && tsc --project apps/web/src/offline');
 for (const project of ['packages/contracts', 'apps/api', 'apps/web']) {
   const result = tsc(['--project', project]);
   assert.strictEqual(result.status, 0, `${project} must pass the strict checker:\n${result.stdout || ''}${result.stderr || ''}`);

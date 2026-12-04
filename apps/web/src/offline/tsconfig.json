@@ -1,0 +1,11 @@
+{
+  "$comment": "The service worker, built by scripts/build-web.js into /sw.js: a worker's globals, not a page's, so it is checked apart from the page (apps/web/tsconfig.json leaves it out).",
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "WebWorker"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": []
+  },
+  "include": ["*.ts", "../../../../packages/contracts/src/offline-cache-policy.ts"]
+}

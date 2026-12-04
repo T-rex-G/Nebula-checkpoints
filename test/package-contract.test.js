@@ -99,7 +99,8 @@ const syntaxGate = [
  * checker of the project that holds it, so a .ts source counts as checked when
  * the typecheck gate runs that project.
  */
-const TYPED_PROJECTS = Object.freeze([['apps/api/src/', 'apps/api'], ['apps/web/src/', 'apps/web'], ['packages/contracts/src/', 'packages/contracts']]);
+/* The first prefix that holds a source names its project: the service worker is checked apart from the page. */
+const TYPED_PROJECTS = Object.freeze([['apps/api/src/', 'apps/api'], ['apps/web/src/offline/', 'apps/web/src/offline'], ['apps/web/src/', 'apps/web'], ['packages/contracts/src/', 'packages/contracts']]);
 const syntaxChecks = source => {
   if (/\.tsx?$/.test(source)) {
     const project = TYPED_PROJECTS.find(([prefix]) => source.startsWith(prefix));

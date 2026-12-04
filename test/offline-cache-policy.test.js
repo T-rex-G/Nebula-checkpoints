@@ -72,11 +72,10 @@ assert.strictEqual(policy.cacheNameForScope('bad'), '');
 assert.strictEqual(policy.isFresh(Date.now() - policy.TTL_MS + 1000, Date.now()), true);
 assert.strictEqual(policy.isFresh(Date.now() - policy.TTL_MS - 1000, Date.now()), false);
 
-const swSource = require('fs').readFileSync(require('path').join(__dirname, '..', 'apps', 'web', 'src', 'offline', 'sw.js'), 'utf8');
-assert(swSource.includes("key === 'nv-api-perm'"), 'service worker must delete the legacy shared private cache during activation');
-assert(swSource.includes("key === 'nv-api'"), 'service worker must delete the earlier unscoped API cache during activation');
-assert(swSource.includes('POLICY.responseMatchesBinding(response.headers, decision)'),
-  'service worker must require a server-verified response binding before caching');
+/*
+ * The worker as served lets go of the shared and unscoped API caches on activation, and keeps a reading only
+ * when the server bound it to the account and repository it was asked for: test/service-worker.test.js.
+ */
 {
   /* The server's no-store step, which decides the binding once the status line is known. */
   const { apiNoStore } = require('../apps/api/src/http/pipeline/index.ts');

@@ -8,5 +8,6 @@
     "jsx": "react-jsx",
     "types": []
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/contracts/src/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/contracts/src/**/*.ts"],
+  "exclude": ["src/offline"]
 }

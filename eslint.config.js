@@ -111,7 +111,6 @@ module.exports = [
   {
     name: 'nebulaverse/browser-modules',
     files: ['apps/web/src/**/*.js'],
-    ignores: ['apps/web/src/offline/sw.js'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
@@ -128,16 +127,6 @@ module.exports = [
     name: 'nebulaverse/theme-boot',
     files: ['apps/web/public/theme-boot.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'script', globals: { ...globals.browser } },
-    rules: RULES
-  },
-  {
-    name: 'nebulaverse/service-worker',
-    files: ['apps/web/src/offline/sw.js'],
-    languageOptions: {
-      ecmaVersion: 2024,
-      sourceType: 'module',
-      globals: { ...globals.serviceworker }
-    },
     rules: RULES
   },
   {

@@ -8,7 +8,6 @@ const { createAccountBoundary } = require('../apps/web/src/features/access/accou
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
-const serviceWorker = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'offline', 'sw.js'), 'utf8');
 
 for (const label of [
   'Disconnect from Nebulaverse-X',
@@ -17,11 +16,11 @@ for (const label of [
   'Delete alpha data'
 ]) assert(html.includes(label), `missing distinct privacy action: ${label}`);
 
-/* What the purge lets go of, and in what order, is asked of features/access/account-boundary.ts below and in test/page-session.test.js. */
-assert(serviceWorker.includes("event.data.type !== 'NV_PURGE_PRIVATE_DATA'"));
-assert(serviceWorker.includes("key.startsWith('nv-api-')"));
-assert(!/NV_PURGE_PRIVATE_DATA[\s\S]{0,500}nv-static-/.test(serviceWorker),
-  'identity purge must preserve the static shell cache');
+/*
+ * What the purge lets go of, and in what order, is asked of features/access/account-boundary.ts below and in
+ * test/page-session.test.js; that the worker, purged, lets go of every private cache and keeps the shell is
+ * asked of the worker as it is served, in test/service-worker.test.js.
+ */
 
 /* The alpha's privacy actions, asked directly (features/access/alpha-privacy.ts). */
 async function assertPendingPrivacyActionsPreserveRetryState() {

@@ -25,7 +25,7 @@ const OUT = path.join(ROOT, 'dist', 'web');
 
 /* Content-hashed output of the application build. */
 const BUILD_DIR = 'build';
-/* Built on first use instead of on install: see apps/web/src/offline/sw.js. */
+/* Built on first use instead of on install: see apps/web/src/offline/sw.ts. */
 const NOT_PRECACHED = /^(three\.module|nebula-galaxy|nebula-singularity)-.+\.js$|\.woff2$/;
 const WARMED_FACES = /^(archivo-latin-standard-normal|public-sans-latin-wght-normal|jetbrains-mono-latin-wght-normal)-.+\.woff2$/;
 
@@ -74,7 +74,7 @@ async function buildServiceWorker(vite, lists) {
       target: 'es2022',
       reportCompressedSize: false,
       lib: {
-        entry: path.join(WEB, 'src', 'offline', 'sw.js'),
+        entry: path.join(WEB, 'src', 'offline', 'sw.ts'),
         formats: ['iife'],
         name: 'NebulaServiceWorker',
         fileName: () => 'sw.js'

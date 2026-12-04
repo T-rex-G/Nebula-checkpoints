@@ -6,7 +6,6 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'styles', 'style.css'), 'utf8');
-const sw = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'offline', 'sw.js'), 'utf8');
 for (const marker of [
   'data-tab="governance"', 'id="tab-governance"', 'id="govRoot"', 'id="govLive"',
   'aria-labelledby="govTabLabel"', 'data-act="governance"'
@@ -18,7 +17,7 @@ for (const selector of ['.gov-shell', '.gov-summary-grid', '.gov-policy-card', '
 }
 assert(css.includes('@media(max-width:900px)') || css.includes('@media (max-width:900px)'), 'governance interface must participate in responsive styling');
 assert(css.includes('@media(prefers-reduced-motion:reduce)') || css.includes('@media (prefers-reduced-motion: reduce)'), 'governance interface must respect reduced motion');
-assert(sw.includes('__NV_PRECACHE__'), 'governance renderer must be part of the versioned static shell, whose list the build writes');
+/* The shell's list is the build's, written into the worker as it is built: test/service-worker.test.js installs the worker as served and reads what it keeps. */
 
 assert(html.includes('role="dialog"') && html.includes('aria-labelledby="modalTitle"'), 'governance workflows need a labelled modal dialog');
 /* Tab with a dialog open is the dialog's to keep (features/workbench/workbench-layers.ts); the browser holds it to the dialog's own stops. */

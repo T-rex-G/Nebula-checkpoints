@@ -3527,6 +3527,13 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4k-3, find and replace.
 - **Checks:** the unit gate (package-release in the main checkout) and the time machine, commit list, command palette, floating action layers, recovery, repository header, safeguards, workbench bar, layers, reading and sections, file tree keyboard, page dialogs, DOM contract, accessible name uniqueness, task 20 and public alpha accessibility, golden path and states, shell chrome, session end, UI lifecycle, account change, exact fields, editor actions and offline queue browser specs on desktop and mobile, on Node 22.23.5: 470 passed, 32 skipped. Every verify-job gate and the whole browser suite are CI's, on this commit.
 
+### CI — the browser suite in as many slices as fit their bound
+
+- **The defect.** On e593bc9 the qualification workflow's `browser-matrix (4)` ran all 302 of its tests, every one passing, and was cut off at its step's 18 minutes, 0.6 seconds after the last finished. The CI workflow's `browser` job and that matrix each split the suite into six slices, one worker a slice, inside an 18-minute step; the suite had grown to 1,772 tests, and every slice of both was taking 12 to 17 minutes. Playwright keeps a file's tests together, so slices are not equal: the largest of six held 303.
+- **The fix.** Both workflows run the suite in twelve slices; the largest now holds 155 tests, about nine minutes on an ordinary runner and thirteen on one 40% slower. `test/browser-slice-budget.test.js` (new, in the unit gate) lists the suite and each of both workflows' slices as Playwright makes them, checks that the slices together hold every test once and that each workflow's matrix and its command name the same number of slices, and fails when any slice would hold more than 200 tests, naming the workflow, the slice's size and that it needs more slices -- in the unit gate of the change that grows the suite, before a slice is cut off.
+- **Tests.** The check passes at 155 of 200, and fails for each of: either workflow back at six slices (303 a slice), and either workflow's command naming a different number of slices than its matrix. The CI layout and workflow contract tests pass unchanged.
+- **Checks:** the unit gate (package-release in the main checkout). The twelve slices of both workflows on this commit are the run that proves it.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.

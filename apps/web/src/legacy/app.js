@@ -37,6 +37,7 @@ import { watchSpotlights } from '../components/spotlight.ts';
 import { isRepositoryTool } from '../features/shell/rail.ts';
 import { createRail } from '../features/shell/rail-controller.ts';
 import { createFloatingActions } from '../features/shell/floating-actions-controller.ts';
+import { createNotifications } from '../features/shell/notifications.ts';
 import { createPages, watchLean } from '../features/shell/pages-controller.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
 import { createLoginChrome, limitsText, loginGuidanceHtml, runtimeLimitsKnown as limitsKnown } from '../features/access/login-screen.ts';
@@ -699,7 +700,7 @@ const accountBoundary = createAccountBoundary({
   discardHeldRepaints: () => discardHeldRepaints(),
   clearActivityFeed: () => clearActivityFeed(),
   clearPosture: () => clearPosture(),
-  paintUnread: list => paintUnread(list),
+  paintUnread: list => notifications.paint(list),
   clearCsrfToken: () => clearCsrfToken(),
   clearGovernanceState: () => clearGovernanceState(),
   clearExposureState: () => clearExposureState(),
@@ -947,72 +948,27 @@ function openAccounts() { return accountsDialog.open(); }
 $('#accountBtn').addEventListener('click', openAccounts);
 $('#accountBtnOv') && $('#accountBtnOv').addEventListener('click', openAccounts);
 /*
- * The unread marker reports what this session loaded, and nothing when it has
- * loaded nothing. The count comes from the same list the dialog renders --
- * there is no separate unread endpoint to consult, so asking for one would be
- * inventing a second source that could disagree with what the reader then
- * sees. A refusal leaves the marker exactly as it was rather than clearing it,
- * because "we could not ask" is not "there is nothing".
+ * The bell, its unread marker and the dialog it opens (features/shell/
+ * notifications.ts): counted from the list the dialog renders, cleared for
+ * nobody, not asked where the deployment refuses, and an answer for another
+ * reader or screen dropped.
  */
-function paintUnread(list) {
-  const marker = $('#notifUnread');
-  if (!marker) return;
-  const unread = Array.isArray(list) ? list.filter(entry => entry && entry.unread).length : 0;
-  marker.hidden = unread === 0;
-  marker.textContent = unread > 9 ? '9+' : (unread > 1 ? String(unread) : '');
-  const bell = $('#notifBtn');
-  if (bell) {
-    bell.setAttribute('aria-label', unread
-      ? `Notifications, ${unread} unread`
-      : 'Notifications');
-  }
-}
-let unreadRequest = 0;
-async function loadNotifications() {
-  const identity = state.me;
-  const epoch = state.uiEpoch;
-  const request = ++unreadRequest;
-  const list = await api('/api/notifications');
-  if (!identity || identity !== state.me || epoch !== state.uiEpoch) return null;
-  // A background refresh must not replace a more recently requested inbox.
-  if (request === unreadRequest) paintUnread(list);
-  return list;
-}
-async function refreshUnread() {
-  /* Both directions through one door. Returning early on a session with no
-     identity left whatever the last session lit still lit, so a reader who
-     signed out kept someone else's count over a bell they could not open. */
-  if (!state.me) { paintUnread([]); return; }
-  const capabilities = CapabilityUI;
-  if (capabilities && capabilities.decision) {
-    const decision = capabilities.decision('notifications');
-    /* Asking through a capability the deployment has refused would spend a
-       request to be told no, and would light nothing either way. */
-    if (decision && decision.blocked) return;
-  }
-  try { await loadNotifications(); } catch { /* left as it was */ }
-}
-
-$('#notifBtn').addEventListener('click', async () => {
-  modal({ title: 'Notifications', okText: 'Close', bodyHTML: '<div class="skeleton" style="height:80px"></div>' });
-  const ownsModal = modalOwner();
-  try {
-    const list = await loadNotifications();
-    if (!list || !ownsModal()) return;
-    $('#modalBody').innerHTML = list.length ? '' : '<p class="hint">Inbox zero. ✦</p>';
-    list.forEach(n => {
-      const el = document.createElement('div');
-      el.className = 'comment';
-      el.style.cursor = 'pointer';
-      el.innerHTML = `<div class="comment-head">${n.unread ? '<span class="notif-unread"></span>' : ''}
-          <span class="mono">${esc(n.repo || '')}</span><span>${esc(n.reason)}</span><span>${timeAgo(n.updated_at)}</span></div>
-        <div class="comment-body"></div>`;
-      el.querySelector('.comment-body').textContent = `${n.type || ''}: ${n.title || ''}`;
-      if (n.web) el.addEventListener('click', () => window.open(n.web, '_blank', 'noopener'));
-      $('#modalBody').appendChild(el);
-    });
-  } catch (e) { if (ownsModal()) $('#modalBody').innerHTML = `<p class="hint">⚠ ${esc(e.message)}</p>`; }
+const notifications = createNotifications({
+  find: selector => $(selector),
+  identity: () => state.me,
+  epoch: () => state.uiEpoch,
+  api: path => api(path),
+  /* Refused by the server's answer: before it answers, asking is no harm (capability-ui.ts's withheld). */
+  blocked: () => CapabilityUI.withheld('notifications'),
+  modal: request => modal(request),
+  modalOwner: () => modalOwner(),
+  create: tag => document.createElement(tag),
+  escape: text => esc(text),
+  ago: iso => timeAgo(iso),
+  open: url => window.open(url, '_blank', 'noopener')
 });
+function refreshUnread() { return notifications.refresh(); }
+$('#notifBtn').addEventListener('click', () => notifications.show());
 $('#backBtn').addEventListener('click', () => {
   if (state.staged.length && !confirm('You have staged changes that will be lost. Leave anyway?')) return;
   state.staged = []; renderStagedCount();

@@ -1716,36 +1716,7 @@ check('a layer on its way out stops taking presses', () => {
     'a dismissing overlay is still clickable, so a second press restarts a dismissal already under way');
 });
 
-/* ---------------- lifting a function out of the shell ---------------- */
-
-/*
- * apps/web/src/legacy/app.js is a classic script, not a module: there is nothing to
- * require. These checks want behaviour rather than the shape of the text, so
- * the named function is cut out of the source and compiled on its own with
- * whatever it closes over passed in. A rewrite that keeps the words and loses
- * the behaviour fails here; one that changes the words and keeps the behaviour
- * passes. That is the whole point of doing it this way instead of matching a
- * regex against the body.
- */
-function liftFunction(name, params) {
-  const opener = `function ${name}(`;
-  const at = appSource.indexOf(opener);
-  assert.ok(at >= 0, `${name} is gone from app.js`);
-  let depth = 0;
-  let started = false;
-  let end = at;
-  for (let i = at; i < appSource.length; i++) {
-    const ch = appSource[i];
-    if (ch === '{') { depth++; started = true; }
-    else if (ch === '}') {
-      depth--;
-      if (started && depth === 0) { end = i + 1; break; }
-    }
-  }
-  assert.ok(end > at, `could not find the end of ${name}`);
-  const body = appSource.slice(at, end);
-  return new Function(...params, `${body}\nreturn ${name};`);
-}
+/* ---------------- a stand-in element: hidden, text, attributes and a box ---------------- */
 
 function fakeElement(rect) {
   const style = {};
@@ -1823,72 +1794,12 @@ check('the create mark is drawn, not a letter standing in for one', () => {
 
 /* ---------------- an unread count with a source ---------------- */
 
-check('the unread marker counts what the session was actually told', () => {
-  const make = liftFunction('paintUnread', ['$']);
-  const marker = fakeElement({ width: 10, height: 10, left: 0, top: 0 });
-  const bell = fakeElement({ width: 30, height: 30, left: 0, top: 0 });
-  const paint = make(selector => (selector === '#notifUnread' ? marker : selector === '#notifBtn' ? bell : null));
-
-  const entries = n => Array.from({ length: n }, () => ({ unread: true }));
-
-  paint([]);
-  assert.strictEqual(marker.hidden, true, 'the marker shows with nothing unread');
-
-  paint(entries(1).concat([{ unread: false }, { unread: false }]));
-  assert.strictEqual(marker.hidden, false, 'one unread entry lights nothing');
-  assert.strictEqual(marker.textContent, '', 'a single unread draws a number where a dot is enough');
-  assert.ok(/1 unread/.test(bell.attributes['aria-label']),
-    `the bell does not say the count out loud: ${bell.attributes['aria-label']}`);
-
-  paint(entries(4));
-  assert.strictEqual(marker.textContent, '4', 'four unread entries do not read as 4');
-
-  paint(entries(40));
-  assert.strictEqual(marker.textContent, '9+',
-    'a large count is printed in full, which is the oversized badge this was meant to avoid');
-
-  /*
-   * The falsifying case. A marker that is painted from a constant passes every
-   * check above that only looks at a fixed list; feeding it two different real
-   * lists is what separates a reading from a decoration.
-   */
-  paint(entries(2));
-  const two = marker.textContent;
-  paint(entries(7));
-  assert.notStrictEqual(two, marker.textContent,
-    'the marker prints the same thing for two different lists, so it is not reading the list');
-
-  paint(null);
-  assert.strictEqual(marker.hidden, true, 'an absent list is treated as unread mail');
-});
-
-check('the unread marker is asked for from the notifications the server holds', () => {
-  const load = appSource.slice(appSource.indexOf('async function loadNotifications'), appSource.indexOf('async function refreshUnread'));
-  assert.ok(/await api\('\/api\/notifications'\)/.test(load) && /paintUnread\(list\)/.test(load),
-    'the identity-checked loader must paint the provider notification list');
-  const refresh = appSource.slice(appSource.indexOf('async function refreshUnread'));
-  assert.ok(/await loadNotifications\(\)/.test(refresh), 'refresh must use the guarded loader');
-  assert.ok(/decision\('notifications'\)/.test(refresh.slice(0, 600)),
-    'the refresh asks without checking the capability first, so a refused deployment is polled to be told no');
-});
-
 /*
- * The first version of this only painted at boot, so a reader who signed in
- * during the session never saw the marker light and a reader who signed out
- * kept the previous session's count over a bell they could no longer open.
- * Both directions are driven in a browser: test/e2e/page-session.spec.js.
+ * What the marker counts, that it is asked for from the notifications the
+ * server holds and only through a capability the deployment allows, and that
+ * it follows the session both ways are asked of the module itself:
+ * test/page-notifications.test.js (and in a browser, test/e2e/page-session.spec.js).
  */
-check('the marker follows the session in both directions', () => {
-  const bodyOf = name => {
-    const at = appSource.indexOf(`function ${name}`);
-    assert.ok(at >= 0, `${name} is gone`);
-    return appSource.slice(at, appSource.indexOf('\n}\n', at));
-  };
-  /* A refresh for nobody clears what the last reader lit, rather than leaving it. */
-  const refresh = bodyOf('refreshUnread');
-  assert.ok(/if \(!state\.me\)[^\n]*paintUnread/.test(refresh),
-    'refreshUnread returns early on a session with no identity without clearing what the last one lit');
-});
 
 check('a marker with no number is a dot, not an empty box', () => {
   const empty = rulesFor('.nv-unread:empty');

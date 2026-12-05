@@ -3828,8 +3828,30 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-4, `app.js` as typed composition; then `main.tsx`, the census at zero, and Gate E.
 - **Checks:** the unit gate (`package-release` in the main checkout, where the new files are tracked), and 22 browser specs on desktop and phone: 485 passed, 47 skipped.
 
+### E4l-4a — The bell as a typed module; a deployment that refuses notifications is not asked for them
+
+- **What changed.** `features/shell/notifications.ts` (new) holds the bell in the top bar:
+  - its unread marker, painted from the same list the dialog renders;
+  - the reader's notifications, asked for the reader and screen they belong to;
+  - the marker brought up to date: cleared with nobody signed in, and left alone where the deployment refuses notifications;
+  - the dialog the bell opens.
+
+  `app.js` gives up its four functions and composes the module.
+- **Found and fixed.** The marker's refresh was meant to leave a deployment that refuses notifications unasked, so as not to spend a request to be told no. It read a `blocked` field from the capability decision, which has none (`capability-ui.ts`'s decision carries a status, its evidence and a reason). So every arrival and every refresh asked anyway. It now asks whether the server's answer withholds notifications (`withheld`), as the palette does. Before that answer it still asks: that is an outage, not a verdict. The check that held this read the words `decision('notifications')` in `app.js`, and passed on the words.
+- **Tests.**
+  - `test/page-notifications.test.js` (new, 4 checks):
+    - The marker counts what the session was told: hidden for none, a dot for one, the count up to nine, then 9+, and the bell says the count out loud.
+    - An answer for another reader, or for an earlier screen, lands on nothing; an earlier request never paints over a later one.
+    - A refresh for nobody clears the marker; a refusing deployment is not asked; a failure leaves the marker as it was.
+    - The dialog lists the notifications, escaped, each opening its own page; an empty inbox and a failure say so; a dialog opened over it meanwhile is left alone.
+  - `test/e2e/capability-refusal-visibility.spec.js`: notifications the deployment does not offer are never asked for, on desktop and phone. The old page fails it.
+  - `test/overlay-motion.test.js` cut `paintUnread` out of `app.js` and compiled it, and read `loadNotifications` and `refreshUnread` for their words. Those checks are the module's test now. The page-read census goes from 67 to 48.
+- **Mutants.** 24. Eighteen of the module, all caught by its test. Six of the page's wiring, against the specs that use the bell. Four were caught as the specs stood. The fifth, a refusing deployment asked anyway, survived because it was the page's behaviour: it is the defect above. With the fix and its test, it is caught, and so is the sixth, another capability asked in its place.
+- **Next:** E4l-4b, the palette's commands and the capability gate as typed modules.
+- **Checks:** the unit gate (package-release in the main checkout) and 25 browser specs on desktop and phone: 537 passed, 47 skipped.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks and the neural map went first, as E4l-1, E4l-2 and E4l-3a to E4l-3c.
+- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map and the bell went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a.

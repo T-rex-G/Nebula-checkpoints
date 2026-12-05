@@ -125,8 +125,12 @@ node scripts/alpha-load.js
 - Record migration compatibility and rollback decision.
 - Keep live mutations frozen until the candidate-bound readiness gate passes.
   Obtain `NV_EXPECTED_RELEASE_TREE_SHA256` from the reviewed frozen archive,
-  not from the running service. Run `npm run check:deployment` with
-  `NV_ALPHA_BASE_URL` and that fingerprint. Its default `cohort` purpose requires
+  not from the running service, and `NV_EXPECTED_SERVED_ASSETS_SHA256` by
+  building that archive's page (`npm ci && npm run build:web` prints it). For a
+  deployment that runs the compiled server, also set
+  `NV_EXPECTED_SERVER_BUILD_SHA256` from `npm run build:server` in the same
+  archive; a compiled deployment is refused without it. Run
+  `npm run check:deployment` with `NV_ALPHA_BASE_URL` and those values. Its default `cohort` purpose requires
   invitation mode, the candidate's latest migration, a live database and no
   maintenance. Repeat immediately before cohort admission and after rollout.
 - A gate-off deployment can be inspected using

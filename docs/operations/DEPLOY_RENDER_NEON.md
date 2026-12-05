@@ -117,11 +117,18 @@ Expected:
 ```json
 { "ok": true }
 { "ok": true, "database": "connected" }
-{ "version": "5.3.0-alpha.17.0", "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>" }
+{ "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
 The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
-for the frozen candidate; a version string alone is not deployment identity.
+for the frozen candidate, and `servedAssetsSha256` the digest of the page that
+candidate builds: `npm run build:web`, run in the reviewed release archive,
+prints it. A version string alone is not deployment identity, and
+`/api/version` deliberately carries none. A server run from its compiled tree
+reports `"serverRuntime": "compiled"` and that tree's digest as
+`serverBuildSha256`, which must equal what `npm run build:server` prints in the
+same archive. `npm run check:deployment` and the hosted qualification gates
+hold a deployment to all of these.
 
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 

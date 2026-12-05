@@ -7,7 +7,7 @@ const path = require('path');
 const registry = require('../config/public-alpha-capabilities.json');
 const { runSmoke, timedRequest } = require('../scripts/alpha-smoke');
 const { readSafeJson, runLoad } = require('../scripts/alpha-load');
-const { computeReleaseFingerprint } = require('../apps/api/src/platform/release/release-fingerprint.ts');
+const { candidateIdentity, identityMismatches } = require('../apps/api/src/platform/release/deployment-identity.ts');
 const { qualificationCatalog } = require('../src/public-alpha-qualification');
 const {
   EVIDENCE_SCHEMA_VERSION,
@@ -231,7 +231,8 @@ function readRunnerRestoreAttestation(filePath) {
   }
 }
 
-async function readDeployedReleaseFingerprint(baseUrl) {
+/* The deployment's /api/version answer, once it names a release fingerprint at all. */
+async function readDeployedVersion(baseUrl) {
   let timed;
   try {
     timed = await timedRequest(baseUrl, '/api/version', {
@@ -251,7 +252,7 @@ async function readDeployedReleaseFingerprint(baseUrl) {
   if (!/^[0-9a-f]{64}$/.test(fingerprint) || /^0{64}$/.test(fingerprint)) {
     fail('hosted deployment identity is invalid', 'ALPHA17_HOSTED_DEPLOYMENT_INVALID');
   }
-  return fingerprint;
+  return body;
 }
 
 async function runHostedValidation(options = {}) {
@@ -306,24 +307,32 @@ async function runHostedValidation(options = {}) {
   });
 
   /*
-   * requireClean because this digest is compared against a live deployment. A
-   * git-ignored scratch directory in the tree changes it, and the gate then
-   * reports ALPHA17_HOSTED_DEPLOYMENT_MISMATCH against a deployment that is in
-   * fact the exact candidate. Refuse the run instead of failing the candidate.
+   * The candidate, as the clean checkout this runs from names it: its source
+   * tree, the page built in it and, when it was compiled there, its server
+   * (apps/api/src/platform/release/deployment-identity.ts). The workflow builds
+   * both before this runs. A clean tree is required because the source digest
+   * is compared against a live deployment: a git-ignored scratch directory
+   * changes it, and the gate would then report ALPHA17_HOSTED_DEPLOYMENT_MISMATCH
+   * against a deployment that is in fact the exact candidate. Refuse the run
+   * instead of failing the candidate, and refuse it before any hosted request.
    *
    * The root is named rather than assumed so that a caller can point this at
    * the clean checkout it is validating. The release names it that way; the
    * harness test extracts one, because a developer's working tree carries the
    * very scratch files the check exists to refuse.
    */
-  const expectedDeploymentSha256 = computeReleaseFingerprint(
-    options.releaseRoot || path.resolve(__dirname, '..'),
-    { requireClean: true }
-  );
-  const deploymentSha256 = await readDeployedReleaseFingerprint(env.NV_ALPHA_BASE_URL);
-  if (deploymentSha256 !== expectedDeploymentSha256) {
-    fail('hosted deployment does not match the exact candidate release tree', 'ALPHA17_HOSTED_DEPLOYMENT_MISMATCH');
+  let candidate;
+  try {
+    candidate = candidateIdentity(options.releaseRoot || path.resolve(__dirname, '..'));
+  } catch (error) {
+    fail(`the candidate's identity could not be read: ${error.message}`, 'ALPHA17_HOSTED_CANDIDATE_UNREADABLE');
   }
+  /* The deployment must serve the candidate's source, its page's very bytes and, compiled, its server. */
+  const mismatched = identityMismatches(await readDeployedVersion(env.NV_ALPHA_BASE_URL), candidate);
+  if (mismatched.length) {
+    fail(`hosted deployment does not match the exact candidate: ${mismatched.join(', ')}`, 'ALPHA17_HOSTED_DEPLOYMENT_MISMATCH');
+  }
+  const deploymentSha256 = candidate.releaseTreeSha256;
 
   const smoke = await runSmoke(env.NV_ALPHA_BASE_URL);
   if (!smoke.ok) fail('hosted smoke checks did not pass', 'ALPHA17_HOSTED_SMOKE_FAILED');
@@ -417,6 +426,6 @@ module.exports = Object.freeze({
   validateRunnerRestoreAttestation,
   readOperationalRecord,
   readRunnerRestoreAttestation,
-  readDeployedReleaseFingerprint,
+  readDeployedVersion,
   runHostedValidation
 });

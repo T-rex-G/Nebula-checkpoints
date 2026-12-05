@@ -558,6 +558,16 @@ jobs:
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && npm ci --ignore-scripts --no-audit --no-fund)
           bash "${trusted_root}/ci/install-postgres-client.sh"
+      # The hosted gate holds the deployment to the candidate whole: its source,
+      # the bytes its page builds to and, for a compiled server, that server
+      # (apps/api/src/platform/release/deployment-identity.ts). Both are built
+      # here, in the exact checkout the gate fingerprints; neither enters the
+      # source fingerprint.
+      - name: Build the candidate's page and server in the trusted checkout
+        shell: bash
+        run: |
+          trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
+          (cd "${trusted_root}" && npm run build:web && npm run build:server)
       - name: Run authenticated restore and hosted gate from trusted runner
         shell: bash
         env:
@@ -719,6 +729,13 @@ jobs:
         run: |
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && npm ci --ignore-scripts --no-audit --no-fund)
+      # As for the hosted gate: the drills refuse a target that is not serving
+      # the candidate's page and, compiled, its server, so both are built here.
+      - name: Build the candidate's page and server in the trusted checkout
+        shell: bash
+        run: |
+          trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
+          (cd "${trusted_root}" && npm run build:web && npm run build:server)
       - name: Run the hosted drills from the trusted runner
         shell: bash
         env:

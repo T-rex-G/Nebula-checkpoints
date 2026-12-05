@@ -10,8 +10,10 @@
  *   - nothing the drills hold in memory -- invitations, cookies, tokens, the
  *     database address, the pepper -- reaches the report;
  *   - a target that deploys on its own, does not declare itself a
- *     qualification deployment, or is not serving this candidate is refused
- *     before anything is changed on it;
+ *     qualification deployment, or is not serving this candidate -- its source,
+ *     or the page its build makes -- is refused before anything is changed on it;
+ *   - a rollback restored to the candidate's source but another page is not
+ *     the candidate restored, and the run says so;
  *   - a deployment that answers 500 during a database interruption fails that
  *     drill, and the compute is enabled again regardless;
  *   - the signing tool refuses a failed run, and the record it prints is the
@@ -31,6 +33,10 @@ const hostedTesters = require('../ci/run-alpha17-hosted-testers');
 const BASE = 'https://nebulaverse-x-staging.onrender.com';
 const CANDIDATE = 'c'.repeat(64);
 const PARENT_FINGERPRINT = 'p'.repeat(64).replace(/p/g, 'a');
+/* The candidate as its checkout names it: its source and the page its build makes; served natively, so no compiled tree. */
+const ASSETS = 'f'.repeat(64);
+const PARENT_ASSETS = '9'.repeat(64);
+const CANDIDATE_IDENTITY = Object.freeze({ releaseTreeSha256: CANDIDATE, servedAssetsSha256: ASSETS, serverBuildSha256: null });
 const SOURCE_COMMIT = '1'.repeat(40);
 const SOURCE_PARENT = '2'.repeat(40);
 /* Built from parts so no credential-shaped literal sits in the tree. */
@@ -71,6 +77,7 @@ function world(faults = {}) {
     clock: Date.parse('2026-10-12T20:00:00Z'),
     bootId: crypto.randomUUID(),
     fingerprint: CANDIDATE,
+    assets: ASSETS,
     endpoint: { id: 'ep-cohort', branch_id: 'br-cohort-1', type: 'read_write', current_state: 'active', disabled: false },
     hooks: new Map(),
     deliveries: new Map(),
@@ -100,7 +107,13 @@ function world(faults = {}) {
     if (route === '/api/config') {
       return json(200, { termsVersion: '2026-07-29', ...(faults.noQualification || faults.promoted ? {} : { qualification: { capabilities: ['live-events'] } }) });
     }
-    if (route === '/api/version') return json(200, { releaseTreeSha256: faults.otherCandidate ? 'e'.repeat(64) : state.fingerprint });
+    if (route === '/api/version') {
+      return json(200, {
+        releaseTreeSha256: faults.otherCandidate ? 'e'.repeat(64) : state.fingerprint,
+        servedAssetsSha256: faults.otherAssets ? 'e'.repeat(64) : state.assets,
+        serverRuntime: 'native-ts'
+      });
+    }
     if (route === '/healthz') return json(200, { ok: true, bootId: state.bootId });
     if (route === '/readyz') return databaseDown() ? json(503, { ok: false, database: 'unavailable' }) : json(200, { ok: true, database: 'connected' });
     if (route === '/api/alpha/redeem') {
@@ -202,6 +215,8 @@ function world(faults = {}) {
     if (route === '/v1/services/srv-staging1/deploys' && method === 'POST') {
       const commit = JSON.parse(init.body).commitId;
       state.fingerprint = commit === SOURCE_COMMIT ? CANDIDATE : PARENT_FINGERPRINT;
+      /* A rebuild of the candidate that produced another page is the candidate's source, not the candidate. */
+      state.assets = commit !== SOURCE_COMMIT ? PARENT_ASSETS : faults.rebuiltOtherwise ? 'e'.repeat(64) : ASSETS;
       state.bootId = crypto.randomUUID();
       return json(201, { id: 'dep-1' });
     }
@@ -276,7 +291,7 @@ function world(faults = {}) {
       createPool: connectionString => { assert.strictEqual(connectionString, SECRETS.database); return pool; },
       createStore: (givenPool, pepper) => { assert.strictEqual(pepper, SECRETS.pepper); return store; },
       log: () => {},
-      candidateFingerprint: CANDIDATE
+      candidate: CANDIDATE_IDENTITY
     }
   };
 }
@@ -372,7 +387,10 @@ process.exitCode = 1;
   }
 
   /* ---- Targets refused before anything changes -------------------------- */
-  for (const [fault, why] of [['autoDeploy', /deploys on its own/], ['noQualification', /qualification deployment/], ['otherCandidate', /not serving the candidate/]]) {
+  for (const [fault, why] of [
+    ['autoDeploy', /deploys on its own/], ['noQualification', /qualification deployment/],
+    ['otherCandidate', /not serving the candidate/], ['otherAssets', /not serving the candidate/]
+  ]) {
     const refused = world({ [fault]: true });
     await assert.rejects(runHostedDrills({ env: env(), ...refused.options }), error => error.code === 'ALPHA17_DRILL_TARGET_REFUSED' && why.test(error.message), fault);
     assert(!refused.calls.some(call => /^(POST|PATCH|DELETE|PUT) /.test(call)), `${fault}: nothing was changed on a refused target`);
@@ -381,6 +399,17 @@ process.exitCode = 1;
     error => error.code === 'ALPHA17_DRILL_CONFIGURATION');
   await assert.rejects(runHostedDrills({ env: env({ NV_ALPHA_BASE_URL: `${BASE}/path` }), ...world().options }),
     error => error.code === 'ALPHA17_DRILL_CONFIGURATION', 'a base URL is an origin, not a page');
+
+  /* A candidate named by its source alone is no candidate the drills hold a target to. */
+  await assert.rejects(runHostedDrills({ env: env(), ...world().options, candidate: { releaseTreeSha256: CANDIDATE } }),
+    error => error.code === 'ALPHA17_DRILL_TARGET_REFUSED' && /complete identity/.test(error.message));
+
+  /* ---- A rollback that comes back as the candidate's source, built otherwise -- */
+  const rebuilt = world({ rebuiltOtherwise: true });
+  const rebuiltResult = await runHostedDrills({ env: env(), ...rebuilt.options });
+  assert.strictEqual(rebuiltResult.record.checks['application-rollback'].status, 'fail', 'the candidate restored means its page too');
+  assert.strictEqual(rebuiltResult.cleanup.candidateServed, false);
+  assert.strictEqual(rebuiltResult.ok, false);
 
   /* ---- The origin as a browser copies it, trailing slash and all ------- */
   const slashed = await runHostedDrills({ env: env({ NV_ALPHA_BASE_URL: `${BASE}/` }), ...world().options });

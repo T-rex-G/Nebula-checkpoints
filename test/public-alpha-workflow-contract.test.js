@@ -977,6 +977,19 @@ assert(
   hostedValidationIndex > hostedInstallIndex,
   'the trusted workflow runner must execute restore before the hosted gate consumes the proof'
 );
+/*
+ * The hosted gate holds the deployment to the candidate whole -- its source,
+ * its page's bytes and, compiled, its server (deployment-identity.ts) -- so the
+ * trusted checkout builds both before the gate runs, after its dependencies are
+ * installed and while no credential is in scope.
+ */
+const hostedBuildIndex = hosted.indexOf("Build the candidate's page and server in the trusted checkout");
+assert(
+  hostedBuildIndex > hostedInstallIndex && hostedBuildIndex < hostedFirstSecretIndex && hostedBuildIndex < hostedValidationIndex,
+  'the candidate is built in the trusted checkout before the hosted gate, with no credential in scope'
+);
+assert(hosted.includes('(cd "${trusted_root}" && npm run build:web && npm run build:server)'),
+  'the hosted gate compares the page and server built from the exact trusted checkout');
 for (const binding of [
   'ALPHA17_DATABASE_URL',
   'ALPHA17_RESTORE_DATABASE_URL',
@@ -1034,6 +1047,11 @@ assert(/\(inputs\.run_github \|\| inputs\.run_hosted \|\| inputs\.run_drills\)/.
 assert(drills.includes('path: trusted-runner') && drills.includes('ci/run-alpha17-hosted-drills.js'), 'the drills run from the trusted checkout');
 assert(drills.includes('npm ci --ignore-scripts --no-audit --no-fund'), 'drill dependencies are installed without lifecycle scripts');
 assert(drills.indexOf('Install drill dependencies') < drills.indexOf('${{ secrets.'), 'no credential is in scope while dependencies install');
+const drillsBuildIndex = drills.indexOf("Build the candidate's page and server in the trusted checkout");
+assert(drillsBuildIndex > drills.indexOf('Install drill dependencies') && drillsBuildIndex < drills.indexOf('${{ secrets.'),
+  'the drills build the candidate after its dependencies and before any credential is in scope');
+assert(drills.includes('(cd "${trusted_root}" && npm run build:web && npm run build:server)'),
+  'the drills hold the target to the page and server built from the exact trusted checkout');
 for (const binding of ['ALPHA17_RENDER_API_KEY', 'ALPHA17_NEON_API_KEY', 'ALPHA17_GITHUB_MUTATION_CREDENTIAL', 'ALPHA17_GITHUB_READ_ONLY_CREDENTIAL',
   'needs.automated.outputs.source_parent']) {
   assert(drills.includes(binding), `the drills must bind ${binding}`);

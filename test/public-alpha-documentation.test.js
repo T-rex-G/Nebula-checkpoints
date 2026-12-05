@@ -282,7 +282,8 @@ assert(evidence.includes('4d47a6a5-e9d9-4a92-8a59-3883615069e8'));
 
 const deploy = read('docs/operations/DEPLOY_RENDER_NEON.md');
 assert(deploy.startsWith('# Deploy Nebulaverse-X 5.3.0-alpha.17.0 Controlled Alpha'));
-assert(deploy.includes('{ "version": "5.3.0-alpha.17.0", "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>" }'));
+assert(deploy.includes('{ "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }'));
+assert(deploy.includes('`npm run check:deployment` and the hosted qualification gates\nhold a deployment to all of these.'));
 for (const limit of [
   'NV_LIVE_CLIENTS_PER_REPO=2',
   'NV_LIVE_CLIENTS_TOTAL=10',

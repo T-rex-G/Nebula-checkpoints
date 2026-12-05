@@ -24,7 +24,7 @@
 const path = require('path');
 const { Pool } = require('pg');
 const { AlphaAccessStore } = require('../apps/api/src/modules/identity-access/index.ts');
-const { computeReleaseFingerprint } = require('../apps/api/src/platform/release/release-fingerprint.ts');
+const { candidateIdentity, identityMismatches, isCandidateIdentity } = require('../apps/api/src/platform/release/deployment-identity.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 
 const SCHEMA_VERSION = '1.0.0';
@@ -561,9 +561,13 @@ async function interruptionDrill(context, tester) {
 
 async function rollbackDrill(context) {
   const { deps, render, base } = context;
-  const fingerprint = async () => {
+  const served = async () => {
     const answer = await request(deps, `${base}/api/version`, { timeoutMs: 15000 }).catch(() => null);
-    return answer && answer.status === 200 && answer.data ? String(answer.data.releaseTreeSha256 || '') : '';
+    return answer && answer.status === 200 && answer.data ? answer.data : null;
+  };
+  const fingerprint = async () => {
+    const version = await served();
+    return version ? String(version.releaseTreeSha256 || '') : '';
   };
   async function deployAndWait(commitId) {
     const id = await render.deploy(commitId);
@@ -581,12 +585,16 @@ async function rollbackDrill(context) {
     await deployAndWait(context.sourceParent);
     const previous = await poll(deps, { timeoutMs: LIMITS.restartMs, intervalMs: 5000 }, async () => {
       const value = await fingerprint();
-      return value && value !== context.candidateFingerprint ? value : null;
+      return value && value !== context.candidate.releaseTreeSha256 ? value : null;
     });
     observation.parentServed = Boolean(previous.value);
   } finally {
     await deployAndWait(context.sourceCommit);
-    const current = await poll(deps, { timeoutMs: LIMITS.restartMs, intervalMs: 5000 }, async () => (await fingerprint()) === context.candidateFingerprint);
+    /* Restored means the candidate whole: its source, its page's bytes and, compiled, its server. */
+    const current = await poll(deps, { timeoutMs: LIMITS.restartMs, intervalMs: 5000 }, async () => {
+      const version = await served();
+      return Boolean(version) && identityMismatches(version, context.candidate).length === 0;
+    });
     restored = Boolean(current.value);
     observation.candidateRestored = restored;
   }
@@ -693,8 +701,9 @@ async function runHostedDrills(options = {}) {
     log: options.log || (line => process.stderr.write(`${line}\n`))
   });
   const config = readConfiguration(env);
-  const candidateFingerprint = options.candidateFingerprint
-    || computeReleaseFingerprint(options.releaseRoot || path.resolve(__dirname, '..'), { requireClean: true });
+  /* The candidate as the clean checkout this runs from names it, its page and, if compiled, its server built there. */
+  const candidate = options.candidate || candidateIdentity(options.releaseRoot || path.resolve(__dirname, '..'));
+  if (!isCandidateIdentity(candidate)) fail('the candidate names no complete identity', 'ALPHA17_DRILL_TARGET_REFUSED');
   const render = renderClient(deps, config.renderApiKey, config.renderServiceId);
   const neon = neonClient(deps, config.neonApiKey, config.neonProjectId, config.cohortBranchId);
 
@@ -707,7 +716,7 @@ async function runHostedDrills(options = {}) {
     fail('the target does not declare itself a qualification deployment', 'ALPHA17_DRILL_TARGET_REFUSED');
   }
   const version = await request(deps, `${config.base}/api/version`);
-  if (!version.data || version.data.releaseTreeSha256 !== candidateFingerprint) {
+  if (!version.data || identityMismatches(version.data, candidate).length) {
     fail('the target is not serving the candidate this checkout builds', 'ALPHA17_DRILL_TARGET_REFUSED');
   }
   const termsVersion = String(served.data.termsVersion || '');
@@ -720,7 +729,7 @@ async function runHostedDrills(options = {}) {
   const pool = deps.createPool(databaseUrl);
   const context = {
     deps, base: config.base, repository: config.repository, runId: config.runId, termsVersion,
-    render, neon, pool, testers: [], candidateFingerprint,
+    render, neon, pool, testers: [], candidate,
     sourceCommit: config.sourceCommit, sourceParent: config.sourceParent,
     credentials: { mutation: config.mutation, readOnly: config.readOnly },
     github: { mutation: githubClient(deps, config.mutation, config.repository) },
@@ -760,7 +769,7 @@ async function runHostedDrills(options = {}) {
   const cleanup = {
     computeEnabled: endpoint.disabled === false,
     webhooksLeft: leftoverHooks.length,
-    candidateServed: Boolean(finalVersion.data && finalVersion.data.releaseTreeSha256 === candidateFingerprint),
+    candidateServed: Boolean(finalVersion.data) && identityMismatches(finalVersion.data, candidate).length === 0,
     testersActive: activeTesters.rows[0].n
   };
   const cleanupVerified = cleanup.computeEnabled && cleanup.webhooksLeft === 0 && cleanup.candidateServed && cleanup.testersActive === 0;
@@ -779,7 +788,7 @@ async function runHostedDrills(options = {}) {
     observations,
     cleanup,
     runId: config.runId,
-    deploymentSha256: candidateFingerprint
+    deploymentSha256: candidate.releaseTreeSha256
   });
 }
 

@@ -5,12 +5,13 @@
  *
  * This route is deliberately readable before an invitation -- the hosted
  * alpha.17 validator and the operator checklist both probe it anonymously --
- * so whatever it says is said to everyone. releaseTreeSha256 is what those
- * callers actually read: ci/run-hosted-alpha17-validation.js takes the
- * fingerprint and nothing else, and the qualification manual records it at
- * the start and end of a run. It names the build exactly without publishing
- * the semantic version, which is the half an attacker can line up against a
- * list of known vulnerabilities.
+ * so whatever it says is said to everyone. The hosted gates hold all of it to
+ * the candidate's (platform/release/deployment-identity.ts:
+ * ci/run-hosted-alpha17-validation.js, the hosted drills and
+ * scripts/check-deployment-readiness.js), and the qualification manual records
+ * the fingerprint at the start and end of a run. It names the build exactly
+ * without publishing the semantic version, which is the half an attacker can
+ * line up against a list of known vulnerabilities.
  *
  * The version itself is not secret and is not being hidden from the people
  * running the alpha: it travels on /api/me, behind a session, and Settings

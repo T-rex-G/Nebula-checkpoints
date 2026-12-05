@@ -8,7 +8,7 @@ const { Client } = require('pg');
 const { test: base, expect } = require('@playwright/test');
 const { startGithubBoundary } = require('./github-boundary');
 const { loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
-const { computeReleaseFingerprint } = require('../../apps/api/src/platform/release/release-fingerprint.ts');
+const { candidateIdentity } = require('../../apps/api/src/platform/release/deployment-identity.ts');
 const { checkDeployment } = require('../../scripts/check-deployment-readiness');
 const { serverEntry } = require('../helpers/server-entry');
 
@@ -116,7 +116,8 @@ const test = base.extend({
       provider = await startGithubBoundary();
       const port = await unusedPort();
       const origin = `http://127.0.0.1:${port}`;
-      const expectedFingerprint = computeReleaseFingerprint(root);
+      /* The checkout as the server will name it: its source, its built page and, run compiled, its compiled tree. */
+      const expected = candidateIdentity(root, { requireClean: false });
       child = spawn(process.execPath, ['-r', path.join(__dirname, 'provider-preload.js'), serverEntry(root)], {
         cwd: root,
         env: {
@@ -141,10 +142,10 @@ const test = base.extend({
           return response.ok && body.ok === true && body.database !== 'optional-not-configured' && body.migration === expectedMigration;
         } catch { return false; }
       }, { timeout: 30000, message: 'Real server must apply the current migrations and become ready' }).toBe(true);
-      // Exercise the operator command against actual server payloads, with a
-      // fingerprint computed from the controlled source before server start.
-      expect((await checkDeployment({ baseUrl: origin, expectedFingerprint, purpose: 'operator-verification' })).ok).toBe(true);
-      expect((await checkDeployment({ baseUrl: origin, expectedFingerprint })).ok).toBe(false);
+      // Exercise the operator command against actual server payloads, with the
+      // identity computed from the controlled source and build before server start.
+      expect((await checkDeployment({ baseUrl: origin, expected, purpose: 'operator-verification' })).ok).toBe(true);
+      expect((await checkDeployment({ baseUrl: origin, expected })).ok).toBe(false);
       await use({
         origin, provider,
         query: (sql, values) => withDatabase(databaseUrl.toString(), client => client.query(sql, values))

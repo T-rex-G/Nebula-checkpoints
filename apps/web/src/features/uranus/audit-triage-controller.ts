@@ -16,6 +16,10 @@ import { escapeAttribute, escapeHtml } from '../../platform/html.ts';
 import type { AuditView } from './audit-controller.ts';
 
 export const TRIAGE_EVENT_WORD: Readonly<Record<string, string>> = Object.freeze({ 'false-positive': 'Marked a false positive', 'accepted-risk': 'Accepted the risk' });
+/* What a decision is called in a finding's history; undefined for one the page has no word for, whatever it is named. */
+export function triageEventWord(disposition: unknown): string | undefined {
+  return typeof disposition === 'string' && Object.hasOwn(TRIAGE_EVENT_WORD, disposition) ? TRIAGE_EVENT_WORD[disposition] : undefined;
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ID = /^[a-z-]{2,40}$/;
 
@@ -36,18 +40,19 @@ export function reasonOptions(vocabulary: unknown, disposition: string): string 
     .map((reason, index) => `<option value="${String(field(reason, 'id'))}"${index === 0 ? ' selected' : ''}>${escapeHtml(field(reason, 'label'))}</option>`).join('');
 }
 
-interface ModalBody {
+/* The dialog's body, as a decision's dialog wires its own controls in it. */
+interface TriageBody {
   querySelector(selector: string): { value?: string; innerHTML?: string; hidden?: boolean } | null;
   querySelectorAll(selector: string): Iterable<{ addEventListener(type: string, listener: () => void): void }>;
 }
 
 export interface AuditTriageDeps {
-  readonly api: (path: string, options?: unknown) => Promise<unknown>;
+  readonly api: (path: string, options?: { readonly method: string; readonly body: unknown }) => Promise<unknown>;
   /* The open repository: owner, name and branch. */
   readonly work: () => unknown;
   /* The audit's view as it is now. */
   readonly view: () => AuditView;
-  readonly modal: (request: Record<string, unknown>) => Promise<unknown>;
+  readonly modal: (request: { readonly title: string; readonly okText: string; readonly bodyHTML: string; readonly cancel?: boolean; readonly onOpen?: (body: TriageBody) => void }) => Promise<unknown>;
   /* What the decision's dialog holds once it closes. */
   readonly chosen: () => { readonly disposition: string; readonly reason: string; readonly days: string };
   readonly paint: () => void;
@@ -143,7 +148,7 @@ export function createAuditTriage(deps: AuditTriageDeps): AuditTriage {
         <select id="triageDays">${items(field(days, 'choices')).filter(Number.isInteger).map(choice => `<option value="${String(choice)}"${choice === field(days, 'default') ? ' selected' : ''}>${String(choice)} days, until ${escapeHtml(auditDay(deps.now() + (choice as number) * DAY_MS))}</option>`).join('')}</select>
       </div>
       <p class="hint triage-hint">Recorded with your name and shared with the repository\u2019s collaborators. It leaves the grade and the merge gate, stays listed with its reason, and anyone with reviewer access can reopen it.</p>`,
-      onOpen: (body: ModalBody) => {
+      onOpen: (body: TriageBody) => {
         const sync = (): void => {
           const chosen = body.querySelector('input[name="triageDisposition"]:checked');
           const disposition = chosen ? text(chosen.value) : '';
@@ -250,7 +255,7 @@ export function createAuditTriage(deps: AuditTriageDeps): AuditTriage {
         bodyHTML: `<p class="triage-target"><b>${escapeHtml(field(finding, 'title'))}</b><span class="mono">${escapeHtml(field(finding, 'rule'))}</span></p>
         ${events.length ? `<ol class="triage-events">${events.map(event => `
           <li class="triage-event" data-event="${field(event, 'event') === 'reopened' ? 'reopened' : 'decided'}">
-            <span class="triage-event-what">${field(event, 'event') === 'reopened' ? 'Reopened' : escapeHtml(TRIAGE_EVENT_WORD[text(field(event, 'disposition'))] || 'Decided')}${field(event, 'reason') ? ` \u2014 ${escapeHtml(label(field(event, 'reason')))}` : ''}${field(event, 'expiresAt') ? `, until ${escapeHtml(auditDay(field(event, 'expiresAt')))}` : ''}</span>
+            <span class="triage-event-what">${field(event, 'event') === 'reopened' ? 'Reopened' : escapeHtml(triageEventWord(field(event, 'disposition')) || 'Decided')}${field(event, 'reason') ? ` \u2014 ${escapeHtml(label(field(event, 'reason')))}` : ''}${field(event, 'expiresAt') ? `, until ${escapeHtml(auditDay(field(event, 'expiresAt')))}` : ''}</span>
             <span class="triage-event-who">${escapeHtml(field(event, 'actor'))} \u00b7 <time datetime="${escapeAttribute(field(event, 'at'))}">${escapeHtml(auditMoment(field(event, 'at')))}</time></span>
           </li>`).join('')}</ol>` : '<p class="hint">No decisions recorded.</p>'}`
       });

@@ -109,6 +109,27 @@ test('read-only turned off gives New file back', async ({ page }) => {
   await expect(page.locator('#newFileBtn')).toBeDisabled();
 });
 
+/* A changed file's Commit comes back with the rest when read-only is turned off: the file still holds its change. */
+test('read-only turned off gives Commit back to a file that was changed', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  let safety = { readOnly: false, freezeSync: false, protected: {}, globalControls: true };
+  await page.route('**/api/safety', route => {
+    if (route.request().method() === 'POST') safety = { ...safety, ...route.request().postDataJSON() };
+    return route.fulfill({ json: safety });
+  });
+  await page.goto('/#/sandbox/demo@main/editor/README.md');
+  await expect(page.locator('#filePath')).toHaveText('README.md');
+  await expect(page.locator('#fileSize')).toHaveText(/\S/);
+  await page.evaluate(() => document.querySelector('#tab-editor .CodeMirror').CodeMirror.replaceRange('A change.\n', { line: 0, ch: 0 }));
+  await expect(page.locator('#commitFileBtn')).toBeEnabled();
+  await page.evaluate(() => { location.hash = '#/sandbox/demo@main/safeguards'; });
+  await expect(page.getByRole('region', { name: 'Safeguards' })).toBeVisible();
+  await page.locator('#sgReadOnly').check();
+  await expect(page.locator('#commitFileBtn')).toBeDisabled();
+  await page.locator('#sgReadOnly').uncheck();
+  await expect(page.locator('#commitFileBtn')).toBeEnabled();
+});
+
 /* A lock named with a quote is that lock: its Unlock is named for all of it, and carries nothing more. */
 test('a lock named with a quote is unlocked by its whole name', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });

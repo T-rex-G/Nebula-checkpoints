@@ -10,7 +10,7 @@
 
 const { test, expect } = require('@playwright/test');
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
-const { enterRepositories } = require('./semantic');
+const { enterRepositories, action, palette } = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -105,6 +105,22 @@ test('with somebody else’s repository open, Governance and Safeguards ask whic
   await expect(page.locator('body')).not.toHaveClass(/repo-visitor/);
   await expect(page.locator('.tab[data-tab="governance"]')).toHaveClass(/active/);
   await expect(page.locator('body')).not.toHaveClass(/repo-visitor/);
+});
+
+/* Safeguards named in the palette with somebody else's repository open asks which of the reader's own, and opens there. */
+test('with somebody else’s repository open, Safeguards from the palette asks which of yours', async ({ page }) => {
+  await signedIn(page);
+  await page.locator('#repoFilter').fill('octo/spoon-knife');
+  await page.locator('#repoOpenAnyBtn').click();
+  await expect(page.locator('#workVisitorBadge')).toBeVisible();
+  await (await action(page, 'Command palette')).click();
+  await palette(page).fill('Safeguards');
+  await page.locator('#paletteList .pal-item').filter({ hasText: 'Safeguards (read-only, protection, recovery)' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('#rpPickQuery')).toHaveAttribute('placeholder', 'Search your repositories');
+  await dialog.locator('.rp-pick-item', { hasText: 'demo' }).click();
+  await expect(page.locator('#workVisitorBadge')).toBeHidden();
+  await expect(page.locator('.tab[data-tab="safeguards"]')).toHaveClass(/active/);
 });
 
 test('a security tool’s picker opens any repository by name or address, and says when an address is elsewhere', async ({ page }) => {

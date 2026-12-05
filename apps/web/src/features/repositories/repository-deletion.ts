@@ -34,7 +34,12 @@ export const DELETE_PERMISSION = 'For OAuth, use Accounts \u2192 Allow repositor
 
 const nameOf = (work: unknown): string => `${String(field(work, 'owner'))}/${String(field(work, 'repo'))}`;
 
-export function createRepositoryDeletion(deps: RepositoryDeletionDeps): { remove(): Promise<void> } {
+/* The repository open deleted, once its name is typed and the step-up allows it. */
+export interface RepositoryDeletion {
+  remove(): Promise<void>;
+}
+
+export function createRepositoryDeletion(deps: RepositoryDeletionDeps): RepositoryDeletion {
   async function remove(): Promise<void> {
     const work = deps.work();
     if (!work) return;

@@ -43,9 +43,10 @@ export interface ExposureControlsDeps {
   readonly clearHistory: () => unknown;
   readonly loadHistory: (options: { more: boolean }) => unknown;
   readonly loadReport: (scanId: string) => unknown;
-  readonly verify: (fingerprint: string | undefined) => unknown;
-  readonly accept: (fingerprint: string | undefined) => unknown;
-  readonly probe: (fingerprint: string | undefined) => unknown;
+  /* A finding's two-press actions, for the finding the pressed control names. */
+  readonly verify: (fingerprint: string) => unknown;
+  readonly accept: (fingerprint: string) => unknown;
+  readonly probe: (fingerprint: string) => unknown;
   /* Keep the reader's history-depth choice; a page that cannot keep it leaves the default standing. */
   readonly remember: (key: string, value: string) => void;
   /* Whether an event's target is a native disclosure. */
@@ -109,11 +110,16 @@ export function bindExposureControls(deps: ExposureControlsDeps): void {
   }, true);
   list.addEventListener('click', event => {
     const verify = closest(event.target, '.exposure-verify');
-    if (verify) { void deps.verify(verify.dataset.fingerprint); return; }
+    /* A control that names no finding asks nothing. */
+    const named = (control: ControlTarget, run: (fingerprint: string) => unknown): void => {
+      const fingerprint = control.dataset.fingerprint;
+      if (fingerprint) void run(fingerprint);
+    };
+    if (verify) { named(verify, deps.verify); return; }
     const accept = closest(event.target, '.exposure-accept');
-    if (accept) { void deps.accept(accept.dataset.fingerprint); return; }
+    if (accept) { named(accept, deps.accept); return; }
     const probe = closest(event.target, '.exposure-probe');
-    if (probe) void deps.probe(probe.dataset.fingerprint);
+    if (probe) named(probe, deps.probe);
   });
   list.addEventListener('input', event => {
     const input = closest(event.target, '.exposure-probe-input');

@@ -27,28 +27,9 @@ import {
   type RulesReading
 } from './safeguards-view.ts';
 
-/* The parts of an element the screen uses. */
-export interface ScreenElement {
-  innerHTML: string;
-  textContent: string | null;
-  disabled: boolean;
-  checked: boolean;
-  value: string;
-  readonly id: string;
-  readonly dataset: { [name: string]: string | undefined };
-  readonly isConnected: boolean;
-  readonly children: { readonly length: number };
-  querySelector(selector: string): ScreenElement | null;
-  querySelectorAll(selector: string): Iterable<ScreenElement>;
-  addEventListener(type: string, listener: (event: { readonly key?: string; preventDefault(): void }) => unknown): void;
-  replaceChildren(): void;
-  contains(node: unknown): boolean;
-  focus(options?: { preventScroll?: boolean }): void;
-  click(): void;
-}
-
 export interface SafeguardsDeps {
-  readonly root: () => ScreenElement | null;
+  /* The screen's own element: each control is found in it by what it is. */
+  readonly root: () => HTMLElement | null;
   /* The open repository: a record whose identity is the repository, its branch changed in place. */
   readonly work: () => unknown;
   /* The safety record held, and the controller that reads and changes it (safety-controller.ts). */
@@ -66,7 +47,7 @@ export interface SafeguardsDeps {
   readonly ago: (iso: string) => string;
   /* What the browser kept under a name, or null. */
   readonly stored: (name: string) => string | null;
-  readonly capabilities: (root: ScreenElement) => unknown;
+  readonly capabilities: (root: HTMLElement) => unknown;
   readonly flows: {
     readonly snapshot: () => unknown;
     readonly recover: () => unknown;
@@ -74,7 +55,7 @@ export interface SafeguardsDeps {
     readonly activity: () => unknown;
     readonly evidence: () => unknown;
   };
-  readonly activeElement: () => unknown;
+  readonly activeElement: () => Element | null;
   /* Whether focus is on nothing in particular: the page itself. */
   readonly focusFree: () => boolean;
   readonly escapeSelector: (value: string) => string;
@@ -116,10 +97,9 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
     return value;
   }
 
-  function spotOf(node: unknown): Spot | null {
-    const element = node as ScreenElement;
-    if (element.id) return { id: element.id };
-    const dataset = field(element, 'dataset');
+  function spotOf(node: Element): Spot | null {
+    if (node.id) return { id: node.id };
+    const dataset = field(node, 'dataset');
     const preset = field(dataset, 'preset');
     if (typeof preset === 'string') return { preset: Number(preset) };
     const unlock = field(dataset, 'unlock');
@@ -128,19 +108,20 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
   }
 
   /* The control that has focus after a redraw: the one used, or the one that takes its place. */
-  function successor(root: ScreenElement, spot: Spot): ScreenElement | null {
-    const usable = (node: ScreenElement | null): node is ScreenElement => Boolean(node) && !(node as ScreenElement).disabled;
-    const input = root.querySelector('#sgProtectPattern');
+  function successor(root: HTMLElement, spot: Spot): HTMLElement | null {
+    /* A control that says it is disabled cannot take focus; anything else can. */
+    const usable = (node: HTMLElement | null): node is HTMLElement => node !== null && field(node, 'disabled') !== true;
+    const input = root.querySelector<HTMLInputElement>('#sgProtectPattern');
     if ('id' in spot) {
-      const same = root.querySelector(`#${deps.escapeSelector(spot.id)}`);
+      const same = root.querySelector<HTMLElement>(`#${deps.escapeSelector(spot.id)}`);
       return usable(same) ? same : input;
     }
     if ('preset' in spot) {
-      const presets = [...root.querySelectorAll('[data-preset]')];
+      const presets = [...root.querySelectorAll<HTMLButtonElement>('[data-preset]')];
       const next = presets.slice(spot.preset).find(usable) ?? presets.slice(0, spot.preset).reverse().find(usable);
       return next ?? input;
     }
-    const unlocks = [...root.querySelectorAll('[data-unlock]')];
+    const unlocks = [...root.querySelectorAll<HTMLButtonElement>('[data-unlock]')];
     return unlocks[spot.unlock] ?? unlocks[unlocks.length - 1] ?? input;
   }
 
@@ -176,7 +157,7 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
       if (node) node.addEventListener('click', () => { void run(); });
     };
     for (const [id, name] of [['sgReadOnly', 'readOnly'], ['sgFreeze', 'freezeSync']] as const) {
-      const toggle = root.querySelector('#' + id);
+      const toggle = root.querySelector<HTMLInputElement>('#' + id);
       if (toggle) toggle.addEventListener('change', async () => { if (!(await deps.safety.set({ [name]: toggle.checked }))) toggle.checked = !toggle.checked; });
     }
     bind('sgSnap', deps.flows.snapshot);
@@ -199,27 +180,27 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
       void render();
     };
     /* A refusal: the control given back, with the focus it lost. */
-    const refused = (control: ScreenElement): void => {
+    const refused = (control: HTMLButtonElement): void => {
       pressed = null;
       control.disabled = false;
       if (root.contains(control) && deps.focusFree()) control.focus({ preventScroll: true });
     };
     bind('sgAddProtect', async () => {
-      const input = root.querySelector('#sgProtectPattern');
+      const input = root.querySelector<HTMLInputElement>('#sgProtectPattern');
       const pattern = input ? input.value.trim().replace(/^\/+/, '') : '';
       if (!pattern) return deps.toast('Enter a file, folder or wildcard pattern', 'err');
       if (await lock([pattern])) done(`${pattern} locked`);
       return undefined;
     });
-    const input = root.querySelector('#sgProtectPattern');
+    const input = root.querySelector<HTMLInputElement>('#sgProtectPattern');
     if (input) {
       input.addEventListener('keydown', event => {
         if (event.key !== 'Enter') return;
         event.preventDefault();
-        root.querySelector('#sgAddProtect')?.click();
+        root.querySelector<HTMLButtonElement>('#sgAddProtect')?.click();
       });
     }
-    for (const control of root.querySelectorAll('[data-preset]')) {
+    for (const control of root.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
       control.addEventListener('click', async () => {
         const index = Number(control.dataset.preset);
         const preset = SAFEGUARD_PRESETS[index];
@@ -230,7 +211,7 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
         else refused(control);
       });
     }
-    for (const control of root.querySelectorAll('[data-unlock]')) {
+    for (const control of root.querySelectorAll<HTMLButtonElement>('[data-unlock]')) {
       control.addEventListener('click', async () => {
         const index = Number(control.dataset.unlock);
         const pattern = locks[index];
@@ -248,14 +229,14 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
     /* How much each preset and lock would cover, once the file list is in hand. */
     void deps.files().then(files => {
       if (!owns() || !files) return;
-      const filesNote = root.querySelector('#sgFilesNote');
+      const filesNote = root.querySelector<HTMLElement>('#sgFilesNote');
       if (filesNote) filesNote.textContent = `${files.length === 1 ? '1 file' : `${files.length.toLocaleString()} files`} on ${String(branch)}`;
       SAFEGUARD_PRESETS.forEach((preset, index) => {
-        const slot = root.querySelector(`[data-preset-n="${index}"]`);
+        const slot = root.querySelector<HTMLElement>(`[data-preset-n="${index}"]`);
         if (slot) slot.textContent = String(matchCount(preset.patterns, files));
       });
       locks.forEach((pattern, index) => {
-        const slot = root.querySelector(`[data-lock-n="${index}"]`);
+        const slot = root.querySelector<HTMLElement>(`[data-lock-n="${index}"]`);
         if (!slot) return;
         const n = matchCount([pattern], files);
         slot.textContent = n === 1 ? '1 file' : `${n} files`;
@@ -266,14 +247,14 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
     let reading = 0;
     const paint = (mine: number, rules: RulesReading): void => {
       if (!owns() || mine !== reading) return;
-      const host = root.querySelector('#sgRules');
+      const host = root.querySelector<HTMLElement>('#sgRules');
       if (host) host.innerHTML = rulesHTML(rules);
-      const stat = root.querySelector('#sgStatRules');
+      const stat = root.querySelector<HTMLElement>('#sgStatRules');
       if (stat) stat.textContent = rulesFigure(rules);
       const now = posture(rules, locks.length, snapshotAt);
-      const section = root.querySelector('.sg-posture');
+      const section = root.querySelector<HTMLElement>('.sg-posture');
       if (section) section.dataset.tone = now.tone;
-      const word = root.querySelector('#sgPostureWord');
+      const word = root.querySelector<HTMLElement>('#sgPostureWord');
       if (word) word.textContent = now.word;
     };
     const read = (force: boolean): void => {
@@ -281,7 +262,7 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
       void branchRules(force).then(rules => paint(mine, rules));
     };
     bind('sgRulesRefresh', () => {
-      const host = root.querySelector('#sgRules');
+      const host = root.querySelector<HTMLElement>('#sgRules');
       if (host) host.innerHTML = rulesHTML(null);
       read(true);
     });

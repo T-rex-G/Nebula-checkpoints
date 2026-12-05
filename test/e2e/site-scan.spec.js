@@ -91,6 +91,31 @@ test('any site is checked from the rail, followed step by step, and reported wit
   await expect(card.getByRole('list', { name: 'Browser libraries' })).toHaveCount(0);
 });
 
+/* A finding of the site carries its own fix prompt, copied as the audit's are. */
+test('a site finding\'s fix prompt is copied, and the button says so', async ({ page }) => {
+  await openWebsite(page);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const card = page.locator('#siteRoot .audit-site');
+  await card.getByLabel('Site address').fill('https://demo.example.com');
+  await card.getByRole('button', { name: 'Check site' }).click();
+  await expect(card.locator('.audit-grade')).toHaveAttribute('aria-label', /^Site grade F/, { timeout: 15000 });
+  const finding = card.locator('.audit-item').first();
+  await finding.locator('summary').click();
+  const copy = finding.locator('.audit-copy');
+  await copy.click();
+  await expect(copy).toHaveText('Copied');
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  expect(prompt).toMatch(/^On the deployed site \(\//);
+});
+
+/* The website page's brand mark leads home, as every screen's does. */
+test('the website page\'s brand mark leads to the overview', async ({ page }) => {
+  await openWebsite(page);
+  await page.locator('#siteHomeBtn').click();
+  await expect(page.locator('#page-overview')).toHaveClass(/active/);
+  await expect(page.locator('#page-site')).not.toHaveClass(/active/);
+});
+
 test('a phone reaches the site check from the workbench menu, under Security', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/#/sandbox/demo@main/files');

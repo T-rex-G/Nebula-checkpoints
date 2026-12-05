@@ -17,13 +17,17 @@
 
 import type { OriginPanel } from './overlay-origin.ts';
 
-export interface ModalRequest {
+/*
+ * What a flow asks of the dialog. `Body` is the dialog's body as the page
+ * made it -- an element, for the page -- and `onOpen` is handed that.
+ */
+export interface ModalRequest<Body extends ModalBody = ModalBody> {
   readonly title: string;
   readonly bodyHTML: string;
   readonly okText?: string;
   readonly danger?: boolean;
   /* Run once the body is in place, before focus moves: wire the dialog's own controls here. */
-  readonly onOpen?: ((body: ModalBody) => void) | null;
+  readonly onOpen?: ((body: Body) => void) | null;
   readonly wide?: boolean;
   /* False for a dialog with nothing to confirm: one way out, the OK button. */
   readonly cancel?: boolean;
@@ -41,19 +45,19 @@ export interface ModalBody {
   querySelector(selector: string): (Focusable & object) | null;
 }
 
-export interface ModalElements {
+export interface ModalElements<Body extends ModalBody = ModalBody> {
   readonly scrim: { contains(node: unknown): boolean; addEventListener(type: 'click', listener: (event: { readonly target: unknown }) => void): void };
   /* The panel itself, grown from what opened it (components/overlay-origin.ts). */
   readonly modal: { classList: { toggle(name: string, on: boolean): unknown }; scrollTop: number } & OriginPanel;
   readonly title: { textContent: string | null };
-  readonly body: ModalBody;
+  readonly body: Body;
   readonly ok: { textContent: string | null; classList: { toggle(name: string, on: boolean): unknown }; addEventListener(type: 'click', listener: () => void): void } & Focusable;
   readonly cancel: { hidden: boolean; addEventListener(type: 'click', listener: () => void): void } & Focusable;
   readonly close: ({ addEventListener(type: 'click', listener: () => void): void } & Focusable) | null;
 }
 
-export interface ModalDeps {
-  readonly elements: () => ModalElements;
+export interface ModalDeps<Body extends ModalBody = ModalBody> {
+  readonly elements: () => ModalElements<Body>;
   readonly overlay: {
     openOverlay(layer: unknown): void;
     closeOverlay(layer: unknown): void;
@@ -71,8 +75,8 @@ export interface ModalDeps {
   readonly onClosed?: (() => void) | null;
 }
 
-export interface Modal {
-  open(request: ModalRequest): Promise<boolean>;
+export interface Modal<Body extends ModalBody = ModalBody> {
+  open(request: ModalRequest<Body>): Promise<boolean>;
   close(confirmed: boolean): void;
   /* Whether the dialog on screen is still the one open when this was asked. */
   owner(): () => boolean;
@@ -88,7 +92,7 @@ const FOCUS_DELAY_MS = 60;
 const focusable = (value: unknown): value is Focusable & { focus(options?: { preventScroll?: boolean }): void } =>
   typeof value === 'object' && value !== null && typeof Reflect.get(value, 'focus') === 'function';
 
-export function createModal(deps: ModalDeps): Modal {
+export function createModal<Body extends ModalBody>(deps: ModalDeps<Body>): Modal<Body> {
   let pending: ((confirmed: boolean) => void) | null = null;
   let returnFocus: unknown = null;
   let generation = 0;
@@ -100,7 +104,7 @@ export function createModal(deps: ModalDeps): Modal {
     return () => mine === generation && epoch === deps.epoch() && identity === deps.identity() && deps.overlay.overlayOpen(deps.elements().scrim);
   }
 
-  function open({ title, bodyHTML, okText = 'Confirm', danger = false, onOpen = null, wide = false, cancel = true, autofocus = true }: ModalRequest): Promise<boolean> {
+  function open({ title, bodyHTML, okText = 'Confirm', danger = false, onOpen = null, wide = false, cancel = true, autofocus = true }: ModalRequest<Body>): Promise<boolean> {
     generation += 1;
     if (pending) { pending(false); pending = null; }
     return new Promise(resolve => {

@@ -22,37 +22,17 @@ import {
   answerFresh, breakdownLine, dayLabel, filtered, firstLine, proofLine, refLabel, ruleLabel, scanCounts, severityOf, sortFindings, wordFor
 } from './exposure-words.ts';
 import type { ExposureState } from './exposure-controller.ts';
+import type { ExportKind } from '../uranus/audit-screen.ts';
 
 type Rec = Record<string, unknown>;
 
-/* The parts of an element this screen uses. */
-export interface ViewNode {
-  className: string;
-  id: string;
-  type: string;
-  textContent: string | null;
-  innerHTML: string;
-  hidden: boolean;
-  disabled: boolean;
-  open: boolean;
-  checked: boolean;
-  value: string;
-  title: string;
-  dateTime: string;
-  placeholder: string;
-  autocomplete: string;
-  spellcheck: boolean;
-  readonly dataset: Record<string, string | undefined>;
-  readonly classList: { add(name: string): void; toggle(name: string, on: boolean): unknown };
-  readonly style: { setProperty(name: string, value: string): void };
-  setAttribute(name: string, value: string): void;
-  appendChild(node: unknown): unknown;
-  append(...nodes: unknown[]): void;
-  add(option: unknown): void;
-  querySelector(selector: string): ViewNode | null;
-  querySelectorAll(selector: string): Iterable<ViewNode>;
-  addEventListener(type: string, listener: () => void): void;
-}
+/*
+ * The parts of an element this screen uses: any element of the page, with
+ * the fields a control adds where it is one -- a button's or a field's, a
+ * disclosure's, a list's, a moment's.
+ */
+export type ViewNode = HTMLElement & Partial<Pick<HTMLInputElement, 'type' | 'disabled' | 'checked' | 'value' | 'placeholder'>>
+  & Partial<Pick<HTMLDetailsElement, 'open'>> & Partial<Pick<HTMLTimeElement, 'dateTime'>> & { autocomplete?: string; add?(option: unknown): void };
 export interface ViewDocument extends ChipDocument {
   createElement(tag: string): ViewNode;
   createElementNS(namespace: string, tag: string): ViewNode;
@@ -74,7 +54,7 @@ export interface ExposureViewDeps {
   readonly now: () => number;
   /* A new option for a select, as the page makes one. */
   readonly option: (word: string, value: string) => unknown;
-  readonly exportMenu: (run: (kind: string) => unknown, className: string, kinds: readonly string[]) => unknown;
+  readonly exportMenu: (run: (kind: ExportKind) => unknown, className: string, kinds: readonly ExportKind[]) => Node;
   readonly exportFindings: (kind: string) => unknown;
   readonly frame: (run: () => void) => void;
   readonly timers: { set(run: () => void, ms: number): unknown; clear(handle: unknown): void };
@@ -351,7 +331,7 @@ export function createExposureView(deps: ExposureViewDeps): ExposureView {
       wrap.appendChild(element('span', 'sr-only', label));
       const control = element('select');
       control.id = id;
-      for (const [value, word] of options) control.add(deps.option(word, value));
+      for (const [value, word] of options) control.add?.(deps.option(word, value));
       control.addEventListener('change', () => { deps.mutate(() => { deps.current().view[key] = control.value; }); deps.filter(); });
       wrap.append(control);
       return wrap;
@@ -367,7 +347,7 @@ export function createExposureView(deps: ExposureViewDeps): ExposureView {
     input.setAttribute('aria-label', 'Search findings');
     input.addEventListener('input', () => {
       deps.timers.clear(searchTimer);
-      searchTimer = deps.timers.set(() => { deps.mutate(() => { deps.current().view.query = input.value.slice(0, 120); }); deps.filter(); }, 140);
+      searchTimer = deps.timers.set(() => { deps.mutate(() => { deps.current().view.query = (input.value ?? '').slice(0, 120); }); deps.filter(); }, 140);
     });
     search.appendChild(input);
     const row = element('div', 'exposure-tools-row');
@@ -407,7 +387,7 @@ export function createExposureView(deps: ExposureViewDeps): ExposureView {
       counts[severity] = (counts[severity] ?? 0) + 1;
     }
     if (current.counts) Object.assign(counts, field(current.counts, 'bySeverity'));
-    for (const control of host.querySelectorAll('.exposure-segments .audit-segment')) {
+    for (const control of host.querySelectorAll<HTMLButtonElement>('.exposure-segments .audit-segment')) {
       const value = control.dataset.value === 'all' ? null : control.dataset.value;
       control.setAttribute('aria-pressed', String((view.severity || null) === value));
       const n = value ? own(counts, value) : total;
@@ -431,7 +411,7 @@ export function createExposureView(deps: ExposureViewDeps): ExposureView {
     if (more) { more.hidden = !current.nextCursor; more.disabled = current.loading; }
     const reset = $('#exposureResetFilters');
     if (reset) reset.hidden = !narrowed;
-    const exportButton = host.querySelector('.audit-export-btn');
+    const exportButton = host.querySelector<HTMLButtonElement>('.audit-export-btn');
     if (exportButton) exportButton.disabled = !shownCount || current.loading || current.exporting;
   }
 
@@ -562,7 +542,7 @@ export function createExposureView(deps: ExposureViewDeps): ExposureView {
     const current = deps.current();
     const scan = current.scan;
     const active = running(scan);
-    const proofCard = pane.querySelector('.exposure-proof');
+    const proofCard = pane.querySelector<HTMLElement>('.exposure-proof');
     if (proofCard) {
       if (!proofCard.querySelector('.exposure-radar')) proofCard.appendChild(radar());
       proofCard.dataset.scanning = String(Boolean(scan && active));

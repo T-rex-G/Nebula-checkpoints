@@ -69,6 +69,29 @@ test('filters live in the address and survive a reload', async ({ page }) => {
   await expect(page).toHaveURL(/view=decided&kind=code/);
 });
 
+/*
+ * The search is typed a key at a time: each key filters the list and writes
+ * the address, and the search keeps the focus and the caret where the reader
+ * put them.
+ */
+test('the search keeps its focus and caret as each key filters the list', async ({ page }) => {
+  const root = await inbox(page);
+  const search = root.locator('.fi-search');
+  await search.click();
+  /* The reader pauses between keys, so the list is drawn again between them: a pause outlasts the search's wait. */
+  const pause = () => page.waitForTimeout(450);
+  await page.keyboard.type('ghub');
+  await pause();
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('i');
+  await pause();
+  await page.keyboard.type('t');
+  await pause();
+  await expect(search).toHaveValue('github');
+  await expect(search).toBeFocused();
+  await expect(page).toHaveURL(/#\/findings\?q=github$/);
+});
+
 test('a finding\'s record opens in place', async ({ page }) => {
   const root = await inbox(page);
   const regressed = root.locator('.fi-item[data-state="regressed"]');

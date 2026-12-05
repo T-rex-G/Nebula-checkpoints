@@ -43,7 +43,8 @@ export interface SiteHandlers {
   readonly onSiteInput: (value: string) => void;
   readonly onSiteCheck: (address: string) => void;
   readonly onSiteCopyAll: () => Promise<void>;
-  readonly onCopy: (finding: unknown) => unknown;
+  /* A finding's fix prompt copied; true once it is on the clipboard. */
+  readonly onCopy: (finding: unknown) => Promise<boolean>;
   readonly onExport: (kind: string) => unknown;
 }
 
@@ -76,7 +77,7 @@ export interface SiteCheckDeps {
   readonly showAudit: () => void;
   /* The audit drawn again, when it is the tool showing. */
   readonly repaintAudit: () => void;
-  readonly copyPrompt: (text: unknown) => unknown;
+  readonly copyPrompt: (text: string) => Promise<boolean>;
   readonly copyText: (text: string) => Promise<void>;
   readonly prompts: (result: unknown) => string;
   readonly toast: (message: string, kind?: string) => void;
@@ -196,7 +197,7 @@ export function createSiteCheck(deps: SiteCheckDeps): SiteCheck {
       onSiteCopyAll: async () => {
         try { await deps.copyText(deps.prompts(view && view.result)); deps.toast('Every site fix prompt copied', 'ok'); } catch { deps.toast('The clipboard is not available here', 'err'); }
       },
-      onCopy: finding => deps.copyPrompt(field(finding, 'prompt')),
+      onCopy: finding => { const prompt = field(finding, 'prompt'); return deps.copyPrompt(typeof prompt === 'string' ? prompt : ''); },
       onExport: kind => {
         const site = view && view.result;
         if (!readable(site)) return;

@@ -22,7 +22,7 @@ export const CLEAR_ARMED_MS = 5000;
 const RECHECK_WITHIN_MS = 30 * 60 * 1000;
 
 export interface AuditHistoryDeps {
-  readonly api: (path: string, options?: unknown) => Promise<unknown>;
+  readonly api: (path: string, options?: { readonly method: string; readonly body: unknown }) => Promise<unknown>;
   /* The open repository: owner, name and branch. */
   readonly work: () => unknown;
   readonly epoch: () => unknown;

@@ -57,7 +57,12 @@ export function scanReport(answer: unknown, scanner: unknown): { title: string; 
   };
 }
 
-export function createSecurityScan(deps: SecurityScanDeps): { scan(): Promise<void> } {
+/* The security scan, asked for the branch open and reported on it. */
+export interface SecurityScan {
+  scan(): Promise<void>;
+}
+
+export function createSecurityScan(deps: SecurityScanDeps): SecurityScan {
   async function scan(): Promise<void> {
     const work = deps.work();
     if (!work) return;

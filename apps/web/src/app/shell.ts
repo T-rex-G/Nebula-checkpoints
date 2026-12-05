@@ -42,8 +42,8 @@ export interface Shell {
   readonly presentError: (error: unknown) => HTMLElement | null;
   readonly takeSafePassage: ReturnType<typeof createSafePassage>;
   readonly overlays: Overlays;
-  readonly dialog: Modal;
-  readonly modal: (request: ModalRequest) => Promise<boolean>;
+  readonly dialog: Modal<HTMLElement>;
+  readonly modal: (request: ModalRequest<HTMLElement>) => Promise<boolean>;
 }
 
 export function composeShell(hooks: ShellHooks): Shell {
@@ -84,7 +84,7 @@ export function composeShell(hooks: ShellHooks): Shell {
   const { openOverlay, closeOverlay, overlayOpen } = overlays;
 
   /* The page's one dialog (components/modal.ts). */
-  const dialog = createModal({
+  const dialog = createModal<HTMLElement>({
     elements: () => ({
       scrim: need<HTMLElement>('#scrim'), modal: need<HTMLElement>('#modal'), title: need<HTMLElement>('#modalTitle'), body: need<HTMLElement>('#modalBody'),
       ok: need<HTMLButtonElement>('#modalOk'), cancel: need<HTMLButtonElement>('#modalCancel'), close: find<HTMLButtonElement>('#modalClose')
@@ -103,7 +103,7 @@ export function composeShell(hooks: ShellHooks): Shell {
     onClosed: () => hooks.dialogClosed()
   });
   dialog.wire();
-  const modal = (request: ModalRequest): Promise<boolean> => dialog.open(request);
+  const modal = (request: ModalRequest<HTMLElement>): Promise<boolean> => dialog.open(request);
 
   /* Step-up: a sensitive action authorized once, now (features/security/step-up.ts). */
   const stepUp = createStepUp({

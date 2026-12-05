@@ -2,10 +2,7 @@
    NEBULAVERSE-X — app.js
    ============================================================ */
 'use strict';
-import * as codeowners from '../../../../packages/contracts/src/codeowners.ts';
 import * as findingsInbox from '../features/findings/findings-model.ts';
-import { renderFindingsInbox } from '../features/findings/FindingsInbox.tsx';
-import { createFindingsInbox } from '../features/findings/findings-controller.ts';
 import { createFileOpener } from '../features/workbench/file-opener.ts';
 import { createFileActions } from '../features/workbench/file-actions.ts';
 import { createStagedChanges } from '../features/workbench/staged-changes.ts';
@@ -28,14 +25,6 @@ import { installSegmentKeys, selectSegment as markSegment, settleSegment } from 
 import { isRepositoryTool } from '../features/shell/rail.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
-import { createGovernance } from '../features/governance/governance-actions.ts';
-import { render as drawGovernance } from '../features/governance/GovernanceView.tsx';
-import RenderedAudit from '../features/parallax/RenderedAudit.tsx';
-import { POSTURE_TTL_MS } from '../features/posture/posture-controller.ts';
-import * as AuditScreen from '../features/uranus/AuditScreen.tsx';
-import * as AuditMemory from '../features/uranus/audit-memory.ts';
-import * as AuditReports from '../features/uranus/audit-reports.ts';
-import * as AuditSbom from '../features/uranus/audit-sbom.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
 import { createUploadQueue, atPlace, placingFor } from '../features/workbench/upload-queue.ts';
@@ -54,7 +43,6 @@ import { createComparison } from '../features/workbench/compare-view.ts';
 import { createReveal } from '../components/reveal.ts';
 import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
 import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
-import ExportSafety from '../features/workbench/export-safety.ts';
 import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
 import { composeShell } from '../app/shell.ts';
@@ -62,6 +50,9 @@ import { composeChrome } from '../app/chrome.ts';
 import { composeSession } from '../app/session.ts';
 import { composeHome } from '../app/home.ts';
 import { composeRepository } from '../app/repository.ts';
+import { composeSecurity } from '../app/security.ts';
+import { composeSafeguards } from '../app/safeguards.ts';
+import { PRODUCT_NAME as NV_PRODUCT_NAME } from '../app/product.ts';
 import { branchHead as currentHeadSha, guardedWrite, rememberHead, visiting as visitingRepository, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
@@ -70,28 +61,13 @@ import { localStore as offlineStorage } from '../platform/storage.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { pickTool } from '../features/repositories/repository-picker.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
-import { DISPOSITION_WORDS as EXPOSURE_DISPOSITION_WORDS, historyPreferred, ruleLabel as exposureRuleLabel } from '../features/exposure/exposure-words.ts';
-import { createExposure } from '../features/exposure/exposure-controller.ts';
-import { createExposureView } from '../features/exposure/exposure-view.ts';
-import { bindExposureControls } from '../features/exposure/exposure-controls.ts';
-import { createSafety } from '../features/safeguards/safety-controller.ts';
-import { createSafeguards } from '../features/safeguards/safeguards-screen.ts';
-import { createFileIndex } from '../features/workbench/file-index.ts';
-import { createFolderFlows } from '../features/workbench/folder-flows.ts';
-import { createRepositoryDeletion } from '../features/repositories/repository-deletion.ts';
-import { createSnapshotRecovery } from '../features/safeguards/snapshot-recovery.ts';
-import { createRepositoryExports } from '../features/safeguards/repository-exports.ts';
-import { createSecurityScan } from '../features/safeguards/security-scan.ts';
-import { createSiteCheck } from '../features/parallax/site-check.ts';
-import { AUDIT_POLL, createAuditController, transientAuditError as isTransientAudit } from '../features/uranus/audit-controller.ts';
-import { createAuditHistory } from '../features/uranus/audit-history-controller.ts';
-import { TRIAGE_EVENT_WORD, auditDay, auditMoment, createAuditTriage } from '../features/uranus/audit-triage-controller.ts';
-import { VISITOR_TABS, forgetRepository } from '../features/repositories/recent-repositories.ts';
+import { DISPOSITION_WORDS as EXPOSURE_DISPOSITION_WORDS, ruleLabel as exposureRuleLabel } from '../features/exposure/exposure-words.ts';
+import { auditMoment } from '../features/uranus/audit-triage-controller.ts';
+import { VISITOR_TABS } from '../features/repositories/recent-repositories.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const isMobile = () => window.matchMedia('(max-width:900px)').matches;
-const NV_PRODUCT_NAME = 'Nebulaverse-X';
 
 
 /* ---------------- fetch helper (platform/transport.ts) ---------------- */
@@ -348,510 +324,64 @@ function refreshRate() { return repository.refreshRate(); }
 function loadTree(dirPath, host, isRoot) { return repository.loadTree(dirPath, host, isRoot); }
 
 /*
- * Governance at work (features/governance/governance-actions.ts): the Policy
- * Digital Twin read with its delivery evidence and archive, and everything
- * done to a policy's life, its exceptions, notifications, exports and
- * webhooks. An answer for a repository no longer open is dropped.
+ * The security tools (app/security.ts): governance at work; the Exposure
+ * screen, its view and its controls; the safety record and the locked paths;
+ * the deployed site's check; the repository audit with its kept history and
+ * the team's decisions; and the findings inbox across the workspace.
  */
-const governance = createGovernance({
-  state,
-  mutate: change => pageStore.mutate('governance', change),
-  api: (path, init) => api(path, init),
-  modal: request => modal(request),
-  toast: (message, kind) => toast(message, kind),
-  stepUp: (action, scope, path, init, label) => stepUpApi(action, scope, path, init, label),
-  $: selector => $(selector),
-  doc: document,
-  storage: () => localStorage,
-  draw: (root, input) => drawGovernance(root, input),
-  requestAnimationFrame: run => requestAnimationFrame(run),
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: timer => clearTimeout(timer),
-  now: () => Date.now(),
-  randomId: () => (window.crypto && typeof window.crypto.randomUUID === 'function'
-    ? window.crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`),
-  cssEscape: value => CSS.escape(value)
-});
-function clearGovernanceState() { governance.clear(); }
-function loadGovernanceTwin(force = false) { return governance.load(force); }
-/* ---- Exposure ------------------------------------------------------- */
-
-/*
- * The screen leads with what was proven, not with a list.
- *
- * A findings list on its own invites one reading -- "nothing here, so nothing
- * is wrong" -- and that is exactly the conclusion a partial scan does not
- * support. So the proof line and the coverage come first, a partial scan says
- * so in the same breath, and an empty list under partial coverage never reads
- * as an all-clear.
- *
- * Nothing rendered here is built from a credential. The server sends a
- * placeholder, bounded locations and a narration drawn from a lookup table;
- * this file inserts all of it as text, never as markup, because a path is
- * bytes a repository chose and a finding should be safe to put on a screen.
- */
-
-/*
- * The Exposure screen at work (features/exposure/exposure-controller.ts): its
- * findings, history and reports read, a running scan followed, a scan
- * requested and canceled, the two-press checks, the history cleared and an
- * export collected whole. What is drawn stays here until it moves.
- */
-const exposureScreen = createExposure({
-  state,
-  api: (path, options) => api(path, options),
-  mutate: change => pageStore.mutate('exposure', change),
-  render: () => renderExposure(),
-  announce: message => announceExposure(message),
-  invalidatePosture: () => invalidatePosture(),
-  scopeKey: () => exposureScopeKey(),
-  path: () => wPath(),
-  shown: () => Boolean($('#tab-exposure')?.classList.contains('active')),
-  hidden: () => document.hidden,
-  readsHistory: () => { const depth = $('#exposureHistoryToggle'); return depth ? depth.checked : exposureHistoryPreferred(); },
-  timers: { set: (run, ms) => setTimeout(run, ms), clear: handle => clearTimeout(handle) },
-  now: () => Date.now(),
-  download: (name, text, type) => dlFile(name, text, type),
-  reports: AuditReports
-});
-/* The screen's state, made when there is none, read as the page's own slice so the page rules follow it through what is drawn. */
-function exposureState() {
-  exposureScreen.current();
-  return state.exposure;
-}
-
-/*
- * The Exposure screen drawn (features/exposure/exposure-view.ts): the proof
- * card and its facts, the history, the toolbar and the findings, and what is
- * said aloud.
- */
-const exposureView = createExposureView({
-  doc: document,
-  $: selector => $(selector),
-  current: () => exposureState(),
-  work: () => state.work,
-  visiting: () => visitingRepository(),
-  mutate: change => pageStore.mutate('exposure', change),
-  filter: () => filterExposure(),
-  loadMore: () => void loadExposure({ append: true, filterOnly: true }),
-  historyPreferred: () => exposureHistoryPreferred(),
-  timeAgo: iso => timeAgo(iso),
-  now: () => Date.now(),
-  option: (word, value) => new Option(word, value),
-  exportMenu: (run, className, kinds) => AuditScreen.exportMenu(run, className, kinds),
-  exportFindings: kind => exportExposure(kind),
-  frame: run => requestAnimationFrame(run),
-  timers: { set: (run, ms) => setTimeout(run, ms), clear: handle => clearTimeout(handle) }
-});
-function renderExposure() { exposureView.render(); }
-function announceExposure(message) { exposureView.announce(message); }
-function exposureScopeKey() { return exposureView.scopeKey(); }
-
-function clearExposureState() { exposureScreen.clear(); }
-
-function exposureHistoryPreferred() { return historyPreferred(() => localStorage); }
-
-function exportExposure(kind) { return exposureScreen.exportFindings(kind); }
-function filterExposure() { exposureScreen.filter(); }
-function loadExposure(options) { return exposureScreen.load(options); }
-
-governance.wire($('#govRoot'));
-
-/* ================= SAFEGUARDS ================= */
-/*
- * The safety record and the locked paths (features/safeguards/safety-controller.ts,
- * features/safeguards/protected-paths.ts): read from the server and shown, read
- * as the server reads a lock, and changed through it.
- */
-const safety = createSafety({
-  api: (path, options) => api(path, options),
-  safety: () => state.safety,
-  setSafety: value => { state.safety = value; },
-  work: () => state.work,
-  toast: (message, kind) => toast(message, kind),
-  body: () => document.body,
-  $: selector => $(selector),
-  fileChanged: () => Boolean(state.file && state.file.dirty && !state.file.binary),
-  openSafeguards: () => openSafeguards()
-});
-function safetyKey() { return safety.key(); }
-function protectedList() { return safety.list(); }
-function isProtectedPath(p) { return safety.isProtected(p); }
-function isExactProtectedPath(p) { return safety.isExactProtected(p); }
-function refreshSafety() { return safety.refresh(); }
-function setSafety(patch) { return safety.set(patch); }
-function applySafetyUI() { safety.apply(); }
-function dlFile(name, text, type) {
-  const a = document.createElement('a');
-  a.setAttribute('aria-hidden', 'true');
-  a.tabIndex = -1;
-  a.href = URL.createObjectURL(new Blob([text], { type: type || 'application/json' }));
-  a.download = name;
-  document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-}
-function toggleProtect(p) { return safety.toggleProtect(p); }
-/*
- * The repository audit. One result per repository in memory, bound to the
- * identity and branch it was taken for; a result for another repository or a
- * previous session never paints this one. The comparison with the last audit
- * keeps fingerprints only, and the account-boundary purge removes them.
- */
-/*
- * The deployed-site check sits beside it, bound to the repository rather than
- * the branch: the address typed (or the repository's declared homepage) is
- * remembered per repository as an origin, and the last check's fingerprints
- * per origin, both under the audit prefix the account purge removes.
- */
-function auditKey() { return audit.key(); }
-/*
- * The deployed-site check (features/parallax/site-check.ts): the Website
- * page for any address, and the link to it on a repository's audit, drawn
- * again when a check ends.
- */
-const siteCheck = createSiteCheck({
-  api: path => api(path),
-  work: () => state.work,
-  epoch: () => state.uiEpoch,
-  stored: name => { try { return localStorage.getItem(name); } catch { return null; } },
-  store: (name, value) => localStorage.setItem(name, value),
-  memory: {
-    prefix: AuditMemory.STORE_PREFIX,
-    readPrevious: key => AuditMemory.readPrevious(key),
-    remember: (key, value) => AuditMemory.remember(key, value),
-    diff: (result, previous) => AuditMemory.diff(result, previous)
-  },
-  decision: () => CapabilityUI.decision('site-check'),
-  screen: {
-    render: (view, handlers) => AuditScreen.renderSiteScan($('#siteRoot'), view, handlers),
-    refuse: reason => {
-      const root = $('#siteRoot');
-      if (!root) return;
-      AuditScreen.clear(root);
-      const note = document.createElement('p');
-      note.className = 'audit-lede audit-muted';
-      note.textContent = reason;
-      root.appendChild(note);
-    },
-    clear: () => AuditScreen.clear($('#siteRoot'))
-  },
-  rendered: { mount: () => RenderedAudit.mount($('#renderedAuditRoot'), { api, download: dlFile }), dispose: () => RenderedAudit.dispose($('#renderedAuditRoot')) },
-  page: () => pages.current(),
-  showPage: name => showPage(name),
-  showAudit: () => { showPage('work'); switchTab('audit'); },
-  repaintAudit: () => repaintAudit(),
-  copyPrompt: text => copyPrompt(text),
-  copyText: text => navigator.clipboard.writeText(text),
-  prompts: result => AuditReports.allPrompts(result),
-  toast: (message, kind) => toast(message, kind),
-  download: (name, text, type) => dlFile(name, text, type),
-  reports: {
-    sarif: (result, site, meta) => AuditReports.sarif(result, site, meta),
-    csv: (result, site, diff) => AuditReports.csv(result, site, diff),
-    brief: (result, label, site) => AuditReports.brief(result, label, site)
-  },
-  transient: error => transientAuditError(error),
-  transientTries: () => AUDIT_POLL.transientTries,
-  pause: ms => new Promise(resolve => setTimeout(resolve, ms)),
-  now: () => Date.now()
-});
-function auditSiteLink() { return siteCheck.link(); }
-function openParallax(options) { siteCheck.open(options); }
-function clearAuditState() { audit.clear(); }
-/* A fix prompt onto the clipboard; true once it is there, so the button that asked can say so. */
-async function copyPrompt(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    toast('The clipboard is not available here', 'err');
-    return false;
-  }
-}
-/*
- * The repository audit's page (features/uranus/audit-controller.ts): its view
- * for the branch open, which it holds, its controls and exports, and an audit
- * run. The kept history and the team's decisions ride on the same view: the
- * audits this identity ran of the branch, which of them is open and what each
- * kept, what has been published about the branch's packages since the latest,
- * and what the team decided.
- */
-const audit = createAuditController({
-  api: path => api(path),
-  work: () => state.work,
-  epoch: () => state.uiEpoch,
-  provider: () => (state.me && state.me.provider) || 'github',
-  forgetHistory: () => auditHistory.forget(),
-  forgetWatch: () => auditHistory.forgetWatch(),
-  decision: feature => CapabilityUI.decision(feature),
-  screen: {
-    render: (view, handlers) => AuditScreen.render($('#auditRoot'), view, handlers),
-    clear: () => AuditScreen.clear($('#auditRoot')),
-    present: () => Boolean($('#auditRoot'))
-  },
-  shown: () => Boolean($('#tab-audit')?.classList.contains('active')),
-  site: { link: () => auditSiteLink(), open: options => openParallax(options) },
-  history: {
-    load: () => auditHistory.load(),
-    watch: options => auditHistory.watch(options),
-    detail: id => auditHistory.detail(id),
-    clear: () => auditHistory.clear(),
-    reveal: id => {
-      const details = document.querySelector(`#auditRoot details[data-audit-id="${CSS.escape(id)}"]`);
-      if (details) details.scrollIntoView({ block: 'center', behavior: document.documentElement.dataset.motion === 'off' ? 'auto' : 'smooth' });
-    }
-  },
-  triage: { decide: finding => auditTriage.decide(finding), reopen: finding => auditTriage.reopen(finding), history: finding => auditTriage.history(finding) },
-  openFinding: finding => auditTriage.open(finding),
-  copyPrompt: text => copyPrompt(text),
-  copyText: text => navigator.clipboard.writeText(text),
-  toast: (message, kind) => toast(message, kind),
-  download: (name, text, type) => dlFile(name, text, type),
-  reports: AuditReports,
-  sbom: AuditSbom,
-  memory: AuditMemory,
-  offline: error => isOfflineError(error),
-  pause: ms => new Promise(resolve => setTimeout(resolve, ms)),
-  now: () => Date.now()
-});
-function rereadAudit() { audit.reread(); }
-function paintAudit() { audit.paint(); }
-function clearSiteScanState() { siteCheck.clear(); }
-function showSiteScan() { siteCheck.show(); }
-$('#siteHomeBtn') && $('#siteHomeBtn').addEventListener('click', () => showOverview());
-$('#findingsHomeBtn') && $('#findingsHomeBtn').addEventListener('click', () => showOverview());
-$('#settingsBtnFindings') && $('#settingsBtnFindings').addEventListener('click', openSettings);
-$('#findingsRefresh') && $('#findingsRefresh').addEventListener('click', () => { void findings.load(true); });
-
-/* ================= FINDINGS INBOX =================
- * Every open finding across the workspace (features/findings), read
- * from GET /api/workspace/findings. Owners come from each repository's
- * CODEOWNERS file, read once per repository and only for the repositories on
- * screen. Decisions go through each repository's own triage route, one finding
- * at a time, so the permissions are the audit screen's own.
- */
-const findings = createFindingsInbox({
-  api: (path, options) => api(path, options),
-  identity: () => state.me,
-  epoch: () => state.uiEpoch,
-  offered: () => CapabilityUI.decision('findings.inbox').status === 'Supported',
-  explain: () => CapabilityUI.explain('findings.inbox'),
-  toast: (message, kind) => toast(message, kind),
-  showPage: () => showPage('findings'),
-  showing: () => pages.current() === 'findings',
-  writeRoute: filters => {
-    const route = { kind: 'findings', query: findingsInbox.serializeFilters(filters) };
-    routes.wrote(route);
-    writeRoute(route);
-  },
-  parseFilters: query => findingsInbox.parseFilters(query),
-  model: (inbox, filters, options) => findingsInbox.model(inbox, filters, options),
-  present: () => Boolean($('#findingsRoot')),
-  render: (view, inboxState, actions) => renderFindingsInbox($('#findingsRoot'), view, inboxState, actions),
-  focus: {
-    search: () => {
-      const focused = document.activeElement;
-      return focused && focused.classList && focused.classList.contains('fi-search') ? { caret: focused.selectionStart } : null;
-    },
-    restore: caret => {
-      const search = $('#findingsRoot .fi-search');
-      if (search) { search.focus(); if (caret !== null) search.setSelectionRange(caret, caret); }
-    }
-  },
-  codeowners,
-  exposureLabel: rule => exposureRuleLabel(rule),
-  openTool: (owner, repo, tool) => openRepositoryTool(owner, repo, tool),
-  invalidatePosture: () => invalidatePosture(),
-  offline: error => isOfflineError(error),
-  day: at => auditDay(at),
-  decisionWord: disposition => TRIAGE_EVENT_WORD[disposition],
-  now: () => Date.now(),
-  keepMs: POSTURE_TTL_MS
-});
-function findingsOffered() { return findings.offered(); }
-function showFindings(filters) { findings.show(filters); }
-$('#settingsBtnSite') && $('#settingsBtnSite').addEventListener('click', openSettings);
-/*
- * An audit is a job on the server: the first request starts it and answers
- * with a run id, and this asks after it until the result is there, backing
- * off as it goes. A poll lost to the network or to the edge is asked again
- * -- the audit carries on server-side meanwhile -- and a run the server no
- * longer holds (it restarted) is started once more before giving up.
- */
-function transientAuditError(error) { return isTransientAudit(error, isOfflineError); }
-function runAudit() { return audit.run(); }
-/*
- * The kept audits of the branch open, read with the team's decisions, the
- * clocks and the watch over the latest; a kept audit's findings; and the
- * history cleared on a second press (features/uranus/audit-history-controller.ts).
- * Every answer lands in the view drawn for the repository, branch and session
- * it was asked in, and a read let go of never leaves the page waiting on it.
- */
-const auditHistory = createAuditHistory({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  epoch: () => state.uiEpoch,
-  key: () => audit.key(),
-  view: () => audit.view(),
-  repaint: () => repaintAudit(),
-  toast: (message, kind) => toast(message, kind),
-  later: (run, ms) => setTimeout(run, ms),
-  cancel: timer => clearTimeout(timer),
-  now: () => Date.now()
-});
-function repaintAudit() { audit.repaint(); }
-/*
- * The team's decisions about the audit's findings, made from the audit, the
- * audit re-scored after each, and a finding opened in the editor
- * (features/uranus/audit-triage-controller.ts): each for the audit it was
- * made from.
- */
-const auditTriage = createAuditTriage({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  view: () => audit.view(),
-  modal: request => modal(request),
-  chosen: () => {
-    const picked = document.querySelector('#modalBody input[name="triageDisposition"]:checked');
-    return { disposition: picked ? picked.value : '', reason: ($('#triageReason') || {}).value || '', days: ($('#triageDays') || {}).value || '' };
-  },
-  paint: () => paintAudit(),
-  metrics: () => auditHistory.metrics(),
-  toast: (message, kind) => toast(message, kind),
-  now: () => Date.now(),
-  showEditor: () => switchTab('editor'),
+const security = composeSecurity(shell, chrome, {
+  currentTab: () => currentTab(),
+  switchTab: tab => switchTab(tab),
   openFile: path => openFile(path),
-  editor: () => state.cm || null
+  showOverview: () => showOverview(),
+  openRepositoryTool: (owner, repo, tool) => openRepositoryTool(owner, repo, tool),
+  invalidatePosture: () => invalidatePosture(),
+  openSafeguards: () => openSafeguards(),
+  wroteRoute: route => routes.wrote(route)
 });
+const { findings, siteCheck } = security;
 /*
- * A recovery snapshot taken, and branches restored from one
- * (features/safeguards/snapshot-recovery.ts): each for the repository it was
- * started on.
+ * Safeguards (app/safeguards.ts): the screen, a snapshot and a recovery, the
+ * exports, the security scan, the branch's file index, a folder moved or
+ * deleted, and the repository deleted.
  */
-const snapshotRecovery = createSnapshotRecovery({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  stored: name => { try { return localStorage.getItem(name); } catch { return null; } },
-  store: (name, value) => { try { localStorage.setItem(name, value); } catch {} },
-  modal: options => modal(options),
-  value: selector => { const input = $(selector); return input ? input.value : null; },
-  toast: (message, kind) => toast(message, kind),
-  download: (name, text, type) => dlFile(name, text, type),
-  snapshotTaken: () => { invalidatePosture(); if (currentTab() === 'safeguards') renderSafeguards(); },
-  restored: () => { repository.header.refresh().catch(() => {}); reloadTree(); }
-});
-function snapshotFlow() { return snapshotRecovery.snapshot(); }
-/*
- * A repository's activity and its evidence package exported
- * (features/safeguards/repository-exports.ts): each for the repository it was
- * asked of, its files named for it.
- */
-const repositoryExports = createRepositoryExports({
-  api: path => api(path),
-  work: () => state.work,
-  modal: options => modal(options),
-  toast: (message, kind) => toast(message, kind),
-  present: error => presentError(error),
-  download: (name, text, type) => dlFile(name, text, type),
-  csv: activity => ExportSafety.activityCsv(activity),
-  now: () => Date.now()
-});
-function exportActivityFlow() { return repositoryExports.activity(); }
-function exportEvidenceFlow() { return repositoryExports.evidence(); }
-function recoveryFlow() { return snapshotRecovery.recover(); }
-
-/*
- * The security scan (features/safeguards/security-scan.ts): a branch's
- * dependencies and the upload gate, reported on the branch it was asked of.
- */
-const securityScan = createSecurityScan({
-  api: path => api(path),
-  work: () => state.work,
-  modal: options => modal(options),
-  toast: (message, kind) => toast(message, kind)
-});
-function securityScanFlow() { return securityScan.scan(); }
-/*
- * Every file path of the open branch, read once for the palette and Safeguards
- * (features/workbench/file-index.ts).
- */
-const fileIndex = createFileIndex({
-  api: path => api(path),
-  work: () => state.work,
-  held: () => state.fileIndex,
-  hold: files => { state.fileIndex = files; }
-});
-/*
- * Safeguards (features/safeguards/safeguards-screen.ts, safeguards-view.ts): the
- * posture, this app's switches beside the provider's rules, the locked paths
- * with their presets, and the recovery tools, drawn for the repository open.
- */
-const safeguards = createSafeguards({
-  root: () => $('#safeguardsRoot'),
-  work: () => state.work,
-  record: () => state.safety,
-  safety,
-  files: () => fileIndex.load(),
-  api: path => api(path),
-  toast: (message, kind) => toast(message, kind),
-  ago: iso => timeAgo(iso),
-  stored: name => { try { return localStorage.getItem(name); } catch { return null; } },
-  capabilities: root => CapabilityUI.apply(root),
-  flows: {
-    snapshot: () => snapshotFlow(),
-    recover: () => recoveryFlow(),
-    scan: () => securityScanFlow(),
-    activity: () => exportActivityFlow(),
-    evidence: () => exportEvidenceFlow()
-  },
-  activeElement: () => document.activeElement,
-  focusFree: () => !document.activeElement || document.activeElement === document.body,
-  escapeSelector: value => CSS.escape(value),
-  now: () => Date.now()
-});
-/*
- * Safeguards is a section of the workbench, not a dialog over it: a reader
- * working through Audit and Exposure reaches it the same way, its address is
- * a place Back returns to, and changing a lock redraws it in place rather
- * than closing and reopening a window. Every entry point lands here.
- */
-function openSafeguards() {
-  if (!state.work || visitingRepository()) return pickRepository('safeguards', { own: true });
-  if (pages.current() !== 'work') showPage('work');
-  switchTab('safeguards');
-}
-function renderSafeguards(options) { return safeguards.render(options); }
-/*
- * A folder moved or deleted from its menu (features/workbench/folder-flows.ts),
- * and the repository deleted (features/repositories/repository-deletion.ts):
- * each for the repository and branch it was asked on.
- */
-const folderFlows = createFolderFlows({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  modal: options => modal(options),
-  value: selector => { const input = $(selector); return input ? input.value : null; },
-  toast: (message, kind) => toast(message, kind),
-  remember: (work, branch, commit) => { if (state.work === work) rememberHead(commit, branch); },
+const safeguarding = composeSafeguards(shell, chrome, security, {
+  currentTab: () => currentTab(),
+  switchTab: tab => switchTab(tab),
+  pickRepository: (target, options) => pickRepository(target, options),
+  invalidatePosture: () => invalidatePosture(),
+  refreshRepository: () => { repository.header.refresh().catch(() => {}); },
   reloadTree: () => reloadTree(),
-  productName: NV_PRODUCT_NAME
+  loadRepos: reset => loadRepos(reset)
 });
-const repositoryDeletion = createRepositoryDeletion({
-  work: () => state.work,
-  me: () => state.me,
-  modal: options => modal(options),
-  value: selector => { const input = $(selector); return input ? input.value : null; },
-  toast: (message, kind) => toast(message, kind),
-  stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
-  present: error => presentError(error),
-  forget: (owner, repo) => forgetRepository(() => localStorage, owner, repo),
-  showRepositories: () => showPage('repos'),
-  loadRepositories: () => loadRepos(true)
-});
-function moveFolderFlow(dirPath) { return folderFlows.move(dirPath); }
-function deleteFolderFlow(dirPath) { return folderFlows.remove(dirPath); }
-function deleteRepoFlow() { return repositoryDeletion.remove(); }
+const { fileIndex } = safeguarding;
+const safeguards = safeguarding.screen;
+function clearGovernanceState() { security.governance.clear(); }
+function loadGovernanceTwin(force = false) { return security.governance.load(force); }
+function loadExposure(options) { return security.loadExposure(options); }
+function clearExposureState() { security.exposure.clear(); }
+function isProtectedPath(p) { return security.safety.isProtected(p); }
+function refreshSafety() { return security.safety.refresh(); }
+function setSafety(patch) { return security.safety.set(patch); }
+function toggleProtect(p) { return security.safety.toggleProtect(p); }
+function dlFile(name, text, type) { security.download(name, text, type); }
+function clearAuditState() { security.audit.clear(); }
+function rereadAudit() { security.audit.reread(); }
+function paintAudit() { security.audit.paint(); }
+function runAudit() { return security.audit.run(); }
+function clearSiteScanState() { security.siteCheck.clear(); }
+function showSiteScan() { security.siteCheck.show(); }
+function findingsOffered() { return security.findings.offered(); }
+function showFindings(filters) { security.findings.show(filters); }
+function snapshotFlow() { return safeguarding.snapshotRecovery.snapshot(); }
+function recoveryFlow() { return safeguarding.snapshotRecovery.recover(); }
+function exportActivityFlow() { return safeguarding.exports.activity(); }
+function securityScanFlow() { return safeguarding.securityScan.scan(); }
+function openSafeguards() { safeguarding.open(); }
+function renderSafeguards(options) { return safeguarding.render(options); }
+function moveFolderFlow(dirPath) { return safeguarding.folderFlows.move(dirPath); }
+function deleteFolderFlow(dirPath) { return safeguarding.folderFlows.remove(dirPath); }
+function deleteRepoFlow() { return safeguarding.repositoryDeletion.remove(); }
 
 /* ---------------- editor ---------------- */
 
@@ -1161,7 +691,7 @@ const sections = createSections({
     { name: 'releases', shown: () => { if (!$('#releaseList').children.length) loadReleases(); } },
     { name: 'actions', shown: () => { if (!$('#actionsList').children.length) loadActions(); } },
     { name: 'governance', shown: () => loadGovernanceTwin() },
-    { name: 'exposure', shown: () => loadExposure(), left: () => exposureScreen.stopPoll() },
+    { name: 'exposure', shown: () => loadExposure(), left: () => security.exposure.stopPoll() },
     { name: 'audit', shown: () => paintAudit() },
     { name: 'safeguards', shown: () => renderSafeguards() },
     { name: 'neural', shown: () => neuralView.show(), left: () => { const view = neuralView.loaded(); if (view) view.deactivate(); } },
@@ -1172,31 +702,6 @@ const sections = createSections({
 function currentTab() { return sections.current(); }
 function switchTab(name) { sections.choose(name); }
 $$('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
-
-/*
- * The Exposure screen's controls (features/exposure/exposure-controls.ts):
- * scan, retry, cancel, open all, clear and older scans, the history-depth
- * preference, and the lists' disclosures, presses and typed questions.
- */
-bindExposureControls({
-  $: selector => $(selector),
-  current: () => exposureState(),
-  mutate: change => pageStore.mutate('exposure', change),
-  tally: current => exposureView.tally(current),
-  request: () => exposureScreen.request(),
-  refreshScan: () => exposureScreen.refreshScan(),
-  load: options => loadExposure(options),
-  cancel: () => exposureScreen.cancel(),
-  toggleAll: () => exposureScreen.toggleAll(),
-  clearHistory: () => exposureScreen.clearHistory(),
-  loadHistory: options => exposureScreen.loadHistory(options),
-  loadReport: scanId => exposureScreen.loadReport(scanId),
-  verify: fingerprint => exposureScreen.verify(fingerprint),
-  accept: fingerprint => exposureScreen.accept(fingerprint),
-  probe: fingerprint => exposureScreen.probe(fingerprint),
-  remember: (key, value) => localStorage.setItem(key, value),
-  isDisclosure: target => target instanceof HTMLDetailsElement
-});
 
 /*
  * The layers over the workbench (features/workbench/workbench-layers.ts): the

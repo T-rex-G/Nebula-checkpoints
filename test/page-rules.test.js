@@ -482,6 +482,7 @@ const HANDOFFS = Object.freeze({
   'placingFor <- me': 'reads the provider, cache scope and login into a frozen copy, as a selection is queued, and keeps nothing else (features/workbench/upload-queue.ts)',
   'placingFor <- work': 'reads the owner, repository and branch, strings, into a frozen copy, as a selection is queued (features/workbench/upload-queue.ts)',
   'reader.setAvatar <- me': 'sets the two avatars\' address from the reader\'s avatar URL, a string, and keeps nothing (app/session.ts)',
+  'record <- file': 'answers the same open file, read-only, or null, for the composition to read whether it has unsaved changes; it keeps nothing (app/dom.ts)',
   'record <- caps': 'answers the same capabilities, read-only, or null, for the composition to read each flag; it keeps nothing (app/dom.ts)',
   'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
   'record <- work': 'answers the same open repository, read-only, or null, for the composition to read its owner and name; it keeps nothing (app/dom.ts)',

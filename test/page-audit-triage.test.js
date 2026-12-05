@@ -73,6 +73,12 @@ check('the audit\u2019s words for days and decisions, and the reasons offered fo
   assert.strictEqual(at.auditMoment(null), new Date(null).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }));
   assert.strictEqual(at.auditMoment('x'), '');
   assert.deepStrictEqual(at.TRIAGE_EVENT_WORD, { 'false-positive': 'Marked a false positive', 'accepted-risk': 'Accepted the risk' });
+  /* A decision is called by the words the page has for it, and by nothing else, whatever the server names it. */
+  assert.strictEqual(at.triageEventWord('false-positive'), 'Marked a false positive');
+  assert.strictEqual(at.triageEventWord('accepted-risk'), 'Accepted the risk');
+  for (const other of ['constructor', 'toString', '__proto__', 'hasOwnProperty', '', undefined, null, 7, { toString: () => 'accepted-risk' }]) {
+    assert.strictEqual(at.triageEventWord(other), undefined, `${String(other)} has no word`);
+  }
   assert.strictEqual(at.reasonOptions(VOCABULARY, 'false-positive'), '<option value="validated" selected>Checked before use</option><option value="test-only">Test code</option>');
   assert.strictEqual(at.reasonOptions(VOCABULARY, 'accepted-risk'), '<option value="mitigated" selected>Mitigated &amp; watched</option>');
   assert.strictEqual(at.reasonOptions({}, 'accepted-risk'), '');

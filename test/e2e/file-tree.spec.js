@@ -55,6 +55,25 @@ test('a menu acts on the entry it was opened for, not on every entry whose menu 
   expect(protects).toEqual([{ repo: 'acme/demo', path: 'b.txt', on: true }]);
 });
 
+/* A file locked by a wider rule is not unlocked from its own menu: the reader is told where the rule is, and taken there. */
+test('a file locked by a wildcard is sent to Safeguards, where its rule is, and nothing is unlocked', async ({ page }) => {
+  await mockTask20Api(page);
+  await serveTree(page, [entry('a.txt')]);
+  const posted = [];
+  await page.route('**/api/safety', route => {
+    if (route.request().method() === 'POST') posted.push(route.request().postDataJSON());
+    return route.fulfill({ json: { readOnly: false, freezeSync: false, protected: { 'acme/demo': ['*.txt'] } } });
+  });
+  await openRepository(page);
+  await showTree(page);
+  await rowOf(page, 'a.txt').dispatchEvent('contextmenu');
+  await expect(page.locator('#modalBody [data-mi="protect"]')).toHaveText('Unprotect file');
+  await page.locator('#modalBody [data-mi="protect"]').click();
+  await expect(page.locator('.toast').filter({ hasText: 'a.txt is protected by a wildcard or folder policy' })).toBeVisible();
+  await expect(page.locator('#tab-safeguards')).toHaveClass(/\bactive\b/);
+  expect(posted).toEqual([]);
+});
+
 test('a tree read for a repository left behind is not drawn over the one opened since', async ({ page }) => {
   await mockTask20Api(page);
   let release;

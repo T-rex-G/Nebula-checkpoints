@@ -122,6 +122,26 @@ test('the last kept audit stands in until the next, and the watch says what was 
   await expect(watch).toHaveAttribute('data-folded', 'true');
 });
 
+/* A point far above its audit in the list brings the audit into view as it opens it. */
+test('a point opens its audit where the reader can see it, however far down the list it is kept', async ({ page }) => {
+  const full = riskyResult();
+  const now = Date.now();
+  const kept = Array.from({ length: 12 }, (_, k) => ({
+    ...full, commitSha: (k + 1).toString(16).padStart(40, 'a'), ref: 'main', score: 40 + k * 4, grade: 'D', capped: false, capReason: null,
+    auditedAt: new Date(now - (12 - k) * DAY).toISOString(), findings: full.findings.slice(0, 1)
+  }));
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', auditHistorySeed: kept });
+  await page.goto('/#/sandbox/demo@main/audit');
+  const history = page.locator('#tab-audit .audit-history');
+  const dot = history.locator('.audit-trend-dot').first();
+  await expect(dot).toBeVisible({ timeout: 15000 });
+  await dot.scrollIntoViewIfNeeded();
+  await dot.click();
+  const opened = history.locator('details[open]');
+  await expect(opened).toHaveCount(1);
+  await expect(opened.locator('summary')).toBeInViewport();
+});
+
 test('an audit is kept and compared by the server, and a second press clears every kept audit', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/#/sandbox/demo@main/audit');

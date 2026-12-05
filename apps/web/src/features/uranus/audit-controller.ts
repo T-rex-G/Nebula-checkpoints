@@ -91,7 +91,7 @@ export interface AuditControllerDeps {
   readonly screen: { render(view: unknown, handlers: Record<string, unknown>): void; clear(): void; present(): boolean };
   /* Whether the audit is the tool showing. */
   readonly shown: () => boolean;
-  readonly site: { link(): unknown; open(options: unknown): void };
+  readonly site: { link(): unknown; open(options: { readonly check: boolean }): void };
   readonly history: {
     load(): void;
     watch(options: { force: boolean }): unknown;
@@ -101,7 +101,8 @@ export interface AuditControllerDeps {
   };
   readonly triage: { decide(finding: unknown): unknown; reopen(finding: unknown): unknown; history(finding: unknown): unknown };
   readonly openFinding: (finding: unknown) => unknown;
-  readonly copyPrompt: (text: unknown) => unknown;
+  /* A fix prompt onto the clipboard; true once it is there. */
+  readonly copyPrompt: (text: string) => Promise<boolean>;
   readonly copyText: (text: string) => Promise<void>;
   readonly toast: (message: string, kind?: string) => void;
   readonly download: (name: string, text: string, type: string) => void;
@@ -157,7 +158,7 @@ export function createAuditController(deps: AuditControllerDeps): AuditControlle
   function handlers(): Record<string, unknown> {
     const view = (): AuditView => drawn;
     return {
-      onSiteOpen: (options: unknown) => deps.site.open(options),
+      onSiteOpen: (options: { readonly check: boolean }) => deps.site.open(options),
       onRun: () => run(),
       onWatchCheck: () => deps.history.watch({ force: true }),
       /* A redraw restores open rows, which fires toggle again: only a change the reader made is acted on. */
@@ -210,7 +211,7 @@ export function createAuditController(deps: AuditControllerDeps): AuditControlle
       onQuery: (query: unknown) => { Object.assign(view(), { query: String(query || '').slice(0, 120), limit: 0 }); paint(); },
       onMore: (limit: number) => { view().limit = limit; paint(); },
       onOpen: (finding: unknown) => deps.openFinding(finding),
-      onCopy: (finding: unknown) => deps.copyPrompt(field(finding, 'prompt')),
+      onCopy: (finding: unknown) => deps.copyPrompt(text(field(finding, 'prompt'))),
       onCopyAll: async () => {
         try { await deps.copyText(deps.reports.allPrompts(view().result)); deps.toast('Every fix prompt copied', 'ok'); }
         catch { deps.toast('The clipboard is not available here', 'err'); }

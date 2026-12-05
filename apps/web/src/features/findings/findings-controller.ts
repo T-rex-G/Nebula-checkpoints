@@ -13,7 +13,8 @@
  * is read again are kept: they belong to the repository, not to the read.
  */
 import { field, items } from '../../platform/values.ts';
-import type { Filters, ShownFinding, View } from './findings-model.ts';
+import type { InboxFinding } from '../../../../../packages/contracts/src/findings.ts';
+import type { Filters, ModelOptions, ShownFinding, View } from './findings-model.ts';
 import type { Decision, InboxActions, InboxUiState } from './FindingsInbox.tsx';
 
 export interface FindingsState extends InboxUiState {
@@ -30,7 +31,7 @@ export interface FindingsState extends InboxUiState {
 }
 
 export interface FindingsDeps {
-  readonly api: (path: string, options?: unknown) => Promise<unknown>;
+  readonly api: (path: string, options?: { readonly method: string; readonly body: unknown }) => Promise<unknown>;
   /* The signed-in identity, and the session it belongs to. */
   readonly identity: () => unknown;
   readonly epoch: () => unknown;
@@ -43,13 +44,14 @@ export interface FindingsDeps {
   /* The filters written into the address, so they survive a reload. */
   readonly writeRoute: (filters: Filters) => void;
   readonly parseFilters: (query: unknown) => Filters;
-  readonly model: (inbox: unknown, filters: Filters | null, options: { labelOf(item: ShownFinding): string; ownersOf(item: ShownFinding): unknown }) => View;
+  /* The inbox as the server answered it, read into what is on screen (findings-model.ts's model). */
+  model(inbox: unknown, filters: Filters | null, options: ModelOptions): View;
   /* Whether the inbox's place on the page is there to draw in. */
   readonly present: () => boolean;
   readonly render: (view: View, state: FindingsState, actions: InboxActions) => void;
   /* Where the inbox is drawn, and its search field's focus and caret, kept across a redraw. */
   readonly focus: { search(): { caret: number | null } | null; restore(caret: number | null): void };
-  readonly codeowners: { ownersOf(rules: unknown, path: unknown): unknown[]; revive(rules: unknown): unknown };
+  readonly codeowners: { ownersOf(rules: unknown, path: unknown): string[]; revive(rules: unknown): unknown };
   readonly exposureLabel: (rule: unknown) => string;
   readonly openTool: (owner: string, repo: string, tool: string) => unknown;
   readonly invalidatePosture: () => void;
@@ -85,7 +87,7 @@ export function createFindingsInbox(deps: FindingsDeps): FindingsInboxController
   /* Bumped when the inbox is let go of: owners read before then are not kept. */
   let cleared = 0;
 
-  const ownersOf = (item: ShownFinding): unknown => {
+  const ownersOf = (item: InboxFinding): readonly string[] => {
     const rules = state.owners.get(repoKey(item));
     return Array.isArray(rules) ? deps.codeowners.ownersOf(rules, field(item, 'path')) : [];
   };

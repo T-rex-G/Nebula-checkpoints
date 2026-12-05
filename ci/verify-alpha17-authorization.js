@@ -4,6 +4,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+/* The harnesses' canonical JSON, from their own directory: this verifier loads nothing from the product. */
+const { stableJson } = require('./alpha17-json');
 
 const AUTHORIZATION_SCHEMA_VERSION = '1.3.0';
 const ALLOWED_JOBS = Object.freeze(['github', 'hosted']);
@@ -22,13 +24,6 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');

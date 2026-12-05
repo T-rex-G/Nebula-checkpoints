@@ -597,6 +597,12 @@ function expectedPrefix(artifact) {
   return 'manual.';
 }
 
+/*
+ * The qualification tooling's canonical JSON: the server's stored form
+ * (apps/api/src/platform/values/stable-hash.ts), written here because a
+ * qualification program must not load the server it qualifies. It is held
+ * equal to the server's on every value by test/canonical-json-forms.test.js.
+ */
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -944,5 +950,6 @@ module.exports = Object.freeze({
   validateHistoricalEvidenceEnvelope,
   verifyHostedOperatorSignature,
   verifyRestoreWitness,
-  artifactTypeForLabel
+  artifactTypeForLabel,
+  stableJson
 });

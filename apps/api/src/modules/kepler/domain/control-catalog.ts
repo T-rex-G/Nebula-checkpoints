@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MUTATION_ID, POLICY_KEY } from '../../../../../../packages/contracts/src/ids.ts';
+/* Catalogue and mapping hashes are recorded evidence, taken over the server's stored form. */
+import { stableJson } from '../../../platform/values/stable-hash.ts';
 
 const CATALOG_ID = 'nebulaverse-control-catalog';
 const CATALOG_VERSION = '1.7.0';
@@ -46,18 +48,6 @@ function isPlainObject(value: unknown): value is Fields {
 /* Own entries only: an inherited name such as `constructor` is not a catalogue entry. */
 function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
-}
-
-/*
- * The catalogue's canonical JSON: catalogue and mapping hashes are recorded
- * evidence, so this stays byte for byte (one of the server's eight copies,
- * unified only with proof in Phase G).
- */
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  const record = value as Fields;
-  return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
 }
 
 function sha256(value: unknown): string {

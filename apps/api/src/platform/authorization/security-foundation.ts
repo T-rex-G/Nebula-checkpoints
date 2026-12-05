@@ -3,6 +3,12 @@ import { memorySingleUseStore } from '../rate-limit/single-use-store.ts';
 import { property } from '../values/fields.ts';
 import { ASSURANCE_LEVELS } from '../../../../../packages/contracts/src/mutation.ts';
 import { isCommitSha } from '../../../../../packages/contracts/src/ids.ts';
+/*
+ * Tokens and scope hashes are taken over the contract's canonical JSON. Every
+ * value hashed here is built of strings and numbers, where that form writes
+ * the bytes this module's own copy wrote (test/canonical-json-forms.test.js).
+ */
+import { stableJson } from '../../../../../packages/contracts/src/canonical-json.ts';
 
 const TOKEN_VERSION = 1;
 const STEP_UP_ACTION_NAMES = Object.freeze([
@@ -31,25 +37,6 @@ export class SecurityTokenError extends Error {
 
 /* A token's claims, and anything a caller hands in as claims or bindings. */
 type Claims = Readonly<Record<string, unknown>>;
-
-/*
- * Sorted keys, nothing else: undefined and toJSON are left to JSON.stringify.
- * Scope hashes are bound into signed grants, so this stays byte for byte; the
- * server's other canonical-JSON copies differ, and Phase G unifies them only
- * with proof that no recorded value moves.
- */
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
-  if (value && typeof value === 'object') {
-    const record = value as Claims;
-    return Object.fromEntries(Object.keys(record).sort().map(key => [key, stableValue(record[key])]));
-  }
-  return value;
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(stableValue(value));
-}
 
 export function scopeHash(scope: unknown): string {
   return createHash('sha256').update(stableJson(scope)).digest('base64url');

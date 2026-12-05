@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomBytes, sign, timingSafeEqual } from 'node:crypto';
 import type { KeyLike } from 'node:crypto';
 import { property } from '../../../platform/values/fields.ts';
+/* Its tokens are signed over the contract's canonical JSON; what it signs is strings and numbers (test/canonical-json-forms.test.js). */
+import { stableJson } from '../../../../../../packages/contracts/src/canonical-json.ts';
 
 const API_VERSION = '2022-11-28';
 const STATE_VERSION = 1;
@@ -37,24 +39,6 @@ function safeEqual(left: unknown, right: unknown): boolean {
   const a = Buffer.from(String(left || ''), 'utf8');
   const b = Buffer.from(String(right || ''), 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/*
- * Sorted keys, nothing else, as the security foundation's: undefined and
- * toJSON are left to JSON.stringify. The state token's signature is over these
- * bytes, so they stay byte for byte; Phase G unifies the copies only with proof.
- */
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
-  if (value && typeof value === 'object') {
-    const record = value as Fields;
-    return Object.fromEntries(Object.keys(record).sort().map(key => [key, stableValue(record[key])]));
-  }
-  return value;
-}
-
-function stableJson(value: unknown): string {
-  return JSON.stringify(stableValue(value));
 }
 
 function encodeJson(value: unknown): string {

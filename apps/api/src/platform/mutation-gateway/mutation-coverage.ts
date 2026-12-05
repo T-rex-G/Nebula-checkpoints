@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { deepFreeze } from '../../../../../packages/contracts/src/guards.ts';
 import type { ExecutionContract } from '../../../../../packages/contracts/src/mutation.ts';
+/* Batch ids and hashes are recorded as evidence, taken over the server's stored form. */
+import { stableJson } from '../values/stable-hash.ts';
 
 export const MAX_FILE_BATCH_ITEMS = 100;
 export const MAX_FILE_BATCH_PAYLOAD_BYTES = 2 * 1024 * 1024;
@@ -19,22 +21,6 @@ export class MutationCoverageError extends Error {
 }
 /* The module's exports were frozen whole, the class with them. */
 Object.freeze(MutationCoverageError);
-
-/*
- * This module's canonical JSON, kept byte for byte: batch ids and hashes are
- * recorded as evidence, so they must not move. Of the server's eight copies of
- * the idea, three variants differ on undefined and on objects with toJSON; they
- * are unified only with proof over every input each one hashes (the mission
- * ledger, D3: carried to Phase G).
- */
-export function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const record = value as Readonly<Record<string, unknown>>;
-    return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function hash(value: unknown): string {
   return createHash('sha256').update(stableJson(value)).digest('hex');

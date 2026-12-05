@@ -4059,3 +4059,30 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Tests.** `test/run-unit-tests.test.js` works over a fixture tree. It covers: what is discovered and in what order; exclusions refused for a missing program and for a script that does not run it; a failure that does not stop the programs after it; a program stopped at its limit; `--list`; and an unknown argument refused before anything runs.
 - **Mutants.** 9, every one caught: an exclusion naming a missing program accepted; an exclusion its script does not run accepted; the gate stopping at its first failure; a stopped program reported as some other failure; a failing exit taken as a pass; the excluded programs run by the gate too; an unknown argument ignored; a hook put back around the gate; and the gate without the build verification.
 - **Checks.** The whole gate ran forward and in reverse, and 394 of its 395 programs passed both ways in 268 s. The other one is the release test: it refuses a working tree with untracked files, so it fails in a worktree and passes in the landing's checkout. Also the nine mutants, the syntax gate, lint, and the release test and secret scan in the landing's checkout.
+
+### G3 — Canonical JSON: two forms, each written once per trust domain
+
+- **What was there.** D1 counted eight canonical-JSON copies in the server, in three forms, and carried their unification to Phase G: unify them "only with proof over every value each one hashes". A count across the whole repository found twelve, six in the server and six in the CI harnesses and the qualification tooling. They wrote three forms.
+  - **The contract's form** (`packages/contracts/src/canonical-json.ts`): a plain object's keys are sorted at every depth, and anything else is left to `JSON.stringify`.
+  - **The stored form**: every object's keys are sorted, an `undefined` member is written as `undefined`, and no `toJSON` is called. It was written in `stable-hash.ts`, the control catalogue, the mutation coverage and all six tooling copies.
+  - **A third form**, in the security foundation and the GitHub App client: every object's keys are sorted, then the result goes to `JSON.stringify`.
+- **What changed.**
+  - **The security foundation and the GitHub App client** now take the contract's form for the step-up grants, CSRF tokens and scope hashes, and for the GitHub App's state tokens and JWTs. The third form differs from the contract's only on an object that is not plain, such as a Date or a class instance. Every value these two hash is a literal of strings and numbers: the scopes are built by `stepUpScopeFor` alone, and the token payloads, header and claims are literals. So no byte moves.
+  - **The control catalogue and the mutation coverage** now take the server's stored form from `stable-hash.ts`, which they matched letter for letter. A batch item may hold `undefined`, so those hashes keep the stored form, not the contract's.
+  - **The tooling's six copies become two.** The CI harnesses take `ci/alpha17-json.js`; the qualifier compares that directory whole, and the authorization verifier still loads nothing outside it. The qualification tooling (`src/public-alpha-qualification.js` and `scripts/sign-restore-witness.js`) takes `src/qualification-evidence.js`. Both stay apart from the server's copy, because a qualification program must not load the server it qualifies.
+  - Twelve copies are now four, in two forms.
+- **The proof.** `test/canonical-json-forms.test.js` keeps the retired implementations verbatim and shows six things:
+  - **The corpus.** It has 56 values: `undefined` members and elements, sparse arrays, functions, symbols, Dates, class instances, a Map, a Set, a Buffer and a typed array, null-prototype objects, objects with their own or an inherited `toJSON`, a getter, a `__proto__` key, a lone surrogate, and three of the repository's own JSON records. Every copy of the stored form, retired or kept, writes the same bytes on every one of them.
+  - **Where the third form parts from the contract.** It agrees with the contract on all 42 of the corpus's plain values. The two cases where they part, a Date and a class instance, are shown.
+  - **Every step-up scope.** Each action's scope is built as `stepUpScopeFor` builds it, and each route's as the routes do. Every one holds only strings and numbers, and the contract writes the same bytes for it that the retired copy did.
+  - **Bytes recorded before the change, and held after.** These are the seven scope hashes, a CSRF token, a step-up grant (still verified after the change), a state token, a JWT's header and claims, all eight control catalogues' hashes, a mapping hash, and a batch's ids and hash with an `undefined` member among its items.
+  - **The same bytes from outside the test.** A separate recorder, run against the tree before and after, printed byte-identical output for every scope, token, catalogue, mapping and batch.
+  - **A census.** A rule over the syntax tree of every program in the server, the page, the contracts and the tooling finds canonical JSON written in these four places and nowhere else.
+- **Counted.** Four type assertions went with the retired copies: 464 become 460 (`test/oracles/type-assertions.json`).
+- **Mutants.** 9, every one caught:
+  - the stored form dropping an `undefined` member;
+  - the contract sorting a non-plain object;
+  - either tooling copy keeping an object's own key order;
+  - a scope, a GitHub App token, a catalogue or a batch hashed over another form;
+  - a copy written again elsewhere.
+- **Checks.** The verify job's gates with the seven PostgreSQL suites, the production audit, the secret scan and the staging gate; every server-backed suite of the security foundation and the GitHub App; and the release test and the secret scan in the landing's checkout.

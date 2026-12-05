@@ -11,6 +11,7 @@ const {
   validateEvidenceEnvelope
 } = require('../src/qualification-evidence');
 const { verifyLiveTargetBinding } = require('./verify-alpha17-authorization');
+const { stableJson } = require('./alpha17-json');
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 function fail(message, code) {
@@ -25,13 +26,6 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function sha256(value) {
   const input = Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8');

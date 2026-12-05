@@ -5,8 +5,13 @@
  * not the shared contracts' canonical JSON (packages/contracts/src/
  * canonical-json.ts): it writes an `undefined` member as `undefined`, and
  * reads a value with `toJSON` as the object it is, not the value it turns
- * into. Stored event ids, evidence payload hashes and the session's
- * account merge were all taken over these bytes, so they must never change.
+ * into. Stored event ids, evidence payload hashes, the session's account
+ * merge, the control catalogue's hashes and the mutation coverage's batch ids
+ * were all taken over these bytes, so they must never change. The CI harnesses
+ * (ci/alpha17-json.js) and the qualification tooling
+ * (src/qualification-evidence.js) write the same form themselves, because they
+ * must not load the server; test/canonical-json-forms.test.js holds all three
+ * equal on every value.
  */
 import crypto from 'node:crypto';
 import { sha256Hmac } from '../crypto/hmac.ts';

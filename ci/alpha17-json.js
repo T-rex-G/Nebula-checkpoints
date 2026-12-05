@@ -13,6 +13,13 @@ function hasExactKeys(value, keys) {
     && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
 }
 
+/*
+ * The harnesses' canonical JSON: the server's stored form
+ * (apps/api/src/platform/values/stable-hash.ts), written here because this
+ * directory is compared whole by the qualifier and loads nothing from the
+ * product. It is held equal to the server's on every value by
+ * test/canonical-json-forms.test.js.
+ */
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value && typeof value === 'object') {

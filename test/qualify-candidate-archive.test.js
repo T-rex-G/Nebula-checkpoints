@@ -272,13 +272,9 @@ if (fs.existsSync(require('path').join(__dirname, 'tamper-matrix'))) {
   fs.appendFileSync(process.env.NV_STAGING_MATRIX_REPORT_PATH, ' ');
 }
 `);
-  fs.writeFileSync(path.join(candidate, 'scripts', 'copy-vendor.js'), `'use strict';
-require('fs').writeFileSync(require('path').join(__dirname, '..', 'vendor-copy.marker'), 'copied\\n');
-`);
   fs.writeFileSync(path.join(candidate, 'scripts', 'build-web.js'), `'use strict';
 const fs = require('fs');
 const path = require('path');
-if (!fs.existsSync(path.join(__dirname, '..', 'vendor-copy.marker'))) process.exit(7);
 fs.writeFileSync(path.join(__dirname, '..', 'web-build.marker'), 'built\\n');
 `);
   /*
@@ -315,7 +311,6 @@ const fixtureTrustedProgramPaths = Object.freeze([
   'package-lock.json',
   'scripts/test-matrix.js',
   'scripts/fake-browser.js',
-  'scripts/copy-vendor.js',
   'scripts/build-web.js',
   'scripts/audit-production.js'
 ]);
@@ -335,7 +330,6 @@ function fixtureClaimRequirements() {
     'playwright.config.js',
     'playwright.integration.config.js',
     'scripts/test-matrix.js',
-    'scripts/copy-vendor.js',
     'scripts/check-secrets.js',
     'scripts/audit-production.js',
     'scripts/build-web.js',
@@ -608,7 +602,7 @@ assert.deepStrictEqual(
     'candidate/',
     'candidate/package.json',
     'candidate/scripts/test-matrix.js',
-    'candidate/scripts/copy-vendor.js'
+    'candidate/scripts/build-web.js'
   ]),
   { rootName: 'candidate' }
 );
@@ -739,7 +733,6 @@ try {
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.subjectSha256, expectedSha256);
   assert.strictEqual(result.candidateRoot, path.join(extractDir, 'candidate-fixture'));
-  assert.strictEqual(fs.existsSync(path.join(result.candidateRoot, 'vendor-copy.marker')), true);
   assert.strictEqual(fs.existsSync(path.join(result.candidateRoot, 'web-build.marker')), true,
     'the candidate must build its page before any program starts its server');
   assert.strictEqual(fs.existsSync(path.join(result.candidateRoot, 'lifecycle.marker')), false);

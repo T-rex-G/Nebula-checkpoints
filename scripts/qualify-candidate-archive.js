@@ -518,7 +518,7 @@ function validateArchiveEntries(entries) {
   if (
     !seen.has(`${rootName}/package.json`) ||
     !seen.has(`${rootName}/scripts/test-matrix.js`) ||
-    !seen.has(`${rootName}/scripts/copy-vendor.js`)
+    !seen.has(`${rootName}/scripts/build-web.js`)
   ) {
     fail('archive is missing the candidate qualification entry points');
   }
@@ -679,7 +679,6 @@ const DEFAULT_TRUSTED_PROGRAM_PATHS = Object.freeze([
   'playwright.config.js',
   'playwright.integration.config.js',
   'scripts/test-matrix.js',
-  'scripts/copy-vendor.js',
   'scripts/check-secrets.js',
   /*
    * The production audit gate runs from the candidate, so it has to be
@@ -1119,16 +1118,12 @@ function qualifyCandidateArchive(options) {
     label: 'candidate npm ci',
     timeoutMs: COMMAND_TIMEOUTS_MS.install
   });
-  runCommand(process.execPath, ['scripts/copy-vendor.js'], {
-    cwd: candidateRoot,
-    env: environment,
-    label: 'candidate reviewed vendor copy',
-    timeoutMs: COMMAND_TIMEOUTS_MS.gate
-  });
   /*
    * The page is built from the candidate's own sources, as the host builds it
    * (ADR-091). The archive carries sources and never a build, and the server
-   * refuses to start without one, so every program below needs it.
+   * refuses to start without one, so every program below needs it. The build
+   * bundles the page's libraries from the pinned packages; nothing is copied
+   * into the tree first.
    */
   runCommand(process.execPath, ['scripts/build-web.js'], {
     cwd: candidateRoot,

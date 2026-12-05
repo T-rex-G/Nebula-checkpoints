@@ -6,7 +6,6 @@
  * in http/pipeline; where it is installed is policy, so it is installed here.
  */
 import { randomUUID } from 'node:crypto';
-import * as path from 'node:path';
 import type { Application } from 'express';
 import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
@@ -15,9 +14,8 @@ import {
   apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, correlationId, jsonBody, maintenanceMode, retireLegacyCookies,
   securityHeaders, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
-import { registerProbeRoutes, registerPublicFileRoutes, registerVendorRoute, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
+import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
-import { fetchWithDeadline } from '../platform/network/timed-fetch.ts';
 import { rateLimitIdentity } from '../platform/rate-limit/rate-limit-identity.ts';
 import type { Release, Settings } from './configuration.ts';
 import type { Core } from './core.ts';
@@ -67,7 +65,6 @@ export function registerPipeline(app: Application, release: Release, settings: S
     configuredOrigin: () => String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || ''),
     webRoot: release.webRoot
   });
-  registerVendorRoute(app, { fetch: fetchWithDeadline, vendorRoot: path.join(release.root, 'public', 'vendor') });
   /* GitHub's webhook deliveries: the sender's rate, then the delivery, read raw for their signature before the JSON parser. */
   const { allowWebhookRequest } = createWebhookLimiter({ counter: core.apiRateLimitStore });
   const { receiveGithubWebhook } = createWebhookIntake({

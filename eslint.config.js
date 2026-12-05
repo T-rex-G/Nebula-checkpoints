@@ -22,7 +22,6 @@ module.exports = [
   {
     ignores: [
       'node_modules/**',
-      'public/vendor/**',
       'dist/**',
       'coverage/**',
       'playwright-report/**',

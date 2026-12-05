@@ -237,8 +237,8 @@ through a separately trusted harness; the repository workflow does not claim to
 sandbox arbitrary hostile candidate code.
 
 Exact-archive qualification runs `npm ci` with lifecycle scripts disabled in a
-minimal allowlisted environment and invokes the reviewed vendor-copy step
-explicitly. Ambient CI tokens, npm credentials, `NODE_OPTIONS`, and unrelated
+minimal allowlisted environment, then builds the page from the candidate's own
+sources with the reviewed build program; nothing is copied into the tree first. Ambient CI tokens, npm credentials, `NODE_OPTIONS`, and unrelated
 variables are not inherited by candidate tests. This limits accidental secret
 exposure; it is not a network sandbox for malicious code.
 

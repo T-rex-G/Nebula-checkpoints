@@ -9,7 +9,7 @@
  *
  * Both were recorded from the monolith before it was decomposed. A change to
  * either is a change to the security surface; it must be intended, and listed
- * in INTENDED_CHANGES with its reason, or the test fails.
+ * in test/oracles/intended-changes.js with its reason, or the test fails.
  *
  * `node test/architecture-oracles.test.js --write` records the current server.
  */
@@ -18,23 +18,12 @@ const fs = require('fs');
 const path = require('path');
 const { currentRoutePolicy } = require('./oracles/current-route-policy');
 const { runNegativeMatrix } = require('./oracles/negative-matrix');
+const { INTENDED_CHANGES } = require('./oracles/intended-changes');
 
 const root = path.resolve(__dirname, '..');
 const POLICY_FILE = path.join(__dirname, 'oracles', 'route-policy.json');
 const MATRIX_FILE = path.join(__dirname, 'oracles', 'negative-matrix.json');
 const WRITE = process.argv.includes('--write');
-
-/*
- * Intended differences from the recorded monolith, each with its reason. A
- * route listed here may be absent now; nothing else about the surface may move.
- */
-const INTENDED_CHANGES = Object.freeze({
-  removedRoutes: Object.freeze({}),
-  removedMiddleware: Object.freeze({
-    'stripped-public-assets': 'The browser build removes source comments and names every file by its content; ' +
-      'the run-time stripper served files that no longer exist (Phase B2).'
-  })
-});
 
 function withoutIntended(policy) {
   return {

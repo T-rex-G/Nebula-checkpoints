@@ -92,11 +92,12 @@ function admitAll(hub, key, limit = 1000) {
    * ---- What the page is told, and what it is served ----
    * Replaces upload-transport-choice's check that the published Git Data
    * boundary was the composition's own constant (contentsMaxMb), verify.js's
-   * that the vendor route read the pinned copies in public/vendor, and its
-   * that the probes were registered. The page labels a queued file against
-   * the ceilings the server publishes, so each must be the one the server
-   * holds; a pinned library must come from the release, not from a CDN; and
-   * readiness must say a database is not configured, not that it is down.
+   * that the (now retired) vendor route read the pinned copies, and its that
+   * the probes were registered. The page labels a queued file against the
+   * ceilings the server publishes, so each must be the one the server holds;
+   * a pinned library must come from the release's own build, not from a CDN,
+   * and its old vendor path must be no file at all (ADR-091); and readiness
+   * must say a database is not configured, not that it is down.
    */
   {
     const outbound = standInForOutbound([]);
@@ -112,11 +113,18 @@ function admitAll(hub, key, limit = 1000) {
       );
       assert.equal(limits.uploadMax, settings.uploadMaxMb * MB, 'and the ceiling the server holds is the one it publishes');
 
-      const file = 'codemirror/5.65.16/codemirror.min.js';
-      const served = await fetch(`${application.url}/vendor/${file}`);
-      assert.equal(served.status, 200, 'a pinned library is served');
-      const pinned = require('node:fs').readFileSync(require('node:path').join(application.release.root, 'public', 'vendor', file));
-      assert(Buffer.from(await served.arrayBuffer()).equals(pinned), 'a pinned library is served from the release\'s own copy');
+      const shell = await (await fetch(`${application.url}/`)).text();
+      const entry = /src="(\/build\/index-[^"]+\.js)"/.exec(shell);
+      assert(entry, 'the page names its built entry');
+      const served = await fetch(`${application.url}${entry[1]}`);
+      assert.equal(served.status, 200, 'the built entry is served');
+      const built = require('node:fs').readFileSync(require('node:path').join(application.release.root, 'dist', 'web', ...entry[1].split('/').filter(Boolean)));
+      const bytes = Buffer.from(await served.arrayBuffer());
+      assert(bytes.equals(built), 'the page is served from the release\'s own build');
+      assert(bytes.includes('DOMPurify 3.5.1'), 'and a pinned library with it, bundled');
+      for (const retired of ['/vendor/codemirror/5.65.16/codemirror.min.js', '/vendor/dompurify/3.5.1/purify.min.js']) {
+        assert.equal((await fetch(`${application.url}${retired}`)).status, 404, `${retired} is no longer served`);
+      }
 
       const readiness = await fetch(`${application.url}/readyz`);
       assert.deepEqual([readiness.status, await bodyOf(readiness)], [200, { ok: true, database: 'optional-not-configured' }],

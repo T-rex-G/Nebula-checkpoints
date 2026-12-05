@@ -23,7 +23,8 @@
  *     snapshots kept to the deployment's count, and stored events paged without
  *     repeat or gap (test/composition-postgres.test.js);
  *   - a folder move checked at both ends (test/workbench-collaboration-routes.test.js);
- *     the vendor fallback allowlisted and bounded (test/platform-routes.test.js);
+ *     no vendor route, so nothing is fetched from a CDN on a visitor's behalf
+ *     (test/platform-routes.test.js);
  *     the scanner status served (test/identity-security-routes.test.js);
  *   - and no control byte in the server's code: the release scan refuses one
  *     (test/secret-scanner.test.js).

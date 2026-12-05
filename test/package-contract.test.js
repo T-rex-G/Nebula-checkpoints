@@ -162,15 +162,13 @@ assert.strictEqual(JSON.parse(read('node_modules/dompurify/package.json')).versi
   const builtEntry = fs.readdirSync(path.join(root, 'dist', 'web', 'build')).find(file => /^index-.+\.js$/.test(file));
   assert(builtEntry && read(`dist/web/build/${builtEntry}`).includes('DOMPurify 3.5.1'), 'the built page does not carry the pinned DOMPurify');
 }
-assert(read('scripts/copy-vendor.js').includes('dompurify/3.5.1/purify.min.js'), 'scripts/copy-vendor.js has a stale DOMPurify asset path');
-{
-  /* The vendor route serves the pinned DOMPurify and no other: its allowlist, as the route holds it. */
-  const { VENDOR_ALLOWLIST } = require('../apps/api/src/http/routes/vendor.ts');
-  assert.deepStrictEqual([...VENDOR_ALLOWLIST].filter(file => file.startsWith('dompurify/')), ['dompurify/3.5.1/purify.min.js'], 'the vendor route serves a stale DOMPurify');
-}
-assert(fs.existsSync(path.join(root, 'public/vendor/dompurify/3.5.1/purify.min.js')));
-assert(['3.4.12', '3.4.13', '3.4.16', '3.4.17'].every(version => !fs.existsSync(path.join(root, 'public/vendor/dompurify', version))),
-  'the vulnerable DOMPurify browser asset must not remain releasable');
+/*
+ * The page's DOMPurify is the one its build bundles. The vendored copies, and
+ * the route that served them, are retired (ADR-091): no copy of any version --
+ * the vulnerable ones included -- is left to release or to serve.
+ */
+assert(!fs.existsSync(path.join(root, 'public', 'vendor')), 'no vendored browser copy remains releasable');
+assert(!fs.existsSync(path.join(root, 'apps', 'api', 'src', 'http', 'routes', 'vendor.ts')), 'no route serves vendored copies');
 const task6Artifacts = [
   'apps/api/src/modules/identity-access/domain/alpha-access.ts',
   'apps/api/src/modules/identity-access/persistence/alpha-access-store.ts',
@@ -606,7 +604,7 @@ for (const forbidden of [
 ]) assert.strictEqual(shouldInclude(forbidden), false, forbidden);
 for (const allowed of [
   'apps/api/src/main.ts', '.env.example', '.gitignore', '.github/workflows/ci.yml',
-  'apps/web/src/main.tsx', 'public/vendor/marked/15.0.12/marked.min.js',
+  'apps/web/src/main.tsx', 'apps/web/public/manifest.webmanifest',
   ...task6Artifacts
 ]) assert.strictEqual(shouldInclude(allowed), true, allowed);
 

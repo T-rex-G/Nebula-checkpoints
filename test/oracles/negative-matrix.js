@@ -32,7 +32,6 @@ const SAMPLE_PARAMS = Object.freeze({
 });
 
 function samplePath(routePath) {
-  if (routePath === '/vendor/*') return '/vendor/oracle/0.0.0/missing.js';
   return routePath
     .replace(/:([A-Za-z]+)(\([^)]*\))?\??/g, (_, name) => SAMPLE_PARAMS[name] || 'p1')
     .replace(/\*/g, 'oracle');

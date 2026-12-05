@@ -19,6 +19,7 @@ const express = require('express');
 const identity = require('../apps/api/src/modules/identity-access/index.ts');
 const { locations } = require('./oracles/route-policy');
 const inventory = require('../docs/architecture/mission/ROUTE_INVENTORY.json');
+const { INTENDED_CHANGES } = require('./oracles/intended-changes');
 
 const root = path.resolve(__dirname, '..');
 const { AlphaAccessError, AlphaAccessOperationalError } = identity;
@@ -39,7 +40,13 @@ const { AlphaAccessError, AlphaAccessOperationalError } = identity;
   assert(boundaries[0].at.startsWith('apps/api/src/modules/identity-access/http/'), 'the boundary is registered by identity and access');
   const at = entries.indexOf(boundaries[0]);
   for (const route of inventory.routes) {
-    const index = entries.indexOf(routes.get(`${route.method} ${route.path}`));
+    const key = `${route.method} ${route.path}`;
+    /* A route the mission retired, with its reason, is registered nowhere -- before the boundary or behind it. */
+    if (INTENDED_CHANGES.removedRoutes[key]) {
+      assert(!routes.has(key), `${key} was retired and is registered again`);
+      continue;
+    }
+    const index = entries.indexOf(routes.get(key));
     assert(index >= 0, `${route.method} ${route.path} is registered`);
     assert.equal(index < at, route.beforeAlphaBoundary, `${route.method} ${route.path} stays ${route.beforeAlphaBoundary ? 'before' : 'behind'} the alpha boundary`);
   }

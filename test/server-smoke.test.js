@@ -294,9 +294,10 @@ async function waitForServer() {
     assert.strictEqual(unknownVendor.status, 404);
 
     /*
-     * Typefaces are served from this origin. The former Google Fonts proxy
-     * routes are gone, so a request for one must not resolve at all, and the
-     * vendored faces must be reachable without leaving the origin.
+     * Typefaces are served from this origin, as part of the page's build. The
+     * former Google Fonts proxy routes are gone, so a request for one must not
+     * resolve at all; the vendored copies and their route are retired too
+     * (ADR-091), and the built faces are reachable without leaving the origin.
      */
     for (const removed of [
       '/gstatic/s/dmsans/v11/abcdef.woff2',
@@ -316,8 +317,13 @@ async function waitForServer() {
       );
     }
 
-    const servedFont = await request('/vendor/fonts/public-sans-variable-latin.woff2');
+    const bodyFace = require('fs').readdirSync(path.join(root, 'dist', 'web', 'build')).find(file => /^public-sans-latin-wght-normal-.+\.woff2$/.test(file));
+    assert(bodyFace, 'the build carries the interface\'s body face');
+    const servedFont = await request(`/build/${bodyFace}`);
     assert.strictEqual(servedFont.status, 200, 'the interface must serve its own body face');
+    assert.match(String(servedFont.headers.get('content-type') || ''), /font\/woff2/, 'as a font');
+    const retiredFont = await request('/vendor/fonts/public-sans-variable-latin.woff2');
+    assert.strictEqual(retiredFont.status, 404, 'the retired vendor copy of it is no longer served');
 
     console.log('server smoke tests passed');
   } finally {

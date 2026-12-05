@@ -385,7 +385,7 @@ A signed reference snapshot is recovery evidence, not a complete independent Git
 - Offline drafts and queued writes remain available through the application's own browser store.
 - Markdown rendering fails closed if the sanitizer is unavailable.
 - Active repository content such as HTML, SVG, and XML is forced to download.
-- Stronger CSP directives, HSTS in production, CSRF app-header checks, and vendor proxy allowlists.
+- Stronger CSP directives, HSTS in production and CSRF app-header checks. The page's libraries and fonts are bundled by its build and served from this origin; no request leaves for a CDN.
 - Repository connections are confined to GitHub; unsupported provider selections fail before credential use or transport.
 - `/healthz` and `/readyz` distinguish process health from optional database readiness.
 - Raw upload routes apply a bounded built-in malware test signature gate before provider writes.

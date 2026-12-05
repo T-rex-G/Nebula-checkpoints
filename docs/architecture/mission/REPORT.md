@@ -23,13 +23,14 @@ checks each one ran.
 
 ## What was held
 
-- **The server's surface.** The route policy (194 routes and 13 pipeline steps,
-  in order) and the negative-request matrix (1,008 refusals and answers across
+- **The server's surface.** The route policy (195 routes and 14 pipeline steps,
+  in order) and the negative-request matrix (1,011 refusals and answers across
   8 caller contexts) were recorded from the monolith in A1–A3 and have never
-  been re-recorded. The server is held to them on every unit run. The
-  differences are the two intended removals listed with their reasons in
+  been re-recorded. The server is held to them on every unit run, less the two
+  intended removals listed with their reasons in
   `test/oracles/intended-changes.js`: the run-time stripper (B2) and the vendor
-  route (G1).
+  route (G1). It answers 194 routes and 13 steps in the recorded order, and
+  the matrix's other 1,008 answers are unchanged.
 - **The page's markup.** The DOM contract's 38 recordings (19 views, at
   desktop and phone sizes) are compared on every browser run. They were
   re-recorded five times, for interface changes made on purpose. Its decision

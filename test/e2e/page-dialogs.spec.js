@@ -7,8 +7,9 @@
  * confirmed over a newer version keeping the message typed in the dialog
  * the overwrite question replaced; a login typed
  * with a phone keyboard's dashes stopping step-up before anything is sent;
- * and the dialog answering no from its corner and handing focus back. The
- * modules are asked directly by test/page-dialogs.test.js.
+ * the dialog answering no from its corner and handing focus back; and the
+ * dialog growing from the control that opened it. The modules are asked
+ * directly by test/page-dialogs.test.js.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -145,4 +146,34 @@ test('the dialog answers no from its corner and hands focus back to what opened 
   await expect(page.locator('#scrim')).toBeHidden();
   await expect(page.locator('.toast').filter({ hasText: 'Repository deleted' })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement && document.activeElement !== document.body)).toBe(true);
+});
+
+/*
+ * The dialog grows from the control that opened it, as the palette does: its
+ * origin is that control's centre, in the dialog's own box. On a phone the
+ * control is the floating action, which holds focus once its menu closes;
+ * either way it is the control focus goes back to.
+ */
+test('the dialog grows from the control that opened it', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.goto('/');
+  await expect(ui.screen(page, 'overview')).toBeVisible();
+  await (await ui.action(page, 'Settings')).click();
+  const settings = ui.dialog(page, 'Settings');
+  await expect(settings).toBeVisible();
+  await page.waitForTimeout(400);
+  const origin = await page.locator('#modal').evaluate(node => node.style.getPropertyValue('--nv-origin'));
+  expect(origin, 'the dialog says where it grows from').toMatch(/^-?[\d.]+% -?[\d.]+%$/);
+  const box = await page.locator('#modal').boundingBox();
+  await page.locator('#modalClose').click();
+  await expect(page.locator('#scrim')).toBeHidden();
+  const opener = await page.evaluate(() => {
+    const at = document.activeElement.getBoundingClientRect();
+    return { x: at.x, y: at.y, width: at.width, height: at.height };
+  });
+  expect(opener.width * opener.height, 'focus is back on a control that can be seen').toBeGreaterThan(0);
+  const clamp = value => Math.max(-35, Math.min(135, value * 100));
+  const [x, y] = origin.split(' ').map(value => Number.parseFloat(value));
+  expect(Math.abs(x - clamp((opener.x + opener.width / 2 - box.x) / box.width))).toBeLessThan(12);
+  expect(Math.abs(y - clamp((opener.y + opener.height / 2 - box.y) / box.height))).toBeLessThan(12);
 });

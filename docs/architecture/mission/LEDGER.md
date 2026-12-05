@@ -3917,8 +3917,18 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-5, `app.js` as typed composition, area by area, then `main.tsx` and Gate E.
 - **Checks:** the unit gate (package-release in the main checkout) and 47 browser specs on desktop and phone: 892 passed, 52 skipped.
 
+### E4l-5a — The shell's services as typed composition
+
+- **What changed.** `app.js` begins to become typed composition, one area at a time, each a strict TypeScript module under `apps/web/src/app/`. The first is the shell: every request the page makes, a sensitive action authorized once, the short notices, Safe Passage, the overlays' motion and the one dialog. `app/shell.ts` composes them (`composeShell`). What the shell asks of the rest of the page is handed in as typed hooks, asked for only when needed: the repository read again after a branch moved, the page cleared when an alpha session ends, the open repository's path, and the floating action settled after a dialog. `app/dom.ts` reaches the page's elements: `find` for one that may be absent, and `need` for one the page cannot run without, which names the one missing.
+- **What typing found.** The dialog declared its origin and its panel as anything, so a panel the origin could not be drawn from would have passed. `components/modal.ts` now names the panel as an `OriginPanel`. `requestStepUp` was left in `app.js` with no caller, and is gone. The shell gave an error with nothing to say a sentence of its own before presenting it, a sentence the error dialog already says for one (`errorView`), so the shell now hands the error on as it is. `test/trust-ui.test.js` holds that an error of nothing -- undefined, null, empty, zero or false -- is said as such.
+- **Tests.**
+  - `test/e2e/shell-chrome.spec.js`: the floating action returns once a dialog closes, wherever the page was scrolled. On a phone, scrolled down until it has retracted, a dialog is opened from the palette and closed; the floating action is back, and the page is where the reader left it.
+  - `test/e2e/page-dialogs.spec.js`: the dialog grows from the control that opened it, the control focus goes back to, on a desk and on a phone. The test that read the dialog's origin only held that it was a string, which it always is.
+- **Mutants.** 10, one per hook and service the shell composes. 7 were caught as the tests stood. Two survived and are caught now by the tests above: a dialog's close not passed on to the floating action, and the dialog grown from nowhere. The tenth, the shell's own sentence for an error with nothing to say, made no difference anyone could see, because the dialog already says it. That sentence is gone.
+- **Checks:** the unit gate (package-release in the main checkout), and the full browser suite on desktop and phone: 1848 passed, 80 skipped. The two new tests pass on both.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed modules; `main.tsx`; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c; the page-read census reached zero with E4l-4d.
+- **E4l** — `app.js` as typed composition, area by area; `main.tsx`; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c; the page-read census reached zero with E4l-4d; the shell's services were composed first, as E4l-5a.

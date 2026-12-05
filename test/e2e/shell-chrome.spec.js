@@ -1001,6 +1001,36 @@ test.describe('the floating action', () => {
     expect(state.expanded).toBe('true');
   });
 
+  /*
+   * A dialog just finished is a reader between actions, not one reading down
+   * the page: the floating action is back once the dialog closes, wherever
+   * the page was scrolled. Opened here from the palette, so nothing on the
+   * way scrolls the page back up.
+   */
+  test('returns once a dialog closes, wherever the page was scrolled', async ({ page }) => {
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+    await page.goto('/#/sandbox/demo@main/editor');
+    await page.reload();
+    await page.locator('#page-work.active').waitFor();
+    await ui.openTab(page, 'neural');
+    await page.waitForTimeout(900);
+
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await expect.poll(async () => (await dockState(page)).retracted).toBe(true);
+    const place = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press('Control+k');
+    await expect(ui.palette(page)).toBeFocused();
+    await ui.palette(page).fill('Settings');
+    await page.keyboard.press('Enter');
+    const settings = ui.dialog(page, 'Settings');
+    await expect(settings).toBeVisible();
+    await settings.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(settings).toBeHidden();
+    await expect.poll(async () => (await dockState(page)).retracted,
+      { message: 'a dialog just finished must bring it back' }).toBe(false);
+    expect(await page.evaluate(() => window.scrollY), 'the page is where the reader left it').toBe(place);
+  });
+
   test('is never focusable while it is out of sight', async ({ page }) => {
     await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
     await page.goto('/#/sandbox/demo@main/editor');

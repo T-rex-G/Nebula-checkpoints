@@ -23,14 +23,9 @@ import { createEditorViews } from '../features/workbench/editor-views.ts';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import CodeMirror from '../components/code-editor.ts';
-import OverlayMotion from '../components/overlay-motion.ts';
 import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
-import { createModal } from '../components/modal.ts';
-import { createToasts } from '../components/toasts.ts';
 import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
-import { createStepUp } from '../features/security/step-up.ts';
-import { createSafePassage } from '../features/governance/safe-passage.ts';
 import { createGithubApp } from '../features/settings/github-app-controller.ts';
 import { createSettingsPanel } from '../features/settings/settings-panel.ts';
 import { createAppearance } from '../features/shell/appearance-controller.ts';
@@ -90,7 +85,7 @@ import { probeSource } from '../platform/probe.ts';
 import { NO_ROUTE, currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
 import { offlineRepoKey, offlineRepoList as readOfflineRepos, offlineRepoStorageKey, withOfflineRepo } from '../platform/offline-repos.ts';
-import { createTransport } from '../platform/transport.ts';
+import { composeShell } from '../app/shell.ts';
 import Visuals from '../visualizations/nebula-visuals.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { repositoryReference, sessionHost } from '../features/repositories/repository-reference.ts';
@@ -168,15 +163,13 @@ async function setOfflineRepoEnabled(enabled) {
   if (!enabled) await accountBoundary.purgePrivateCaches();
 }
 /*
- * Every request the page makes. A write refused because its branch moved
- * reads the repository again; an alpha session that ended or was revoked
- * clears the page and shows why before the refusal reaches the caller.
+ * The page's shell (app/shell.ts): every request it makes, a sensitive action
+ * authorized once, its short notices, Safe Passage, the overlays' motion and
+ * the one dialog. A write refused because its branch moved reads the
+ * repository again; an alpha session that ended or was revoked clears the
+ * page and shows why before the refusal reaches the caller.
  */
-const transport = createTransport({
-  fetch: (input, init) => fetch(input, init),
-  identity: () => state.me,
-  storage: () => localStorage,
-  now: () => Date.now(),
+const shell = composeShell({
   onBranchChanged: () => { if (state.work) queueMicrotask(() => refreshRepoMetadata().catch(() => {})); },
   onAlphaEnded: async code => {
     await purgeLocalData(true);
@@ -184,13 +177,12 @@ const transport = createTransport({
     alphaBootStarted = false;
     AlphaUI.showExpired(code);
     pages.setCurrent('alpha-access');
-  }
+  },
+  repository: () => (state.work ? wPath() : null),
+  dialogClosed: () => floatingActions.settle()
 });
+const { transport, stepUp, takeSafePassage, dialog } = shell;
 const { api, apiCached, ensureCsrfToken, clearCsrfToken } = transport;
-
-/* Step-up: a sensitive action authorized once, now (features/security/step-up.ts). */
-const stepUp = createStepUp({ modal: request => modal(request), api, toast: (message, kind) => toast(message, kind), identity: () => state.me, field: id => document.getElementById(id) });
-function requestStepUp(action, scope, label) { return stepUp.request(action, scope, label); }
 function stepUpApi(action, scope, path, opts, label) { return stepUp.send(action, scope, path, opts, label); }
 
 /* ---------------- toasts ---------------- */
@@ -223,49 +215,9 @@ function selectSegment(groupSelector, isChosen) {
 for (const group of $$('.seg[role="radiogroup"]')) settleSegment(group);
 installSegmentKeys(document);
 
-/* The page's short notices (components/toasts.ts): shown, said with their tone, and gone. */
-const showToast = createToasts({
-  document,
-  stack: () => $('#toasts'),
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  vibrate: ms => { if (navigator.vibrate) navigator.vibrate(ms); }
-});
-function toast(msg, kind = '') { return showToast(msg, kind); }
-function presentError(error) {
-  return TrustUI.presentError(error || new Error('The request could not be completed.'));
-}
-
-/* Safe Passage, as the page offers it (features/governance/safe-passage.ts). */
-const takeSafePassage = createSafePassage({ modal: request => modal(request), api, toast: (message, kind) => toast(message, kind), presentError: error => presentError(error), repository: () => (state.work ? wPath() : null) });
-
-/* ---------------- overlay motion ---------------- */
-/*
- * Every overlay here opened with an animation and closed with none, a cut. The
- * rules that fixed that live in components/overlay-motion.ts, next to a test that can
- * drive the timer fallback without a browser: the safety of a deferred hide is
- * entirely in what happens when the animation never ends, and that case cannot
- * be reached from the page.
- */
-const { overlayOpen, openOverlay, closeOverlay, anyOverlayClosing } = OverlayMotion.createOverlayMotion();
-
-/* ---------------- modal ---------------- */
-/* The page's one dialog (components/modal.ts). */
-const dialog = createModal({
-  elements: () => ({ scrim: $('#scrim'), modal: $('#modal'), title: $('#modalTitle'), body: $('#modalBody'), ok: $('#modalOk'), cancel: $('#modalCancel'), close: $('#modalClose') }),
-  overlay: { openOverlay, closeOverlay, overlayOpen },
-  anchor: anchorOverlayOrigin,
-  epoch: () => state.uiEpoch,
-  identity: () => state.me,
-  activeElement: () => document.activeElement,
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  requestAnimationFrame: run => requestAnimationFrame(run),
-  /*
-   * A dialog just finished is a reader between actions, not one reading down
-   * the page: the floating actions come back, wherever the page is scrolled.
-   */
-  onClosed: () => floatingActions.settle()
-});
-dialog.wire();
+function toast(msg, kind = '') { return shell.toast(msg, kind); }
+function presentError(error) { return shell.presentError(error); }
+const { overlayOpen, openOverlay, closeOverlay, anyOverlayClosing } = shell.overlays;
 /* A shared scrim being open does not mean it still belongs to this request. */
 function modalOwner() { return dialog.owner(); }
 function modal(request) { return dialog.open(request); }

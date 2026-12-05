@@ -15,6 +15,8 @@
  * that awaited the dialog has already put it somewhere else.
  */
 
+import type { OriginPanel } from './overlay-origin.ts';
+
 export interface ModalRequest {
   readonly title: string;
   readonly bodyHTML: string;
@@ -41,7 +43,8 @@ export interface ModalBody {
 
 export interface ModalElements {
   readonly scrim: { contains(node: unknown): boolean; addEventListener(type: 'click', listener: (event: { readonly target: unknown }) => void): void };
-  readonly modal: { classList: { toggle(name: string, on: boolean): unknown }; scrollTop: number };
+  /* The panel itself, grown from what opened it (components/overlay-origin.ts). */
+  readonly modal: { classList: { toggle(name: string, on: boolean): unknown }; scrollTop: number } & OriginPanel;
   readonly title: { textContent: string | null };
   readonly body: ModalBody;
   readonly ok: { textContent: string | null; classList: { toggle(name: string, on: boolean): unknown }; addEventListener(type: 'click', listener: () => void): void } & Focusable;
@@ -57,7 +60,7 @@ export interface ModalDeps {
     overlayOpen(layer: unknown): boolean;
   };
   /* Grow the dialog from the control that opened it. */
-  readonly anchor: (panel: unknown, opener: unknown) => void;
+  readonly anchor: (panel: ModalElements['modal'], opener: unknown) => void;
   /* Which screen of the page, and which account, a dialog was opened under. */
   readonly epoch: () => unknown;
   readonly identity: () => unknown;

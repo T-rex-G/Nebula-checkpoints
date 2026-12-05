@@ -96,6 +96,9 @@ check('a failed action says what happened, whether anything changed, where thing
     copyable: false,
     code: 'UNSPECIFIED'
   }, 'nothing said is said as such, and there is no ID to copy');
+  for (const nothing of [undefined, null, '', 0, false]) {
+    assert.deepEqual(trust.errorView(nothing), bare, `an error that is ${JSON.stringify(nothing)} has nothing to say, and says so`);
+  }
   assert.equal(trust.errorView(new Error('Repository not found')).message, 'Repository not found');
   assert.deepEqual([true, 'yes', false, 'no', 'maybe', null].map(trust.providerChangeText), ['yes', 'yes', 'no', 'no', 'unknown', 'unknown']);
   assert.equal(trust.errorView({ correlationId: 'x'.repeat(300) }).correlationId.length, 160);

@@ -18,7 +18,8 @@
 
 import { escapeHtml } from '../../platform/html.ts';
 import { drawComments } from '../../components/comments.ts';
-import { field, items } from '../../platform/values.ts';
+import { field, hasFields, items } from '../../platform/values.ts';
+import type { GatePull } from './pull-gate.ts';
 import { pullState } from './pull-list.ts';
 
 /* How a pull request can be merged: the provider's name for each, and the page's. */
@@ -51,7 +52,7 @@ export interface PullDetailDeps {
   readonly markdown: (el: HTMLElement, text: unknown) => void;
   readonly files: (host: HTMLElement, files: readonly unknown[]) => void;
   /* The audit gate painted into the detail of an open pull request. */
-  readonly gate: (pull: unknown, box: HTMLElement) => void;
+  readonly gate: (pull: GatePull, box: HTMLElement) => void;
   readonly close: () => void;
   /* The list read again, after a merge or a pull request opened. */
   readonly reload: () => void;
@@ -232,7 +233,7 @@ export function createPullDetail(deps: PullDetailDeps): PullDetail {
     }
     part('#prCloseDetail').addEventListener('click', () => deps.close());
     const open = field(pull, 'state') === 'open';
-    if (open) deps.gate(pull, box);
+    if (open && hasFields(pull)) deps.gate(pull, box);
     const act = part('#prActions');
     if (open && !field(pull, 'draft')) mergeActions(view, pull, act);
     if (open) reviewActions(view, act);

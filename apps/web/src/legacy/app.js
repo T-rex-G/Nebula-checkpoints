@@ -7,20 +7,10 @@ import { createLayer, focusWithin, visibleStop } from '../features/workbench/wor
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import { createBranchManager } from '../features/workbench/branch-manager.ts';
-import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
 import { createActionRuns } from '../features/workbench/action-runs.ts';
-import { createCommitList } from '../features/workbench/commit-list.ts';
-import { createPullList } from '../features/workbench/pull-list.ts';
-import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
-import { createPullDetail } from '../features/workbench/pull-detail.ts';
-import { createIssueList } from '../features/workbench/issue-list.ts';
-import { createIssueDetail } from '../features/workbench/issue-detail.ts';
-import { createReleaseList } from '../features/workbench/release-list.ts';
-import { createComparison } from '../features/workbench/compare-view.ts';
-import { createReveal } from '../components/reveal.ts';
 import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
 import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
 import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
@@ -35,14 +25,12 @@ import { composeSafeguards } from '../app/safeguards.ts';
 import { composeEditor } from '../app/editor.ts';
 import { composeNavigation } from '../app/navigation.ts';
 import { composeUpload } from '../app/upload.ts';
-import { renderMarkdownInto } from '../components/markdown.ts';
+import { composeCollaboration } from '../app/collaboration.ts';
 import { guardedWrite, rememberHead, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
 import { timeAgo } from '../platform/text.ts';
-import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
-import { auditMoment } from '../features/uranus/audit-triage-controller.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -244,7 +232,7 @@ const repository = composeRepository(shell, chrome, {
     () => safeguards.reset(),
     () => { const view = navigation.neural.loaded(); if (view) view.reset(); }
   ],
-  commits: { reset: () => commitList.clear(), load: () => commitList.load(true) },
+  commits: { reset: () => collaboration.commits.clear(), load: () => collaboration.commits.load(true) },
   reread: {
     pulls: () => loadPRs(),
     issues: () => loadIssues(),
@@ -268,11 +256,11 @@ const repository = composeRepository(shell, chrome, {
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
     ['#uploadQueue', '#actionsList'].forEach(s => { $(s).innerHTML = ''; });
-    commitList.clear();
-    pullList.clear();
-    issueList.clear();
-    releaseList.clear();
-    comparison.clear();
+    collaboration.commits.clear();
+    collaboration.pulls.clear();
+    collaboration.issues.clear();
+    collaboration.releases.clear();
+    collaboration.comparison.clear();
     upload.batch.clear();
   },
   forgetWork: () => {
@@ -388,9 +376,9 @@ function getRecents() { return editing.recents(); }
  * the rail's destinations; and the page's own keys.
  */
 const navigation = composeNavigation(shell, chrome, reader, home, repository, security, safeguarding, editing, {
-  loadCommits: () => commitList.load(true),
+  loadCommits: () => collaboration.commits.load(true),
   loadPulls: () => loadPRs(),
-  refreshPullGate: () => pullGate.refresh(),
+  refreshPullGate: () => collaboration.gate.refresh(),
   loadIssues: () => loadIssues(),
   loadReleases: () => loadReleases(),
   loadActions: () => loadActions(),
@@ -413,208 +401,21 @@ function closeDrawer() { navigation.drawer.close(); }
 const upload = composeUpload(shell, reader, repository);
 
 
-/* ================= COMMITS ================= */
+/* ================= COMMITS, PULL REQUESTS, ISSUES, RELEASES, COMPARE ================= */
 /*
- * The commits of the branch open, a page at a time, each one's diff under it
- * with the time machine's actions (features/workbench/commit-list.ts), and
- * the changed files of a commit, a pull request or a comparison
- * (components/diff-view.ts).
+ * What the open repository is working on (app/collaboration.ts): the
+ * commits of the branch, each one's diff under it; the pull requests, with
+ * the audit's gate; the issues; the releases; and two branches compared.
  */
-const commitList = createCommitList({
-  document,
-  host: () => $('#commitList'),
-  more: () => $('#moreCommitsBtn'),
-  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
-  commits: (place, page) => api(`/api/repo/${place.owner}/${place.repo}/commits?ref=${encodeURIComponent(place.branch)}&page=${page}`),
-  commit: (place, sha) => api(`/api/repo/${place.owner}/${place.repo}/commit/${sha}`),
-  ago: date => timeAgo(date),
-  selected: () => String(window.getSelection && window.getSelection()),
-  toast: (message, kind) => toast(message, kind),
-  travel: {
-    offered: () => !state.caps || !!state.caps.tm,
-    guarded: () => branchProtected(state.work.branch),
-    run: (action, sha, message) => historyAction(action, sha, message)
-  }
+const collaboration = composeCollaboration(shell, repository, security, {
+  switchTab: tab => switchTab(tab),
+  historyAction: (action, sha, message) => historyAction(action, sha, message)
 });
-$('#moreCommitsBtn').addEventListener('click', () => { commitList.more(); });
-function renderDiffFiles(host, files) { drawDiffFiles(document, host, files); }
-
-/* ================= PULL REQUESTS ================= */
-$('#prState').addEventListener('click', e => {
-  const b = e.target.closest('.seg-btn'); if (!b) return;
-  selectSegment('#prState', x => x === b);
-  state.prState = b.dataset.v;
-  loadPRs();
-});
-/*
- * A detail opens directly under the row it belongs to, rather than after the
- * whole list. A reload parks it back after the list first, so clearing the
- * list never takes the detail's element with it. (The issues' list; the pull
- * requests' does the same in its module.)
- */
-/*
- * The pull requests of the repository open, in the state chosen, each row's
- * head a button opening its detail under it (features/workbench/pull-list.ts).
- */
-/*
- * A detail opened under its row brought into view, its head where the reader
- * can see it once the scrolling stops (components/reveal.ts).
- */
-const revealDetail = createReveal({
-  frame: run => requestAnimationFrame(run),
-  cancelFrame: handle => cancelAnimationFrame(handle),
-  later: (run, ms) => setTimeout(run, ms),
-  cancelLater: handle => clearTimeout(handle),
-  listen: (type, handler) => {
-    window.addEventListener(type, handler, { capture: true, passive: true });
-    return () => window.removeEventListener(type, handler, { capture: true });
-  },
-  smooth: () => state.settings.motion !== false,
-  viewportHeight: () => window.innerHeight,
-  scrolls: el => /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)
-});
-const pullList = createPullList({
-  document,
-  host: () => $('#prList'),
-  box: () => $('#prDetail'),
-  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, state: state.prState } : null),
-  pulls: place => apiCached(`/api/repo/${place.owner}/${place.repo}/pulls?state=${place.state}`),
-  pull: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/pulls/${number}`),
-  draw: (box, pull, number) => pullDetail.draw(box, pull, number),
-  reveal: box => revealDetail(box),
-  pending: () => state.pendingPull,
-  forget: () => { state.pendingPull = null; },
-  emptyIcon: EMPTY_ICON.pulls,
-  ago: date => timeAgo(date),
-  toast: (message, kind) => toast(message, kind)
-});
-function loadPRs() { return pullList.load(); }
-/*
- * The audit gate on a pull request: what your latest audit of its head says
- * about merging it, after the team's decisions, and what the repository's
- * active policies will do with that when Merge is pressed. The same facts
- * travel inside the merge itself, where the policy is applied; this only
- * shows them first, so a refusal is never the first the reader hears of it.
- */
-const pullGate = createPullGate({
-  offered: () => CapabilityUI.decision('code-audit').status === 'Supported',
-  where: () => wPath(),
-  read: (where, number) => api(`/api/repo/${where}/code-audit/gate?pull=${encodeURIComponent(number)}`),
-  draw: (host, p, answer) => renderPullGate(document, host, p, answer, {
-    ago: date => timeAgo(date),
-    moment: date => auditMoment(date),
-    branchKnown: name => [...$('#branchSelect').options].some(option => option.value === name),
-    audit: head => {
-      $('#branchSelect').value = head;
-      $('#branchSelect').dispatchEvent(new Event('change'));
-      switchTab('audit');
-      runAudit();
-    }
-  })
-});
-/* A pull request's detail as the list opens it, its actions, and a pull request opened (features/workbench/pull-detail.ts). */
-const pullDetail = createPullDetail({
-  document,
-  where: () => wPath(),
-  scope: () => ({ owner: state.work.owner, repo: state.work.repo }),
-  branch: () => state.work.branch,
-  branches: () => ({ names: state.work.branches.map(b => b.name), head: state.work.branch, base: state.work.default_branch }),
-  api: (path, options) => api(path, options),
-  stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
-  confirm: request => modal(request),
-  field: id => document.getElementById(id),
-  toast: (message, kind) => toast(message, kind),
-  markdown: (el, text) => renderMarkdownInto(el, text),
-  files: (host, files) => renderDiffFiles(host, files),
-  gate: (p, box) => pullGate.paint(p, box),
-  close: () => pullList.close(),
-  reload: () => loadPRs(),
-  merged: (sha, branch) => rememberHead(sha, branch),
-  refresh: () => refreshRepoMetadata(),
-  ago: date => timeAgo(date),
-  closeIcon: META_ICON.close,
-  applyCapabilities: root => CapabilityUI.apply(root)
-});
-$('#newPrBtn').addEventListener('click', () => pullDetail.create());
-
-/* ================= ISSUES ================= */
-$('#issueState').addEventListener('click', e => {
-  const b = e.target.closest('.seg-btn'); if (!b) return;
-  selectSegment('#issueState', x => x === b);
-  state.issueState = b.dataset.v;
-  loadIssues();
-});
-/*
- * The issues of the repository open, in the state chosen, each row's head a
- * button opening its detail under it (features/workbench/issue-list.ts).
- */
-const issueList = createIssueList({
-  document,
-  host: () => $('#issueList'),
-  box: () => $('#issueDetail'),
-  place: () => (state.work ? { owner: state.work.owner, repo: state.work.repo, state: state.issueState } : null),
-  issues: place => apiCached(`/api/repo/${place.owner}/${place.repo}/issues?state=${place.state}`),
-  issue: (place, number) => api(`/api/repo/${place.owner}/${place.repo}/issues/${number}`),
-  draw: (box, issue, number) => issueDetail.draw(box, issue, number),
-  reveal: box => revealDetail(box),
-  emptyIcon: EMPTY_ICON.issues,
-  commentsIcon: META_ICON.comments,
-  ago: date => timeAgo(date),
-  toast: (message, kind) => toast(message, kind)
-});
-function loadIssues() { return issueList.load(); }
-/* An issue's detail as the list opens it, its actions, and an issue opened (features/workbench/issue-detail.ts). */
-const issueDetail = createIssueDetail({
-  document,
-  where: () => wPath(),
-  api: (path, options) => api(path, options),
-  confirm: request => modal(request),
-  field: id => document.getElementById(id),
-  toast: (message, kind) => toast(message, kind),
-  markdown: (el, text) => renderMarkdownInto(el, text),
-  ago: date => timeAgo(date),
-  close: () => issueList.close(),
-  again: number => issueList.again(number),
-  reload: () => loadIssues(),
-  closeIcon: META_ICON.close,
-  applyCapabilities: root => CapabilityUI.apply(root)
-});
-$('#newIssueBtn').addEventListener('click', () => issueDetail.create());
-
-/* ================= RELEASES ================= */
-/* The releases of the repository open, and a release published (features/workbench/release-list.ts). */
-const releaseList = createReleaseList({
-  document,
-  host: () => $('#releaseList'),
-  place: () => (state.work ? { owner: state.work.owner, repo: state.work.repo } : null),
-  releases: place => apiCached(`/api/repo/${place.owner}/${place.repo}/releases`),
-  branch: () => state.work.branch,
-  api: (path, options) => api(path, options),
-  confirm: request => modal(request),
-  field: id => document.getElementById(id),
-  markdown: (el, text) => renderMarkdownInto(el, text),
-  ago: date => timeAgo(date),
-  emptyIcon: EMPTY_ICON.releases,
-  toast: (message, kind) => toast(message, kind)
-});
-function loadReleases() { return releaseList.load(); }
-$('#newReleaseBtn').addEventListener('click', () => releaseList.create());
-
-/* ================= COMPARE ================= */
-/* Two branches compared, and a pull request opened from their difference (features/workbench/compare-view.ts). */
-const comparison = createComparison({
-  host: () => $('#cmpResult'),
-  where: () => (state.work && state.work.repo ? wPath() : null),
-  sides: () => ({ base: $('#cmpBase').value, head: $('#cmpHead').value }),
-  compare: (where, sides) => api(`/api/repo/${where}/compare?base=${encodeURIComponent(sides.base)}&head=${encodeURIComponent(sides.head)}`),
-  files: (host, files) => renderDiffFiles(host, files),
-  applyCapabilities: host => CapabilityUI.apply(host),
-  openPull: sides => {
-    switchTab('pulls');
-    pullDetail.create({ head: sides.head, base: sides.base });
-  }
-});
-$('#cmpGo').addEventListener('click', () => comparison.run());
+function loadPRs() { return collaboration.pulls.load(); }
+function loadIssues() { return collaboration.issues.load(); }
+function loadReleases() { return collaboration.releases.load(); }
+function revealDetail(box) { collaboration.reveal(box); }
+function renderDiffFiles(host, files) { collaboration.diffFiles(host, files); }
 
 /* ================= OFFLINE QUEUE (PWA) ================= */
 /*
@@ -707,7 +508,7 @@ const historyActions = createHistoryActions({
   stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
   guarded: (body, branch) => guardedWrite(body, branch),
   committed: (commit, branch) => rememberHead(commit, branch),
-  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); commitList.load(true); refreshRate(); },
+  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); collaboration.commits.load(true); refreshRate(); },
   toast: (message, kind) => toast(message, kind),
   escape: text => esc(text)
 });

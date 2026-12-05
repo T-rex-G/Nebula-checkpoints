@@ -23,6 +23,12 @@ import { escapeHtml } from '../../platform/html.ts';
 import { field } from '../../platform/values.ts';
 import { createListedDetail, type ListPlace, type ListedDetail } from './listed-detail.ts';
 
+/* A pull request asked for from elsewhere, to be opened once its repository's list is drawn: the repository's key, and its number. */
+export interface PendingPull { readonly key: string; readonly number: number }
+export function isPendingPull(value: unknown): value is PendingPull {
+  return typeof field(value, 'key') === 'string' && typeof field(value, 'number') === 'number';
+}
+
 /* Where a list was read: the repository, and the state chosen. */
 export type PullPlace = ListPlace;
 
@@ -38,7 +44,7 @@ export interface PullListDeps {
   /* Brings the detail into view. */
   readonly reveal: (box: HTMLElement) => void;
   /* A pull request a card elsewhere asked to see, if any, and letting go of it. */
-  readonly pending: () => { readonly key: string; readonly number: number } | null;
+  readonly pending: () => PendingPull | null;
   readonly forget: () => void;
   readonly emptyIcon: string;
   readonly ago: (date: unknown) => string;

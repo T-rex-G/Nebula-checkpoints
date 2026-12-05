@@ -32,6 +32,7 @@ import { legendModel } from '../features/neural/graph-legend.ts';
 import { CARD_WIDTH, cardMode as cardModeOf, cardModel, cardPlacement, leaderLine, announcement } from '../features/neural/graph-card.ts';
 import { renderCard as drawCard, renderLegend as drawLegend, renderEvents, clearPanel } from '../features/neural/NeuralPanels.tsx';
 import { createNeuralActions, markup } from '../features/neural/neural-actions.ts';
+import { createNeuralReading } from '../features/neural/neural-reading.ts';
 
 const neuralGraph = (() => {
 
@@ -116,180 +117,6 @@ const neuralGraph = (() => {
   };
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-  function workPath() {
-    const w = state && state.work;
-    return w ? `${encodeURIComponent(w.owner)}/${encodeURIComponent(w.repo)}` : '';
-  }
-  function repoKey() {
-    const w = state && state.work;
-    return w ? `${w.owner}/${w.repo}@${w.branch || ''}` : '';
-  }
-  function settledValue(result, fallback) { return result && result.status === 'fulfilled' ? result.value : fallback; }
-
-
-  /*
-   * Which repository the graph belongs to. Opening another bumps it (see
-   * reset), and a load or a catch-up that was in flight for the last one
-   * lands on nothing: it may not draw one repository's map under another's
-   * name.
-   */
-  let generation = 0;
-
-  async function load(force = false) {
-    if (!state || !state.work) return;
-    const key = repoKey();
-    /*
-     * Another repository, or another branch: the last map goes before this
-     * one is drawn, and so does a reading of the last one still on its way --
-     * waited for, it would be dropped on arrival and this one never read.
-     */
-    if ((NVN.loadedKey && NVN.loadedKey !== key) || (NVN.loading && NVN.loadingKey !== key)) reset();
-    if (NVN.loading) return;
-    /* Catching up defers a reload; a catch-up that has failed does not, so Refresh still reads the map again. */
-    if (NVN.catchUpBusy || (NVN.active && !NVN.catchUpError && NVN.data && NVN.data.intelligence && NVN.data.intelligence.hasMore)) {
-      NVN.reloadPending = true;
-      if (!NVN.catchUpBusy) catchUpIntelligence();
-      return;
-    }
-    if (!force && NVN.loadedKey === key && NVN.nodes.length) {
-      resize(); renderInspector(NVN.selected); ensureLiveStream();
-      catchUpIntelligence(); updateVisibleCount(); return;
-    }
-    const mine = generation;
-    const controller = new AbortController();
-    NVN.loadController = controller;
-    const read = path => api(path, { signal: controller.signal });
-    NVN.loading = true;
-    NVN.loadingKey = key;
-    const loading = document.getElementById('neuralLoading');
-    const empty = document.getElementById('neuralEmpty');
-    /* The full-stage "Mapping…" cover is for the first load only. A refresh
-     * -- every two minutes, or after an action -- used to raise it over the
-     * whole graph, so the strands and their signals vanished each time the
-     * map was polled; now the graph stays up and the status says it is
-     * syncing. */
-    const refreshing = NVN.nodes.length > 0;
-    if (loading) loading.hidden = refreshing;
-    if (empty) empty.hidden = true;
-    setStream('SYNCING', false);
-    try {
-      const base = `/api/repo/${workPath()}`;
-      const branch = encodeURIComponent(state.work.branch || '');
-      /* Without a selected branch, every read asks for the default branch rather than an empty name. */
-      const requests = await Promise.allSettled([
-        read('/api/safety'),
-        read(`${base}/refs-snapshot`),
-        read(`${base}/activity?days=30${branch ? `&ref=${branch}` : ''}`),
-        read(`${base}/audit-deps${branch ? `?ref=${branch}` : ''}`),
-        read(`${base}/actions${branch ? `?branch=${branch}` : ''}`),
-        read('/api/security/sessions'),
-        read(`${base}/live-events/status`),
-        read(`${base}/intelligence/events?limit=500`),
-        read(`${base}/signed-snapshots`),
-        read(`${base}/access-surface`),
-        read('/api/security/scanner-status'),
-        /* What the Exposure scans found -- in the tree and in history --
-         * already masked by the server: never the secret, and a path only as
-         * a screen may show it. */
-        read(`${base}/exposure/findings?limit=60`)
-      ]);
-      if (mine !== generation || repoKey() !== key) return;
-      const safety = settledValue(requests[0], { readOnly: false, freezeSync: false, protected: {} });
-      const refs = settledValue(requests[1], { refs: [], tags: [], defaultBranch: state.work.branch });
-      const activity = settledValue(requests[2], { commits: [], pulls: [], issues: [], releases: [] });
-      const deps = settledValue(requests[3], { scanned: 0, sources: [], vulnerable: [], details: {}, osv: { available: false, error: 'Dependency scan unavailable' }, dependabot: { available: false, alerts: [] } });
-      const actions = settledValue(requests[4], []);
-      const sessions = settledValue(requests[5], { available: false, sessions: [] });
-      const live = settledValue(requests[6], { available: false, connected: false });
-      const intelligence = settledValue(requests[7], { available: false, events: [] });
-      const signedSnapshots = settledValue(requests[8], { available: false, snapshots: [] });
-      const access = settledValue(requests[9], { available: false, partial: true, collaborators: [], deployKeys: [], webhooks: [], risk: { score: 0, severity: 'normal', reasons: [] } });
-      const scanner = settledValue(requests[10], { builtin: { available: false }, yara: { configured: false, required: false } });
-      const exposure = settledValue(requests[11], { findings: [], verifications: {} });
-      const storedSnapshot = readStoredSnapshot();
-      NVN.data = { safety, refs, activity, deps, actions, sessions, live, intelligence, signedSnapshots, access, scanner, exposure, storedSnapshot, errors: requests.map(r => r.status === 'rejected' ? r.reason && r.reason.message : '').filter(Boolean) };
-      const sourceNames = ['Safety', 'References', 'Activity', 'Dependencies', 'Workflows', 'Sessions', 'Live events', 'Event history', 'Recovery', 'Access', 'Upload scanner', 'Exposure'];
-      NVN.data.unavailable = requests.flatMap((result, index) => result.status === 'rejected' ? [sourceNames[index]] : []);
-      NVN.catchUpError = '';
-      NVN.intelligenceCursor = intelligence && intelligence.cursor ? intelligence.cursor : '';
-      buildGraph(NVN.data);
-      NVN.loadedKey = key;
-      NVN.demo = false;
-      updateSummary();
-      updateTimeline(true);
-      /* A refresh leaves the camera where the reader put it; it re-frames
-       * only a graph the reader has not moved. */
-      if (!refreshing) fitGraph(false);
-      else if (!NVN.userCamera) fitGraph(true);
-      ensureLiveStream();
-      setStream(streamLabel(), !NVN.paused && !NVN.data.unavailable.length);
-      const sync = document.getElementById('neuralLastSync');
-      if (sync) sync.textContent = `${dataGaps(NVN.data).length ? 'Partial read' : 'Polled'} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    } catch (error) {
-      if (mine !== generation) return;
-      console.error('Neural graph load failed', error);
-      if (typeof toast === 'function') toast(`Neural map: ${error.message}`, 'err');
-      setStream('MAP UNAVAILABLE', false);
-    } finally {
-      if (mine === generation) {
-        NVN.loading = false;
-        NVN.loadController = null;
-        if (loading) loading.hidden = true;
-        if (empty) empty.hidden = !!NVN.nodes.length;
-        resize();
-        if (NVN.catchUpPending) { NVN.catchUpPending = false; catchUpIntelligence(); }
-      }
-    }
-  }
-
-  /*
-   * Another repository was opened. The graph, its figures, its selection and
-   * its live stream go at once; the next activation maps the new one from
-   * nothing, behind the loading cover, rather than refreshing the old map in
-   * place.
-   */
-  function reset() {
-    cancelReads();
-    closeLiveStream();
-    clearTimeout(NVN.liveReloadTimer);
-    NVN.loading = false;
-    NVN.catchUpBusy = false;
-    NVN.loadedKey = '';
-    NVN.nodes = []; NVN.edges = []; NVN.events = [];
-    NVN.data = null; NVN.totals = {};
-    NVN.selected = null; NVN.hover = null;
-    /* A search was for the last repository's names; left, it would filter the next map down to its hub. */
-    NVN.search = '';
-    const search = document.getElementById('neuralSearch');
-    if (search) search.value = '';
-    NVN.intelligenceCursor = '';
-    NVN.timelineIndex = -1;
-    NVN.userCamera = false;
-    NVN.emergency = false;
-    document.body.classList.remove('neural-emergency-active');
-    closeCard();
-    for (const id of ['neuralRiskScore', 'neuralSignalCount', 'neuralProtectedCount', 'neuralRecoveryState']) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      el.textContent = '—';
-      const card = el.closest('.neural-kpi');
-      if (card) delete card.dataset.level;
-    }
-    for (const id of ['neuralRiskHint', 'neuralRecoveryHint', 'neuralLastSync']) {
-      const el = document.getElementById(id);
-      if (el) el.textContent = '';
-    }
-    renderLegend();
-    updateVisibleCount();
-    updateTimeline(true);
-  }
-
-  function readStoredSnapshot() {
-    try {
-      const key = state && state.work ? `nv_snap_${state.work.owner}/${state.work.repo}` : '';
-      return key ? JSON.parse(localStorage.getItem(key) || 'null') : null;
-    } catch { return null; }
-  }
 
   /*
    * The graph of the readings is features/neural/graph-model.ts's; where each
@@ -1341,128 +1168,6 @@ const neuralGraph = (() => {
     } else fitGraph(true);
   }
 
-
-
-  function closeLiveStream() {
-    if (NVN.eventSource) { try { NVN.eventSource.close(); } catch {} }
-    NVN.eventSource = null; NVN.eventSourceKey = '';
-    NVN.liveStatus = 'disconnected';
-  }
-
-  function cancelReads() {
-    generation += 1;
-    if (NVN.loadController) NVN.loadController.abort();
-    if (NVN.catchUpController) NVN.catchUpController.abort();
-    NVN.loadController = null; NVN.catchUpController = null;
-    NVN.loading = false; NVN.catchUpBusy = false;
-    NVN.catchUpPending = false; NVN.reloadPending = false;
-    NVN.catchUpError = ''; NVN.catchUpRetries = 0;
-    clearTimeout(NVN.liveReloadTimer);
-  }
-
-  function scheduleCatchUp(delay = 250) {
-    clearTimeout(NVN.liveReloadTimer);
-    if (!NVN.active) return;
-    NVN.liveReloadTimer = setTimeout(() => catchUpIntelligence(), delay);
-  }
-
-  async function catchUpIntelligence() {
-    if (!NVN.active || !state || !state.work || !NVN.data) return;
-    if (NVN.loading || NVN.catchUpBusy) { NVN.catchUpPending = true; return; }
-    const mine = generation;
-    const key = repoKey();
-    const base = workPath();
-    const controller = new AbortController();
-    NVN.catchUpController = controller;
-    NVN.catchUpBusy = true;
-    NVN.catchUpPending = false;
-    let hasMore = false;
-    try {
-      const existing = ((NVN.data.intelligence || {}).events || []);
-      const merged = new Map(existing.filter(event => event && event.id).map(event => [event.id, event]));
-      let after = NVN.intelligenceCursor || (NVN.data.intelligence && NVN.data.intelligence.cursor) || '';
-      let truncatedBefore = !!(NVN.data.intelligence && NVN.data.intelligence.truncatedBefore);
-      let pages = 0;
-      while (pages < 5) {
-        const query = after ? `&after=${encodeURIComponent(after)}` : '';
-        const page = await api(`/api/repo/${base}/intelligence/events?limit=500${query}`, { signal: controller.signal });
-        if (mine !== generation || key !== repoKey()) return;
-        if (page.available === false) throw new Error('Persisted event history is unavailable');
-        truncatedBefore = truncatedBefore || !!page.truncatedBefore;
-        for (const event of page.events || []) if (event && event.id) merged.set(event.id, event);
-        const next = String(page.cursor || '');
-        hasMore = !!page.hasMore;
-        if (hasMore && (!next || next === after)) throw new Error('Event history cursor did not advance');
-        if (next) after = next;
-        pages += 1;
-        if (!hasMore) break;
-      }
-      if (mine !== generation || key !== repoKey() || !NVN.data) return;
-      const events = [...merged.values()]
-        .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0) || String(a.id).localeCompare(String(b.id)))
-        .slice(-1500);
-      // The cursor and the events it acknowledges are accepted together.
-      NVN.intelligenceCursor = after;
-      NVN.data.intelligence = { available: true, events, cursor: after, hasMore, truncatedBefore: truncatedBefore || merged.size > events.length };
-      NVN.catchUpError = ''; NVN.catchUpRetries = 0;
-      buildGraph(NVN.data);
-      updateSummary();
-      updateTimeline(true);
-      applyMode();
-    } catch (error) {
-      if (mine !== generation || controller.signal.aborted) return;
-      NVN.catchUpError = error && error.message || 'Event history unavailable';
-      NVN.catchUpRetries += 1;
-      console.warn('Neural intelligence catch-up failed', error && error.message);
-      updateSummary(); updateVisibleCount();
-    } finally {
-      if (mine === generation) {
-        NVN.catchUpBusy = false; NVN.catchUpController = null;
-        /* A Refresh pressed while an attempt was in flight is read as soon as
-         * the attempt fails, not after every retry: the reload reads the
-         * history afresh. One that succeeds still finishes catching up first. */
-        if (NVN.catchUpError && NVN.reloadPending) { NVN.reloadPending = false; load(true); }
-        else if (NVN.catchUpError) {
-          if (NVN.catchUpRetries <= 3) scheduleCatchUp(Math.min(30000, 1000 * 2 ** NVN.catchUpRetries));
-        } else if (hasMore || NVN.catchUpPending) scheduleCatchUp();
-        else if (NVN.reloadPending) { NVN.reloadPending = false; load(true); }
-      }
-    }
-  }
-
-  function ensureLiveStream() {
-    const connected = !!(NVN.data && NVN.data.live && NVN.data.live.connected);
-    const key = `${workPath()}:${connected}`;
-    if (!NVN.active || !connected || typeof EventSource === 'undefined') { closeLiveStream(); return; }
-    if (NVN.eventSource && NVN.eventSourceKey === key) return;
-    closeLiveStream();
-    const source = new EventSource(`/api/repo/${workPath()}/live-events/stream`);
-    NVN.eventSource = source; NVN.eventSourceKey = key;
-    NVN.liveStatus = 'connecting';
-    source.addEventListener('ready', () => {
-      if (NVN.eventSource !== source || !NVN.active) return;
-      NVN.liveStatus = 'live'; setStream(streamLabel(), true); catchUpIntelligence();
-    });
-    source.addEventListener('session-revoked', async () => {
-      if (NVN.eventSource !== source || !NVN.active) return;
-      try { await purgeLocalData(true); } catch {}
-      closeLiveStream();
-      location.reload();
-    });
-    source.addEventListener('intelligence', e => {
-      if (NVN.eventSource !== source || !NVN.active) return;
-      let event = null; try { event = JSON.parse(e.data); } catch {}
-      if (event && event.severity === 'critical' && typeof toast === 'function') toast(`Critical verified event: ${event.summary}`, 'err');
-      scheduleCatchUp();
-    });
-    source.onerror = () => {
-      if (NVN.eventSource !== source || !NVN.active) return;
-      NVN.liveStatus = 'reconnecting';
-      setStream('LIVE RECONNECTING', false);
-      scheduleCatchUp(1200);
-    };
-  }
-
   async function explainFromSelected() {
     const node = NVN.selected;
     if (!node) { if (typeof toast === 'function') toast('Select a node first', 'err'); return; }
@@ -1515,7 +1220,7 @@ const neuralGraph = (() => {
       const matches = visibleNodes().filter(n => n.match); if (NVN.search && matches.length) selectNode(matches[0], { fly: true }); else if (!NVN.search) fitGraph(true);
     });
     document.getElementById('neuralLiveBtn')?.addEventListener('click', () => actions.liveConnection());
-    document.getElementById('neuralRefreshBtn')?.addEventListener('click', () => load(true));
+    document.getElementById('neuralRefreshBtn')?.addEventListener('click', () => reading.load(true));
     document.getElementById('neuralFitBtn')?.addEventListener('click', () => fitGraph(true));
     document.getElementById('neuralResetLayout')?.addEventListener('click', () => resetPlacements());
     wireStageExpansion();
@@ -1524,7 +1229,7 @@ const neuralGraph = (() => {
     document.getElementById('neuralDemoBtn')?.addEventListener('click', () => injectDemo(false));
     document.getElementById('neuralEmergencyBtn')?.addEventListener('click', () => actions.emergencyShield());
     document.getElementById('neuralReadOnlyBtn')?.addEventListener('click', () => actions.toggleReadOnly());
-    document.getElementById('neuralSnapshotBtn')?.addEventListener('click', async () => { await actions.captureSnapshot(false); await load(true); });
+    document.getElementById('neuralSnapshotBtn')?.addEventListener('click', async () => { await actions.captureSnapshot(false); await reading.load(true); });
     document.getElementById('neuralSecurityScanBtn')?.addEventListener('click', () => typeof securityScanFlow === 'function' && securityScanFlow());
     document.getElementById('neuralExportBtn')?.addEventListener('click', () => typeof exportActivityFlow === 'function' && exportActivityFlow());
     document.getElementById('neuralTimeline')?.addEventListener('input', e => setTimeline(+e.target.value));
@@ -1560,6 +1265,87 @@ const neuralGraph = (() => {
   }
 
   /*
+   * What the map reads of the repository it shows, and how it stays current
+   * (features/neural/neural-reading.ts): it shares the map's state, and tells
+   * the map what to draw at each turn of a reading.
+   */
+  const reading = createNeuralReading({
+    map: NVN,
+    state,
+    api: (path, init) => api(path, init),
+    stream: path => (typeof EventSource === 'undefined' ? null : new EventSource(path)),
+    later: (run, ms) => setTimeout(run, ms),
+    cancelLater: handle => clearTimeout(handle),
+    storage: () => localStorage,
+    purge: full => purgeLocalData(full),
+    reload: () => location.reload(),
+    toast: (message, kind) => { if (typeof toast === 'function') toast(message, kind); },
+    log: { error: (...args) => console.error(...args), warn: (...args) => console.warn(...args) },
+    clock: () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    view: {
+      forget() {
+        NVN.nodes = []; NVN.edges = []; NVN.events = [];
+        NVN.totals = {};
+        NVN.selected = null; NVN.hover = null;
+        /* A search was for the last repository's names; left, it would filter the next map down to its hub. */
+        NVN.search = '';
+        const search = document.getElementById('neuralSearch');
+        if (search) search.value = '';
+        NVN.timelineIndex = -1;
+        NVN.userCamera = false;
+        NVN.emergency = false;
+        document.body.classList.remove('neural-emergency-active');
+        closeCard();
+        for (const id of ['neuralRiskScore', 'neuralSignalCount', 'neuralProtectedCount', 'neuralRecoveryState']) {
+          const el = document.getElementById(id);
+          if (!el) continue;
+          el.textContent = '\u2014';
+          const card = el.closest('.neural-kpi');
+          if (card) delete card.dataset.level;
+        }
+        for (const id of ['neuralRiskHint', 'neuralRecoveryHint', 'neuralLastSync']) {
+          const el = document.getElementById(id);
+          if (el) el.textContent = '';
+        }
+        renderLegend();
+        updateVisibleCount();
+        updateTimeline(true);
+      },
+      /* The full-stage "Mapping..." cover is for a first reading only: a refresh keeps the graph up and says it is syncing. */
+      reading(refreshing) {
+        const loading = document.getElementById('neuralLoading');
+        const empty = document.getElementById('neuralEmpty');
+        if (loading) loading.hidden = refreshing;
+        if (empty) empty.hidden = true;
+      },
+      resumed() { resize(); renderInspector(NVN.selected); },
+      recount() { updateVisibleCount(); },
+      built() { buildGraph(NVN.data); },
+      drawn(refreshing) {
+        NVN.demo = false;
+        updateSummary();
+        updateTimeline(true);
+        /* A refresh leaves the camera where the reader put it; it re-frames only a graph the reader has not moved. */
+        if (!refreshing) fitGraph(false);
+        else if (!NVN.userCamera) fitGraph(true);
+      },
+      settled() {
+        const loading = document.getElementById('neuralLoading');
+        const empty = document.getElementById('neuralEmpty');
+        if (loading) loading.hidden = true;
+        if (empty) empty.hidden = !!NVN.nodes.length;
+        resize();
+      },
+      caughtUp() { buildGraph(NVN.data); updateSummary(); updateTimeline(true); },
+      behind() { updateSummary(); updateVisibleCount(); },
+      setStream: (label, live) => setStream(label, live),
+      streamLabel: () => streamLabel(),
+      gaps: data => dataGaps(data),
+      synced(text) { const sync = document.getElementById('neuralLastSync'); if (sync) sync.textContent = text; }
+    }
+  });
+
+  /*
    * What the map does to the repository it shows (features/neural/neural-actions.ts):
    * each through the workbench's own calls, the map read again after.
    */
@@ -1579,8 +1365,8 @@ const neuralGraph = (() => {
     reload: () => location.reload(),
     now: () => Date.now(),
     iso: () => new Date().toISOString(),
-    load: force => load(force),
-    closeLiveStream: () => closeLiveStream(),
+    load: force => reading.load(force),
+    closeLiveStream: () => reading.closeStream(),
     setStream: (label, live) => setStream(label, live),
     openFile: path => openFile(path),
     switchTab: tab => switchTab(tab),
@@ -1679,10 +1465,10 @@ const neuralGraph = (() => {
       }
     } catch {}
     resize();
-    load(false);
+    reading.load(false);
     clearInterval(NVN.refreshTimer);
     NVN.refreshTimer = setInterval(() => {
-      if (NVN.active && !NVN.paused && document.visibilityState === 'visible' && typeof currentTab === 'function' && currentTab() === 'neural') load(true);
+      if (NVN.active && !NVN.paused && document.visibilityState === 'visible' && typeof currentTab === 'function' && currentTab() === 'neural') reading.load(true);
     }, 120000);
   }
   function collapseStageOnLeave() {
@@ -1693,23 +1479,27 @@ const neuralGraph = (() => {
 
   function deactivate() {
     NVN.active = false;
-    cancelReads();
+    reading.cancel();
     collapseStageOnLeave();
+    /* The card goes with the map. On a phone it is a sheet on the page's own
+     * body, which no screen hides, so it stayed over the next one. The node
+     * stays chosen, and coming back shows its card again. */
+    closeCard();
     stopLoop();
     clearInterval(NVN.refreshTimer);
     NVN.refreshTimer = 0;
-    closeLiveStream();
+    reading.closeStream();
   }
 
   document.addEventListener('visibilitychange', () => {
     NVN.active = document.visibilityState === 'visible' && typeof currentTab === 'function' && currentTab() === 'neural';
-    if (NVN.active) { startLoop(); load(false); }
-    else { stopLoop(); closeLiveStream(); cancelReads(); }
+    if (NVN.active) { startLoop(); reading.load(false); }
+    else { stopLoop(); reading.closeStream(); reading.cancel(); }
   });
   window.addEventListener('resize', resize);
   /* What the browser suite may read of the graph: copies, and only under the test harness. */
   probeSource('neural', () => NVN);
-  return { activate, deactivate, reset, refresh: () => load(true), emergencyShield: () => actions.emergencyShield(), injectDemo, state: NVN };
+  return { activate, deactivate, reset: () => reading.reset(), refresh: () => reading.load(true), emergencyShield: () => actions.emergencyShield(), injectDemo, state: NVN };
 })();
 
 export default neuralGraph;

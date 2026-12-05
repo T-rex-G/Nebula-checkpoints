@@ -38,14 +38,11 @@ const schema = fs.readdirSync(path.join(root, 'db', 'migrations')).filter(name =
 assert(schema.includes('identity_keys text[]') && schema.includes('nv_sessions_identity_keys_idx'), 'Session containment must index identity ownership instead of scanning an arbitrary global window');
 /* That an identity's sessions are listed to each other, and another person's are not, is test/composition-postgres.test.js's. */
 
-const neural = fs.readFileSync(require('path').join(__dirname, '..', 'apps', 'web', 'src', 'visualizations', 'neural.js'), 'utf8');
 const app = fs.readFileSync(require('path').join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 
-assert(neural.includes('catchUpIntelligence'), 'Neural SSE reconnect must catch up missed persisted events');
-assert(neural.includes('after=${encodeURIComponent(after)}') && neural.includes('hasMore'), 'Neural catch-up must page from a persisted event cursor');
+/* The neural map catching up its persisted event history from the cursor, a page at a time, when its stream reconnects: test/page-neural-reading.test.js and test/pulsar-reliability.test.js. */
 /* The Emergency Shield's signed server-side containment transaction (emergency-manifest) is test/corona-emergency.test.js's. */
-assert(neural.includes('/access-surface'), 'Neural Shadow Access Radar data source is missing');
-assert(neural.includes('/api/security/scanner-status'), 'Neural dependency/security view must read the upload scanner posture');
+/* That the map reads the access surface and the upload scanner's posture among its twelve readings is test/page-neural-reading.test.js's. */
 /* What the map makes of the readings is its graph model's: asked, not read. */
 const neuralGraph = require('../apps/web/src/features/neural/graph-model.ts');
 const graphOf = data => neuralGraph.buildGraph(data, { work: { owner: 'o', repo: 'r', branch: 'main' }, me: null, now: 0, ruleLabel: String, dispositionWords: {} });
@@ -91,6 +88,6 @@ assert(graphOf({ deps: { scanned: 9, vulnerable: [], osv: { available: false } }
  * are an object's own words read as files like any other, are
  * features/workbench/zip-intake.ts's, asked in test/page-zip-intake.test.js.
  */
-assert(/visibilitychange[\s\S]+closeLiveStream\(\)/.test(neural), 'Hidden Neural tabs must close their SSE stream');
+/* A hidden neural tab closes its live stream: test/pulsar-reliability.test.js. */
 
 console.log('hardening contract tests passed');

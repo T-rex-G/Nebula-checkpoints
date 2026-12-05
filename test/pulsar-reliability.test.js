@@ -190,6 +190,18 @@ test('partial activity and invalid timestamps remain honest without demonstratio
   assert(!h.ui.state.events.some(e=>e.type==='commit'));
 });
 
+/* A demonstration is drawn over the map and says it is one; the next reading replaces it whole. */
+test('a reading replaces the demonstration: its nodes and events go, and the map no longer says it is one', async () => {
+  const h=harness();await h.ui.refresh();
+  h.ui.injectDemo(false);
+  assert.equal(h.ui.state.demo,true);
+  assert(h.ui.state.nodes.some(n=>n.id==='demo:session'));
+  await h.ui.refresh();
+  assert.equal(h.ui.state.demo,false);
+  assert(!h.ui.state.nodes.some(n=>n.id.startsWith('demo:')));
+  assert(!h.ui.state.events.some(e=>e.type==='demo'));
+});
+
 test('invalid signature never counts as verified recovery protection', async () => {
   const h=harness();h.data['signed-snapshots'].snapshots=[{snapshotId:'bad',signatureValid:false,signature:'invalid',createdAt:now,snapshot:{refs:[],tags:[]}}];await h.ui.refresh();
   assert.match(h.elements.get('neuralRecoveryState').textContent,/unverified|invalid/i);
@@ -278,4 +290,19 @@ test('returning from a hidden tab restarts its cancelled first map load', async 
   h.c.document.visibilityState='visible';h.listeners.get('visibilitychange')();
   finish({commits:[],pulls:[],issues:[],releases:[]});await new Promise(setImmediate);
   assert.equal(h.ui.state.loadedKey,'acme/demo@feature');assert(h.ui.state.nodes.length>0);
+});
+
+/* A tab hidden lets go of its live stream and what it was reading; shown again, it reads afresh. */
+test('a hidden tab closes its live stream and cancels its reads', async () => {
+  const h = harness(); h.ui.state.active = true; await h.ui.refresh();
+  const [stream] = h.streams;
+  assert.ok(stream && !stream.closed, 'the stream is open while the map is shown');
+  h.c.document.visibilityState = 'hidden'; h.listeners.get('visibilitychange')();
+  assert(stream.closed, 'hidden, the stream is closed');
+  assert.equal(h.ui.state.eventSource, null);
+  assert.equal(h.ui.state.liveStatus, 'disconnected');
+  assert.equal(h.ui.state.active, false);
+  h.c.document.visibilityState = 'visible'; h.listeners.get('visibilitychange')();
+  await new Promise(setImmediate);
+  assert.equal(h.streams.length, 2, 'shown again, a stream is opened again');
 });

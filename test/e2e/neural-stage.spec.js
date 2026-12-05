@@ -14,6 +14,7 @@
 
 const { test, expect } = require('@playwright/test');
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const ui = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -72,6 +73,30 @@ test('the enlarged graph keeps the controls that decide what it shows', async ({
 
   const restored = await stage.boundingBox();
   expect(Math.round(restored.width)).toBe(Math.round(before.width));
+});
+
+/* The enlarged graph is a layer over the whole page, and the page's own bars
+ * step aside for it. Leaving the map while it is enlarged -- the browser's
+ * Back, a phone's back gesture -- must not take that along: the next screen
+ * keeps its bars, rather than standing with no way to anywhere else. */
+test('leaving the map while the graph is enlarged gives the next screen its bars back', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.goto('/#/sandbox/demo@main/governance');
+  await expect(page.locator('.main-pane')).toHaveAttribute('data-tab', 'governance');
+  await ui.rail(page, 'neural');
+  await expect(page.locator('.main-pane')).toHaveAttribute('data-tab', 'neural');
+  await page.locator('#neuralCanvas').waitFor({ state: 'visible' });
+  await page.locator('#neuralExpandBtn').click();
+  await expect(page.locator('#neuralStage')).toHaveClass(/is-expanded/);
+  const bar = page.locator('#page-work .topbar');
+  await expect(bar).toBeHidden();
+
+  await page.goBack();
+  await expect(page.locator('.main-pane')).toHaveAttribute('data-tab', 'governance');
+  await expect(page.locator('body')).not.toHaveClass(/neural-stage-expanded/);
+  await expect(page.locator('#neuralStage')).not.toHaveClass(/is-expanded/);
+  await expect(bar).toBeVisible();
+  if ((page.viewportSize() || {}).width < 900) await expect(page.locator('#bottomNav')).toBeVisible();
 });
 
 test('the signal filters read as one object carrying colour and state', async ({ page }) => {

@@ -96,7 +96,7 @@ test('the read-only switch asks the server, says so, and reads the map again', a
 });
 
 test('a recovery snapshot is captured signed, kept for its repository, and the map read again', async ({ page }) => {
-  const snapshot = { refs: [{ name: 'main' }, { name: 'release' }, { name: 'feature/x' }], manifest: { branch: 'main', truncated: false, files: ['a.js'] } };
+  const snapshot = { kind: 'nebulaverse-snapshot', capturedAt: iso(30e3), refs: [{ name: 'main' }, { name: 'release' }, { name: 'feature/x' }], manifest: { branch: 'main', truncated: false, files: ['a.js'] } };
   const graph = await openGraph(page, { extra: p => p.route(at('signed-snapshot'), route => route.fulfill({ json: { snapshot } })) });
   const before = graph.readings();
   await page.locator('#neuralSnapshotBtn').click();
@@ -104,6 +104,9 @@ test('a recovery snapshot is captured signed, kept for its repository, and the m
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nv_snap_sandbox/demo')))).toEqual(snapshot);
   await expect.poll(() => graph.readings()).toBe(before + 1);
   expect(graph.asked.filter(entry => entry === 'POST /api/repo/sandbox/demo/signed-snapshot')).toHaveLength(1);
+  /* Read again, the map counts the snapshot this browser kept. */
+  await expect(page.locator('#neuralRecoveryState')).toHaveText('Captured');
+  await expect(page.locator('#neuralRecoveryHint')).toHaveText(/^Local snapshot /);
 });
 
 test('a snapshot\'s card previews the impact of a recovery, and changes nothing', async ({ page }) => {

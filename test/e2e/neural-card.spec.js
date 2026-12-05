@@ -441,6 +441,44 @@ test('on a phone the card is a sheet over the page, not a strip inside the graph
   await expect(card).toBeHidden();
 });
 
+/* The card goes with the map. On a phone it is a sheet on the page's own
+ * body, which no screen hides: it stayed over the next screen, and kept that
+ * screen's floating actions hidden. The node stays chosen, so coming back
+ * shows its card again. */
+test('the card leaves with the map and comes back with it, on the node still chosen', async ({ page }) => {
+  await openGraph(page);
+  const target = await nodePoint(page, n => n.type !== 'repo');
+  expect(target).not.toBeNull();
+  await page.mouse.click(target.x, target.y);
+  const card = page.locator('#neuralCard');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText(target.label);
+  const phone = (page.viewportSize() || {}).width < 720;
+  if (phone) await expect(card).toHaveClass(/is-sheet/);
+
+  /* The rail, the way a phone leaves with the card open: the sheet stands in the bottom bar's place. */
+  await ui.rail(page, 'governance');
+  await expect(page.locator('.main-pane')).toHaveAttribute('data-tab', 'governance');
+  await expect(card).toBeHidden();
+  await expect(page.locator('#neuralCard.is-sheet')).toHaveCount(0);
+
+  /* On a phone the rail is a drawer: let it finish closing before it is opened again. */
+  if (phone) await expect(page.locator('#navRail [data-rail="neural"]')).toBeHidden();
+  await ui.rail(page, 'neural');
+  await expect(page.locator('.main-pane')).toHaveAttribute('data-tab', 'neural');
+  await expect(card).toBeVisible();
+  await expect(card).toContainText(target.label);
+  if (phone) {
+    await expect(card).toHaveClass(/is-sheet/);
+    await expect.poll(() => card.evaluate(el => el.getAnimations().filter(a => a.playState === 'running').length)).toBe(0);
+    const box = await card.boundingBox();
+    const viewport = page.viewportSize();
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1);
+  } else {
+    expect(await card.evaluate(el => !!el.closest('#neuralStage'))).toBe(true);
+  }
+});
+
 test('an opened group pages ten rows at a time, and a node on another page opens that page', async ({ page }) => {
   const refs = { defaultBranch: 'main', refs: [{ name: 'main', sha: 'c'.repeat(40), protected: false }], tags: [] };
   await openGraph(page, { runs: workflowRuns(14), refs });

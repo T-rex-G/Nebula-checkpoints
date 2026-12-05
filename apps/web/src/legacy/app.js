@@ -3,17 +3,12 @@
    ============================================================ */
 'use strict';
 import * as findingsInbox from '../features/findings/findings-model.ts';
-import { createCommandPalette } from '../features/workbench/command-palette.ts';
-import { paletteCommands } from '../features/workbench/palette-commands.ts';
-import { createSections, createLazyView } from '../features/workbench/sections.ts';
-import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
+import { createLayer, focusWithin, visibleStop } from '../features/workbench/workbench-layers.ts';
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import { createBranchManager } from '../features/workbench/branch-manager.ts';
-import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
-import { isRepositoryTool } from '../features/shell/rail.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
@@ -44,22 +39,19 @@ import { composeRepository } from '../app/repository.ts';
 import { composeSecurity } from '../app/security.ts';
 import { composeSafeguards } from '../app/safeguards.ts';
 import { composeEditor } from '../app/editor.ts';
+import { composeNavigation } from '../app/navigation.ts';
 import { renderMarkdownInto } from '../components/markdown.ts';
 import { PRODUCT_NAME as NV_PRODUCT_NAME } from '../app/product.ts';
-import { branchHead as currentHeadSha, guardedWrite, rememberHead, visiting as visitingRepository, workPath as wPath } from '../app/work.ts';
+import { branchHead as currentHeadSha, guardedWrite, rememberHead, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
 import { formatSize as fmtSize, timeAgo } from '../platform/text.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
-import { pickTool } from '../features/repositories/repository-picker.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
-import { DISPOSITION_WORDS as EXPOSURE_DISPOSITION_WORDS, ruleLabel as exposureRuleLabel } from '../features/exposure/exposure-words.ts';
 import { auditMoment } from '../features/uranus/audit-triage-controller.ts';
-import { VISITOR_TABS } from '../features/repositories/recent-repositories.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const isMobile = () => window.matchMedia('(max-width:900px)').matches;
 
 
 /* ---------------- fetch helper (platform/transport.ts) ---------------- */
@@ -256,7 +248,7 @@ const repository = composeRepository(shell, chrome, {
     () => clearExposureState(),
     () => clearAuditState(),
     () => safeguards.reset(),
-    () => { const view = neuralView.loaded(); if (view) view.reset(); }
+    () => { const view = navigation.neural.loaded(); if (view) view.reset(); }
   ],
   commits: { reset: () => commitList.clear(), load: () => commitList.load(true) },
   reread: {
@@ -268,12 +260,12 @@ const repository = composeRepository(shell, chrome, {
     safeguards: () => renderSafeguards({ fresh: true }),
     exposure: () => loadExposure(),
     audit: () => rereadAudit(),
-    neural: () => { const view = neuralView.loaded(); if (view) view.refresh(); }
+    neural: () => { const view = navigation.neural.loaded(); if (view) view.refresh(); }
   },
   redraw: {
     safeguards: () => renderSafeguards(),
     audit: () => paintAudit(),
-    neural: () => { const view = neuralView.loaded(); if (view) view.refresh(); }
+    neural: () => { const view = navigation.neural.loaded(); if (view) view.refresh(); }
   },
   openFile: path => openFile(path),
   closeFile: () => closeFile(),
@@ -291,7 +283,7 @@ const repository = composeRepository(shell, chrome, {
   },
   forgetWork: () => {
     batchCommit.clear();
-    const view = neuralView.loaded();
+    const view = navigation.neural.loaded();
     if (view) view.reset();
   },
   saveRoute: () => saveRoute(),
@@ -396,279 +388,26 @@ function getRecents() { return editing.recents(); }
 
 /* ================= NAVIGATION (adaptive) ================= */
 /*
- * The Neural module is 60 KB, so it loads the first time its section is shown,
- * not on every visit. It is its own chunk of the build, which the service
- * worker precaches, so that first showing is instant and works offline too.
+ * Getting around (app/navigation.ts): the workbench's sections and the
+ * Neural view, loaded the first time it is shown; the sheet and the phone's
+ * file drawer, with the bottom bar; the command palette and its commands;
+ * the rail's destinations; and the page's own keys.
  */
-const neuralView = createLazyView({
-  load: () => import('../features/neural/neural-map.ts').then(module => module.createNeuralMap({
-    state, api, toast, exposureRuleLabel, dispositionWords: EXPOSURE_DISPOSITION_WORDS, modal, securityScanFlow,
-    exportActivityFlow, openFile, switchTab, recoveryFlow, openSafeguards, setSafety, stepUpApi,
-    dlFile, currentTab, purgeLocalData
-  })),
-  wanted: () => currentTab() === 'neural',
-  failed: () => toast('Neural module could not load', 'err')
-});
-/* The current section is said, not only drawn: the tab and the phone's bar each carry it. */
-function markCurrent(elements, current) {
-  elements.forEach(element => {
-    element.classList.toggle('active', current(element));
-    if (current(element)) element.setAttribute('aria-current', 'page');
-    else element.removeAttribute('aria-current');
-  });
-}
-/*
- * The workbench's sections (features/workbench/sections.ts): which is shown,
- * choosing another, each section's own place in a long list for its
- * repository and branch -- on a phone the document scrolls, not the pane --
- * and what each section does as it is shown or as another is.
- */
-const sections = createSections({
-  sections: () => $$('.tab').map(tab => ({ name: tab.dataset.tab, feature: tab.dataset.feature })),
-  marked: () => { const tab = $('.tab.active'); return tab ? tab.dataset.tab : null; },
-  visiting: () => visitingRepository(),
-  visitorOnly: VISITOR_TABS,
-  allowed: feature => runCapabilityAction(feature, () => {}),
-  place: () => (state.work ? `${state.work.owner}/${state.work.repo}@${state.work.branch}` : ''),
-  scroller: () => document.scrollingElement,
-  ui: {
-    show: name => {
-      markCurrent($$('.tab'), tab => tab.dataset.tab === name);
-      $$('.tabpane').forEach(pane => pane.classList.toggle('active', pane.id === 'tab-' + name));
-    },
-    settle: name => {
-      /*
-       * The pane knows which section it holds, so chrome that belongs to some
-       * sections and not others -- the repository trust bar is the
-       * workbench's, and the Neural view carries the same reading in its own
-       * header -- is decided by the stylesheet. The rail is repainted here
-       * rather than by a press, so a section reached from the palette marks
-       * it exactly as a press does.
-       */
-      const pane = $('.main-pane');
-      if (pane) pane.dataset.tab = name;
-      paintRail('work');
-      markCurrent($$('#bottomNav button'), button => button.dataset.nav === name);
-    }
-  },
-  effects: [
-    { name: 'commits', shown: () => { if (!$('#commitList').children.length) commitList.load(true); } },
-    { name: 'pulls', shown: () => { if (!$('#prList').children.length) loadPRs(); else pullGate.refresh(); } },
-    { name: 'issues', shown: () => { if (!$('#issueList').children.length) loadIssues(); } },
-    { name: 'releases', shown: () => { if (!$('#releaseList').children.length) loadReleases(); } },
-    { name: 'actions', shown: () => { if (!$('#actionsList').children.length) loadActions(); } },
-    { name: 'governance', shown: () => loadGovernanceTwin() },
-    { name: 'exposure', shown: () => loadExposure(), left: () => security.exposure.stopPoll() },
-    { name: 'audit', shown: () => paintAudit() },
-    { name: 'safeguards', shown: () => renderSafeguards() },
-    { name: 'neural', shown: () => neuralView.show(), left: () => { const view = neuralView.loaded(); if (view) view.deactivate(); } },
-    { name: 'editor', shown: () => { if (state.cm) setTimeout(() => state.cm.refresh(), 30); } }
-  ],
+const navigation = composeNavigation(shell, chrome, reader, home, repository, security, safeguarding, editing, {
+  loadCommits: () => commitList.load(true),
+  loadPulls: () => loadPRs(),
+  refreshPullGate: () => pullGate.refresh(),
+  loadIssues: () => loadIssues(),
+  loadReleases: () => loadReleases(),
+  loadActions: () => loadActions(),
+  openBranchManager: () => openBranchManager(),
+  openTimeMachine: () => openTimeMachine(),
+  timeMachine: { isOpen: () => timeMachine.isOpen(), close: () => timeMachine.close(), tab: shift => timeMachineLayer.tab(shift) },
   saveRoute: push => saveRoute(push)
 });
-function currentTab() { return sections.current(); }
-function switchTab(name) { sections.choose(name); }
-$$('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
-
-/*
- * The layers over the workbench (features/workbench/workbench-layers.ts): the
- * sheet of more actions, and on a phone the file drawer. Each takes focus as
- * it opens, keeps Tab inside while open, and gives focus back to what opened
- * it as it closes.
- */
-const shown = element => Boolean(element) && !element.hidden && !element.disabled && element.getClientRects().length > 0;
-const focusWithin = layer => ({
-  active: () => document.activeElement,
-  strayed: active => !active || active === document.body || layer().contains(active),
-  returnable: element => Boolean(element) && typeof element.focus === 'function'
-});
-const sheet = createLayer({
-  applies: () => true,
-  ui: {
-    isOpen: () => overlayOpen($('#sheetScrim')),
-    open: () => openOverlay($('#sheetScrim')),
-    close: () => closeOverlay($('#sheetScrim')),
-    first: () => $$('#sheet .sheet-item').find(shown) || $('#sheetClose'),
-    stops: () => $$('#sheet button').filter(shown),
-    ...focusWithin(() => $('#sheetScrim'))
-  }
-});
-const drawer = createLayer({
-  applies: () => isMobile(),
-  ui: {
-    isOpen: () => $('#side').classList.contains('open'),
-    open: () => { $('#side').classList.add('open'); openOverlay($('#sideScrim')); },
-    close: () => { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); },
-    first: () => $('#side'),
-    stops: () => $$('#side button, #side input, #side [tabindex="0"]').filter(shown),
-    ...focusWithin(() => $('#side'))
-  }
-});
-function openDrawer() { drawer.open(); }
-function closeDrawer() { drawer.close(); }
-function openSheet() { sheet.open(); }
-function closeSheet() { sheet.close(); }
-$('#bottomNav').addEventListener('click', e => {
-  const btn = e.target.closest('button');
-  if (!btn) return;
-  const nav = btn.dataset.nav;
-  if (nav === 'files') return openDrawer();
-  if (nav === 'more') return openSheet();
-  switchTab(nav);
-});
-$('#sideScrim').addEventListener('click', closeDrawer);
-
-$('#sheetScrim').addEventListener('click', e => { if (e.target === $('#sheetScrim')) closeSheet(); });
-$('#sheetClose') && $('#sheetClose').addEventListener('click', closeSheet);
-$('#sheet').addEventListener('click', e => {
-  const item = e.target.closest('.sheet-item');
-  if (!item) return;
-  runCapabilityAction(item.dataset.feature, () => {
-    closeSheet();
-    const act = item.dataset.act;
-    if (['pulls', 'issues', 'releases', 'compare', 'actions', 'neural', 'governance', 'exposure', 'audit', 'safeguards'].includes(act)) switchTab(act);
-    else if (act === 'site') showSiteScan();
-    else if (act === 'palette') openPalette();
-    else if (act === 'zip') downloadZip();
-    else if (act === 'branches') openBranchManager();
-    else if (act === 'delrepo') deleteRepoFlow();
-    else if (act === 'theme') toggleTheme();
-    else if (act === 'settings') openSettings();
-  });
-});
-
-/* ================= COMMAND PALETTE ================= */
-/*
- * The palette's own commands (features/workbench/palette-commands.ts): every
- * destination and the actions a reader can name, each with the capability
- * that gates it.
- */
-const COMMANDS = paletteCommands({
-  press: selector => $(selector).click(),
-  switchTab: tab => switchTab(tab),
-  openStagePanel: () => openStagePanel(),
-  downloadZip: () => downloadZip(),
-  openSettings: () => openSettings(),
-  openSafeguards: () => openSafeguards(),
-  snapshotFlow: () => snapshotFlow(),
-  securityScanFlow: () => securityScanFlow(),
-  exportActivityFlow: () => exportActivityFlow(),
-  toggleTheme: () => toggleTheme(),
-  openBranchManager: () => openBranchManager(),
-  toggleStar: () => toggleStar(),
-  openTimeMachine: () => openTimeMachine(),
-  deleteRepoFlow: () => deleteRepoFlow()
-});
-/*
- * The command palette (features/workbench/command-palette.ts): the commands
- * above, the repository's files and the files opened lately, chosen by keys
- * or a press, and focus given back to what held it when it first opened.
- */
-const palette = createCommandPalette({
-  commands: () => COMMANDS,
-  withheld: feature => CapabilityUI.withheld(feature),
-  files: () => state.fileIndex,
-  loadFiles: () => fileIndex.load(),
-  recents: () => getRecents(),
-  openFile: path => openFile(path),
-  runCapability: (feature, run) => runCapabilityAction(feature, run),
-  onWorkbench: () => pages.current() === 'work',
-  later: (run, ms) => setTimeout(run, ms),
-  ui: {
-    isOpen: () => overlayOpen($('#paletteScrim')),
-    open: () => openOverlay($('#paletteScrim')),
-    close: () => closeOverlay($('#paletteScrim')),
-    anchor: from => anchorOverlayOrigin($('#palette'), from),
-    input: () => $('#paletteInput'),
-    list: () => $('#paletteList'),
-    row: () => document.createElement('div'),
-    selected: () => $$('#paletteList .pal-item'),
-    applyCapabilities: host => CapabilityUI.apply(host),
-    active: () => document.activeElement,
-    strayed: active => !active || active === document.body || $('#paletteScrim').contains(active),
-    returnable: element => Boolean(element) && typeof element.focus === 'function'
-  }
-});
-function openPalette() { return palette.open(); }
-function closePalette() { palette.close(); }
-$('#paletteBtn').addEventListener('click', () => openPalette());
-$('#paletteScrim').addEventListener('click', e => { if (e.target === $('#paletteScrim')) closePalette(); });
-$('#reposSummaryToggle').addEventListener('click', () => {
-  const expanded = $('#reposSummaryToggle').getAttribute('aria-expanded') !== 'true';
-  $('#reposSummaryToggle').setAttribute('aria-expanded', String(expanded));
-  $('#reposPulse').dataset.expanded = String(expanded);
-});
-$('#reposRefreshBtn').addEventListener('click', () => loadRepos(true));
-
-/*
- * The rail is chrome around the screens, so it follows them rather than each
- * screen carrying a copy. It appears once a session is authenticated and marks
- * the screen in view as current, which is what a reader navigating by landmark
- * relies on to know where they are.
- */
-function paintRail(name) { rail.paint(name); }
-function closeNavMenu() { rail.closeMenu(); }
-/*
- * Neural and the workbench are views of an open repository rather than places
- * of their own, so the rail offers them as destinations and refuses when there
- * is no repository to show, instead of opening an empty one.
- */
-$$('.nv-rail-item').forEach(item => item.addEventListener('click', () => {
-  const target = item.dataset.rail;
-  closeNavMenu();
-  if (target === 'overview') return showOverview();
-  if (target === 'repos') return showPage('repos');
-  if (target === 'findings') return showFindings();
-  if (target === 'site') return siteCheck.openFromRail();
-  /* A repository still opening is the one the tool is for: it lands there once it answers. */
-  if (!state.work && state.opening) {
-    const opening = repository.opener.generation();
-    return state.opening.then(() => {
-      if (opening !== repository.opener.generation() || !state.work) return;
-      if (isRepositoryTool(target)) switchTab(target);
-    });
-  }
-  if (!state.work) return pickTool(target) ? pickRepository(target) : toast('Open a repository first.', 'err');
-  /* Governance and Safeguards belong to a repository's collaborators: with somebody else's open, they ask which of yours. */
-  if (visitingRepository() && VISITOR_TABS.has(target)) return pickRepository(target, { own: true });
-  showPage('work');
-  if (isRepositoryTool(target)) switchTab(target);
-  else paintRail('work');
-}));
-$('#paletteInput').addEventListener('input', e => palette.render(e.target.value));
-/* The arrow keys and Enter are the palette's; Escape is the page's, below, which closes the top layer and nothing beneath it. */
-$('#paletteInput').addEventListener('keydown', e => { if (palette.key(e.key)) e.preventDefault(); });
-
-/*
- * The page's own keys (features/workbench/workbench-layers.ts): Ctrl+K, Ctrl+F
- * and Ctrl+S where they apply, Tab kept inside an open dialog or layer, and
- * Escape, which closes the top layer -- the dialog, drawn above every layer,
- * first -- and nothing beneath it.
- */
-const pageKeys = createPageKeys({
-  screen: () => pages.current(),
-  dialog: {
-    isOpen: () => overlayOpen($('#scrim')),
-    tab: shift => keepTab($$('#modal button:not([disabled]), #modal input:not([disabled]), #modal textarea:not([disabled]), #modal select:not([disabled]), #modal [tabindex]:not([tabindex="-1"])')
-      .filter(element => !element.hidden && element.offsetParent !== null), document.activeElement, shift),
-    close: () => closeModal(false)
-  },
-  layers: [
-    { isOpen: () => overlayOpen($('#paletteScrim')), close: () => closePalette() },
-    { isOpen: () => overlayOpen($('#stageScrim')), close: () => closeStagePanel() },
-    { isOpen: () => timeMachine.isOpen(), close: () => timeMachine.close(), tab: shift => timeMachineLayer.tab(shift) },
-    sheet,
-    drawer
-  ],
-  last: () => closeDrawer(),
-  toRepositories: () => showPage('repos'),
-  openPalette: () => openPalette(),
-  editing: () => Boolean(state.file) && !state.file.binary,
-  editorShown: () => currentTab() === 'editor',
-  find: () => openFindPanel(),
-  stage: () => { if (!$('#stageFileBtn').disabled) $('#stageFileBtn').click(); }
-});
-document.addEventListener('keydown', e => { if (pageKeys.press(e)) e.preventDefault(); });
+function currentTab() { return navigation.currentTab(); }
+function switchTab(name) { navigation.switchTab(name); }
+function closeDrawer() { navigation.drawer.close(); }
 
 /* ================= UPLOAD ================= */
 /* The drop zone (features/workbench/upload-panel.ts): files dropped or chosen, a folder dropped read whole. */
@@ -1044,7 +783,7 @@ const timeMachineLayer = createLayer({
     open: () => { $('#tmOverlay').hidden = false; },
     close: () => { $('#tmOverlay').hidden = true; },
     first: () => $('#tmClose'),
-    stops: () => $$('#tmOverlay button, #tmOverlay input').filter(shown),
+    stops: () => $$('#tmOverlay button, #tmOverlay input').filter(visibleStop),
     ...focusWithin(() => $('#tmOverlay'))
   }
 });
@@ -1130,7 +869,6 @@ $('#batchCommitBtn').addEventListener('click', () => batchCommit.commit());
 window.addEventListener('beforeunload', e => {
   if ((state.file && state.file.dirty) || state.staged.length || batchCommit.count()) { e.preventDefault(); e.returnValue = ''; }
 });
-window.addEventListener('resize', () => { if (!isMobile()) { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); } });
 
 /* ================= v3 MODULES ================= */
 

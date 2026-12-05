@@ -254,5 +254,14 @@ export function composeHome(shell: Shell, chrome: Chrome, hooks: HomeHooks): Hom
     } catch (error) { shell.presentError(error); }
   }
 
+  /* The repositories' summary opened and closed, and the list read again from its first page. */
+  const summaryToggle = need('#reposSummaryToggle');
+  summaryToggle.addEventListener('click', () => {
+    const expanded = summaryToggle.getAttribute('aria-expanded') !== 'true';
+    summaryToggle.setAttribute('aria-expanded', String(expanded));
+    need('#reposPulse').dataset.expanded = String(expanded);
+  });
+  need('#reposRefreshBtn').addEventListener('click', () => { void loadRepos(true); });
+
   return Object.freeze({ repositoryList, overview, activityFeed, posture, pullBoard, loadRepos, showOverview, createRepository, openRepositoryTool });
 }

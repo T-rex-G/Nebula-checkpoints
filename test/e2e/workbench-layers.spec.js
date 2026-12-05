@@ -123,6 +123,48 @@ test.describe('on a phone', () => {
     await expect(more).toBeFocused();
   });
 
+  /*
+   * The sheet is a phone's only way to most of the workbench: each of its
+   * items does what it names -- a section shown, the site check, the
+   * palette, the archive, a dialog, the look changed, or Settings.
+   */
+  test('every item of the sheet does what it names', async ({ page }) => {
+    test.setTimeout(180000);
+    await workbench(page);
+    await page.route(url => new URL(url).pathname === '/api/repo/sandbox/demo/zip', route => route.fulfill({
+      status: 200, body: 'PK', headers: { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="demo.zip"' }
+    }));
+    const more = page.locator('#bottomNav button[data-nav="more"]');
+    const choose = async act => {
+      if (!(await more.isVisible())) await page.goto('/#/sandbox/demo@main/files');
+      await more.click();
+      await page.locator(`#sheet .sheet-item[data-act="${act}"]`).click();
+      await expect(page.locator('#sheetScrim')).toBeHidden();
+    };
+    for (const section of ['pulls', 'issues', 'releases', 'actions', 'compare', 'neural', 'governance', 'exposure', 'audit', 'safeguards']) {
+      await choose(section);
+      await expect(page.locator(`#tab-${section}`)).toHaveClass(/\bactive\b/);
+    }
+    for (const [act, dialog] of [['branches', 'Branches'], ['delrepo', 'Delete repository'], ['settings', 'Settings']]) {
+      await choose(act);
+      await expect(ui.dialog(page, dialog)).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    }
+    await choose('palette');
+    await expect(ui.palette(page)).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#paletteScrim')).toBeHidden();
+    const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+    await choose('theme');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).not.toBe(theme);
+    const download = page.waitForEvent('download');
+    await choose('zip');
+    expect(new URL((await download).url()).pathname).toBe('/api/repo/sandbox/demo/zip');
+    await choose('site');
+    await expect(page.locator('#page-site')).toHaveClass(/\bactive\b/);
+  });
+
   test('the file drawer takes focus, keeps Tab inside, and gives focus back to Files', async ({ page }) => {
     await workbench(page);
     const files = page.locator('#bottomNav button[data-nav="files"]');
@@ -174,6 +216,26 @@ test('a drawer left open on a phone turned into a desk is the page\'s own column
   await page.evaluate(`(${stops})().pop().focus()`);
   await page.keyboard.press('Tab');
   expect(await page.evaluate(`document.activeElement !== (${stops})()[0]`)).toBe(true);
+});
+
+/*
+ * Past a phone's width the drawer is the page's own column, so one left open
+ * is put away as the page widens: a phone again shows the files it was
+ * showing, not a drawer nobody opened since.
+ */
+test('a drawer left open on a phone turned into a desk is put away, and is not open again on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await workbench(page);
+  await page.locator('#bottomNav button[data-nav="files"]').click();
+  await expect(page.locator('#side')).toHaveClass(/\bopen\b/);
+  await expect(page.locator('#sideScrim')).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator('#bottomNav')).toBeHidden();
+  await expect(page.locator('#side')).not.toHaveClass(/\bopen\b/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#bottomNav')).toBeVisible();
+  await expect(page.locator('#sideScrim')).toBeHidden();
+  await expect(page.locator('#side')).not.toBeInViewport();
 });
 
 test('the page\'s keys: Ctrl+K opens the palette on the workbench and the repositories from the overview, never over a dialog', async ({ page }) => {

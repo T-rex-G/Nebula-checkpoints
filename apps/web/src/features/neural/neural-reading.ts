@@ -19,6 +19,12 @@
  */
 
 export interface NeuralWork { readonly owner: string; readonly repo: string; readonly branch?: string }
+/* Whether `value` is a repository the map can read: its owner and name, and its branch when it has one. */
+export function isNeuralWork(value: unknown): value is NeuralWork {
+  if (typeof value !== 'object' || value === null) return false;
+  const branch: unknown = Reflect.get(value, 'branch');
+  return typeof Reflect.get(value, 'owner') === 'string' && typeof Reflect.get(value, 'repo') === 'string' && (branch === undefined || typeof branch === 'string');
+}
 
 /* An event of the persisted history: its id orders and deduplicates it. */
 interface HistoryEvent { readonly id?: unknown; readonly createdAt?: string }

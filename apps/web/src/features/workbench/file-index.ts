@@ -23,7 +23,11 @@ export interface FileIndexDeps {
 export interface FileIndex {
   /* The list held, or read and held; null when it could not be read for the repository open now. */
   load(): Promise<readonly string[] | null>;
+  /* The list held, without reading; null when none is. */
+  held(): readonly string[] | null;
 }
+
+const isPathList = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every(entry => typeof entry === 'string');
 
 export function createFileIndex(deps: FileIndexDeps): FileIndex {
   let pending: { readonly work: unknown; readonly branch: unknown; readonly answer: Promise<readonly string[] | null> } | null = null;
@@ -42,10 +46,12 @@ export function createFileIndex(deps: FileIndexDeps): FileIndex {
     }
   }
 
+  const held = (): readonly string[] | null => { const list = deps.held(); return isPathList(list) ? list : null; };
   return {
+    held,
     load() {
-      const held = deps.held();
-      if (Array.isArray(held)) return Promise.resolve(held as readonly string[]);
+      const list = held();
+      if (list) return Promise.resolve(list);
       const work = deps.work();
       if (!work) return Promise.resolve(null);
       const branch = field(work, 'branch');

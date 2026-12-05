@@ -207,6 +207,20 @@ test('the repository\'s files are offered once read, and a press opens one', asy
   await expect(page.locator('#filePath')).toHaveText('README.md');
 });
 
+/* The repository's files are read once for its branch and held: the palette opened again offers them without asking again. */
+test('the repository\'s files are read once, however often the palette opens', async ({ page }) => {
+  let reads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/repo/sandbox/demo/files') reads += 1; });
+  await workbench(page);
+  for (let opened = 0; opened < 2; opened += 1) {
+    await openFromButton(page);
+    await expect(rows(page).filter({ hasText: 'README.md' }).first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(scrim(page)).toBeHidden();
+  }
+  expect(reads).toBe(1);
+});
+
 test('the palette is the workbench\'s: it does not open on the repositories screen', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/');

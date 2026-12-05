@@ -233,6 +233,24 @@ test('a file list that could not be read is asked again, not counted as none', a
   expect(reads).toBe(2);
 });
 
+/* The branch's file list is read once and held: Safeguards drawn again as a lock is made and taken away counts from it. */
+test('the file list is read once for the branch, however often Safeguards is drawn', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  let reads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/repo/sandbox/demo/files') reads += 1; });
+  await page.goto('/#/sandbox/demo@main/editor');
+  await expect(page.locator('#tab-editor')).toBeVisible();
+  const section = await openSafeguards(page);
+  await expect(section.locator('#sgFilesNote')).toHaveText('7 files on main');
+  await section.getByRole('button', { name: /CI workflows/ }).click();
+  const again = page.getByRole('region', { name: 'Safeguards' });
+  await expect(again.locator('.sg-lock-row')).toContainText('2 files');
+  await again.getByRole('button', { name: 'Unlock .github/workflows/**' }).click();
+  await expect(page.getByRole('region', { name: 'Safeguards' }).locator('.sg-lock-row')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Safeguards' }).getByRole('button', { name: /CI workflows/ })).toContainText('2');
+  expect(reads).toBe(1);
+});
+
 /* A preset the server refuses is given back, with the focus the browser took from it when it was disabled. */
 test('a refused preset is given back with its focus', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });

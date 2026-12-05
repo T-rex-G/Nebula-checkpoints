@@ -18,6 +18,21 @@ interface Returnable extends Focusable {
   readonly isConnected: boolean;
 }
 
+/* A tab stop of a layer: shown, not disabled, and laid out. */
+export function visibleStop(element: HTMLElement): boolean {
+  const disabled = 'disabled' in element && element.disabled === true;
+  return !element.hidden && !disabled && element.getClientRects().length > 0;
+}
+
+/* How a layer keeps and gives back focus: lost when on nothing, the page's body or inside it; given back to what can take it. */
+export function focusWithin(layer: () => Element): Pick<LayerDeps['ui'], 'active' | 'strayed' | 'returnable'> {
+  return {
+    active: () => document.activeElement,
+    strayed: active => !active || active === document.body || layer().contains(active instanceof Node ? active : null),
+    returnable: (element): element is HTMLElement | SVGElement => element instanceof HTMLElement || element instanceof SVGElement
+  };
+}
+
 export interface LayerDeps {
   /* Whether the layer is a layer here at all: the file drawer is one only on a phone. */
   readonly applies: () => boolean;

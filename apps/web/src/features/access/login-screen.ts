@@ -48,27 +48,18 @@ export function limitsText(runtime: RuntimeLimits): string {
 
 export const ALPHA_PROVIDER_GUIDANCE = 'Sign in with a short-lived fine-grained token limited to selected sandbox repositories. A configured GitHub App can then be connected from Settings; never use a production repository.';
 
-interface Node {
-  id: string;
-  className: string;
-  textContent: string | null;
-  readonly dataset: { alphaPrivacyAction?: string };
-  type?: string;
-  append(...children: Node[]): void;
-  remove(): void;
-  querySelector(selector: string): Node | null;
-}
 export interface LoginChromeDeps {
   readonly gateEnabled: () => boolean;
-  readonly card: () => { insertBefore(node: Node, before: unknown): unknown; appendChild(node: Node): unknown } | null;
-  readonly find: (selector: string) => Node | null;
-  readonly create: (tag: string) => Node;
+  /* The sign-in card the panels go into. */
+  readonly card: () => Pick<HTMLElement, 'insertBefore' | 'appendChild'> | null;
+  readonly find: (selector: string) => HTMLElement | null;
+  readonly create: <K extends keyof HTMLElementTagNameMap>(tag: K) => HTMLElementTagNameMap[K];
 }
 export interface LoginChrome {
   /* The alpha's word on provider permissions, under the sign-in; null with the gate off or no card to put it in. */
-  ensureGuidance(): Node | null;
+  ensureGuidance(): HTMLElement | null;
   /* The control that ends an alpha session; null with the gate off or no card. */
-  ensureSessionControls(): Node | null;
+  ensureSessionControls(): HTMLElement | null;
 }
 
 export function createLoginChrome(deps: LoginChromeDeps): LoginChrome {
@@ -78,10 +69,10 @@ export function createLoginChrome(deps: LoginChromeDeps): LoginChrome {
       if (node) node.remove();
     }
   }
-  const heading = (text: string): Node => { const h = deps.create('h2'); h.textContent = text; return h; };
-  const hint = (text?: string): Node => { const p = deps.create('p'); p.className = 'hint'; if (text !== undefined) p.textContent = text; return p; };
+  const heading = (text: string): HTMLElement => { const h = deps.create('h2'); h.textContent = text; return h; };
+  const hint = (text?: string): HTMLElement => { const p = deps.create('p'); p.className = 'hint'; if (text !== undefined) p.textContent = text; return p; };
 
-  function ensureGuidance(): Node | null {
+  function ensureGuidance(): HTMLElement | null {
     if (!deps.gateEnabled()) { remove(); return null; }
     const card = deps.card();
     if (!card) return null;
@@ -98,7 +89,7 @@ export function createLoginChrome(deps: LoginChromeDeps): LoginChrome {
     return panel;
   }
 
-  function ensureSessionControls(): Node | null {
+  function ensureSessionControls(): HTMLElement | null {
     if (!deps.gateEnabled()) { remove(); return null; }
     const card = deps.card();
     if (!card) return null;

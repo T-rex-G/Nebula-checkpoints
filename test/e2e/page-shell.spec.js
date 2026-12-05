@@ -7,7 +7,8 @@
  * so they must be reachable there, and folded away out of the tab order
  * below it, whichever width the page was opened at. The rail and the dock
  * are asked directly by test/page-shell.test.js; test/e2e/shell-chrome.spec.js
- * drives the rest of the chrome.
+ * drives the rest of the chrome. And the rail's foot, which names who is
+ * signed in.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -69,4 +70,19 @@ test('the galaxy leans toward a pointer on a desk, and rests when it leaves', as
   }).toEqual([1, 1]);
   await page.mouse.move(box.x + box.width + 40, box.y + box.height + 200);
   await expect.poll(lean).toEqual(['', '']);
+});
+
+/*
+ * The rail's foot names who is signed in -- their name, its initial and
+ * their handle -- from the identity the page was given, painted as the first
+ * screen comes in, whichever the width.
+ */
+test('the rail names who is signed in, by name, initial and handle', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.goto('/');
+  await expect(page.locator('#page-overview')).toHaveClass(/active/);
+  await expect(page.locator('#navUser')).toHaveJSProperty('hidden', false);
+  await expect(page.locator('#navUserName')).toHaveText('Alpha Tester');
+  await expect(page.locator('#navUserInitial')).toHaveText('A');
+  await expect(page.locator('#navUserSub')).toHaveText('@alpha-tester');
 });

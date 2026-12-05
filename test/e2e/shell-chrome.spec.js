@@ -116,6 +116,30 @@ test.describe('the floating action', () => {
     await expect(dock).toBeFocused();
     await expect(dock).toHaveAttribute('aria-expanded', 'false');
   });
+
+  /*
+   * The gate travels with the control: an action this deployment refuses in
+   * the bar is refused in the menu too, or the menu would offer it with
+   * nothing to stop it. Neither action the dock carries today has a gate, so
+   * the palette's is given that of a feature this deployment does not offer
+   * -- notifications -- as a gated action would arrive in the bar.
+   */
+  test('an action the deployment refuses in the bar is not offered by the menu either', async ({ page }) => {
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => { document.querySelector('#paletteBtn').dataset.feature = 'notifications'; });
+    });
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', demote: ['notifications'] });
+    await page.goto('/');
+    await expect(ui.screen(page, 'overview')).toBeVisible();
+    await ui.enterRepositories(page);
+    await page.locator('.repo-card').first().click();
+    await page.locator('#page-work.active').waitFor();
+
+    await page.locator('#paletteFab').click();
+    await expect(page.locator('#fabMenu')).toBeVisible();
+    await expect(page.locator('#fabMenu .nv-fab-item').filter({ hasText: 'Settings' })).toBeVisible();
+    await expect(page.locator('#fabMenu .nv-fab-item').filter({ hasText: 'Command palette' })).toBeHidden();
+  });
 });
 
 test.describe('desktop shell regions', () => {

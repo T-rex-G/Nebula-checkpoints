@@ -3,7 +3,6 @@
    ============================================================ */
 'use strict';
 import * as codeowners from '../../../../packages/contracts/src/codeowners.ts';
-import * as uploadPlanning from '../../../../packages/contracts/src/upload-planning.ts';
 import * as findingsInbox from '../features/findings/findings-model.ts';
 import { renderFindingsInbox } from '../features/findings/FindingsInbox.tsx';
 import { createFindingsInbox } from '../features/findings/findings-controller.ts';
@@ -26,18 +25,10 @@ import CodeMirror from '../components/code-editor.ts';
 import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
-import { createGithubApp } from '../features/settings/github-app-controller.ts';
-import { createSettingsPanel } from '../features/settings/settings-panel.ts';
-import { createAppearance } from '../features/shell/appearance-controller.ts';
-import { watchSpotlights } from '../components/spotlight.ts';
 import { isRepositoryTool } from '../features/shell/rail.ts';
-import { createRail } from '../features/shell/rail-controller.ts';
-import { createFloatingActions } from '../features/shell/floating-actions-controller.ts';
 import { createNotifications } from '../features/shell/notifications.ts';
-import { createPages, watchLean } from '../features/shell/pages-controller.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
-import { createLoginChrome, limitsText, loginGuidanceHtml, runtimeLimitsKnown as limitsKnown } from '../features/access/login-screen.ts';
-import { createAlphaPrivacy } from '../features/access/alpha-privacy.ts';
+import { limitsText, loginGuidanceHtml, runtimeLimitsKnown as limitsKnown } from '../features/access/login-screen.ts';
 import { createAccountBoundary, IDENTITY_BOUNDARY_CHANNEL } from '../features/access/account-boundary.ts';
 import { createSession, githubIdentity, requireGithubIdentity } from '../features/access/session.ts';
 import { createAccountsDialog } from '../features/access/accounts-dialog.ts';
@@ -46,7 +37,7 @@ import CapabilityUI from '../features/capabilities/capability-ui.ts';
 import { createGovernance } from '../features/governance/governance-actions.ts';
 import { render as drawGovernance } from '../features/governance/GovernanceView.tsx';
 import { createOverview } from '../features/overview/overview-controller.ts';
-import { coreLineText, greeting, localSnapshotKeys, paintCoreLine, paintCoreState, wireCorePointer } from '../features/overview/overview-core.ts';
+import { greeting, localSnapshotKeys, paintCoreLine, paintCoreState, wireCorePointer } from '../features/overview/overview-core.ts';
 import { render as drawOverviewPulse } from '../features/overview/OverviewPulse.tsx';
 import { clearActivityFeed as clearActivityFeedCard, render as renderWorkspacePulseCards, renderActivityFeed } from '../features/overview/WorkspacePulse.tsx';
 import { render as renderGalaxyPulseGrid } from '../features/repositories/GalaxyPulse.tsx';
@@ -69,7 +60,7 @@ import { createUploadDrop, createUploadCards } from '../features/workbench/uploa
 import { createActionRuns } from '../features/workbench/action-runs.ts';
 import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
-import { createPullList, pullState } from '../features/workbench/pull-list.ts';
+import { createPullList } from '../features/workbench/pull-list.ts';
 import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
 import { createPullDetail } from '../features/workbench/pull-detail.ts';
 import { createIssueList } from '../features/workbench/issue-list.ts';
@@ -82,11 +73,11 @@ import { createOfflineQueue, offlineError } from '../features/workbench/offline-
 import ExportSafety from '../features/workbench/export-safety.ts';
 import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
 import { probeSource } from '../platform/probe.ts';
-import { NO_ROUTE, currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
+import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
 import { offlineRepoKey, offlineRepoList as readOfflineRepos, offlineRepoStorageKey, withOfflineRepo } from '../platform/offline-repos.ts';
 import { composeShell } from '../app/shell.ts';
-import Visuals from '../visualizations/nebula-visuals.ts';
+import { composeChrome } from '../app/chrome.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { repositoryReference, sessionHost } from '../features/repositories/repository-reference.ts';
 import { createRepositoryList } from '../features/repositories/repository-list-controller.ts';
@@ -223,90 +214,39 @@ function modalOwner() { return dialog.owner(); }
 function modal(request) { return dialog.open(request); }
 function closeModal(confirmed) { dialog.close(confirmed); }
 
-/* ---------------- pages ---------------- */
-/* The screens: one in view, the next brought in, the top bar measured (features/shell/pages-controller.ts). */
-const pages = createPages({
-  screens: () => $$('.page'),
-  screen: name => $('#page-' + name),
-  activeTopbar: () => document.querySelector('.page.active .topbar'),
-  setRootProperty: (name, value) => document.documentElement.style.setProperty(name, value),
-  startViewTransition: typeof document.startViewTransition === 'function' ? change => document.startViewTransition(change) : null,
-  motion: () => !!state.settings.motion,
-  layerLeaving: () => anyOverlayClosing(),
-  reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  scrollToTop: () => window.scrollTo(0, 0),
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  requestAnimationFrame: run => requestAnimationFrame(run),
-  paintRail: name => paintRail(name),
-  mountVisual: (kind, selector) => mountNebulaVisual(kind, selector),
-  clearAddress: () => writeRoute(NO_ROUTE),
-  paintDock: name => paintFloatingAction(name)
+/* ---------------- chrome ---------------- */
+/*
+ * The chrome around the screens (app/chrome.ts): the screens, one in view;
+ * the rail and its drawer; the floating action; how the page looks; Settings,
+ * with the GitHub App's part and the alpha's privacy actions; and the sign-in
+ * screen's own panels.
+ */
+const chrome = composeChrome(shell, {
+  leavingWorkbench: () => timeMachine.close(),
+  offline: () => (state.work ? isOfflineRepoEnabled() : null),
+  setOffline: enabled => setOfflineRepoEnabled(enabled),
+  purgeLocalData: full => purgeLocalData(full),
+  broadcastIdentityBoundary: () => broadcastIdentityBoundary(),
+  signedOut: () => { state.me = null; closeModal(false); showSignIn(); },
+  identityChanged: async () => {
+    state.me = requireGithubIdentity(await api('/api/me'));
+    state.caps = state.me.caps || null;
+    applyCaps();
+    setAvatar(state.me.avatar);
+  }
 });
-function measureTopbar() { pages.measureTopbar(); }
-window.addEventListener('resize', measureTopbar);
-window.addEventListener('orientationchange', measureTopbar);
-/* The rail: narrowed or not, Magnetar Sec folded or open, the screen marked, the drawer (features/shell/rail-controller.ts). */
-const rail = createRail({
-  body: document.body,
-  collapseToggle: () => $('#railCollapse'),
-  entries: () => $$('#navRail .nv-rail-item'),
-  securityEntries: () => $$('#railSecurityFold .nv-rail-item'),
-  fold: () => $('#railSecurityFold'),
-  foldHead: () => $('#railSecurityLabel'),
-  rail: () => $('#navRail'),
-  scrim: () => $('#navScrim'),
-  menuButtons: () => $$('.nav-menu-btn'),
-  user: () => $('#navUser'),
-  userText: part => $(part === 'initial' ? '#navUserInitial' : part === 'name' ? '#navUserName' : '#navUserSub'),
-  storage: () => localStorage,
-  viewportWidth: () => window.innerWidth,
-  openOverlay: element => openOverlay(element),
-  closeOverlay: (element, settled) => closeOverlay(element, settled),
-  activeTab: () => ($('.tabpane.active') || {}).id || '',
-  me: () => state.me,
-  now: () => Date.now(),
-  attached: node => document.contains(node),
-  setTimeout: (run, ms) => setTimeout(run, ms),
-  clearTimeout: timer => clearTimeout(timer)
-});
-$('#railSecurityFold') && $('#railSecurityFold').addEventListener('transitionend', event => rail.foldSettled(event));
-$('#railSecurityLabel') && $('#railSecurityLabel').addEventListener('click', () => rail.toggleSecurityFold());
-$('#railCollapse') && $('#railCollapse').addEventListener('click', () => rail.toggleCollapsed());
-rail.restore();
-
-/* The floating action: the controls a screen's top bar had no room for (features/shell/floating-actions-controller.ts). */
-const floatingActions = createFloatingActions({
-  dock: () => $('#paletteFab'),
-  menu: () => $('#fabMenu'),
-  stand: () => $('.nv-fab-dock'),
-  screen: name => $('#page-' + name),
-  create: tag => document.createElement(tag),
-  openOverlay: element => openOverlay(element),
-  closeOverlay: element => closeOverlay(element),
-  overlayOpen: element => overlayOpen(element),
-  anchor: (overlay, origin) => anchorOverlayOrigin(overlay, origin),
-  applyCapabilities: root => CapabilityUI.apply(root),
-  activeElement: () => document.activeElement,
-  scrollY: () => window.scrollY
-});
-function paintFloatingAction(name) { floatingActions.paint(name); }
-window.addEventListener('scroll', () => floatingActions.onScroll(), { passive: true });
-$('#paletteFab') && $('#paletteFab').addEventListener('click', () => floatingActions.toggle());
-/* Escape closes it and hands focus back; a press outside closes it without taking focus from where the reader went. */
-document.addEventListener('keydown', event => { floatingActions.onKey(event.key); });
-document.addEventListener('pointerdown', event => floatingActions.onPointerDown(event.target));
-
-/* The galaxy leans a few degrees toward the pointer on a desk; never on a touch screen (features/shell/pages-controller.ts). */
-if ($('.gx-hero') && $('#gxHeroArt') && window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
-  watchLean({ hero: $('.gx-hero'), art: $('#gxHeroArt'), motionOff: () => document.documentElement.dataset.motion === 'off', requestAnimationFrame: run => requestAnimationFrame(run) });
-}
-
+const { pages, rail, floatingActions, look, githubApp, alphaPrivacy } = chrome;
 /* Settles once the screen is the one showing. */
-function showPage(name) {
-  /* The Time Machine belongs to the workbench: any other screen closes it. */
-  if (name !== 'work') timeMachine.close();
-  return pages.show(name);
-}
+function showPage(name) { return chrome.showPage(name); }
+function showSignIn() { chrome.showSignIn(); }
+function openSettings() { return chrome.openSettings(); }
+function paintFloatingAction(name) { floatingActions.paint(name); }
+function loadSettings() { look.load(); }
+function toggleTheme(origin) { look.toggleTheme(origin); }
+function githubAppCallbackNotice() { githubApp.notice(); }
+/* What to revoke by hand, after an account left the session. */
+function showRevocationGuidance(guidance) { return alphaPrivacy.showRevocationGuidance(guidance); }
+
 /* The address and the workbench, kept in step (features/shell/route-sync.ts). */
 const routes = createRouteSync({
   page: () => pages.current(),
@@ -341,34 +281,6 @@ function saveRoute(push = false) { routes.save(push); }
 onRouteChange(() => { void routes.apply(); });
 function restoreRoute() { return routes.restore(); }
 
-/* ---------------- theme & settings ---------------- */
-/* How the page looks: the theme, the design, motion and the editor (features/shell/appearance-controller.ts). */
-const look = createAppearance({
-  root: document.documentElement,
-  themeMeta: () => document.querySelector('meta[name=theme-color]'),
-  designChoices: () => $$('[data-design-choice]'),
-  themeSwitches: () => $$('.theme-toggle'),
-  logos: () => [...document.querySelectorAll('.nv-logo svg')],
-  storage: () => localStorage,
-  settings: () => state.settings,
-  mutateSettings: change => pageStore.mutate('settings', change),
-  prefersReducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  anyOverlayClosing,
-  viewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
-  startViewTransition: typeof document.startViewTransition === 'function' ? change => document.startViewTransition(change) : null,
-  repaintVisuals: () => Visuals.repaint(),
-  editor: () => state.cm || null
-});
-function loadSettings() { look.load(); }
-function applySettings() { look.apply(); }
-function toggleTheme(origin) { look.toggleTheme(origin); }
-document.addEventListener('click', e => look.onClick(e.target && typeof e.target.closest === 'function' ? e.target : null));
-/* The Design choices are a radio group: the arrows move the choice, and the group is one tab stop. */
-document.addEventListener('keydown', e => { if (look.onKey(e.target, e.key)) e.preventDefault(); });
-$('#settingsBtnRepos').addEventListener('click', openSettings);
-$('#settingsBtnOv') && $('#settingsBtnOv').addEventListener('click', openSettings);
-$('#settingsBtnWork').addEventListener('click', openSettings);
-
 /*
  * A sign-in that did not finish, said once. The alpha's door takes the marker
  * out of the address before this page runs, and says it itself to a reader
@@ -382,97 +294,7 @@ function oauthCallbackNotice() {
   if (notice) toast(notice, 'err');
 }
 
-/* The GitHub App's part of Settings (features/settings/github-app-controller.ts). */
-const githubApp = createGithubApp({
-  api, toast: (message, kind) => toast(message, kind), presentError: error => presentError(error),
-  confirm: question => window.confirm(question),
-  configured: () => !!(state.runtime.githubApp && state.runtime.githubApp.enabled),
-  me: () => state.me,
-  body: () => $('#githubAppSettingsBody'),
-  formatDate: date => date.toLocaleString(),
-  navigate: url => location.assign(url),
-  attached: node => document.contains(node),
-  purgeLocalData: full => purgeLocalData(full),
-  broadcastIdentityBoundary: () => broadcastIdentityBoundary(),
-  signedOut: () => { state.me = null; closeModal(false); showSignIn(); },
-  identityChanged: async () => {
-    state.me = requireGithubIdentity(await api('/api/me'));
-    state.caps = state.me.caps || null;
-    applyCaps();
-    setAvatar(state.me.avatar);
-  },
-  address: () => location,
-  replaceAddress: url => history.replaceState(null, '', url)
-});
-function githubAppCallbackNotice() { githubApp.notice(); }
-document.addEventListener('click', event => {
-  githubApp.onClick(event.target && typeof event.target.closest === 'function' ? event.target : null);
-});
-/* Settings (features/settings/settings-panel.ts). */
-const settingsPanel = createSettingsPanel({
-  modal: request => modal(request),
-  modalOwner: () => modalOwner(),
-  view: () => ({
-    settings: state.settings,
-    dark: document.documentElement.dataset.theme === 'dark',
-    offline: state.work ? isOfflineRepoEnabled() : null,
-    alphaActions: AlphaUI.gateEnabled() ? $('#alphaPrivacyActions').innerHTML : '',
-    release: state.me && state.me.release ? String(state.me.release) : ''
-  }),
-  mutateSettings: change => pageStore.mutate('settings', change),
-  apply: () => applySettings(),
-  element: selector => $(selector),
-  setOffline: enabled => setOfflineRepoEnabled(enabled),
-  purgeLocalData: full => purgeLocalData(full),
-  toast: (message, kind) => toast(message, kind),
-  githubApp
-});
-function openSettings() { return settingsPanel.open(); }
-
-/* The alpha's privacy actions (features/access/alpha-privacy.ts). */
-const alphaPrivacy = createAlphaPrivacy({
-  api,
-  modal: request => modal(request),
-  closeModal: confirmed => closeModal(confirmed),
-  toast: (message, kind) => toast(message, kind),
-  presentError: error => presentError(error),
-  purgeLocalData: full => purgeLocalData(full),
-  broadcastIdentityBoundary: () => broadcastIdentityBoundary(),
-  restoreLoginChrome: () => { loginChrome.ensureGuidance(); loginChrome.ensureSessionControls(); },
-  showSignIn: () => showPage('login'),
-  typedConfirmation: () => String($('#alphaDeleteConfirm') && $('#alphaDeleteConfirm').value || ''),
-  attached: node => document.contains(node)
-});
-/* What to revoke by hand, after an account left the session. */
-function showRevocationGuidance(guidance) { return alphaPrivacy.showRevocationGuidance(guidance); }
-document.addEventListener('click', event => {
-  alphaPrivacy.onClick(event.target && typeof event.target.closest === 'function' ? event.target : null);
-});
-document.addEventListener('input', e => settingsPanel.onInput(e.target));
-document.addEventListener('change', e => { settingsPanel.onChange(e.target); });
-
-/* ---------------- cursor spotlight (components/spotlight.ts) ---------------- */
-watchSpotlights(document, window);
-
 /* ================= AUTH ================= */
-/* The sign-in screen's alpha panels and its words (features/access/login-screen.ts). */
-const loginChrome = createLoginChrome({
-  gateEnabled: () => AlphaUI.gateEnabled(),
-  card: () => document.querySelector('.login-card'),
-  find: selector => $(selector),
-  create: tag => document.createElement(tag)
-});
-/*
- * The sign-in screen, with the controlled alpha's two panels where its gate is
- * on. Built whichever way the reader arrives: one signed in when the page
- * opened never saw the sign-in screen the start builds, so signing out showed
- * it with no word on provider permissions and no way to end the alpha session.
- */
-function showSignIn() {
-  loginChrome.ensureGuidance();
-  loginChrome.ensureSessionControls();
-  showPage('login');
-}
 function renderLoginGuidance() {
   $('#loginHint').innerHTML = loginGuidanceHtml(!!(state.runtime.githubApp && state.runtime.githubApp.enabled));
   $('#loginLimits').textContent = limitsText(state.runtime);
@@ -845,19 +667,6 @@ function renderPullBoard() { pullBoard.render(); }
 
 /* Upload scanning, asked once the overview is shown (features/posture/posture-controller.ts). */
 function loadScannerPosture() { return posture.loadScanner(); }
-
-/*
- * The design's WebGL pieces mount when their screen is shown, never at boot.
- * They pull three.js behind them, so a session that never opens the screen
- * never pays for the download -- and a device that cannot draw them, or a
- * reader on a metered connection, never does either. The loader decides; this
- * only says which host belongs to which screen.
- */
-function mountNebulaVisual(kind, selector) {
-  const host = $(selector);
-  if (!host) return;
-  Visuals.mount(kind, host);
-}
 
 /* Both home screens open the same account sheet (features/access/accounts-dialog.ts). */
 const accountsDialog = createAccountsDialog({
@@ -2192,37 +2001,12 @@ $('#reposRefreshBtn').addEventListener('click', () => loadRepos(true));
  * relies on to know where they are.
  */
 function paintRail(name) { rail.paint(name); }
+function closeNavMenu() { rail.closeMenu(); }
 /*
  * Neural and the workbench are views of an open repository rather than places
  * of their own, so the rail offers them as destinations and refuses when there
  * is no repository to show, instead of opening an empty one.
  */
-/*
- * Below the wide breakpoint the rail is a drawer rather than standing chrome,
- * so something has to open it. Three top bars carry the control -- overview,
- * inventory and workspace -- because each screen draws its own bar.
- *
- * Focus returns to whichever bar opened it: a reader dismissed back to the top
- * of the document has lost their place.
- */
-function closeNavMenu() { rail.closeMenu(); }
-$$('.nav-menu-btn').forEach(button => button.addEventListener('click', () => {
-  rail.setMenu(!rail.menuOpen(), button);
-}));
-$('#navScrim') && $('#navScrim').addEventListener('click', closeNavMenu);
-$('#navClose') && $('#navClose').addEventListener('click', closeNavMenu);
-/* A drawer follows the finger that closes it (features/shell/rail.ts). */
-(function drawerSwipe() {
-  const drawer = $('#navRail');
-  if (!drawer) return;
-  drawer.addEventListener('touchstart', event => rail.dragStart([...event.touches]), { passive: true });
-  drawer.addEventListener('touchmove', event => { if (event.touches[0]) rail.dragMove(event.touches[0]); }, { passive: true });
-  drawer.addEventListener('touchend', () => rail.dragEnd());
-  drawer.addEventListener('touchcancel', () => rail.dragEnd());
-})();
-document.addEventListener('keydown', event => { if (rail.onKey(event.key)) event.preventDefault(); });
-window.addEventListener('resize', () => rail.onResize());
-
 $$('.nv-rail-item').forEach(item => item.addEventListener('click', () => {
   const target = item.dataset.rail;
   closeNavMenu();

@@ -241,8 +241,22 @@ function survey(source, checker) {
     if (ts.isIdentifier(callee)) {
       const fn = functionOf(declarationOf(callee));
       if (fn) return remember(fn, () => returned(fn));
+      if (passesThrough(callee)) return owner(node.arguments[0]);
     }
     return null;
+  }
+
+  /*
+   * The composition's `record` (app/dom.ts) answers the very record it is
+   * handed, narrowed for reading, so what it answers is followed as that
+   * record: a slice read through it is still the slice, and what is handed
+   * on from it still a hand-off of the slice.
+   */
+  function passesThrough(callee) {
+    return declarationOf(callee).some(declaration => ts.isImportSpecifier(declaration)
+      && (declaration.propertyName || declaration.name).text === 'record'
+      && ts.isStringLiteral(declaration.parent.parent.parent.moduleSpecifier)
+      && /(?:^|\/)app\/dom\.ts$|^\.\/dom\.ts$/.test(declaration.parent.parent.parent.moduleSpecifier.text));
   }
 
   /* What a function of the file returns. */
@@ -466,6 +480,8 @@ const HANDOFFS = Object.freeze({
   'paintCoreState <- me': 'reads the provider, a string, into whether the rail claims a connection (features/overview/overview-core.ts)',
   'placingFor <- me': 'reads the provider, cache scope and login into a frozen copy, as a selection is queued, and keeps nothing else (features/workbench/upload-queue.ts)',
   'placingFor <- work': 'reads the owner, repository and branch, strings, into a frozen copy, as a selection is queued (features/workbench/upload-queue.ts)',
+  'record <- cm': 'answers the same editor, read-only, or null, for the composition to ask whether it can be given options; it keeps nothing (app/dom.ts)',
+  'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
   'recentFiles <- work': 'reads the owner and repository, strings, into the key the repository\'s recent files are kept under, and keeps nothing (features/workbench/drafts.ts)',
   'rememberRecentFile <- work': 'reads the owner and repository, strings, into the key it writes the repository\'s recent files under, and keeps nothing (features/workbench/drafts.ts)'
@@ -522,6 +538,9 @@ if (require.main === module) {
       ['work: assigns into the slice']);
     assert.deepStrictEqual(planted('const pick = () => state.work;\npick().branch = b;'), ['work: assigns into the slice']);
     assert.deepStrictEqual(planted('function mark(repo) { repo.seen = true; }\nmark(state.repos[0]);'), ['repos: assigns into the slice']);
+    /* The composition's record answers the slice it is handed; a function of that name from elsewhere answers what it likes. */
+    assert.deepStrictEqual(planted("import { record } from '../app/dom.ts';\nrecord(state.work).branch = b;"), ['work: assigns into the slice']);
+    assert.deepStrictEqual(planted("import { record } from './other.js';\nrecord(state.work).branch = b;"), []);
     /* Items handed to an iteration's callback, picked out, or listed anew. */
     assert.deepStrictEqual(planted('state.repos.forEach(repo => { repo.seen = true; });'), ['repos: assigns into the slice']);
     assert.deepStrictEqual(planted('state.repos.reduce((n, repo) => { repo.seen = true; return n; }, 0);'), ['repos: assigns into the slice']);

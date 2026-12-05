@@ -4007,8 +4007,15 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Mutants.** 25, on the composition: the commits and their diffs, the pull requests with the audit's gate and a pull request asked for from elsewhere, the issues, the releases, the comparison, and the time machine's guard on a protected branch. 24 caught as the tests stood; the guard, by the commits' spec its run had left out.
 - **Checks.** Typecheck, lint, the pull requests' unit checks and the landing's; each mutant's specs, unmutated first, on the page with every later step stacked, and the survivor again on the page as it lands. The whole browser suite runs on the push.
 
+### E4l-5k — The repository's history, as typed composition
+
+- **What changed.** `app/history.ts` composes the open repository's history and its running work: commits made while offline, kept in this browser until they can be sent; the Time Machine over the branch's last commits; a commit reverted, restored or reset to; the repository's workflow runs; and its branches, each deletable. Each is asked for the repository and branch it was asked on. The composition is named `historyTools` in the page, so the browser's own `history` is never hidden.
+- **Tests.** None new: the offline queue, Time Machine, history actions, workflow runs, branch manager and session specs, and the history's unit checks, catch every mutant.
+- **Mutants.** 22, on the composition: the offline queue and the network bar, the Time Machine and its layer, a commit's own actions, the workflow runs and the branches. 21 caught as the tests stood; a write's failure recognised as being offline, whose one use is a start with no network, by the session's spec its run had left out.
+- **Checks.** Typecheck, lint, the history's unit checks and the landing's; each mutant's specs, unmutated first, on the page with every later step stacked, and the survivor again on the page as it lands. The whole browser suite runs on the push.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed composition, area by area; `main.tsx`; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c; the page-read census reached zero with E4l-4d; the shell's services, the chrome, the session, the reader's home, the open repository, the security tools with Safeguards, the editor, getting around, the upload, and what the repository is working on were composed first, as E4l-5a to E4l-5j.
+- **E4l** — `main.tsx`, the page's composition root, with `main.js` and `app.js` gone; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c; the page-read census reached zero with E4l-4d; every area of `app.js` was composed, as E4l-5a to E4l-5k.

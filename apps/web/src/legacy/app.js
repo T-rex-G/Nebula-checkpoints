@@ -3,16 +3,8 @@
    ============================================================ */
 'use strict';
 import * as findingsInbox from '../features/findings/findings-model.ts';
-import { createLayer, focusWithin, visibleStop } from '../features/workbench/workbench-layers.ts';
-import { createTimeMachine } from '../features/workbench/time-machine.ts';
-import { createHistoryActions } from '../features/workbench/history-actions.ts';
-import { createBranchManager } from '../features/workbench/branch-manager.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
-import CapabilityUI from '../features/capabilities/capability-ui.ts';
-import { createActionRuns } from '../features/workbench/action-runs.ts';
-import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
-import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
 import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
 import { composeShell } from '../app/shell.ts';
@@ -26,10 +18,9 @@ import { composeEditor } from '../app/editor.ts';
 import { composeNavigation } from '../app/navigation.ts';
 import { composeUpload } from '../app/upload.ts';
 import { composeCollaboration } from '../app/collaboration.ts';
-import { guardedWrite, rememberHead, workPath as wPath } from '../app/work.ts';
+import { composeHistory } from '../app/history.ts';
+import { workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
-import { escapeHtml as esc } from '../platform/html.ts';
-import { timeAgo } from '../platform/text.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -89,7 +80,7 @@ function closeModal(confirmed) { dialog.close(confirmed); }
  * screen's own panels.
  */
 const chrome = composeChrome(shell, {
-  leavingWorkbench: () => timeMachine.close(),
+  leavingWorkbench: () => historyTools.timeMachine.close(),
   offline: () => (state.work ? reader.isOfflineRepoEnabled() : null),
   setOffline: enabled => reader.setOfflineRepoEnabled(enabled),
   purgeLocalData: full => purgeLocalData(full),
@@ -174,7 +165,7 @@ const reader = composeSession(shell, chrome, {
   clearAuditState: () => clearAuditState(),
   clearSiteScanState: () => clearSiteScanState(),
   forgetRepositoryWork: () => forgetRepositoryWork(),
-  closeTimeMachine: () => timeMachine.close()
+  closeTimeMachine: () => historyTools.timeMachine.close()
 });
 function purgeLocalData(full) { return reader.purgeLocalData(full); }
 function broadcastIdentityBoundary() { reader.broadcastIdentityBoundary(); }
@@ -384,7 +375,7 @@ const navigation = composeNavigation(shell, chrome, reader, home, repository, se
   loadActions: () => loadActions(),
   openBranchManager: () => openBranchManager(),
   openTimeMachine: () => openTimeMachine(),
-  timeMachine: { isOpen: () => timeMachine.isOpen(), close: () => timeMachine.close(), tab: shift => timeMachineLayer.tab(shift) },
+  timeMachine: { isOpen: () => historyTools.timeMachine.isOpen(), close: () => historyTools.timeMachine.close(), tab: shift => historyTools.timeMachineLayer.tab(shift) },
   saveRoute: push => saveRoute(push)
 });
 function currentTab() { return navigation.currentTab(); }
@@ -417,159 +408,27 @@ function loadReleases() { return collaboration.releases.load(); }
 function revealDetail(box) { collaboration.reveal(box); }
 function renderDiffFiles(host, files) { collaboration.diffFiles(host, files); }
 
-/* ================= OFFLINE QUEUE (PWA) ================= */
+/* ================= HISTORY ================= */
 /*
- * Commits made while offline, kept in this browser until they can be sent
- * (features/workbench/offline-queue.ts; the store, which the account
- * boundary also clears, in features/workbench/commit-queue-store.ts).
+ * The open repository's history and its running work (app/history.ts):
+ * commits made while offline, kept until they can be sent; the Time Machine;
+ * a commit reverted, restored or reset to; the workflow runs; and the
+ * branches, each deletable.
  */
-const commitQueue = createQueueStore(() => openQueueDatabase(indexedDB));
-function isOfflineError(e) { return offlineError(e, navigator.onLine); }
-const offlineQueue = createOfflineQueue({
-  document,
-  store: commitQueue,
-  online: () => navigator.onLine,
-  frozen: () => !!(state.safety && state.safety.freezeSync),
-  now: () => Date.now(),
-  api: (path, options) => api(path, options),
-  committed: (commit, answer) => {
-    if (state.work && state.work.owner === commit.owner && state.work.repo === commit.repo) rememberHead(answer && answer.commit, commit.branch);
-  },
-  synced: () => {
-    if (state.work && state.work.repo) { state.fileIndex = null; loadTree('', $('#tree'), true); }
-  },
-  toast: (message, kind) => toast(message, kind),
-  bar: () => ({ root: $('#netBar'), text: $('#netBarText'), open: $('#queueOpenBtn'), count: $('#queueCount') }),
-  modal: options => modal(options),
-  modalBody: () => $('#modalBody'),
-  closeModal: () => closeModal(false)
-});
-function queueCommit(op, e) { return offlineQueue.queue(op, e); }
-function flushQueue(manual) { return offlineQueue.sync(manual); }
-function updateNetBar(mode) { return offlineQueue.paint(mode); }
-window.addEventListener('online', () => { updateNetBar(); flushQueue(); });
-window.addEventListener('offline', () => updateNetBar());
-$('#queueOpenBtn').addEventListener('click', () => offlineQueue.show());
-
-/* ================= VISUAL TIME MACHINE ================= */
-/*
- * The Time Machine (features/workbench/time-machine.ts): the branch's last
- * commits on a timeline, each compared with the repository now, a file
- * brought back by its own button; a layer that takes focus, keeps Tab and
- * answers Escape, and closes when the reader leaves the repository.
- */
-const timeMachineLayer = createLayer({
-  applies: () => true,
-  ui: {
-    isOpen: () => !$('#tmOverlay').hidden,
-    open: () => { $('#tmOverlay').hidden = false; },
-    close: () => { $('#tmOverlay').hidden = true; },
-    first: () => $('#tmClose'),
-    stops: () => $$('#tmOverlay button, #tmOverlay input').filter(visibleStop),
-    ...focusWithin(() => $('#tmOverlay'))
-  }
-});
-const timeMachine = createTimeMachine({
-  document,
-  elements: () => ({
-    sub: $('#tmSub'), message: $('#tmMsg'), meta: $('#tmMeta'), range: $('#tmRange'), prev: $('#tmPrev'), next: $('#tmNext'), play: $('#tmPlay'),
-    stats: $('#tmStats'), files: $('#tmFiles'), revert: $('#tmRevertBtn'), restore: $('#tmRestoreBtn'), close: $('#tmClose')
-  }),
-  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
-  supported: () => !(state.caps && !state.caps.tm),
-  api: (path, options) => api(path, options),
-  guarded: (body, branch) => guardedWrite(body, branch),
-  committed: (commit, branch) => rememberHead(commit, branch),
-  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); },
-  history: (kind, sha, message) => historyAction(kind, sha, message),
-  toast: (message, kind) => toast(message, kind),
-  timeAgo: date => timeAgo(date),
-  layer: timeMachineLayer,
-  later: (run, ms) => setTimeout(run, ms),
-  cancel: timer => clearTimeout(timer)
-});
-$('#tmOpenBtn').addEventListener('click', () => openTimeMachine());
-function openTimeMachine() { return timeMachine.open(); }
-/* Back, Forward or an address typed: the reader has gone somewhere, and the timeline was for where they were. */
-onRouteChange(() => timeMachine.close());
-
-/* ================= THE HISTORY'S OWN ACTIONS ================= */
-/*
- * A commit reverted, the repository restored to it, a file or folder
- * restored from it, or the branch hard-reset to it
- * (features/workbench/history-actions.ts), asked from the commit list and
- * the Time Machine; each for the repository and branch it was asked on.
- */
-const historyActions = createHistoryActions({
-  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
-  confirm: options => modal(options),
-  value: id => { const input = $('#' + id); return input ? input.value : null; },
-  api: (path, options) => api(path, options),
-  stepUp: (action, scope, path, options, label) => stepUpApi(action, scope, path, options, label),
-  guarded: (body, branch) => guardedWrite(body, branch),
-  committed: (commit, branch) => rememberHead(commit, branch),
-  reread: () => { state.fileIndex = null; loadTree('', $('#tree'), true); collaboration.commits.load(true); refreshRate(); },
-  toast: (message, kind) => toast(message, kind),
-  escape: text => esc(text)
-});
-function historyAction(kind, sha, msg) { return historyActions.run(kind, sha, msg); }
+const historyTools = composeHistory(shell, repository, collaboration);
+function queueCommit(op, e) { return historyTools.offlineQueue.queue(op, e); }
+function flushQueue(manual) { return historyTools.offlineQueue.sync(manual); }
+function updateNetBar(mode) { return historyTools.offlineQueue.paint(mode); }
+function isOfflineError(e) { return historyTools.isOfflineError(e); }
+function openTimeMachine() { return historyTools.timeMachine.open(); }
+function historyAction(kind, sha, msg) { return historyTools.actions.run(kind, sha, msg); }
+function loadActions() { return historyTools.runs.load(); }
+function openBranchManager() { return historyTools.branches.open(); }
 
 /* ---------------- utils ---------------- */
 window.addEventListener('beforeunload', e => {
   if ((state.file && state.file.dirty) || state.staged.length || upload.batch.count()) { e.preventDefault(); e.returnValue = ''; }
 });
-
-/* ================= v3 MODULES ================= */
-
-/* ---- Actions (CI) ---- */
-/*
- * The repository's workflow runs (features/workbench/action-runs.ts): each a
- * card whose header opens its jobs, read once; a re-run asked once at a
- * time; a list drawn only for the repository it was read for, while open.
- */
-const actionRuns = createActionRuns({
-  document,
-  host: () => $('#actionsList'),
-  place: () => wPath(),
-  opened: () => state.work,
-  cached: path => apiCached(path, 30000),
-  api: (path, init) => api(path, init),
-  ago: iso => timeAgo(iso),
-  escape: text => esc(text),
-  capabilities: root => CapabilityUI.apply(root),
-  reveal: box => revealDetail(box),
-  toast: (message, kind) => toast(message, kind),
-  open: url => window.open(url, '_blank', 'noopener')
-});
-function loadActions() { return actionRuns.load(); }
-$('#actionsRefreshBtn').addEventListener('click', () => { transport.cache.clear(); loadActions(); });
-
-/* ---- branch manager ---- */
-/*
- * The repository's branches in a dialog, each deletable by a second press
- * (features/workbench/branch-manager.ts); a deleted branch leaves every list
- * the page offers.
- */
-const branchManager = createBranchManager({
-  document,
-  place: () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null),
-  opened: () => state.work,
-  open: request => { modal(request); },
-  owns: () => modalOwner(),
-  body: () => $('#modalBody'),
-  api: (path, options) => api(path, options),
-  listed: branches => pageStore.mutate('work', work => { work.branches = branches; }),
-  removed: name => {
-    ['#branchSelect', '#cmpBase', '#cmpHead'].forEach(s => {
-      const o = [...$(s).options].find(o => o.value === name);
-      if (o) o.remove();
-    });
-    pageStore.mutate('work', work => { work.branches = (work.branches || []).filter(b => b.name !== name); });
-  },
-  toast: (message, kind) => toast(message, kind)
-});
-function openBranchManager() { return branchManager.open(); }
-
 
 /* The alpha's door, asked once the page is composed (app/session.ts). */
 reader.start();

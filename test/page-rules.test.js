@@ -489,6 +489,7 @@ const HANDOFFS = Object.freeze({
   'record <- file': 'answers the same open file, read-only, or null, for the composition to read whether it has unsaved changes; it keeps nothing (app/dom.ts)',
   'record <- caps': 'answers the same capabilities, read-only, or null, for the composition to read each flag; it keeps nothing (app/dom.ts)',
   'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
+  'record <- safety': 'answers the same safety record, read-only, or null, for the composition to read whether sync is frozen; it keeps nothing (app/dom.ts)',
   'record <- work': 'answers the same open repository, read-only, or null, for the composition to read its owner and name; it keeps nothing (app/dom.ts)',
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
   'recentFiles <- work': 'reads the owner and repository, strings, into the key the repository\'s recent files are kept under, and keeps nothing (features/workbench/drafts.ts)',

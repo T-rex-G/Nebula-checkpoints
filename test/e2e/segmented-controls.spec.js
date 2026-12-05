@@ -13,7 +13,7 @@ test.use({ serviceWorkers: 'block' });
  * the arrow keys move to the next choice that can be made and make it, round
  * from the last to the first. Each choice was a stop of its own, and the
  * arrows did nothing: a screen reader announced radio buttons that answered
- * none of the keys it promised.
+ * none of the keys it promised. And every one shows the choice it announces.
  */
 
 async function openWorkbench(page, tab, options = {}) {
@@ -151,4 +151,35 @@ test('a choice the next account is not offered is let go for the one always offe
   await expect(choice(page, 'uploadTransport', 'lfs')).toHaveAttribute('aria-disabled', 'true');
   await expect.poll(() => choices(page, 'uploadMode')).toEqual([['single', 'true', '0'], ['batch', 'false', '-1']]);
   await expect.poll(() => choices(page, 'uploadTransport')).toEqual([['auto', 'true', '0'], ['git', 'false', '-1'], ['lfs', 'false', '-1']]);
+});
+
+/*
+ * What a segmented control shows chosen is what it announces chosen, in every
+ * one of them, however the choice is made: by a press, or by the arrow keys.
+ * One helper moves both (components/segments.ts); a choice marked by hand
+ * would show one choice and announce another.
+ */
+const shownAsAnnounced = (page, group) => page.locator(`#${group} [role="radio"]`).evaluateAll(all =>
+  all.every(button => button.classList.contains('active') === (button.getAttribute('aria-checked') === 'true'))
+  && all.filter(button => button.getAttribute('aria-checked') === 'true').length === 1);
+
+test('every segmented control shows the choice it announces, however it is made', async ({ page }) => {
+  await openWorkbench(page, 'upload');
+  for (const [tab, groups] of [['upload', ['uploadMode', 'uploadTransport']], ['pulls', ['prState']], ['issues', ['issueState']]]) {
+    await ui.openTab(page, tab);
+    for (const group of groups) {
+      await expect.poll(() => shownAsAnnounced(page, group), `${group}, as drawn`).toBe(true);
+      const offered = await page.locator(`#${group} [role="radio"]:not([aria-disabled="true"])`).evaluateAll(all => all.map(button => button.dataset.v));
+      expect(offered.length, `${group} offers a choice to make`).toBeGreaterThan(1);
+      for (const value of [...offered].reverse()) {
+        await choice(page, group, value).click();
+        await expect(choice(page, group, value)).toHaveAttribute('aria-checked', 'true');
+        await expect.poll(() => shownAsAnnounced(page, group), `${group}, ${value} pressed`).toBe(true);
+      }
+      await choice(page, group, offered[0]).focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(choice(page, group, offered[1])).toHaveAttribute('aria-checked', 'true');
+      await expect.poll(() => shownAsAnnounced(page, group), `${group}, by the arrow keys`).toBe(true);
+    }
+  }
 });

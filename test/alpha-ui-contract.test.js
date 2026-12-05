@@ -175,6 +175,41 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
  * accessibility rule does report this, but only on a screen it visits, and
  * most of these live in dialogs the staged pass never opens.
  */
+/*
+ * The markup the page's modules build: every string and template of every
+ * module, as the TypeScript compiler parses it (test/helpers/page-syntax.js).
+ * A template is read as it is written, its substitutions with it, so a label
+ * holding a control built inline still holds it; a comment builds nothing.
+ * The sweep read app.js alone, and stopped covering the page as its parts
+ * moved into typed modules.
+ */
+const pageSyntax = require('./helpers/page-syntax');
+function markupOf(source) {
+  const { ts } = pageSyntax;
+  const built = [];
+  pageSyntax.walk(source, node => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) built.push([pageSyntax.where(source, node), node.text]);
+    else if (ts.isTemplateExpression(node)) built.push([pageSyntax.where(source, node), node.getText()]);
+  });
+  return built;
+}
+function pageMarkup() {
+  return pageSyntax.pageFiles().flatMap(file => markupOf(pageSyntax.parse(file)));
+}
+/* The labels in a set of sources, and those of them that name nothing: no for, and no control inside. */
+function labelSweep(sources) {
+  const LABEL = /<label\b([^>]*)>((?:(?!<\/label>).){0,400})<\/label>/gs;
+  const swept = { checked: 0, nothing: [] };
+  for (const [name, source] of sources) {
+    for (const [, attributes, body] of source.matchAll(LABEL)) {
+      swept.checked += 1;
+      if (/\bfor=/.test(attributes)) continue;
+      if (/<(?:input|select|textarea)\b/.test(body)) continue;
+      swept.nothing.push(`${name} has a label naming nothing: ${body.replace(/<[^>]+>/g, '').trim().slice(0, 48)}`);
+    }
+  }
+  return swept;
+}
 /* Every dialog governance opens, as features/governance/governance-dialogs.ts writes it. */
 function governanceDialogs() {
   const d = require('../apps/web/src/features/governance/governance-dialogs.ts');
@@ -188,23 +223,26 @@ function governanceDialogs() {
 {
   const sources = [
     ['index.html', fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8')],
-    ['app.js', fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8')],
+    ...pageMarkup(),
     ['the governance screen', require('./helpers/governance-view').markup(require('./helpers/governance-view').sample())],
     ['the governance dialogs', governanceDialogs()]
   ];
-  const LABEL = /<label\b([^>]*)>((?:(?!<\/label>).){0,400})<\/label>/gs;
-  let checked = 0;
-  for (const [name, source] of sources) {
-    for (const [, attributes, body] of source.matchAll(LABEL)) {
-      checked += 1;
-      if (/\bfor=/.test(attributes)) continue;
-      if (/<(?:input|select|textarea)\b/.test(body)) continue;
-      assert.fail(
-        `${name} has a label naming nothing: ${body.replace(/<[^>]+>/g, '').trim().slice(0, 48)}`
-      );
-    }
-  }
+  const { checked, nothing } = labelSweep(sources);
+  assert.deepStrictEqual(nothing, [], 'every label names the control it is for');
   assert(checked >= 50, 'the label sweep must actually be reading the interface');
+  /* A label is found in a string and in a template alike, a control built inline is seen, and a comment holds none. */
+  const planted = labelSweep(markupOf(pageSyntax.parse(path.join(pageSyntax.PAGE, 'planted.ts'), [
+    "const a = '<label class=\"field-label\">Name</label><input id=\"n\">';",
+    'const b = `<label>${word}</label>`;',
+    'const c = `<label>${word} ${on ? \'<input type="checkbox">\' : \'\'}</label>`;',
+    'const d = `<label for="x">${word}</label>`;',
+    '// <label>gone</label>'
+  ].join('\n'))));
+  assert.deepStrictEqual(planted.nothing.map(line => line.replace(/ has .*$/, '')), ['planted.ts:1', 'planted.ts:2']);
+  assert.strictEqual(planted.checked, 4);
+  /* And reading the modules the page was moved into, not one file of them: eighteen held labels it never read. */
+  const labelled = new Set(sources.filter(([name, source]) => /\.(?:[cm]?js|tsx?):\d+$/.test(name) && /<label\b/.test(source)).map(([name]) => name.replace(/:\d+$/, '')));
+  assert(labelled.size >= 15, `the label sweep read labels in ${labelled.size} of the page's modules`);
 
   /*
    * A segmented control is a set of choices. Which one is chosen was a class,
@@ -247,12 +285,13 @@ function governanceDialogs() {
       `a segmented button must say whether it is chosen: ${subject}`
     );
   }
-  const behaviour = sources[1][1];
-  assert(
-    !/\.seg-btn'\)\.forEach\([^)]*classList\.toggle\('active'/.test(behaviour),
-    'segment selection must move through selectSegment, so the class and the announcement cannot drift'
-  );
-  assert(behaviour.includes('function selectSegment('), 'the segment selection helper must exist');
+  /*
+   * Which choice is made moves through one helper, so the class and the
+   * announcement cannot drift (components/segments.ts's selectSegment, held in
+   * test/page-upload-choices.test.js); in the page, every segmented control
+   * shows the choice it announces however it is made
+   * (test/e2e/segmented-controls.spec.js).
+   */
 }
 
 console.log('alpha UI contract tests passed');

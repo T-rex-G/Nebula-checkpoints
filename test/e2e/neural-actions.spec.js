@@ -162,7 +162,7 @@ test('the Emergency Shield is not raised unless FREEZE is typed', async ({ page 
   const graph = await openGraph(page, { controls: true });
   await page.locator('#neuralEmergencyBtn').click();
   const dialog = ui.dialog(page, 'Activate Emergency Shield');
-  await dialog.locator('#neuralEmergencyConfirm').fill('freeze it');
+  await ui.field(dialog, 'Type FREEZE to confirm').fill('freeze it');
   await ui.button(dialog, 'Contain incident').click();
   await expect(toast(page, 'err', 'Emergency confirmation did not match')).toBeVisible();
   expect(graph.asked.filter(entry => /emergency-manifest|step-up/.test(entry))).toEqual([]);
@@ -178,7 +178,7 @@ test('the Emergency Shield contains the incident through step-up, hands over its
   await page.locator('#neuralEmergencyBtn').click();
   const confirm = ui.dialog(page, 'Activate Emergency Shield');
   await expect(confirm).toContainText('Activate containment for sandbox/demo.');
-  await confirm.locator('#neuralEmergencyConfirm').fill(' freeze ');
+  await ui.field(confirm, 'Type FREEZE to confirm').fill(' freeze ');
   await ui.button(confirm, 'Contain incident').click();
   const download = page.waitForEvent('download');
   await stepUp(page);
@@ -246,7 +246,7 @@ test('an Emergency Shield whose step-up is cancelled says so, and contains nothi
   });
   await page.locator('#neuralEmergencyBtn').click();
   const confirm = ui.dialog(page, 'Activate Emergency Shield');
-  await confirm.locator('#neuralEmergencyConfirm').fill('FREEZE');
+  await ui.field(confirm, 'Type FREEZE to confirm').fill('FREEZE');
   await ui.button(confirm, 'Contain incident').click();
   const verify = ui.dialog(page, 'Verify sensitive action');
   await ui.button(verify, 'Cancel').click();

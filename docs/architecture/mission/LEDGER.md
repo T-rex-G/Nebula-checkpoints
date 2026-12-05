@@ -3900,8 +3900,25 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-4d, the label sweep and the segmented controls (`alpha-ui-contract`'s 15 reads); then `app.js` as typed composition.
 - **Checks:** the unit gate (package-release in the main checkout) and 47 browser specs on desktop and phone: 890 passed, 52 skipped.
 
+### E4l-4d — Labels swept over every module of the page; the Emergency Shield's confirmation named; the page-read census at zero
+
+- **Found and fixed.** The Emergency Shield's confirmation field had a label that named nothing. "Type FREEZE to confirm" stood beside the field with no `for`, so a screen reader announced the field only by its placeholder, "FREEZE". It is the one field that raises containment. `features/neural/neural-actions.ts` now ties the label to the field. The label sweep that holds this rule read `app.js` alone. As the page moved into typed modules, the sweep stopped covering eighteen modules that build labels, and this one was among them.
+- **What changed.** `test/alpha-ui-contract.test.js` sweeps every module of the page for labels that name nothing, through the TypeScript compiler (`test/helpers/page-syntax.js`). It reads each string and each template, a template with its substitutions so a control built inline is seen. It holds that the sweep reads labels in at least fifteen of the page's modules; there are twenty. A planted check shows a label found in a string and in a template alike, a control built inline seen, and a comment holding none. Its two checks on how a segmented control is chosen now belong to the segments' own test and the browser's.
+- **Tests.**
+  - `test/e2e/neural-actions.spec.js` finds the Emergency Shield's confirmation by its label in all three of its tests. The old page fails all three.
+  - `test/e2e/segmented-controls.spec.js`: every segmented control shows the choice it announces, chosen by a press or by the arrow keys. That covers the upload's mode and transport and the pull request and issue lists' state.
+  - The page-read census goes from 15 to 0: no test or script reads a file of `apps/web/src` as text. The rules that remain read the page's modules through the TypeScript compiler's syntax tree and its stylesheet through postcss's, or run them.
+- **Mutants.** 10:
+  - Three of the sweep: narrowed to `app.js`, templates unread, strings unread.
+  - Three labels that name nothing again: the shield's, held by the sweep and, alone, by the browser; and a repository deletion's.
+  - Four choices marked by hand: the pull request list's, the issue list's, the upload's, and a class left behind by the helper.
+
+  Nine were caught as the tests stood. The tenth, strings unread, survived because every label the page builds today is in a template. The sweep now takes a planted string, and that mutant is caught.
+- **Next:** E4l-5, `app.js` as typed composition, area by area, then `main.tsx` and Gate E.
+- **Checks:** the unit gate (package-release in the main checkout) and 47 browser specs on desktop and phone: 892 passed, 52 skipped.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c.
+- **E4l** — `app.js` as typed modules; `main.tsx`; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c; the page-read census reached zero with E4l-4d.

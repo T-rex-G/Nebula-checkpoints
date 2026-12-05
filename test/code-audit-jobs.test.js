@@ -8,7 +8,7 @@
  */
 
 const assert = require('assert');
-const { createAuditJobs, JOBS } = require('../src/code-audit-jobs');
+const { createAuditJobs, JOBS } = require('../apps/api/src/platform/jobs/audit-jobs.ts');
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -19,6 +19,8 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   assert(JOBS.keepMs <= 5 * 60 * 1000, 'a finished audit is held minutes, not longer');
   assert(JOBS.maxRunMs >= 5 * 60 * 1000, 'an audit on a small instance has minutes to finish');
@@ -204,8 +206,8 @@ function deferred() {
 
   /* ---- A site check is the same kind of job, in its own words and stages ----------------------- */
   {
-    const { SITE_JOBS, SITE_STAGES } = require('../src/code-audit-jobs');
-    const { STAGES } = require('../src/site-check');
+    const { SITE_JOBS, SITE_STAGES } = require('../apps/api/src/platform/jobs/audit-jobs.ts');
+    const { STAGES } = require('../apps/api/src/modules/parallax/index.ts').siteCheck;
     assert.deepStrictEqual([...SITE_STAGES], [...STAGES], 'the job knows every stage the check reports');
     assert(SITE_JOBS.maxRunMs >= 60 * 1000 && SITE_JOBS.maxRunMs <= 2 * 60 * 1000, 'a site check has a minute and a half');
     let ids = 0;
@@ -230,6 +232,7 @@ function deferred() {
   }
 
   console.log('code audit job tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error);
   process.exit(1);

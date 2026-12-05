@@ -116,6 +116,30 @@ test.describe('the floating action', () => {
     await expect(dock).toBeFocused();
     await expect(dock).toHaveAttribute('aria-expanded', 'false');
   });
+
+  /*
+   * The gate travels with the control: an action this deployment refuses in
+   * the bar is refused in the menu too, or the menu would offer it with
+   * nothing to stop it. Neither action the dock carries today has a gate, so
+   * the palette's is given that of a feature this deployment does not offer
+   * -- notifications -- as a gated action would arrive in the bar.
+   */
+  test('an action the deployment refuses in the bar is not offered by the menu either', async ({ page }) => {
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => { document.querySelector('#paletteBtn').dataset.feature = 'notifications'; });
+    });
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', demote: ['notifications'] });
+    await page.goto('/');
+    await expect(ui.screen(page, 'overview')).toBeVisible();
+    await ui.enterRepositories(page);
+    await page.locator('.repo-card').first().click();
+    await page.locator('#page-work.active').waitFor();
+
+    await page.locator('#paletteFab').click();
+    await expect(page.locator('#fabMenu')).toBeVisible();
+    await expect(page.locator('#fabMenu .nv-fab-item').filter({ hasText: 'Settings' })).toBeVisible();
+    await expect(page.locator('#fabMenu .nv-fab-item').filter({ hasText: 'Command palette' })).toBeHidden();
+  });
 });
 
 test.describe('desktop shell regions', () => {
@@ -445,7 +469,7 @@ test.describe('the neural section', () => {
     await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
     await page.goto('/#/sandbox/demo@main/files');
     await page.locator('#page-work.active').waitFor();
-    await page.evaluate(() => window.switchTab('neural'));
+    await ui.openTab(page, 'neural');
     await expect(page.locator('#tab-neural.active')).toBeVisible();
   }
 
@@ -455,7 +479,7 @@ test.describe('the neural section', () => {
     await page.locator('#page-work.active').waitFor();
 
     const before = await page.evaluate(() => window.innerWidth);
-    await page.evaluate(() => window.switchTab('neural'));
+    await ui.openTab(page, 'neural');
     await expect(page.locator('#tab-neural.active')).toBeVisible();
 
     await expect.poll(() => page.evaluate(() => window.innerWidth),
@@ -726,7 +750,8 @@ test('no icon slot falls back to a typed glyph', async ({ page }) => {
       const found = [...document.querySelectorAll(selector)];
       if (!found.length) { bad.push({ where, why: 'no slot found to inspect' }); continue; }
       for (const slot of found) {
-        if (!slot.querySelector('svg')) bad.push({ where, why: 'slot holds no drawn mark' });
+        /* An svg with nothing in it draws nothing: the mark is a shape inside one. */
+        if (!slot.querySelector('svg :is(path, circle, ellipse, rect, line, polyline, polygon, use)')) bad.push({ where, why: 'slot holds no drawn mark' });
         else if (slot.textContent.trim() !== '') {
           bad.push({ where, why: `slot carries text: ${slot.textContent.trim()}` });
         }
@@ -812,7 +837,7 @@ test('controls are large enough to hit', async ({ page }) => {
    */
   const undersized = [];
   for (const tab of ['neural', 'upload']) {
-    await page.evaluate(name => window.switchTab(name), tab);
+    await ui.openTab(page, tab);
     await page.waitForTimeout(700);
     undersized.push(...await page.evaluate(pane => {
       const targets = [
@@ -859,7 +884,7 @@ test('the governance pane fits a 320px screen while reporting a failure', async 
   await page.goto('/#/sandbox/demo@main/editor');
   await page.reload();
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.switchTab('governance'));
+  await ui.openTab(page, 'governance');
   await page.waitForTimeout(800);
 
   await page.setViewportSize({ width: 320, height: 560 });
@@ -901,7 +926,7 @@ test('every neural mode is reachable without dragging', async ({ page }) => {
   await page.goto('/#/sandbox/demo@main/editor');
   await page.reload();
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.switchTab('neural'));
+  await ui.openTab(page, 'neural');
   await page.waitForTimeout(800);
   await page.setViewportSize({ width: 320, height: 640 });
   await page.waitForTimeout(900);
@@ -967,7 +992,7 @@ test.describe('the floating action', () => {
     await page.goto('/#/sandbox/demo@main/editor');
     await page.reload();
     await page.locator('#page-work.active').waitFor();
-    await page.evaluate(() => window.switchTab('neural'));
+    await ui.openTab(page, 'neural');
     await page.waitForTimeout(900);
     await expect(page.locator('#paletteFab')).toBeVisible();
 
@@ -987,7 +1012,7 @@ test.describe('the floating action', () => {
     await page.goto('/#/sandbox/demo@main/editor');
     await page.reload();
     await page.locator('#page-work.active').waitFor();
-    await page.evaluate(() => window.switchTab('neural'));
+    await ui.openTab(page, 'neural');
     await page.waitForTimeout(900);
 
     await page.locator('#paletteFab').click();
@@ -1000,12 +1025,42 @@ test.describe('the floating action', () => {
     expect(state.expanded).toBe('true');
   });
 
+  /*
+   * A dialog just finished is a reader between actions, not one reading down
+   * the page: the floating action is back once the dialog closes, wherever
+   * the page was scrolled. Opened here from the palette, so nothing on the
+   * way scrolls the page back up.
+   */
+  test('returns once a dialog closes, wherever the page was scrolled', async ({ page }) => {
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+    await page.goto('/#/sandbox/demo@main/editor');
+    await page.reload();
+    await page.locator('#page-work.active').waitFor();
+    await ui.openTab(page, 'neural');
+    await page.waitForTimeout(900);
+
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await expect.poll(async () => (await dockState(page)).retracted).toBe(true);
+    const place = await page.evaluate(() => window.scrollY);
+    await page.keyboard.press('Control+k');
+    await expect(ui.palette(page)).toBeFocused();
+    await ui.palette(page).fill('Settings');
+    await page.keyboard.press('Enter');
+    const settings = ui.dialog(page, 'Settings');
+    await expect(settings).toBeVisible();
+    await settings.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(settings).toBeHidden();
+    await expect.poll(async () => (await dockState(page)).retracted,
+      { message: 'a dialog just finished must bring it back' }).toBe(false);
+    expect(await page.evaluate(() => window.scrollY), 'the page is where the reader left it').toBe(place);
+  });
+
   test('is never focusable while it is out of sight', async ({ page }) => {
     await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
     await page.goto('/#/sandbox/demo@main/editor');
     await page.reload();
     await page.locator('#page-work.active').waitFor();
-    await page.evaluate(() => window.switchTab('neural'));
+    await ui.openTab(page, 'neural');
     await page.waitForTimeout(900);
 
     await page.evaluate(() => window.scrollTo(0, 600));
@@ -1030,9 +1085,11 @@ test('a message never covers the bottom navigation', async ({ page }) => {
   const nav = page.locator('#bottomNav');
   if (!(await nav.isVisible())) return;
 
-  await page.evaluate(() => window.toast('A message that has to stay out of the way', 'ok'));
+  /* A message raised the way any is: here, the workbench saying it refreshed. */
+  await (await ui.action(page, 'Refresh repo')).click();
   const toast = page.locator('#toasts');
   await expect(toast).toBeVisible();
+  await expect(toast.locator('.toast').last()).toContainText('Refreshed');
 
   const clash = await page.evaluate(() => {
     const box = id => document.getElementById(id).getBoundingClientRect();
@@ -1061,9 +1118,10 @@ for (const design of ['nebula', 'obsidian']) {
       await page.goto('/#/sandbox/demo@main/files');
       await page.locator('#page-work.active').waitFor();
 
-      await page.evaluate(() => window.toast('Two fingers zoom and move the graph'));
+      await (await ui.action(page, 'Refresh repo')).click();
       const message = page.locator('#toasts .toast').last();
       await expect(message).toBeVisible();
+      await expect(message).toContainText('Refreshed');
       const look = await message.evaluate(element => {
         const style = getComputedStyle(element);
         const probe = document.createElement('canvas').getContext('2d');
@@ -1089,9 +1147,10 @@ test('a message does not move for a reader who asked for less motion', async ({ 
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/#/sandbox/demo@main/files');
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.toast('Saved', 'ok'));
+  await (await ui.action(page, 'Refresh repo')).click();
   const message = page.locator('#toasts .toast').last();
   await expect(message).toBeVisible();
+  await expect(message).toContainText('Refreshed');
   expect(await message.evaluate(element => getComputedStyle(element).animationName)).toBe('none');
 });
 
@@ -1161,7 +1220,7 @@ test('the graph filter and the policy destination do not share a name', async ({
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/#/sandbox/demo@main/files');
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.switchTab('neural'));
+  await ui.openTab(page, 'neural');
   await expect(page.locator('#tab-neural.active')).toBeVisible();
 
   const names = await page.evaluate(() => {
@@ -1346,6 +1405,14 @@ test('the navigation drawer closes from its own button, by swipe, and by Escape'
   await expect(close).toBeVisible();
   await expect(close).toHaveAccessibleName('Close navigation');
   await close.click();
+  await expect(page.locator('body')).not.toHaveClass(/nav-open/);
+  await expect(opener).toBeFocused();
+
+  /* Escape closes it, and focus goes back to the bar that opened it. */
+  await opener.click();
+  await expect(page.locator('body')).toHaveClass(/nav-open/);
+  await expect(rail.locator('.nv-rail-item').first()).toBeFocused();
+  await page.keyboard.press('Escape');
   await expect(page.locator('body')).not.toHaveClass(/nav-open/);
   await expect(opener).toBeFocused();
 

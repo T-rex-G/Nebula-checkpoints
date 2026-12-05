@@ -1,0 +1,102 @@
+'use strict';
+/*
+ * The page's stylesheet as its syntax tree, for the checks that hold its
+ * cascade: rules by selector, declarations by property, the at-rules that
+ * hold them, and keyframes by name. Parsed by postcss, as a browser would
+ * read it, so a check asks the tree what a rule declares rather than
+ * matching the text it happens to be written in -- a comment, a line break
+ * or a second rule for the same selector no longer moves the answer.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const postcss = require('postcss');
+
+const STYLES = path.join(__dirname, '..', '..', 'apps', 'web', 'src', 'styles');
+const parsed = new Map();
+
+/* A stylesheet of the page, by file name, parsed once. */
+function sheet(name = 'style.css') {
+  if (!parsed.has(name)) parsed.set(name, postcss.parse(fs.readFileSync(path.join(STYLES, name), 'utf8'), { from: name }));
+  return parsed.get(name);
+}
+
+/* The at-rules a node sits inside, nearest first, as "name params". */
+function within(node) {
+  const out = [];
+  for (let at = node.parent; at && at.type !== 'root'; at = at.parent) if (at.type === 'atrule') out.push(`${at.name} ${at.params}`.trim());
+  return out;
+}
+
+/*
+ * Every style rule, in source order: its selector, its declarations, where it
+ * stands in the sheet, and the at-rules around it. Keyframe steps are rules
+ * too, under their @keyframes.
+ */
+function rules(root = sheet()) {
+  const out = [];
+  root.walkRules(rule => {
+    const declarations = rule.nodes.filter(node => node.type === 'decl');
+    out.push({
+      selector: rule.selector.trim(),
+      selectors: rule.selectors.map(one => one.trim()).filter(Boolean),
+      declarations,
+      /* What it declares, property by property: the last of each wins, as in the cascade. */
+      decl: Object.fromEntries(declarations.map(d => [d.prop.toLowerCase(), d.value + (d.important ? ' !important' : '')])),
+      at: rule.source.start.offset,
+      within: within(rule),
+      rule
+    });
+  });
+  return out;
+}
+
+/* Every declaration, with the rule and at-rules it sits in. */
+function declarations(root = sheet()) {
+  const out = [];
+  root.walkDecls(decl => {
+    out.push({ prop: decl.prop, value: decl.value, important: Boolean(decl.important), selector: decl.parent && decl.parent.type === 'rule' ? decl.parent.selector : '', within: within(decl), decl });
+  });
+  return out;
+}
+
+/* The steps of one @keyframes, by name: each step's selector (from, to, 50%) and what it declares. */
+function keyframes(name, root = sheet()) {
+  let found = null;
+  root.walkAtRules(/keyframes$/i, at => { if (at.params.trim() === name) found = at; });
+  if (!found) return null;
+  return found.nodes.filter(node => node.type === 'rule').map(step => ({
+    selector: step.selector.trim(),
+    decl: Object.fromEntries(step.nodes.filter(node => node.type === 'decl').map(d => [d.prop.toLowerCase(), d.value]))
+  }));
+}
+
+/* Every at-rule of a kind (media, supports, keyframes...), with what it holds. */
+function atRules(kind, root = sheet()) {
+  const out = [];
+  root.walkAtRules(kind, at => out.push({ name: at.name, params: at.params, at: at.source.start.offset, node: at }));
+  return out;
+}
+
+/* The custom properties each value calls for with var(): name, and whether a fallback follows. */
+function varCalls(value) {
+  const out = [];
+  const parsedValue = String(value);
+  let from = 0;
+  for (;;) {
+    const at = parsedValue.indexOf('var(', from);
+    if (at < 0) return out;
+    let depth = 0;
+    let end = at + 4;
+    for (; end < parsedValue.length; end += 1) {
+      const ch = parsedValue[end];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') { if (depth === 0) break; depth -= 1; }
+    }
+    const inner = parsedValue.slice(at + 4, end);
+    const comma = inner.indexOf(',');
+    out.push({ name: (comma < 0 ? inner : inner.slice(0, comma)).trim(), fallback: comma >= 0 });
+    from = at + 4;
+  }
+}
+
+module.exports = { sheet, rules, declarations, keyframes, atRules, varCalls, within };

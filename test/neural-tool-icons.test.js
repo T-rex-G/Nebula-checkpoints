@@ -19,25 +19,25 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const markup = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'public', 'style.css'), 'utf8');
-const neural = fs.readFileSync(path.join(root, 'public', 'neural.js'), 'utf8');
+const markup = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
+/* The stylesheet's syntax tree (test/helpers/stylesheet.js): what the rules for a selector declare, outside any query. */
+const styled = require('./helpers/stylesheet').rules();
+const declared = selector => Object.assign({}, ...styled.filter(rule => rule.selectors.includes(selector) && !rule.within.length).map(rule => rule.decl));
 
 /* The buttons centre what they hold. */
-const toolRule = css.match(/\.neural-tool\{[^}]*\}/);
-assert(toolRule, 'the tool button must have a style rule');
-for (const property of ['display:inline-flex', 'align-items:center', 'justify-content:center']) {
-  assert(toolRule[0].includes(property), `tool buttons must centre their contents (${property})`);
+const toolRule = declared('.neural-tool');
+assert(Object.keys(toolRule).length, 'the tool button must have a style rule');
+for (const [property, value] of [['display', 'inline-flex'], ['align-items', 'center'], ['justify-content', 'center']]) {
+  assert.strictEqual(toolRule[property], value, `tool buttons must centre their contents (${property}:${value})`);
 }
 
 /* Their icons are stroked outlines rather than the browser's default black
  * fill, which is what made them vanish against the dark button. */
-const iconRule = css.match(/\.neural-tool > svg\{[^}]*\}/);
-assert(iconRule, 'tool icons must be styled, or a bare path falls back to a black fill');
-assert(iconRule[0].includes('fill:none'), 'tool icons must not use the default fill');
-assert(iconRule[0].includes('stroke:currentColor'), 'tool icons must stroke in the button colour');
-assert(/\.neural-tool > svg\.nt-filled\{[^}]*fill:currentColor/.test(css),
-  'the solid icons must keep their fill');
+const iconRule = declared('.neural-tool > svg');
+assert(Object.keys(iconRule).length, 'tool icons must be styled, or a bare path falls back to a black fill');
+assert.strictEqual(iconRule.fill, 'none', 'tool icons must not use the default fill');
+assert.strictEqual(iconRule.stroke, 'currentColor', 'tool icons must stroke in the button colour');
+assert.strictEqual(declared('.neural-tool > svg.nt-filled').fill, 'currentColor', 'the solid icons must keep their fill');
 
 /* Every icon in the tool stack is covered: it either carries the solid class or
  * is a plain outline the rule above reaches. An icon that opts out with its own
@@ -55,19 +55,7 @@ for (const attributes of svgs) {
   );
 }
 
-/* The pause control rebuilds its own markup, so the class has to be in that
- * string too or the icon changes shape after the first toggle. */
-const toggleStart = neural.indexOf('function togglePause(');
-assert(toggleStart > 0, 'the play control must rebuild its icon');
-const toggleBody = neural.slice(toggleStart, neural.indexOf('\n  }', toggleStart));
-const rebuilt = [...toggleBody.matchAll(/'<svg([^>]*)>/g)].map(match => match[1]);
-assert.strictEqual(rebuilt.length, 2, `the play control must rebuild exactly two icon states, found ${rebuilt.length}`);
-for (const attributes of rebuilt) {
-  assert(
-    /class="[^"]*\bnt-filled\b/.test(attributes),
-    `a rebuilt tool icon is missing the solid class: <svg${attributes}>`
-  );
-}
+/* The play control draws its icon again on every press, solid in both states: test/e2e/neural-stage.spec.js presses it. */
 
 /* Enlarge and fit sit next to each other. This compares the path data, so it
  * catches a literal duplicate and not two icons that merely look alike -- which

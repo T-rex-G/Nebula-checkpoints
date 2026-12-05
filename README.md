@@ -73,7 +73,7 @@ through its shell.
 
 ```bash
 npm run lint                  # static identifier resolution, blocking
-npm test                      # full unit chain
+npm test                      # unit gate: every test/*.test.js but the PostgreSQL ones
 npm run test:e2e              # browser suite
 npm run test:matrix           # every discovered test program
 npm run verify                # build verification

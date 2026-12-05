@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
-const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const { unitPrograms } = require('../scripts/run-unit-tests');
 const kepler = path.join(root, 'apps', 'api', 'src', 'modules', 'kepler');
 assert(fs.existsSync(path.join(kepler, 'domain', 'governance-simulation.ts')), 'simulation module must exist');
 /* That the governance service simulates a version's impact with Kepler's simulation is test/governance-simulation-api.test.js's. */
@@ -15,7 +15,8 @@ assert(simulation, 'simulation route must exist');
 assert(simulation.guards.includes("governanceAccess('reader')"), 'simulation requires reader authorization');
 assert(!simulation.guards.some(guard => guard.startsWith('governanceMutationContext(')), 'simulation must not enter the mutation gateway');
 /* That read-only mode lets exactly the simulation route through is test/corona-safety-guard.test.js's. */
-assert(pkg.scripts['test:unit'].includes('governance-simulation.test.js'), 'unit manifest must run simulation tests');
-assert(pkg.scripts['test:unit'].includes('governance-simulation-api.test.js'), 'unit manifest must run simulation API tests');
-assert(pkg.scripts['test:unit'].includes('governance-simulation-server-contract.test.js'), 'unit manifest must run simulation route contract');
+const unitGate = unitPrograms(root);
+assert(unitGate.includes('test/governance-simulation.test.js'), 'the unit gate must run the simulation tests');
+assert(unitGate.includes('test/governance-simulation-api.test.js'), 'the unit gate must run the simulation API tests');
+assert(unitGate.includes('test/governance-simulation-server-contract.test.js'), 'the unit gate must run the simulation route contract');
 console.log('governance simulation server contract tests passed');

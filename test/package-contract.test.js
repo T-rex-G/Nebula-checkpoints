@@ -89,6 +89,9 @@ assert(!render.includes('fromDatabase:'));
 assert(render.includes('NV_GOVERNANCE_AUDIT_SECRET'));
 
 const pkg = JSON.parse(read('package.json'));
+/* The unit gate's programs, as its runner finds them on disk (scripts/run-unit-tests.js). */
+const { RUN_ELSEWHERE, unitPrograms } = require('../scripts/run-unit-tests');
+const unitGate = new Set(unitPrograms(root));
 const syntaxGate = [
   pkg.scripts['precheck:syntax'],
   pkg.scripts['check:syntax'],
@@ -201,15 +204,8 @@ for (const artifact of task6Artifacts) {
     task6Omissions.push(`build gate does not require ${artifact}`);
   }
 }
-let previousTask6Program = -1;
 for (const program of task6Programs) {
-  const programIndex = pkg.scripts['test:unit'].indexOf(`node ${program}`);
-  if (programIndex === -1) {
-    task6Omissions.push(`unit gate does not execute ${program}`);
-  } else if (programIndex <= previousTask6Program) {
-    task6Omissions.push(`unit gate does not execute ${program} in deterministic access order`);
-  }
-  previousTask6Program = programIndex;
+  if (!unitGate.has(program)) task6Omissions.push(`unit gate does not execute ${program}`);
 }
 for (const source of task6SyntaxSources) {
   if (!syntaxChecks(source)) {
@@ -278,16 +274,11 @@ const uxSyntaxSources = [
   'test/e2e/public-alpha-states.spec.js', 'test/e2e/public-alpha-accessibility.spec.js'
 ];
 const uxOmissions = [];
-const uxUnitGate = `${pkg.scripts['pretest:unit'] || ''} ${pkg.scripts['test:unit'] || ''}`;
 for (const artifact of uxArtifacts) {
   if (!verifySource.includes(`'${artifact}'`)) uxOmissions.push(`build gate does not require ${artifact}`);
 }
-let previousUxProgram = -1;
 for (const program of uxPrograms) {
-  const programIndex = uxUnitGate.indexOf(`node ${program}`);
-  if (programIndex === -1) uxOmissions.push(`unit gate does not execute ${program}`);
-  else if (programIndex <= previousUxProgram) uxOmissions.push(`unit gate does not execute ${program} in UX contract order`);
-  previousUxProgram = programIndex;
+  if (!unitGate.has(program)) uxOmissions.push(`unit gate does not execute ${program}`);
 }
 for (const source of uxSyntaxSources) {
   if (!syntaxChecks(source)) uxOmissions.push(`syntax gate does not parse ${source}`);
@@ -334,15 +325,8 @@ for (const artifact of privacyArtifacts) {
     privacyOmissions.push(`build gate does not require ${artifact}`);
   }
 }
-let previousPrivacyProgram = -1;
 for (const program of privacyPrograms) {
-  const programIndex = pkg.scripts['test:unit'].indexOf(`node ${program}`);
-  if (programIndex === -1) {
-    privacyOmissions.push(`unit gate does not execute ${program}`);
-  } else if (programIndex <= previousPrivacyProgram) {
-    privacyOmissions.push(`unit gate does not execute ${program} in privacy lifecycle order`);
-  }
-  previousPrivacyProgram = programIndex;
+  if (!unitGate.has(program)) privacyOmissions.push(`unit gate does not execute ${program}`);
 }
 for (const source of privacySyntaxSources) {
   if (!syntaxChecks(source)) {
@@ -478,19 +462,14 @@ for (const testFile of [
   'governance-delivery-api.test.js', 'governance-delivery-server-contract.test.js', 'governance-webhook-worker.test.js', 'governance-delivery-interface.test.js',
   'staging-validation.test.js', 'staging-validation-contract.test.js', 'staging-validation-cli.test.js', 'test-matrix.test.js'
 ]) {
-  assert(pkg.scripts['test:unit'].includes(testFile), `test:unit missing ${testFile}`);
+  assert(unitGate.has(`test/${testFile}`), `unit gate does not execute ${testFile}`);
 }
 const publicAlphaPrograms = [
   'test/public-alpha-provenance.test.js', 'test/capability-registry.test.js',
   'test/capability-registry-server-contract.test.js', 'test/public-alpha-documentation.test.js'
 ];
-const releaseProgram = 'test/release-contract.test.js';
-let previousProgramIndex = pkg.scripts['test:unit'].indexOf(releaseProgram);
-assert(previousProgramIndex >= 0, `test:unit missing ${releaseProgram}`);
-for (const program of publicAlphaPrograms) {
-  const programIndex = pkg.scripts['test:unit'].indexOf(program);
-  assert(programIndex > previousProgramIndex, `test:unit must run ${program} after ${releaseProgram}`);
-  previousProgramIndex = programIndex;
+for (const program of ['test/release-contract.test.js', ...publicAlphaPrograms]) {
+  assert(unitGate.has(program), `unit gate does not execute ${program}`);
 }
 for (const source of ['apps/api/src/platform/authorization/authorization-resolver.ts', 'apps/api/src/platform/mutation-gateway/mutation-gateway.ts', 'apps/api/src/modules/kepler/domain/governance-model.ts', 'apps/api/src/modules/kepler/persistence/governance-store.ts', 'apps/api/src/modules/kepler/application/governance-api.ts', 'apps/api/src/modules/kepler/domain/governance-simulation.ts', 'apps/api/src/modules/kepler/domain/control-catalog.ts', 'apps/api/src/modules/kepler/domain/governance-enforcement.ts', 'apps/api/src/modules/kepler/domain/governance-exceptions.ts', 'apps/api/src/modules/kepler/domain/governance-templates.ts', 'apps/api/src/modules/kepler/domain/governance-digital-twin.ts', 'apps/api/src/modules/kepler/domain/governance-interface.ts', 'apps/api/src/platform/mutation-gateway/mutation-coverage.ts', 'apps/api/src/modules/kepler/delivery/governance-delivery.ts', 'apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts', 'src/staging-validation.js', 'src/test-matrix.js', 'scripts/staging-gate.js', 'scripts/test-matrix.js', 'scripts/foundation-gate.js', 'test/e2e/task20-fixtures.js', 'test/e2e/task20-accessibility.spec.js', 'playwright.config.js', 'apps/web/src/features/governance/governance.ts', 'src/capability-registry.js']) {
   assert(syntaxChecks(source), `syntax gate missing ${source}`);
@@ -565,12 +544,8 @@ for (const artifact of [...publicAlphaQualificationArtifacts, ...publicAlphaQual
   assert(fs.existsSync(path.join(root, artifact)), `public-alpha qualification artifact missing ${artifact}`);
   assert(verifyScript.includes(`'${artifact}'`), `build verification missing ${artifact}`);
 }
-let previousQualificationProgram = -1;
-const qualificationUnitGate = `${pkg.scripts['test:unit']} ${pkg.scripts['posttest:unit'] || ''}`;
 for (const program of publicAlphaQualificationTests) {
-  const programIndex = qualificationUnitGate.indexOf(`node ${program}`);
-  assert(programIndex > previousQualificationProgram, `test:unit missing or misorders ${program}`);
-  previousQualificationProgram = programIndex;
+  assert(unitGate.has(program), `unit gate does not execute ${program}`);
 }
 for (const source of publicAlphaQualificationSyntax) {
   assert(syntaxChecks(source), `syntax gate missing ${source}`);
@@ -578,10 +553,7 @@ for (const source of publicAlphaQualificationSyntax) {
 const alpha17Workflow = read('.github/workflows/public-alpha-alpha17.yml');
 assert(alpha17Workflow.includes('node scripts/qualify-candidate-archive.js'));
 assert(alpha17Workflow.includes('${RUNNER_TEMP}/automated-evidence/public-alpha-matrix.json'));
-assert(
-  pkg.scripts['test:unit'].includes('node test/provider-route-inventory.test.js'),
-  'full unit gate must run the exhaustive provider route inventory'
-);
+assert(unitGate.has('test/provider-route-inventory.test.js'), 'full unit gate must run the exhaustive provider route inventory');
 assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('Nebulaverse-X'));
 assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('NV_GOVERNANCE_AUDIT_SECRET'));
 const { shouldInclude } = require('../scripts/package-release');
@@ -643,7 +615,7 @@ for (const artifact of [...hostedOperationsSources, ...hostedOperationsTests, ..
   assert(verifyScript.includes(artifact), `build verification missing ${artifact}`);
 }
 for (const program of hostedOperationsTests) {
-  assert(pkg.scripts['test:unit'].includes(`node ${program}`), `test:unit missing ${program}`);
+  assert(unitGate.has(program), `unit gate does not execute ${program}`);
 }
 for (const source of hostedOperationsSources) {
   assert(syntaxChecks(source), `syntax gate missing ${source}`);
@@ -695,24 +667,28 @@ assert(
 );
 assert(gate.length > 0);
 
+/*
+ * The unit gate is the build verification, then the runner over every program
+ * test/ holds (scripts/run-unit-tests.js). No hook around it runs programs of
+ * its own: a program run only from a hook is one the runner cannot account for.
+ */
+assert.strictEqual(pkg.scripts['test:unit'], 'node scripts/verify.js && node scripts/run-unit-tests.js');
+for (const hook of ['pretest:unit', 'posttest:unit', 'posttest']) {
+  assert.strictEqual(pkg.scripts[hook], undefined, `${hook} runs programs outside the discovered unit gate`);
+}
 const discoveredPrograms = fs.readdirSync(path.join(root, 'test'), { withFileTypes: true })
   .filter(entry => entry.isFile() && entry.name.endsWith('.test.js'))
   .map(entry => `test/${entry.name}`)
   .sort();
 assert(discoveredPrograms.length > 0, 'no test programs were discovered on disk');
-const unitGateChain = [
-  pkg.scripts['pretest:unit'],
-  pkg.scripts['test:unit'],
-  pkg.scripts['posttest:unit'],
-  pkg.scripts.posttest
-].filter(Boolean).join(' && ');
 /*
  * A program may instead belong to a gate the unit suite cannot run, because it
  * needs something the unit suite deliberately does without -- test:migrations
  * wants a live PostgreSQL. Such a gate still has to be executed by the standard
  * workflow, or the program is orphaned exactly as this check exists to prevent.
- * So the escape hatch is paid for twice: the script must name the program, and
- * CI must run the script.
+ * So the escape hatch is paid for twice: the script must name the program (the
+ * runner refuses an exclusion its script does not run), and CI must run the
+ * script.
  */
 /* test:multi-instance wants the same live PostgreSQL, for the same reason and
    under the same terms: it starts two real server processes against one
@@ -728,12 +704,13 @@ for (const script of externallyGatedScripts) {
     `CI does not run the externally gated script: ${script}`
   );
 }
-const gatedChain = [unitGateChain, ...externallyGatedScripts.map(script => pkg.scripts[script])].join(' && ');
-const ungatedPrograms = discoveredPrograms.filter(program => !gatedChain.includes(`node ${program}`));
+for (const [program, script] of Object.entries(RUN_ELSEWHERE)) {
+  assert(externallyGatedScripts.includes(script), `${program} is left to ${script}, which is not a gate CI runs`);
+}
 assert.deepStrictEqual(
-  ungatedPrograms,
-  [],
-  `no gate executes discovered test programs: ${ungatedPrograms.join(', ')}`
+  [...unitGate, ...Object.keys(RUN_ELSEWHERE)].sort(),
+  discoveredPrograms,
+  'every discovered test program is run by the unit gate or left, by name, to a gate CI runs'
 );
 
 console.log('package contract tests passed');

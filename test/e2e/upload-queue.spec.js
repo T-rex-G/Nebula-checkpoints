@@ -1,7 +1,7 @@
 'use strict';
 
 const { test, expect } = require('@playwright/test');
-const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const { HEAD_SHA, mockPublicAlphaApi } = require('./public-alpha-fixtures');
 const ui = require('./semantic');
 
 /* Without this the page can run a cached app.js and measure yesterday's code. */
@@ -786,4 +786,38 @@ test('a Retry pressed while a selection uploads waits its turn, and no two files
   release();
   await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(3);
   expect(sent).toEqual([['bad.txt', 'a'], ['a1.txt', 'a'], ['a2.txt', '2'], ['bad.txt', '3']].map(([path, head]) => [path, head.repeat(40)]));
+});
+
+/*
+ * A selection is placed as it is queued. One that waited its turn while
+ * another file was sent took the form and the page as they stood when its
+ * turn came: queued on main with ordinary Git, it was sent to the branch
+ * opened meanwhile, by the transport chosen meanwhile.
+ */
+test('a selection waiting its turn is sent as it was queued and where, not to the branch opened meanwhile', async ({ page }) => {
+  await openUploads(page, () => page.route('**/api/repo/sandbox/demo', route => (route.request().method() === 'GET'
+    ? route.fulfill({ json: { full_name: 'sandbox/demo', private: true, default_branch: 'main', homepage: null,
+      branches: [{ name: 'main', protected: false, sha: HEAD_SHA }, { name: 'topic', protected: false, sha: 'a'.repeat(40) }] } })
+    : route.fallback())));
+  const sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/repo/sandbox/demo/upload?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    sent.push([query.get('path'), query.get('branch'), query.get('lfs')]);
+    if (sent.length === 1) await held;
+    return route.fulfill({ json: GOOD });
+  });
+  await chooseTransport(page, 'git');
+  await selectFiles(page, ['one.txt']);
+  await expect.poll(() => sent.length).toBe(1);
+  await selectFiles(page, ['two.txt']);
+  await expect(page.locator('.toast').filter({ hasText: '1 file will upload once the files ahead of it have.' })).toBeVisible();
+  await chooseTransport(page, 'lfs');
+  await page.getByRole('combobox', { name: 'Repository branch' }).selectOption('topic');
+  await expect(page.getByRole('combobox', { name: 'Repository branch' })).toHaveValue('topic');
+  release();
+  const refused = ui.dialog(page, '1 of 1 didn\'t upload');
+  await expect(refused).toContainText('Return to the original account and sandbox/demo on main before retrying this upload.');
+  expect(sent).toEqual([['one.txt', 'main', 'git']]);
 });

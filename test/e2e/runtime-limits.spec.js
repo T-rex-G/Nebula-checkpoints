@@ -164,3 +164,32 @@ test('a recovered config refreshes the queued route before uploading', async ({ 
   expect(configRequests).toBe(2);
   expect(heads).toEqual(['a'.repeat(40)]);
 });
+
+/*
+ * Each file is routed by the plan it is labelled with, asked with its own size
+ * and the transport chosen for it: in batch mode, one the batch can carry
+ * waits for the batch commit, and one over the boundary the server published
+ * goes on its own.
+ */
+test('in batch mode a file over the published boundary goes on its own, and one under it waits for the batch', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.route('**/api/config', route => route.fulfill({ json: { ...CONFIG, contentsMaxMb: 1 } }));
+  const sent = [];
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => {
+    sent.push(new URL(route.request().url()).searchParams.get('path'));
+    return route.fulfill({ json: { ok: true, commit: 'b'.repeat(40), strategy: 'git-push' } });
+  });
+  await page.goto('/');
+  await ui.enterRepositories(page);
+  await page.locator('.repo-card').first().click();
+  await page.locator('#page-work.active').waitFor();
+  await ui.openTab(page, 'upload');
+  await page.locator('#uploadMode [data-v="batch"]').click();
+  await page.locator('#filePicker').setInputFiles([
+    { name: 'small.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(512 * 1024, 7) },
+    { name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(2 * 1048576, 7) }
+  ]);
+  const status = name => page.locator('#uploadQueue .uq-item').filter({ has: page.locator('.uq-name', { hasText: name }) }).locator('.uq-status');
+  await expect(status('small.bin')).toHaveText('Queued for the batch commit.');
+  await expect.poll(() => sent).toEqual(['large.bin']);
+});

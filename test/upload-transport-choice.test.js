@@ -148,8 +148,6 @@ assert.throws(() => planUploadTransport({ size: MB, requested: 'auto', gitPushMa
 
 /* ---- 8. the browser routes through the same planner ---- */
 
-const app = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
-
 /*
  * The label on a queued file is the server's decision read early, not a second
  * copy of it: the browser's plan (features/workbench/upload-choices.ts) is the
@@ -168,33 +166,65 @@ for (const size of [0, MB, GIT_DATA_MAX, GIT_DATA_MAX + 1, GIT_PUSH_MAX, GIT_PUS
     assert.deepStrictEqual(choices.transportPlan(published, 'gitlab', size, requested), plan(size, requested, false));
   }
 }
-assert(app.includes('limits: () => state.runtime,'),
-  'the browser must plan against the limits the server publishes');
-assert(app.includes('plan: (size, transport) => uploadChoices.plan(size, transport),'),
-  'the upload must be routed by the plan the file is labelled with');
 /*
+ * In the page: the plan is made with the limits the server sent, so a file is
+ * labelled with the route those limits give it (test/e2e/runtime-limits.spec.js),
+ * and it is routed by that plan, asked with its own size and the transport
+ * chosen for it -- in batch mode, one the batch can carry waits for it and one
+ * over the published boundary goes on its own (test/e2e/runtime-limits.spec.js).
  * The queued file's label is read from the plan: test/page-upload-panel.test.js
  * draws a card through the route it is given, with the file's size and the
- * transport it was queued with, and test/e2e/upload-panel.spec.js reads a
- * queued file's route as the page's plan names it.
+ * transport it was queued with, and test/e2e/upload-queue.spec.js reads each
+ * queued file's route as the transport chosen for it names it.
  */
 
 /* The boundary it plans against is published, not written down twice: test/composition.test.js asks the composed server what it publishes. */
 
-/* The old copies of the size rule are gone from the browser. */
-assert(!/size > 40 \* 1048576/.test(app),
-  'the browser must not keep its own copy of the Git Data boundary');
-assert(!/#forceLfs/.test(app),
-  'the one-way force checkbox must be replaced by the three-way transport choice');
+/*
+ * The old copies of the size rule are gone from the browser: no module of the
+ * page carries a number equal to either boundary, whether written whole or as
+ * a product, read over each module's syntax tree (test/helpers/page-syntax.js).
+ * The one-way force checkbox is gone by name with it (test/page-names.test.js).
+ */
+{
+  const pageSyntax = require('./helpers/page-syntax');
+  const { ts } = pageSyntax;
+  const value = node => {
+    if (ts.isNumericLiteral(node)) return Number(node.text);
+    if (ts.isParenthesizedExpression(node)) return value(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
+      const left = value(node.left);
+      const right = value(node.right);
+      return left === null || right === null ? null : left * right;
+    }
+    return null;
+  };
+  const copies = source => {
+    const found = [];
+    pageSyntax.walk(source, node => {
+      if ((ts.isNumericLiteral(node) || ts.isBinaryExpression(node)) && [GIT_DATA_MAX, GIT_PUSH_MAX].includes(value(node))) found.push(pageSyntax.where(source, node));
+    });
+    return found;
+  };
+  const files = pageSyntax.pageFiles();
+  assert(files.length > 100, `the page's sources were not found (${files.length})`);
+  assert.deepStrictEqual(files.flatMap(file => copies(pageSyntax.parse(file))), [], 'the browser must not keep its own copy of a transport boundary');
+  const planted = text => copies(pageSyntax.parse(path.join(pageSyntax.PAGE, 'planted.ts'), text)).length;
+  assert.strictEqual(planted('if (size > 40 * 1048576) useLfs();'), 1);
+  assert.strictEqual(planted('const MAX = 64 * 1024 * 1024;'), 1);
+  assert.strictEqual(planted('const LIMIT = 41943040;'), 1);
+  assert.strictEqual(planted('const MB = 1048576; const max = limits.contentsMaxMb * MB; // 40 * 1048576'), 0, 'a boundary read from the published limits, or named in a comment, is no copy');
+}
 
 /*
  * The choice reaches the server as the choice, not as a boolean, and a swap is
  * said on the file that got it: test/page-file-upload.test.js sends a file and
  * reads the transport its request carries, and lands one the server swapped
- * and reads its card (features/workbench/file-upload.ts).
+ * and reads its card (features/workbench/file-upload.ts). A queued file keeps
+ * the transport it was queued with, and its place, a selection waiting its
+ * turn included (features/workbench/upload-queue.ts's placingFor,
+ * test/page-upload-queue.test.js, test/e2e/upload-queue.spec.js).
  */
-assert(app.includes('transport: uploadChoices.transport(), mode: uploadChoices.mode() }'),
-  'a queued file must freeze the transport it was queued with');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'index.html'), 'utf8');
 assert(!/id="forceLfs"/.test(html), 'the force checkbox must be gone from the markup');

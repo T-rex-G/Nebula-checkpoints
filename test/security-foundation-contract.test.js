@@ -1,10 +1,8 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
 const path = require('path');
 const root = path.resolve(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 
 /*
  * The guards that enforce it are identity and access's, composed by the
@@ -64,9 +62,12 @@ assert.strictEqual(stepUpModule.STEP_UP_HEADER, 'x-nv-step-up', 'sensitive mutat
 /* That the raw uploads -- a file pushed on its own, and a batch's blobs -- carry the request-security token is test/e2e/upload-queue.spec.js's, read off each request, and test/page-batch-commit.test.js's for every blob. */
 /* That a repository is deleted through the step up -- action, scope, path and confirmation -- is test/page-folders.test.js's, asked of features/repositories/repository-deletion.ts. */
 /* That a hard reset goes through the step up -- action, scope and path -- is test/page-history-actions.test.js's, asked of features/workbench/history-actions.ts, and test/e2e/history-actions.spec.js's, read off the reset request's grant. */
-/* A pull request's merge is the detail's (features/workbench/pull-detail.ts), and the page hands it the step-up. */
-const pullDetail = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'features', 'workbench', 'pull-detail.ts'), 'utf8');
-assert(/stepUp\('pull\.merge'[\s\S]+pulls\/\$\{view\.number\}\/merge/.test(pullDetail) && /const pullDetail = createPullDetail\(\{(?:(?!\n\}\);)[\s\S])*stepUp: \(action, scope, path, options, label\) => stepUpApi\(action, scope, path, options, label\)/.test(app), 'PR merge must use step-up authorization');
+/*
+ * A pull request's merge goes through the step up: the detail asks for it with
+ * the merge's action and scope (features/workbench/pull-detail.ts,
+ * test/page-pull-detail.test.js), and in the page the grant asked for is the
+ * merge's, and the merge carries it (test/e2e/pull-detail.spec.js).
+ */
 /* Revoking every other session, and the Emergency Shield that revokes them too, ask through step-up for sessions.revoke-others: test/page-neural-actions.test.js and test/corona-emergency.test.js. */
 
 console.log('security foundation contract tests passed');

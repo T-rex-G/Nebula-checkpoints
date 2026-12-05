@@ -5,9 +5,14 @@
  *
  * Where a file lands and how it travels are fixed as it is queued: the folder
  * and message typed, the transport and mode chosen, and the account,
- * repository and branch open. A form changed while the queue runs does not
- * retarget the files still waiting, and a retry is sent as it was first
- * queued. A file is sent only where it was queued (`atPlace`).
+ * repository and branch open. A form changed, or another repository or
+ * branch opened, while the queue runs does not retarget the files still
+ * waiting, and a retry is sent as it was first queued. A file is sent only
+ * where it was queued (`atPlace`). A selection waiting its turn took the
+ * form and the place as they stood when its turn came, so one queued with
+ * ordinary Git went by Git LFS if LFS was chosen meanwhile, and one queued in
+ * a repository landed in whichever repository and branch were open by then:
+ * each is now placed as it is queued (`placingFor`).
  *
  * One file at a time, across selections and retries too. A second selection
  * made while the first was uploading went out alongside it, both carrying the
@@ -68,6 +73,18 @@ export function atPlace(settings: UploadSettings, work: UploadWork | null | unde
     && settings.account === me.offlineCacheScope && settings.login === me.login);
 }
 
+/*
+ * A selection's placing: the form, the repository and the reader as they
+ * are now, kept apart from what the page changes later; each file is placed
+ * by them once the selection's wrapper folder is settled.
+ */
+export function placingFor(form: UploadForm, work: UploadWork, me: UploadReader | null | undefined, product: string): (name: string, rel: string) => UploadSettings {
+  const kept: UploadForm = Object.freeze({ folder: form.folder, message: form.message, transport: form.transport, mode: form.mode });
+  const where: UploadWork = Object.freeze({ owner: work.owner, repo: work.repo, branch: work.branch });
+  const who: UploadReader | null | undefined = me ? Object.freeze({ provider: me.provider, offlineCacheScope: me.offlineCacheScope, login: me.login }) : me;
+  return (name, rel) => settingsFor(kept, where, who, product, name, rel);
+}
+
 /* What a system leaves among the files it is asked for. */
 export const LEFT_BEHIND = /(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$)/;
 
@@ -88,7 +105,8 @@ export interface UploadQueueDeps<F> {
   readonly ask: (request: { title: string; okText: string; bodyHTML: string }) => Promise<unknown>;
   /* Whether the reader left "upload its contents directly" ticked in the question just answered. */
   readonly strip: () => boolean;
-  readonly settings: (file: F, rel: string) => UploadSettings;
+  /* Where a selection's files will land and how they travel, taken as it is queued (`placingFor`). */
+  readonly placing: () => (file: F, rel: string) => UploadSettings;
   readonly send: (file: F, rel: string, settings: UploadSettings) => Promise<Sent>;
   /* The folders read for this selection forgotten, so each is read afresh. */
   readonly fresh: () => void;
@@ -116,7 +134,7 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
   let tail: Promise<void> = Promise.resolve();
   let ahead = 0;
 
-  async function run(chosen: readonly QueuedFile<F>[], retrying: boolean): Promise<void> {
+  async function run(chosen: readonly QueuedFile<F>[], retrying: boolean, place: (file: F, rel: string) => UploadSettings): Promise<void> {
     let entries = chosen;
     /* Everything inside one wrapper folder: its contents offered directly (recommended). */
     const tops = new Set(entries.map(entry => entry.rel.split('/')[0]));
@@ -135,8 +153,8 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
           .filter(entry => entry.rel);
       }
     }
-    /* Where each lands and how, fixed once, after the wrapper folder is settled; a retry keeps its own. */
-    let placed = entries.map(entry => ({ ...entry, upload: entry.upload || deps.settings(entry.file, entry.rel) }));
+    /* Where each lands and how, as the selection was queued, after the wrapper folder is settled; a retry keeps its own. */
+    let placed = entries.map(entry => ({ ...entry, upload: entry.upload || place(entry.file, entry.rel) }));
     const forcedBatch = placed.filter(entry => entry.upload.transport === 'lfs' && entry.upload.mode === 'batch');
     if (forcedBatch.length) {
       const count = forcedBatch.length;
@@ -176,7 +194,7 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
       });
       if (retry) {
         for (const f of failed) if (f.item) deps.discard(f.item);
-        await run(failed.map(f => f.entry), true);
+        await run(failed.map(f => f.entry), true, place);
       }
     } else if (placed.length > 1) {
       const summary = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter(outcome => counts[outcome])
@@ -191,7 +209,9 @@ export function createUploadQueue<F>(deps: UploadQueueDeps<F>): UploadQueue<F> {
       if (chosen.length) deps.toast(`Nothing to upload: ${chosen.length === 1 ? 'the file chosen is' : `all ${chosen.length} files chosen are`} what a system leaves behind (__MACOSX, .DS_Store, Thumbs.db).`, 'err');
       return Promise.resolve();
     }
-    return enqueue(entries.length, () => run(entries, false));
+    /* The form and the place as they stand now: a selection waiting its turn goes as it was chosen, where it was chosen. */
+    const place = deps.placing();
+    return enqueue(entries.length, () => run(entries, false, place));
   }
 
   /* A turn after what is ahead, said when something is; one that ends in error does not stop the turns after it. */

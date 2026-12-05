@@ -10,7 +10,7 @@
  */
 
 const assert = require('assert');
-const { createUploadQueue, settingsFor, atPlace, LEFT_BEHIND } = require('../apps/web/src/features/workbench/upload-queue.ts');
+const { createUploadQueue, settingsFor, placingFor, atPlace, LEFT_BEHIND } = require('../apps/web/src/features/workbench/upload-queue.ts');
 
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
@@ -23,15 +23,19 @@ const FORM = { folder: '', message: '', transport: 'auto', mode: 'single' };
 /*
  * A page of stand-ins: what was asked, sent, said and taken away, in order.
  * `answers` are the questions' answers in turn (true when they run out);
- * `outcome(rel, n)` is how the n-th sending of a file ends.
+ * `outcome(rel, n)` is how the n-th sending of a file ends; `form` and
+ * `work` are the page's, which a check may change while the queue runs.
  */
-function page({ answers = [], strip = true, form = FORM, outcome = () => ({ status: 'uploaded' }), hold = null } = {}) {
+function page({ answers = [], strip = true, form = FORM, work = WORK, outcome = () => ({ status: 'uploaded' }), hold = null } = {}) {
   const log = [];
   let sends = 0;
   const deps = {
     ask: async request => { log.push(['ask', request.title, request.okText, request.bodyHTML]); return answers.length ? answers.shift() : true; },
     strip: () => strip,
-    settings: (file, rel) => { log.push(['settings', rel]); return settingsFor(form, WORK, ME, 'Product', file.name, rel); },
+    placing: () => {
+      const place = placingFor(form, work, ME, 'Product');
+      return (file, rel) => { log.push(['settings', rel]); return place(file.name, rel); };
+    },
     send: async (file, rel, settings) => {
       const n = sends++;
       log.push(['send', rel, settings.targetPath, settings.mode, settings.transport]);
@@ -222,6 +226,47 @@ check('a selection made while another is sent waits for it, says so, and goes ou
   assert.strictEqual(p.of('toast').length, said, 'with the queue drained, nothing before it, nothing said');
 });
 
+/*
+ * A selection is placed as it is queued: one waiting its turn goes as it was
+ * chosen and where it was chosen, whatever the form says by then and
+ * whichever repository and branch are open. It took both as they stood when
+ * its turn came, so a selection queued with ordinary Git went by Git LFS, and
+ * one queued on a branch was placed on the branch opened meanwhile.
+ */
+check('a selection waiting its turn goes as it was queued, and where: not as the form or the page stand by then', async () => {
+  const form = { ...FORM, folder: 'docs', transport: 'git', mode: 'single' };
+  const work = { ...WORK };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const p = page({ form, work, hold: rel => (rel === 'a1' ? gate : null) });
+  const first = p.queue.queue(files('a1'));
+  await tick();
+  const second = p.queue.queue(files('b1'));
+  Object.assign(form, { folder: 'elsewhere', transport: 'lfs', mode: 'batch' });
+  work.branch = 'topic';
+  release();
+  await Promise.all([first, second]);
+  assert.deepStrictEqual(p.of('send').map(s => [s[1], s[2], s[3], s[4]]), [['a1', 'docs/a1', 'single', 'git'], ['b1', 'docs/b1', 'single', 'git']]);
+  assert.deepStrictEqual(p.of('ask'), [], 'nothing asked of a choice the selection was not queued with');
+  const third = page({ form, work });
+  await third.queue.queue(files('c1'));
+  assert.deepStrictEqual(third.of('send').map(s => [s[1], s[2], s[4]]), [['c1', 'elsewhere/c1', 'lfs']], 'a selection queued now goes as the form stands now');
+});
+
+check('a placing keeps the form, the repository and the reader it was taken with', () => {
+  const form = { ...FORM, folder: 'a', message: 'm', transport: 'git' };
+  const work = { ...WORK };
+  const me = { ...ME };
+  const place = placingFor(form, work, me, 'Product');
+  Object.assign(form, { folder: 'b', message: 'n', transport: 'lfs', mode: 'batch' });
+  Object.assign(work, { owner: 'other', repo: 'thing', branch: 'topic' });
+  Object.assign(me, { login: 'someone', offlineCacheScope: 'scope-2' });
+  const settings = place('x.txt', 'x.txt');
+  assert.deepStrictEqual(settings, settingsFor({ ...FORM, folder: 'a', message: 'm', transport: 'git' }, WORK, ME, 'Product', 'x.txt', 'x.txt'));
+  assert.ok(atPlace(settings, WORK, ME) && !atPlace(settings, work, me), 'sent only where it was queued');
+  assert.strictEqual(placingFor(FORM, WORK, null, 'P')('y', 'y').login, null, 'nobody signed in is kept as nobody');
+});
+
 check('a file sent again waits for what is ahead of it, is sent as it was first queued, asks nothing, and is said if it fails again', async () => {
   let release;
   const p = page({ hold: rel => (rel === 'a1' ? new Promise(resolve => { release = resolve; }) : null), outcome: rel => ({ status: rel === 'x/again' ? 'failed' : 'uploaded', message: 'no' }) });
@@ -257,7 +302,7 @@ check('a selection that ends in error does not stop the ones after it', async ()
   const sent = [];
   const q = createUploadQueue({
     ask: async () => { calls += 1; if (calls === 1) throw new Error('dialog gone'); return true; },
-    strip: () => true, settings: (file, rel) => settingsFor(FORM, WORK, ME, 'P', file.name, rel),
+    strip: () => true, placing: () => { const place = placingFor(FORM, WORK, ME, 'P'); return (file, rel) => place(file.name, rel); },
     send: async (file, rel) => { sent.push(rel); return { status: 'uploaded' }; },
     fresh: () => {}, settled: () => {}, discard: () => {}, toast: () => {}, escape: text => text
   });

@@ -5,22 +5,20 @@
  *
  * Each was a feature removed rather than hidden: an opt-in for capabilities
  * that are not Supported, governance's experimental view actions, the
- * cross-repository code search, and an asset stamp the build no longer needs.
+ * cross-repository code search, an asset stamp the build no longer needs,
+ * and the upload's one-way force to Git LFS.
  * What would bring one back is code that names it -- a variable, a property,
  * a request's parameter, a stored key -- so every identifier and every string
  * in every module of apps/web/src is read for them. A comment may still tell
  * the story; it runs nothing.
  *
- * The files are parsed by the TypeScript compiler, so this reads no page text
- * (test/page-reads.test.js).
+ * The files are parsed by the TypeScript compiler (test/helpers/page-syntax.js),
+ * so this reads no page text (test/page-reads.test.js).
  */
 
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('typescript');
-
-const PAGE = path.join(__dirname, '..', 'apps', 'web', 'src');
+const { PAGE, pageFiles, parse, walk, ts } = require('./helpers/page-syntax');
 
 const GONE = Object.freeze({
   allowExperimental: 'only what is Supported is offered: there is no opt-in for anything less',
@@ -29,37 +27,25 @@ const GONE = Object.freeze({
   applyGovernanceCapabilityBoundary: 'governance is gated as every other section is, by the capability interface',
   globalCodeSearch: 'the cross-repository search was removed, not hidden: nothing may still reach it',
   nvAssetVersion: 'assets are named by their content at build time, so the page carries no stamp',
-  'data-nv-asset-version': 'assets are named by their content at build time, so the page carries no stamp'
+  'data-nv-asset-version': 'assets are named by their content at build time, so the page carries no stamp',
+  forceLfs: 'the reader chooses the transport from three, and the one-way force to Git LFS is gone with its checkbox'
 });
 
-/* Every source of the page: its scripts, modules and components. */
-function pageFiles(dir = PAGE) {
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return pageFiles(full);
-    return /\.(?:[cm]?js|tsx?)$/.test(entry.name) ? [full] : [];
-  });
-}
-
 /* What a file names: its identifiers, and the text of its strings, templates and JSX. */
-function namesIn(file, text) {
-  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+function namesIn(source) {
   const found = [];
-  const visit = node => {
+  walk(source, node => {
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) found.push([node, node.text]);
     else if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) found.push([node, node.text]);
     else if (ts.isJsxText(node)) found.push([node, node.text]);
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
+  });
   return found.map(([node, name]) => [source.getLineAndCharacterOfPosition(node.getStart()).line + 1, name]);
 }
 
-/* Where a file names something gone, and why it is. */
+/* Where a file names something gone, and why it is; `text`, when given, stands in for what the file holds. */
 function violations(file, text) {
   const hits = [];
-  for (const [line, name] of namesIn(file, text)) {
+  for (const [line, name] of namesIn(parse(file, text))) {
     for (const [gone, why] of Object.entries(GONE)) if (name.includes(gone)) hits.push(`${path.relative(PAGE, file)}:${line} names ${gone}: ${why}`);
   }
   return hits;
@@ -71,7 +57,7 @@ const check = (name, run) => checks.push([name, run]);
 check('no module of the page names what it has left behind', () => {
   const files = pageFiles();
   assert(files.length > 100, `the page's sources were not found (${files.length})`);
-  assert.deepStrictEqual(files.flatMap(file => violations(file, fs.readFileSync(file, 'utf8'))), []);
+  assert.deepStrictEqual(files.flatMap(file => violations(file)), []);
 });
 
 check('a name is found as code names it, and a comment is not code', () => {

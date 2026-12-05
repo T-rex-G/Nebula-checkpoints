@@ -27,7 +27,6 @@ const vm = require('vm');
 
 const root = path.join(__dirname, '..');
 const motion = require('../apps/web/src/components/overlay-motion.ts');
-const appSource = fs.readFileSync(path.join(root, 'apps/web/src/legacy/app.js'), 'utf8');
 /* The page's stylesheet as its syntax tree (test/helpers/stylesheet.js): the cascade's checks below ask it what each rule declares. */
 const sheet = require('./helpers/stylesheet');
 const htmlSource = fs.readFileSync(path.join(root, 'apps/web/index.html'), 'utf8');
@@ -371,20 +370,64 @@ check('the page still has the overlays this guard is about', () => {
     `found ${scrimIds.length} scrims in index.html (${scrimIds.join(', ')}); the selector no longer finds them, so everything below is vacuous`);
 });
 
-scrimIds.forEach(id => {
-  check(`#${id} is never shown or hidden by hand`, () => {
-    /*
-     * The mechanism, not the name: any direct assignment to `.hidden` on this
-     * scrim bypasses the exit entirely, whatever the surrounding code is
-     * called. Reading `.hidden` is left alone -- it is the writes that cut.
-     */
-    const written = new RegExp(`\\$\\('#${id}'\\)\\.hidden\\s*=|\\b${id}\\b[^\\n]*\\.hidden\\s*=`, 'g');
-    const hits = appSource.split('\n')
-      .map((line, at) => ({ line: line.trim(), at: at + 1 }))
-      .filter(entry => written.test(entry.line) && !entry.line.startsWith('*'));
-    assert.strictEqual(hits.length, 0,
-      `app.js sets #${id}.hidden directly at ${hits.map(h => `line ${h.at}`).join(', ')}, which skips the exit animation`);
+/*
+ * A scrim is never shown or hidden by hand, in any module of the page. The
+ * mechanism, not the name: a write to its `hidden` -- the property, or the
+ * attribute set, toggled or removed -- skips the exit. A scrim is reached by
+ * a lookup of its id, by anything named for one (`scrim`, `paletteScrim`, a
+ * dependency's `scrim()`), or by a name bound to either. The overlay module
+ * (components/overlay-motion.ts) is the one place a layer's `hidden` is
+ * written, at the end of its exit. Read over each module's syntax tree
+ * (test/helpers/page-syntax.js), so a comment that says so writes nothing.
+ */
+const pageSyntax = require('./helpers/page-syntax');
+function scrimWrites(source) {
+  const { ts } = pageSyntax;
+  const named = name => /scrim$/i.test(name);
+  const looksUp = node => ts.isCallExpression(node) && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])
+    && scrimIds.some(id => node.arguments[0].text === `#${id}` || (node.arguments[0].text === id && /getElementById$/.test(node.expression.getText())));
+  const bound = new Set();
+  const isScrim = node => {
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node)) return isScrim(node.expression);
+    if (looksUp(node)) return true;
+    if (ts.isCallExpression(node)) return isScrim(node.expression);
+    if (ts.isIdentifier(node)) return named(node.text) || bound.has(node.text);
+    if (ts.isPropertyAccessExpression(node)) return named(node.name.text);
+    return false;
+  };
+  pageSyntax.walk(source, node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isScrim(node.initializer)) bound.add(node.name.text);
   });
+  const hits = [];
+  pageSyntax.walk(source, node => {
+    const assigned = ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isPropertyAccessExpression(node.left) && node.left.name.text === 'hidden' && isScrim(node.left.expression);
+    const attribute = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && ['setAttribute', 'removeAttribute', 'toggleAttribute'].includes(node.expression.name.text)
+      && node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0]) && node.arguments[0].text === 'hidden'
+      && isScrim(node.expression.expression);
+    if (assigned || attribute) hits.push(pageSyntax.where(source, node));
+  });
+  return hits;
+}
+
+check('no module of the page shows or hides a scrim by hand', () => {
+  const exit = path.join(pageSyntax.PAGE, 'components', 'overlay-motion.ts');
+  const files = pageSyntax.pageFiles().filter(file => file !== exit);
+  assert.ok(files.length > 100, `the page's sources were not found (${files.length})`);
+  assert.deepStrictEqual(files.flatMap(file => scrimWrites(pageSyntax.parse(file))), []);
+});
+
+check('a scrim is found however it is reached, and a read, another layer or a comment is no write', () => {
+  const planted = text => scrimWrites(pageSyntax.parse(path.join(pageSyntax.PAGE, 'planted.ts'), text)).length;
+  assert.strictEqual(planted("$('#paletteScrim').hidden = true;"), 1);
+  assert.strictEqual(planted("document.getElementById('sheetScrim').hidden = false;"), 1);
+  assert.strictEqual(planted("const layer = document.querySelector('#stageScrim'); layer.hidden = true;"), 1);
+  assert.strictEqual(planted('deps.elements().scrim.hidden = false;'), 1);
+  assert.strictEqual(planted("deps.scrim().toggleAttribute('hidden', true);"), 1);
+  assert.strictEqual(planted("navScrim.removeAttribute('hidden');"), 1);
+  assert.strictEqual(planted("(document.getElementById('scrim') as HTMLElement).setAttribute('hidden', '');"), 1);
+  assert.strictEqual(planted("if ($('#paletteScrim').hidden) close();\n// $('#scrim').hidden = true\nconst modal = $('#modal'); modal.hidden = true;\n$('#sideScrim').classList.add('open');"), 0);
 });
 
 /*
@@ -1647,8 +1690,7 @@ check('the bottom sheet offers a control that closes it', () => {
   assert.ok(/id="sheetClose"/.test(htmlSource), 'the sheet has no close control');
   const tag = htmlSource.match(/<button[^>]*id="sheetClose"[^>]*>/)[0];
   assert.ok(/aria-label="[^"]+"/.test(tag), 'the sheet close control has no accessible name');
-  assert.ok(/\$\('#sheetClose'\)[^\n]*addEventListener\('click', closeSheet\)/.test(appSource),
-    'the sheet close control is not wired to closeSheet');
+  /* Pressed, it closes the sheet and gives focus back to what opened it: test/e2e/workbench-layers.spec.js, on a phone. */
   assert.ok(rulesFor('.sheet-head').some(head => declares(head, 'position', /^sticky\b/)),
     'the sheet header is not sticky, so the way out scrolls off the top of a long menu');
 });
@@ -1768,12 +1810,10 @@ check('creating a repository is offered on the screen that lists them, once', ()
   const id = creators[0][0].match(/id="([^"]+)"/);
   assert.ok(id, 'the create control has no id, so nothing can bind to it');
   /*
-   * Mechanism, not markup: the button has to run the create flow. Without this
-   * the check passes on a button that looks right and does nothing.
+   * Mechanism, not markup: the button has to run the create flow. Pressed, it
+   * opens the new repository's dialog, and the repository is created and
+   * opened (test/e2e/github-account-operations.spec.js).
    */
-  const bound = new RegExp(`#${id[1]}'\\)[\\s\\S]{0,120}addEventListener\\('click',\\s*createRepositoryFlow`);
-  assert.ok(bound.test(appSource),
-    `#${id[1]} is not bound to the create flow`);
   assert.ok(/aria-label="[^"]+"/.test(creators[0][0]) || />\s*<svg/.test(creators[0][0]),
     'the create control carries a mark with no accessible name');
 });

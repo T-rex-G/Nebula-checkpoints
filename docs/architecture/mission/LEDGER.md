@@ -3873,10 +3873,35 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 
   The three survivors became checks. Two left the commands open to change, and the commands are now held frozen. One stopped reading a component's text, and a planted check now reads it. All three are caught now.
 - **Next:** E4l-4c, the remaining small page reads.
-- **Checks:** the unit gate (package-release in the main checkout) and 39 browser specs on desktop and phone: 734 passed, 52 skipped.
+- **Checks:** the unit gate (package-release in the main checkout) and 38 browser specs on desktop and phone: 734 passed, 52 skipped.
+
+### E4l-4c — The remaining small page reads asked of the page; a selection waiting its turn goes where and as it was queued
+
+- **Found and fixed.** A selection of files was placed when its turn came, not when it was queued. Placing means where its files land and how they travel. A selection queued while another was uploading took the form, the repository and the branch as they stood at its turn. Queued on `main` with ordinary Git, it was sent to the branch the reader had opened meanwhile, by the transport chosen meanwhile. The queue's own header promised the opposite. `features/workbench/upload-queue.ts` now takes a selection's placing as it is queued (`placingFor`): the form, the repository and the reader, kept apart from what the page changes later. A file is still sent only where it was queued, so a selection left waiting while the reader moved on is refused and said, ready to retry.
+- **What changed.**
+  - `test/helpers/page-syntax.js` (new): the page's modules as the TypeScript compiler parses them, for the rules over the page's syntax tree. `test/page-names.test.js` uses it too, and adds the upload's one-way force to Git LFS to the names the page has left behind.
+  - `app.js` places uploads through `placingFor`, and gives up an attribute escaper nothing called.
+- **Tests.**
+  - `test/page-upload-queue.test.js`: a selection waiting its turn goes as it was queued, and where; a placing keeps the form, the repository and the reader it was taken with. The old module fails the first.
+  - `test/e2e/upload-queue.spec.js`: a selection waiting its turn while the reader switches branch and transport is refused, not sent to the new branch. The old page sends it there.
+  - `test/e2e/runtime-limits.spec.js`: in batch mode a file over the published boundary goes on its own, and one under it waits for the batch.
+  - `test/e2e/page-session.spec.js`: a start with no network opens for the reader this tab knows and says so; a server that answers that nobody is signed in gets the sign-in, and so does a start with no network and nobody kept; the reader is never kept where every tab reaches.
+  - `test/e2e/pull-detail.spec.js`: the merge carries the grant the step up asked for it.
+  - `test/overlay-motion.test.js`: no module of the page shows or hides a scrim by hand. That covers the property and the attribute alike, and a scrim reached by its id, by its name or by a name bound to it, with planted checks. This replaces a search of `app.js`'s lines. The sheet's close control and the create control are the browser's: `workbench-layers.spec.js` and `github-account-operations.spec.js` press them.
+  - `test/upload-transport-choice.test.js`: no module of the page carries a number equal to either transport boundary, written whole or as a product, with planted checks. The limits, the plan and a queued file's transport are the browser's and the queue's tests'.
+  - `test/security-foundation-contract.test.js`, `test/hardening-contract.test.js` and `test/account-boundary.test.js` point to the tests that hold what they read for.
+  - `test/page-rules.test.js`: the page's reader and repository are handed to `placingFor`, which copies them, where they were handed to `settingsFor`.
+  - The page-read census goes from 27 to 15.
+- **Mutants.** 27, all caught:
+  - Five of the queue's placing: placed at its turn, a form, a place or a reader kept live, and a retry placed afresh. All caught by its unit test.
+  - Ten of the page's wiring, each caught by the browser test meant to hold it. They cover the placing, the transport, the batch's routing, the merge's grant, where the reader is kept, the offline start three ways, the sheet's close control and the create control.
+  - Six of the scrim rule and two of the boundary rule: all caught by their planted checks.
+  - Four brought back into the page: a scrim hidden by hand, a scrim shown by its attribute, a boundary copied back, and the force to Git LFS. All caught.
+- **Next:** E4l-4d, the label sweep and the segmented controls (`alpha-ui-contract`'s 15 reads); then `app.js` as typed composition.
+- **Checks:** the unit gate (package-release in the main checkout) and 47 browser specs on desktop and phone: 890 passed, 52 skipped.
 
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map, the bell and the palette's commands went first, as E4l-1, E4l-2, E4l-3a to E4l-3c, E4l-4a and E4l-4b.
+- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map, the bell, the palette's commands and the small page reads went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a to E4l-4c.

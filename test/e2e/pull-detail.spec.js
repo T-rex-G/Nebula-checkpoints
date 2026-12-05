@@ -8,7 +8,8 @@ test.use({ serviceWorkers: 'block' });
 
 /*
  * A pull request's detail where a reader acts on it: a comment, a review and
- * a merge each sent once, however often pressed while it is on its way; what
+ * a merge each sent once, however often pressed while it is on its way, the
+ * merge carrying the step up's grant asked for it; what
  * a comment reads back drawn under its own pull request, and the draft of a
  * pull request opened meanwhile left alone; comments that cannot be read
  * said; changes asked for only with a comment; and a pull request opened
@@ -99,6 +100,9 @@ test('a merge is sent once while it is on its way, and the merged pull request l
   const log = await openPull(page, { hold });
   const granted = [];
   await page.route('**/api/security/step-up', route => { granted.push(route.request().postDataJSON()); return route.fulfill({ json: { grant: 'single-use-grant' } }); });
+  /* The grant the merge carries: the one just asked for, on the merge itself. */
+  const carried = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/repo/sandbox/demo/pulls/42/merge') carried.push(request.headers()['x-nv-step-up']); });
   let reads = 0;
   page.on('request', request => { if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/repo/sandbox/demo') reads += 1; });
   const merge = page.locator('#prActions').getByRole('button', { name: 'Merge', exact: true });
@@ -108,6 +112,7 @@ test('a merge is sent once while it is on its way, and the merged pull request l
   await stepUp(page);
   await expect.poll(() => posts(log, '/merge').length).toBe(1);
   expect(granted.map(body => [body.action, body.scope])).toEqual([['pull.merge', { owner: 'sandbox', repo: 'demo', pullNumber: 42, method: 'merge' }]]);
+  expect(carried).toEqual(['single-use-grant']);
   const readsBefore = reads;
   for (const name of ['Merge', 'Squash & merge', 'Rebase & merge']) await expect(page.locator('#prActions').getByRole('button', { name, exact: true })).toBeDisabled();
   await expect(page.locator('#prActions').getByRole('button', { name: /Approve/ })).toBeEnabled();

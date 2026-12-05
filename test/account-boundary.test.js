@@ -1,7 +1,5 @@
 'use strict';
 const assert = require('assert');
-const fs = require('fs');
-const app = fs.readFileSync(require('path').join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 const { createSession } = require('../apps/web/src/features/access/session.ts');
 const { createAccountBoundary, IDENTITY_BOUNDARY_CHANNEL } = require('../apps/web/src/features/access/account-boundary.ts');
 const { createAccountsDialog } = require('../apps/web/src/features/access/accounts-dialog.ts');
@@ -79,10 +77,13 @@ process.exitCode = 1;
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
 
-assert(!/localStorage\.(?:setItem|getItem)\('nv_me'/.test(app),
-  'offline identity fallback must remain tab-scoped so sibling purges cannot delete the active identity');
-assert(app.includes("sessionStorage.setItem('nv_me'") && app.includes("sessionStorage.getItem('nv_me'"),
-  'offline identity fallback must use sessionStorage');
+/*
+ * The identity an offline launch falls back on is this tab's own: kept in the
+ * tab's session storage and never the browser's, so a sibling tab's purge
+ * cannot take the reader this tab has (test/e2e/pwa.spec.js); and a launch
+ * with no network opens on it, while one with nobody kept is the sign-in
+ * (test/e2e/page-session.spec.js).
+ */
 /* That a read of a repository kept for offline use carries the scoped headers, and no other read does, is test/transport.test.js's (platform/offline-repos.ts) and test/e2e/transport.spec.js's. */
 /* Settings offers offline use for the repository in hand, and only with one in hand (features/settings/settings-panel.ts). */
 {

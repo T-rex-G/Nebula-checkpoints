@@ -68,7 +68,7 @@ import * as AuditReports from '../features/uranus/audit-reports.ts';
 import * as AuditSbom from '../features/uranus/audit-sbom.ts';
 import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
 import { createBatchCommit } from '../features/workbench/batch-commit.ts';
-import { createUploadQueue, settingsFor, atPlace } from '../features/workbench/upload-queue.ts';
+import { createUploadQueue, atPlace, placingFor } from '../features/workbench/upload-queue.ts';
 import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
 import { createUploadDrop, createUploadCards } from '../features/workbench/upload-panel.ts';
 import { createActionRuns } from '../features/workbench/action-runs.ts';
@@ -195,11 +195,6 @@ function stepUpApi(action, scope, path, opts, label) { return stepUp.send(action
 
 /* ---------------- toasts ---------------- */
 function hapt(ms = 8) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch {} }
-function escAttr(value) {
-  return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  })[ch]);
-}
 /*
  * The pulse over the repository list (features/repositories/GalaxyPulse.tsx):
  * what this session actually loaded, each measure with its own source.
@@ -2400,7 +2395,7 @@ $('#zipPicker').addEventListener('change', e => { if (e.target.files[0]) zipInta
 const uploadQueue = createUploadQueue({
   ask: request => modal(request),
   strip: () => Boolean($('#stripTop') && $('#stripTop').checked),
-  settings: (file, rel) => uploadSettings(file, rel),
+  placing: () => uploadPlacing(),
   send: (file, rel, settings) => uploadOne(file, rel, settings),
   fresh: () => folderIndex.clear(),
   settled: () => batchCommit.paint(),
@@ -2409,9 +2404,11 @@ const uploadQueue = createUploadQueue({
   escape: text => esc(text)
 });
 function queueEntries(entries) { return uploadQueue.queue(entries); }
-function uploadSettings(file, rel) {
-  return settingsFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadChoices.transport(), mode: uploadChoices.mode() },
-    state.work, state.me, NV_PRODUCT_NAME, file.name, rel);
+/* The form, the repository and the reader as they stand as a selection is queued: where its files land and how they travel. */
+function uploadPlacing() {
+  const place = placingFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadChoices.transport(), mode: uploadChoices.mode() },
+    state.work, state.me, NV_PRODUCT_NAME);
+  return (file, rel) => place(file.name, rel);
 }
 function uploadContextMatches(settings) { return atPlace(settings, state.work, state.me); }
 /*
@@ -2439,7 +2436,7 @@ const fileUpload = createFileUpload({
   toast: (message, kind) => toast(message, kind),
   retry: (file, rel, settings, card) => uploadCards.retry(file, rel, settings, card)
 });
-function uploadOne(file, rel, settings = uploadSettings(file, rel)) { return fileUpload.send(file, rel, settings); }
+function uploadOne(file, rel, settings) { return fileUpload.send(file, rel, settings); }
 /*
  * A queued file's card, at the top of the queue: its path, size and route,
  * its bar, its verdict and its words; a failed one's Retry, named for its

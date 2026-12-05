@@ -5,7 +5,8 @@
  * account-boundary.ts): the unread marker follows the session both ways; a
  * mistyped token while adding an account does not leave an empty workspace
  * behind the way back; a sign-out the provider has not finished is not taken
- * for one that has; and a doubled press is one sign-out.
+ * for one that has; a doubled press is one sign-out; and a start with no
+ * network opens for the reader this tab knows, and for nobody else.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -122,4 +123,44 @@ test('signing out of the controlled alpha shows the sign-in with the alpha\'s tw
    */
   await expect(page.locator('#alphaProviderGuidance')).toBeVisible();
   await expect(page.locator('#loginAlphaSessionControls')).toContainText('End alpha session');
+});
+
+/*
+ * A start with no network, by a reader this tab already knows, opens on what
+ * is kept and says it is offline. A kept reader is not a session: a server
+ * that answers that nobody is signed in gets the sign-in, and so does a start
+ * with no network and nobody kept. The reader is kept in this tab's own
+ * storage and never the browser's, so a sibling tab's purge cannot take them
+ * (test/e2e/pwa.spec.js).
+ */
+test('a start with no network opens for the reader this tab knows, and says so; signed out, or nobody known, the sign-in', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.goto('/');
+  await expect(ui.screen(page, 'overview')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('nv_me') || 'null')?.login)).toBe('alpha-tester');
+  expect(await page.evaluate(() => localStorage.getItem('nv_me')), 'the reader kept where every tab reaches').toBeNull();
+
+  /* The network goes: who is signed in can no longer be asked. */
+  await page.route('**/api/me', route => route.abort('internetdisconnected'));
+  await page.reload();
+  await expect(page.locator('.toast').filter({ hasText: 'Offline mode' })).toBeVisible();
+  await expect(ui.screen(page, 'overview')).toBeVisible();
+  await expect(ui.screen(page, 'login')).toBeHidden();
+
+  /* Answered, and signed out: the reader kept is not taken for a session. */
+  await page.unroute('**/api/me');
+  await page.route('**/api/me', route => route.fulfill({ status: 401, json: { error: 'Not signed in', code: 'AUTH_REQUIRED' } }));
+  await page.reload();
+  await expect(ui.screen(page, 'login')).toBeVisible();
+  await expect(ui.screen(page, 'overview')).toBeHidden();
+  await expect(page.locator('.toast').filter({ hasText: 'Offline mode' })).toHaveCount(0);
+
+  /* No network again, and nobody kept: the sign-in, not someone's repositories. */
+  await page.unroute('**/api/me');
+  await page.route('**/api/me', route => route.abort('internetdisconnected'));
+  await page.evaluate(() => sessionStorage.removeItem('nv_me'));
+  await page.reload();
+  await expect(ui.screen(page, 'login')).toBeVisible();
+  await expect(ui.screen(page, 'overview')).toBeHidden();
+  await expect(page.locator('.toast').filter({ hasText: 'Offline mode' })).toHaveCount(0);
 });

@@ -38,8 +38,6 @@ const schema = fs.readdirSync(path.join(root, 'db', 'migrations')).filter(name =
 assert(schema.includes('identity_keys text[]') && schema.includes('nv_sessions_identity_keys_idx'), 'Session containment must index identity ownership instead of scanning an arbitrary global window');
 /* That an identity's sessions are listed to each other, and another person's are not, is test/composition-postgres.test.js's. */
 
-const app = fs.readFileSync(require('path').join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
-
 /* The neural map catching up its persisted event history from the cursor, a page at a time, when its stream reconnects: test/page-neural-reading.test.js and test/pulsar-reliability.test.js. */
 /* The Emergency Shield's signed server-side containment transaction (emergency-manifest) is test/corona-emergency.test.js's. */
 /* That the map reads the access surface and the upload scanner's posture among its twelve readings is test/page-neural-reading.test.js's. */
@@ -76,11 +74,16 @@ assert(graphOf({ deps: { scanned: 9, vulnerable: [], osv: { available: false } }
   const { isPrivateStorageKey } = require('../apps/web/src/features/access/account-boundary.ts');
   assert(isPrivateStorageKey('nv_draft:o/r:f') && isPrivateStorageKey('nv_recent:o/r'), 'Sign-out/account switching must clear repository drafts and recent-file history');
 }
-/* A label's colour is the issue list's to constrain (features/workbench/issue-list.ts), its rows drawn with it in test/page-issue-list.test.js; an avatar is a quoted attribute. */
+/*
+ * A label's colour is the issue list's to constrain (features/workbench/issue-list.ts), its rows drawn with it in test/page-issue-list.test.js.
+ * An avatar is a quoted attribute wherever one is drawn, its address kept inside it, each held by its own module's test:
+ * an account's (test/page-accounts.test.js), a commit's (test/page-commit-list.test.js), a comment's
+ * (test/page-issue-detail.test.js) and the GitHub App's, which draws only an https address (test/page-settings.test.js).
+ */
 {
   const { labelColor } = require('../apps/web/src/features/workbench/issue-list.ts');
   const constrained = ['"><script>', 'red;background:url(x)', '#12345g'].every(value => labelColor(value) === '8a8fa8') && labelColor('#D73A4A') === 'D73A4A';
-  assert(app.includes('function escAttr') && constrained, 'Provider-controlled avatar URLs and label colors must be constrained before HTML insertion');
+  assert(constrained, 'Provider-controlled label colors must be constrained before HTML insertion');
 }
 /*
  * The zip reader's refusals -- a split archive by any of its counts, an entry

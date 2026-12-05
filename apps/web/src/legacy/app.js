@@ -30,16 +30,8 @@ import { createRouteSync } from '../features/shell/route-sync.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
 import { createGovernance } from '../features/governance/governance-actions.ts';
 import { render as drawGovernance } from '../features/governance/GovernanceView.tsx';
-import { createOverview } from '../features/overview/overview-controller.ts';
-import { greeting, localSnapshotKeys, paintCoreLine, paintCoreState, wireCorePointer } from '../features/overview/overview-core.ts';
-import { render as drawOverviewPulse } from '../features/overview/OverviewPulse.tsx';
-import { clearActivityFeed as clearActivityFeedCard, render as renderWorkspacePulseCards, renderActivityFeed } from '../features/overview/WorkspacePulse.tsx';
-import { render as renderGalaxyPulseGrid } from '../features/repositories/GalaxyPulse.tsx';
 import RenderedAudit from '../features/parallax/RenderedAudit.tsx';
-import { createPullBoard } from '../features/posture/pull-board-controller.ts';
-import { render as renderPullBoardCard } from '../features/posture/PullBoard.tsx';
-import { POSTURE_TTL_MS, createPosture } from '../features/posture/posture-controller.ts';
-import { render as renderSecurityPostureCard } from '../features/posture/SecurityPosture.tsx';
+import { POSTURE_TTL_MS } from '../features/posture/posture-controller.ts';
 import RepoSigil from '../features/repositories/repo-sigil.ts';
 import TrustUI from '../features/trust/TrustViews.tsx';
 import * as AuditScreen from '../features/uranus/AuditScreen.tsx';
@@ -65,19 +57,18 @@ import { createReveal } from '../components/reveal.ts';
 import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
 import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
-import { repaintCard } from '../components/held-repaint.ts';
 import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
 import { composeShell } from '../app/shell.ts';
 import { composeChrome } from '../app/chrome.ts';
 import { composeSession } from '../app/session.ts';
+import { composeHome } from '../app/home.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
 import { formatSize as fmtSize, textFromBase64 as b64ToUtf8, timeAgo } from '../platform/text.ts';
 import { localStore as offlineStorage } from '../platform/storage.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { repositoryReference, sessionHost } from '../features/repositories/repository-reference.ts';
-import { createRepositoryList } from '../features/repositories/repository-list-controller.ts';
 import { createRepositoryOpener } from '../features/repositories/repository-opener.ts';
 import { createRepositoryPicker } from '../features/repositories/repository-picker-controller.ts';
 import { pickTool } from '../features/repositories/repository-picker.ts';
@@ -105,8 +96,6 @@ import { createAuditHistory } from '../features/uranus/audit-history-controller.
 import { TRIAGE_EVENT_WORD, auditDay, auditMoment, createAuditTriage } from '../features/uranus/audit-triage-controller.ts';
 import { nameRepository } from '../features/repositories/repository-header.ts';
 import { VISITOR_TABS, forgetRepository, recentRepositories as readRecentRepositories } from '../features/repositories/recent-repositories.ts';
-import { createActivityFeed } from '../features/overview/activity-feed-controller.ts';
-import { paintBoundary } from '../features/overview/boundary-line.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -151,17 +140,6 @@ function stepUpApi(action, scope, path, opts, label) { return stepUp.send(action
 
 /* ---------------- toasts ---------------- */
 function hapt(ms = 8) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch {} }
-/*
- * The pulse over the repository list (features/repositories/GalaxyPulse.tsx):
- * what this session actually loaded, each measure with its own source.
- */
-function renderGalaxyPulse(repos) {
-  const section = $('#reposPulse');
-  const grid = $('#reposPulseGrid');
-  if (!section || !grid) return;
-  section.hidden = !renderGalaxyPulseGrid(grid, Array.isArray(repos) ? repos : []);
-}
-
 /*
  * A segmented control is a set of choices, and which one is chosen was carried
  * only by an .active class -- visible, but silent. Selection moves through
@@ -292,193 +270,34 @@ function loadRuntimeConfig() { return reader.loadRuntimeConfig(); }
 $('#findBtn').addEventListener('click', () => { if (state.file && !state.file.binary) openFindPanel(); });
 
 /* ================= REPOS ================= */
-/* The repository list (features/repositories/repository-list-controller.ts). */
-const repositoryList = createRepositoryList({
-  api,
-  state,
-  appendRepos: batch => pageStore.mutate('repos', repos => { repos.push(...batch); }),
-  grid: () => $('#repoGrid'),
-  moreButton: () => $('#moreReposBtn'),
-  cards: () => [...$$('#repoGrid .repo-card')],
-  createCard: () => document.createElement('div'),
-  sigil: fullName => RepoSigil.render(fullName),
-  timeAgo: iso => timeAgo(iso),
-  open: (owner, name) => openRepo(owner, name),
-  filterText: () => String($('#repoFilter') ? $('#repoFilter').value : ''),
-  openAny: () => ({
-    input: $('#repoFilter'), card: $('#repoOpenAny'), hint: $('#repoOpenAnyHint'),
-    title: $('#repoOpenAnyName'), sub: $('#repoOpenAnySub'), button: $('#repoOpenAnyBtn')
-  }),
-  renderGalaxyPulse: repos => renderGalaxyPulse(repos),
-  renderWorkspacePulse: repos => renderWorkspacePulse(repos),
-  toast: (message, kind) => toast(message, kind)
-});
-function loadRepos(reset) { return repositoryList.load(reset); }
-function paintRepoOpenAny() { repositoryList.paintOpenAny(); }
-$('#moreReposBtn').addEventListener('click', () => { repositoryList.more(); });
-$('#repoSort').addEventListener('change', e => { repositoryList.sort(e.target.value); });
-/* One control, on the screen the action belongs to. */
-$('#newRepoBtnRepos') && $('#newRepoBtnRepos').addEventListener('click', createRepositoryFlow);
-$('#repoFilter').addEventListener('input', e => repositoryList.filter(e.target.value));
-$('#repoFilter').addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || !repositoryList.enter()) return;
-  event.preventDefault();
-  $('#repoOpenAnyBtn').click();
-});
-$('#repoOpenAnyBtn').addEventListener('click', event => {
-  const { owner, name } = event.currentTarget.dataset;
-  return repositoryList.openAny(owner, name);
-});
 /*
- * The brand mark leads to the overview, which is the design's authenticated
- * home. Where a session lands after sign-in is left alone for now: that is a
- * change to the qualified tester journey rather than a change of surface, and
- * it belongs in its own change with its own evidence.
+ * The reader's home (app/home.ts): the overview, with its pulse, its readings
+ * and its cards; the repositories, listed, filtered and opened; and a new
+ * repository made.
  */
-$('#homeBtn').addEventListener('click', () => showOverview());
-$('#ovHomeBtn') && $('#ovHomeBtn').addEventListener('click', () => showOverview());
-$('#ovGoRepos') && $('#ovGoRepos').addEventListener('click', () => showPage('repos'));
-$('#ovOpenBrowser') && $('#ovOpenBrowser').addEventListener('click', () => showPage('repos'));
-
-/*
- * The overview (features/overview/overview-controller.ts): shown for whoever
- * is signed in, its readings asked for, and its pulse -- the summary row
- * (overview-pulse.ts, OverviewPulse.tsx), the core's rail and line
- * (overview-core.ts) and the cards -- drawn from one measurement of what the
- * session holds.
- */
-const overview = createOverview({
-  state,
-  capabilities: CapabilityUI,
-  localSnapshots: () => localSnapshotKeys(() => localStorage),
-  greet: () => { const who = $('#ovWho'); if (who) who.textContent = greeting(state.me); },
-  paintCoreState: () => paintCoreState($('#ovCoreScope'), $('#ovCoreLive'), state.me),
-  paintCoreLine: pulse => paintCoreLine($('#ovCoreLine'), pulse, state.me, (line, draw) => repaintCard(line, draw)),
-  row: () => ({ section: $('#ovPulse'), grid: $('#ovPulseGrid') }),
-  drawRow: (section, grid, measures) => drawOverviewPulse(section, grid, measures),
-  cards: () => ({ trust: $('#wpTrust'), signals: $('#wpSignals'), activity: $('#wpActivity') }),
-  drawCards: (hosts, pulse) => renderWorkspacePulseCards(hosts, pulse),
-  readings: {
-    scanner: () => loadScannerPosture(),
-    posture: () => loadPosture(),
-    security: () => loadSecurityPosture(),
-    feed: () => loadActivityFeed(),
-    renderSecurity: () => renderSecurityPosture()
-  },
-  board: { watch: () => pullBoard.watch(), visible: () => pullBoard.visible(), load: () => pullBoard.load(), render: () => pullBoard.render() },
-  showPage: name => showPage(name)
-});
-function showOverview(arrive = true) { overview.show(arrive); }
-function renderWorkspacePulse(repos) { overview.renderPulse(repos); }
-wireCorePointer($('#ovCore'), window.matchMedia ? query => window.matchMedia(query) : null, () => state.settings.motion);
-
-/*
- * The recent-activity feed (features/overview/activity-feed-controller.ts):
- * read once per identity and again on Refresh, every failure drawn.
- */
-const activityFeed = createActivityFeed({
-  state,
-  api: path => api(path),
-  root: () => $('#wpFeed'),
-  refresh: () => $('#wpFeedRefresh'),
-  draw: (root, current) => renderActivityFeed(root, current),
-  erase: root => clearActivityFeedCard(root),
-  now: () => Date.now()
-});
-function clearActivityFeed() { activityFeed.clear(); }
-function loadActivityFeed(force) { return activityFeed.load(force); }
-
-$('#wpFeedRefresh')?.addEventListener('click', () => loadActivityFeed(true));
-
-/*
- * The workspace posture, the security posture card and upload scanning
- * (features/posture/posture-controller.ts), the open pull requests across the
- * workspace (features/posture/pull-board-controller.ts), and the rail's
- * boundary line (features/overview/boundary-line.ts): each read for the
- * identity that asked, and dropped when another is here.
- */
-const posture = createPosture({
-  state,
-  api: path => api(path),
-  now: () => Date.now(),
-  isOffline: error => isOfflineError(error),
-  capability: name => CapabilityUI.decision(name).status,
-  paintBoundary: boundary => paintBoundary($('#navBoundary'), boundary),
-  renderPulse: () => renderWorkspacePulse(),
+const home = composeHome(shell, chrome, {
+  openRepo: (owner, repo) => openRepo(owner, repo),
+  switchTab: tab => switchTab(tab),
   clearFindings: () => findings.clear(),
   invalidateFindings: () => findings.invalidate(),
-  clearPullBoard: () => pullBoard.clear(),
-  section: () => $('#wpPostureSection'),
-  host: () => $('#wpPosture .wp-body'),
-  draw: (host, view, actions) => renderSecurityPostureCard(host, view, actions),
-  openTool: (owner, repo, tab) => openRepositoryTool(owner, repo, tab),
-  inbox: () => (findingsOffered() ? filters => showFindings(findingsInbox.parseFilters(filters || '')) : null)
-});
-function invalidatePosture() { posture.invalidate(); }
-function clearPosture() { posture.clear(); }
-function loadPosture(force) { return posture.load(force); }
-function renderSecurityPosture() { posture.renderSecurity(); }
-function loadSecurityPosture(force) { return posture.loadSecurity(force); }
-async function openRepositoryTool(owner, repo, tab) {
-  const opened = await openRepo(owner, repo);
-  if (opened) switchTab(tab);
-}
-const pullBoard = createPullBoard({
-  state,
-  api: path => api(path),
-  cached: (path, ttl) => apiCached(path, ttl),
-  keep: (path, value) => transport.cache.set(path, value),
-  isOffline: error => isOfflineError(error),
-  now: () => Date.now(),
-  capability: name => CapabilityUI.decision(name).status,
-  section: () => $('#wpPullsSection'),
-  host: () => $('#wpPulls .wp-body'),
-  draw: (host, view, actions) => renderPullBoardCard(host, view, actions),
-  intersection: typeof IntersectionObserver === 'function' ? (seen, options) => new IntersectionObserver(seen, options) : null,
-  chooseOpenList: () => selectSegment('#prState', button => button.dataset.v === 'open'),
-  openTool: (owner, repo, tab) => openRepositoryTool(owner, repo, tab),
-  listDrawn: () => !$('#prList .skeleton'),
+  findingsOffered: () => findingsOffered(),
+  showFindings: filters => showFindings(findingsInbox.parseFilters(filters)),
   loadPulls: () => loadPRs()
 });
-function renderPullBoard() { pullBoard.render(); }
-
-/* Upload scanning, asked once the overview is shown (features/posture/posture-controller.ts). */
-function loadScannerPosture() { return posture.loadScanner(); }
+function loadRepos(reset) { return home.loadRepos(reset); }
+function showOverview(arrive = true) { home.showOverview(arrive); }
+function clearActivityFeed() { home.activityFeed.clear(); }
+function invalidatePosture() { home.posture.invalidate(); }
+function clearPosture() { home.posture.clear(); }
+function loadPosture(force) { return home.posture.load(force); }
+function loadSecurityPosture(force) { return home.posture.loadSecurity(force); }
+function openRepositoryTool(owner, repo, tab) { return home.openRepositoryTool(owner, repo, tab); }
 
 $('#backBtn').addEventListener('click', () => {
   if (state.staged.length && !confirm('You have staged changes that will be lost. Leave anyway?')) return;
   state.staged = []; renderStagedCount();
   showPage('repos');
 });
-/*
- * One handler, two controls. The top bar carries this above the breakpoint and
- * the repositories filter row carries it below, because the bar had no room
- * for it on a phone -- but they are the same action, so they share the same
- * function rather than growing a second copy that can drift from it.
- */
-async function createRepositoryFlow() {
-  const accountScope = state.me && state.me.offlineCacheScope;
-  const ok = await modal({
-    title: 'New repository',
-    bodyHTML: `
-      <label class="field-label" for="nrName">Name</label><input id="nrName" type="text" placeholder="my-nebula" autocapitalize="off" autocorrect="off" spellcheck="false">
-      <label class="field-label" for="nrDesc">Description</label><input id="nrDesc" type="text" placeholder="Optional">
-      <label class="check"><input type="checkbox" id="nrPriv" checked> Private</label>`,
-    okText: 'Create'
-  });
-  if (!ok) return;
-  const name = $('#nrName').value.trim();
-  if (!name) return;
-  if (!state.me || state.me.offlineCacheScope !== accountScope) return toast('Account changed — reopen repository creation.', 'err');
-  try {
-    const r = await api('/api/repos', { method: 'POST', body: { name, description: $('#nrDesc').value, isPrivate: $('#nrPriv').checked } });
-    toast(`Created and verified ${r.full_name} ✦`, 'ok');
-    if (!state.me || state.me.offlineCacheScope !== accountScope) return;
-    const [owner, repository] = r.full_name.split('/');
-    await openRepo(owner, repository);
-  } catch (e) { presentError(e); }
-}
-
 /* ================= WORKSPACE ================= */
 /*
  * The workspace (features/workbench/workspace.ts). Everything on screen that

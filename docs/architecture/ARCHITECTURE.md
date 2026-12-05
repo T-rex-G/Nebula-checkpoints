@@ -18,7 +18,7 @@ advisory, never an authorization boundary.
 ## Code structure
 
 The service is TypeScript from end to end, in three parts that share one set of
-contracts. ADR-087 to ADR-094 decided the structure, and the
+contracts. ADR-087 to ADR-094 and ADR-097 decided the structure, and the
 [architecture mission's ledger](mission/LEDGER.md) and
 [report](mission/REPORT.md) record how the code reached it.
 
@@ -41,9 +41,15 @@ contracts. ADR-087 to ADR-094 decided the structure, and the
   - the workbench.
 
   Each module has the domain, application, persistence, client and HTTP parts
-  it needs. Every module stands on `platform/`: authorization and step-up, the
-  mutation gateway, persistence, configuration, release identity, rate limits,
-  jobs, and typed readers of untyped values.
+  it needs. The rest of the server reaches a module through its `index.ts`.
+  Code that needs only the module's decisions reaches them through its
+  `domain.ts`, which re-exports the domain layer and nothing else. Another
+  module's domain layer must, and so must Uranus's analysis worker. That
+  worker thread reads a customer's source, so it starts with an empty
+  environment and loads no route, session, store or provider client
+  (ADR-097). Every module stands on `platform/`: authorization and step-up,
+  the mutation gateway, persistence, configuration, release identity, rate
+  limits, jobs, and typed readers of untyped values.
 - **The page, `apps/web`.** `index.html` and `src/main.tsx` are in strict
   TypeScript; `main.tsx` is the page's one entry and its composition root.
   `src/app/` composes each area of the page, `src/features/` holds the typed

@@ -1,4 +1,4 @@
-import { standardsFor } from '../../posture/index.ts';
+import { standardsFor } from '../../posture/domain.ts';
 import { ownEntry } from '../../../platform/values/fields.ts';
 import { ruleOf, type CategoryId, type Severity } from './audit-catalog.ts';
 import type { Suppression } from './audit-text.ts';

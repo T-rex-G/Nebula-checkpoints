@@ -1,5 +1,5 @@
-import { POLICY_PATH, readAuditPolicy } from '../../kepler/index.ts';
-import { detectInText, RULE_NARRATION } from '../../quasar/index.ts';
+import { POLICY_PATH, readAuditPolicy } from '../../kepler/domain.ts';
+import { detectInText, RULE_NARRATION } from '../../quasar/domain.ts';
 import { ownEntry } from '../../../platform/values/fields.ts';
 import { LIMITS, selectFiles as selectWith, type AuditLimits, type Selection, type ReaderSkip, type TreeEntry } from '../domain/audit-files.ts';
 import { analyse as analyseWith, scanRules as scanWith, type AnalyseInput, type AuditFile, type AuditPorts, type Scan } from '../domain/code-audit.ts';

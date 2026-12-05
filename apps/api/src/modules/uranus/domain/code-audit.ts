@@ -65,7 +65,7 @@
  * it: a confirmed critical finding caps it.
  */
 
-import type { AuditPolicy } from '../../kepler/index.ts';
+import type { AuditPolicy } from '../../kepler/domain.ts';
 import * as ecosystems from './ecosystems.ts';
 import type { DeclaredPackage } from './ecosystems.ts';
 import * as licences from './licences.ts';

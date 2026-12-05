@@ -31,6 +31,13 @@
  * coming out. The worker writes nothing, logs nothing, and an error from it
  * is replaced by a fixed message: an exception can quote the text it was
  * reading, and that text is the customer's source.
+ *
+ * The thread starts with an empty environment: a worker otherwise copies the
+ * server's, and with it every secret the server was given, into the code that
+ * reads a customer's source. Nor does it load the server's transport,
+ * sessions, persistence or provider clients -- only the engine, the other
+ * modules' decisions through their domain.ts, and the packages
+ * test/module-boundaries.test.js names.
  */
 
 import { Worker, isMainThread, parentPort, workerData, type ResourceLimits, type WorkerOptions } from 'node:worker_threads';
@@ -190,7 +197,7 @@ function runWorker(input: WorkerInput, trace: TraceBound, hardMs: number, budget
     const resourceLimits: ResourceLimits = { maxOldGenerationSizeMb: Math.max(HEAP_FLOOR_MB, budget.heapMb), maxYoungGenerationSizeMb: budget.youngMb, stackSizeMb: 8 };
     const data: WorkerData = { kind: KIND, mode: input.mode || 'analyse', files: input.files, paths: input.paths, registry: input.registry, advisories: input.advisories, licences: input.licences || null, intel: input.intel || null, extra: input.extra || null, incompleteFiles: input.incompleteFiles, trace };
     try {
-      worker = new spawn(entryFile('code-audit-worker'), { workerData: data, resourceLimits });
+      worker = new spawn(entryFile('code-audit-worker'), { workerData: data, resourceLimits, env: {} });
     } catch {
       finish(publicFailure('AUDIT_ANALYSIS_FAILED', 'The audit could not start its analysis. Run it again.', 503));
       return;

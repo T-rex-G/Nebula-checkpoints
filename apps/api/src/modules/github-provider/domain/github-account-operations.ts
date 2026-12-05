@@ -1,4 +1,4 @@
-import { parseRepositoryScope, parseStoredRepositoryScope } from '../../identity-access/index.ts';
+import { parseRepositoryScope, parseStoredRepositoryScope } from '../../identity-access/domain.ts';
 import { property } from '../../../platform/values/fields.ts';
 
 const REPOSITORY_NAME = /^[A-Za-z0-9_.-]{1,100}$/;

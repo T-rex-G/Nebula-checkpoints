@@ -1185,3 +1185,74 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 - **Phase D's route builder avoids Express 4-only constructs:** no unnamed `*`, no `req.params[0]`, no nested `req.query` objects. The later move then stays a version change.
 
 **Blockers:** none technical. Procedurally it needs its own qualification and the owner's word, like any change to the qualified runtime.
+
+## ADR-097 — A module's decisions are reached alone; the analysis worker holds no secret and loads no server surface
+
+**Status:** Accepted engineering decision, 5 December 2026, under the owner's authorization to integrate Uranus 3.0 (PR #84 at `03d132e`) and to improve its architecture with measured evidence.
+
+**Context:** the integration found three faults that the merged tree inherited from both sides.
+
+- **What the worker loaded.** The thread that reads a customer's source loaded 206 files, 2.89 MB of source, when it started:
+  - the engine, which needed one pure function each from Quasar, Kepler and Posture;
+  - with it, through those modules' indexes, every route, session, store and provider client of Identity and access, Corona, Kepler, Posture and Quasar, 17 route files among them.
+- **What the worker could read.** The thread was started with a copy of the server's environment, so the code that parses a repository could read the database URL, the session secrets and the GitHub App key. The roadmap's worker contract (section 6A.3) asks that analysis workers share no identity or credential state.
+- **What moved the digest.** The ruleset digest was taken over the same graph, 213 files. It moved with:
+  - any route or session edit;
+  - the product version, which reached it through Corona's recovery routes;
+  - any comment;
+  - any package upgraded anywhere in package-lock.json.
+
+  Every move retires each kept audit from the merge gate and from coverage proofs.
+
+**Decision:**
+
+- **A surface for decisions.** A module may offer `domain.ts` beside `index.ts`. It re-exports the module's domain layer and nothing else, and `index.ts` re-exports it whole. Quasar, Kepler, Posture, and Identity and access have one.
+- **Domain code reaches decisions only.** A domain file reaches another module only through that module's `domain.ts`. Other layers may use either surface.
+- **The worker starts empty.** The analysis thread is started with an empty environment.
+- **The worker's contract.** Everything the worker loads, from its entry and through the semantic layer it resolves on demand, is held to the contract:
+  - no module index;
+  - no route, store, session or provider client;
+  - only nine named packages, each with its reason.
+- **The digest covers the analyzer.** The ruleset digest keeps the compiler graph from the same four roots (engine, repository reader, worker and exposure reader), type imports included. Within it:
+  - each source is read as the compiler prints it without comments;
+  - `.nvmrc` counts;
+  - from the lockfile, only the entries of the packages that code imports to run count, with their own dependencies.
+
+These are tests: `test/module-boundaries.test.js`, `test/code-audit-worker.test.js` and `test/uranus-ruleset.test.js`.
+
+**Evidence:** measured on the merge (`fc63150`) and on this change, in the same tree.
+
+- **The worker's load.**
+  - Files: 206 before, 99 after.
+  - Source: 2.89 MB before, 1.52 MB after.
+  - Route files: 17 before, none after.
+  - `node:dns`, `node:http`, `node:https`, `node:net` and `node:async_hooks` are no longer loaded.
+- **The digest's inputs.** 213 sources before, 112 after, plus `.nvmrc` and the lock entry of TypeScript. No route, module index, composition or package.json remains.
+- **Nine mutants, all caught:**
+  - the environment inherited;
+  - one variable passed;
+  - the engine reaching Quasar or Kepler through its index (two mutants);
+  - a domain file reaching Posture, or Identity and access, through its index (two mutants);
+  - a surface re-exporting an application file;
+  - `node:os` in the semantic layer;
+  - the engine loading its own module's store.
+- **The digest's properties.**
+  - These leave it unchanged: a comment, a reflow, a route edit, a session module edit, the product version and a tool upgraded in the lockfile.
+  - These move it: the engine's code, a bound of the semantic layer, a limit of the compiler project, a type the decisions depend on, another module's decision, `.nvmrc`, and TypeScript's locked version or integrity.
+- **Findings.** Identical before and after on:
+  - the internal corpus: 262 findings in 337 cases, held to the record;
+  - OWASP Benchmark Java and Python;
+  - the Juice Shop and DOM-policy cohorts;
+  - the whole-repository replay;
+  - the nine compositional panels.
+
+  The measured costs are in `docs/qualification/URANUS_3_0_INTEGRATION.md`.
+
+**Consequence:**
+
+- The digest moves once, now. No kept audit carries a Uranus 3.0 digest yet: the engine on this branch is not deployed, and migration 033, which stores the digest, has been applied only to isolated test databases.
+- After this change, comment edits, route changes and tool upgrades leave the digest unchanged.
+- A module whose decisions another module's domain layer needs gains a `domain.ts`.
+- A package added to the worker is named here, with its reason, or the build fails.
+
+**Considered:** moving each index's routes into an `http.ts` that only the composition root reads. It would change every composition import. The worker would still load stores and sessions, through the indexes' application exports. `domain.ts` takes both out of the worker and the digest with four files.

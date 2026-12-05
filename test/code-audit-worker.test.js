@@ -101,6 +101,26 @@ process.exitCode = 1;
     assert.strictEqual(result.engine.traced.cut, 0);
   }
 
+  /* ---- The thread is handed no environment: the server's secrets stay out of the source's reach ---- */
+  {
+    const { Worker } = require('node:worker_threads');
+    const handed = [];
+    class Recording extends Worker {
+      constructor(file, options) { handed.push(options); super(file, options); }
+    }
+    process.env.NV_WORKER_ENV_PROBE = 'the parent alone holds this';
+    const result = await analyseOffThread(input, { spawn: Recording });
+    delete process.env.NV_WORKER_ENV_PROBE;
+    assert.deepStrictEqual(strip(result), strip(analyse(input)), 'the analysis needs nothing from the environment');
+    assert.strictEqual(handed.length, 1);
+    assert.deepStrictEqual(handed[0].env, {}, 'the thread is started with an empty environment');
+    /* The same options, on a thread that reports what it can see. */
+    const probe = new Worker("require('node:worker_threads').parentPort.postMessage(Object.keys(process.env))", { eval: true, env: handed[0].env });
+    const visible = await new Promise((resolve, reject) => { probe.once('message', resolve); probe.once('error', reject); });
+    await probe.terminate();
+    assert.deepStrictEqual(visible, [], 'a thread started with those options sees no variable at all');
+  }
+
   /* ---- Exploit intelligence crosses to the worker with the advisories ------------------------- */
   {
     const lock = { lockfileVersion: 3, packages: { '': { dependencies: { express: '^4.0.0' } }, 'node_modules/express': { version: '4.17.1' } } };

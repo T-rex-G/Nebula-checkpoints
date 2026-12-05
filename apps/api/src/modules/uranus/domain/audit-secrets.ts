@@ -1,4 +1,4 @@
-import type { DetectedCandidate, RuleNarration } from '../../quasar/index.ts';
+import type { DetectedCandidate, RuleNarration } from '../../quasar/domain.ts';
 import { isTestPath } from './audit-files.ts';
 import type { RuleFile, RuleHit } from './line-rules.ts';
 

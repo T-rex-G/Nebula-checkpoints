@@ -12,11 +12,17 @@
  *    compiled runtimes resolve the same file.
  *  - The page never imports the server, the server never imports the page,
  *    and the shared contracts import neither.
- *  - A module of the server is reached through its index only, by the other
- *    modules and by the CommonJS server code that remains, and its domain
- *    layer imports no transport, persistence or process package -- neither
- *    itself nor through anything it loads -- and none of its own module's
- *    other layers: a decision does not depend on how it is fetched or kept.
+ *  - A module of the server is reached through its index, by the other
+ *    modules and by the CommonJS server code that remains, or through its
+ *    domain.ts for its decisions alone: that surface re-exports the module's
+ *    domain layer and nothing else. A domain layer imports no transport,
+ *    persistence or process package -- neither itself nor through anything it
+ *    loads -- none of its own module's other layers, and another module only
+ *    through that module's domain.ts: a decision does not depend on how it is
+ *    fetched or kept.
+ *  - The analysis worker, which reads a customer's source, loads none of the
+ *    server's transport, sessions, persistence or provider clients, and only
+ *    the packages named below, each for a reason.
  *  - The platform imports only the platform and the shared contracts: the
  *    modules stand on it, so it depends on none of them, nor on the server
  *    code still in src/.
@@ -248,11 +254,17 @@ console.log('  ok  the root stays CommonJS; apps/ and packages/ are ES-module sc
 const scoped = [...walk(path.join(root, 'apps')), ...walk(path.join(root, 'packages'))]
   .filter(file => !/[/\\](?:public|dist)[/\\]/.test(file) && !/vite\.config\.js$/.test(file));
 const DOMAIN_FILE = /^apps\/api\/src\/modules\/([^/]+)\/domain\//;
+/* The two ways into a module from outside it: everything it offers, or its decisions alone. */
+const MODULE_SURFACES = new Set(['index.ts', 'domain.ts']);
+const DOMAIN_SURFACE = /^apps\/api\/src\/modules\/[^/]+\/domain\.ts$/;
 const ARTWORK = /^apps\/web\/src\/visualizations\/nebula-(?:galaxy|singularity)\.(?:js|ts)$/;
 const ARTWORK_LOADER = 'apps/web/src/visualizations/nebula-visuals.ts';
 const artworkImports = [];
 const threeImporters = [];
 const edges = new Map();
+/* What evaluating a file loads: its static edges, and what it imports or resolves on demand. */
+const loads = new Map();
+const packagesOf = new Map();
 const forbiddenPackages = new Map();
 const violations = [];
 for (const file of scoped) {
@@ -264,13 +276,22 @@ for (const file of scoped) {
     for (const literal of entryPathLiterals(source)) violations.push(`${name}: names the entry file ${literal}; only apps/api/src/entrypoint.ts may`);
   }
   for (const late of errorsNamedLate(source)) violations.push(`${name}: ${late}`);
+  if (DOMAIN_SURFACE.test(name)) {
+    for (const statement of source.statements) {
+      const specifier = ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : '';
+      if (!specifier.startsWith('./domain/')) violations.push(`${name}: a module's domain surface re-exports its domain layer and does nothing else`);
+    }
+  }
   const { statics, dynamics, requires } = importsOf(source);
   if (requires.length) violations.push(`${name}: require() in an ES module (${requires.join(', ')})`);
   const targets = [];
+  const loaded = [];
+  const packages = [];
   for (const specifier of [...statics, ...dynamics]) {
     const target = resolveRelative(file, specifier);
     if (!target) {
       if (specifier.startsWith('.')) violations.push(`${name}: ${specifier} does not resolve`);
+      else packages.push(specifier);
       if (specifier === 'three' || specifier.startsWith('three/')) threeImporters.push(name);
       if (DOMAIN_FORBIDDEN.test(specifier)) {
         forbiddenPackages.set(name, [...(forbiddenPackages.get(name) || []), specifier]);
@@ -288,16 +309,22 @@ for (const file of scoped) {
     }
     const fromModule = /^apps\/api\/src\/modules\/([^/]+)\//.exec(name);
     const toModule = /^apps\/api\/src\/modules\/([^/]+)\/(.+)$/.exec(to);
-    if (toModule && (!fromModule || fromModule[1] !== toModule[1]) && toModule[2] !== 'index.ts') {
+    if (toModule && (!fromModule || fromModule[1] !== toModule[1]) && !MODULE_SURFACES.has(toModule[2])) {
       violations.push(`${name}: reaches into module ${toModule[1]} past its index (${to})`);
     }
     const fromDomain = DOMAIN_FILE.exec(name);
     if (fromDomain && toModule && toModule[1] === fromDomain[1] && !toModule[2].startsWith('domain/')) {
       violations.push(`${name}: domain code imports its own module's ${toModule[2].split('/')[0]} layer (${to})`);
     }
+    if (fromDomain && toModule && toModule[1] !== fromDomain[1] && toModule[2] !== 'domain.ts') {
+      violations.push(`${name}: domain code reaches module ${toModule[1]} through ${toModule[2]}; another module's decisions are reached through its domain.ts`);
+    }
     if (statics.includes(specifier)) targets.push(to);
+    loaded.push(to);
   }
   edges.set(name, targets);
+  loads.set(name, loaded);
+  packagesOf.set(name, packages);
 }
 /* What a domain file loads, at any depth, is held to the domain's rule too. */
 for (const name of edges.keys()) {
@@ -317,6 +344,44 @@ for (const name of edges.keys()) {
 assert.deepStrictEqual(violations, [], `module rules broken:\n- ${violations.join('\n- ')}`);
 assert.deepStrictEqual(stronglyConnected(edges), [], 'a dependency cycle in apps/ or packages/');
 console.log(`  ok  ${scoped.length} ES modules: no top-level await, no stray entry paths, errors named first, boundaries held, no cycle`);
+
+/*
+ * The analysis worker reads a customer's source. It is started with an empty
+ * environment (audit-worker.ts), and what it loads -- from its entry, through
+ * the semantic layer it resolves on demand -- is held here: no module's index,
+ * none of the server's transport, sessions, persistence or provider clients,
+ * and no package but these, each loaded for the reason given.
+ */
+const WORKER_ENTRY = 'apps/api/src/modules/uranus/application/audit-worker.ts';
+const WORKER_PACKAGES = Object.freeze({
+  'node:worker_threads': 'the thread itself',
+  'node:url': 'the entry and the semantic layer, found from their own location',
+  'node:module': 'the semantic layer, loaded synchronously by its own path',
+  'node:v8': 'the heap, read against the trace\'s ceiling',
+  'node:crypto': 'finding identities and digests',
+  'node:path': 'the in-memory compiler host\'s paths, never the disk',
+  'node:zlib': 'archive members inflated in memory, with Quasar\'s decisions',
+  'node:util': 'a candidate secret that prints redacted, with Quasar\'s decisions',
+  typescript: 'the compiler the semantic layer reads the source with'
+});
+const WORKER_EXCLUDED = /^apps\/api\/src\/(?:modules\/[^/]+\/(?:index\.ts$|http\/|persistence\/|client\/)|composition\/|http\/|main\.ts$)/;
+const workerFiles = new Set();
+const workerPending = [WORKER_ENTRY];
+while (workerPending.length) {
+  const next = workerPending.pop();
+  if (workerFiles.has(next)) continue;
+  workerFiles.add(next);
+  workerPending.push(...(loads.get(next) || []));
+}
+assert(workerFiles.has('apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts'), 'the semantic layer the worker resolves on demand is followed');
+const workerBreaches = [...workerFiles].sort().flatMap(file => [
+  ...(WORKER_EXCLUDED.test(file) ? [`the analysis worker loads ${file}`] : []),
+  ...(packagesOf.get(file) || []).filter(specifier => !Object.hasOwn(WORKER_PACKAGES, specifier)).map(specifier => `the analysis worker loads ${specifier} (${file})`)
+]);
+assert.deepStrictEqual(workerBreaches, [], `the analysis worker's contract broken:\n- ${workerBreaches.join('\n- ')}`);
+const workerPackages = new Set([...workerFiles].flatMap(file => packagesOf.get(file) || []));
+assert.deepStrictEqual(Object.keys(WORKER_PACKAGES).filter(specifier => !workerPackages.has(specifier)), [], 'a package named for the worker that it no longer loads is struck from the list');
+console.log(`  ok  the analysis worker loads ${workerFiles.size} files and ${workerPackages.size} named packages: no module index, transport, session, persistence or provider client`);
 
 /* The WebGL pieces, each asked for by the loader once it has probed the device, and three.js beneath them alone. */
 const artworkFiles = [...new Set(artworkImports.map(entry => entry.to))].sort();
@@ -338,10 +403,10 @@ for (const file of legacy) {
   legacyEdges.set(rel(file), requires.map(specifier => resolveRelative(file, specifier)).filter(Boolean).map(rel)
     .filter(target => /^(?:src|apps|packages)\//.test(target)));
 }
-/* The server code still in src/ reaches a module through its index, as the modules do. */
+/* The server code still in src/ reaches a module through its index or its domain.ts, as the modules do. */
 const legacyReaches = [...legacyEdges].flatMap(([name, targets]) => targets
   .map(target => /^apps\/api\/src\/modules\/([^/]+)\/(.+)$/.exec(target))
-  .filter(match => match && match[2] !== 'index.ts')
+  .filter(match => match && !MODULE_SURFACES.has(match[2]))
   .map(match => `${name}: reaches into module ${match[1]} past its index (${match[0]})`));
 assert.deepStrictEqual(legacyReaches, [], 'the CommonJS server reaches into a module past its index');
 const backend = new Map([...[...edges].filter(([name]) => !name.startsWith('apps/web/')), ...legacyEdges]);

@@ -93,6 +93,43 @@ test('browse is reached by keyboard and opens the chooser, and the files chosen 
   expect(choosers).toHaveLength(2);
 });
 
+/*
+ * A folder dropped is read whole, page by page as the browser hands its
+ * entries over, and each file in it is queued by its path inside the drop.
+ * A test cannot make the browser's own folder entries, so the drop carries
+ * entries shaped as the browser's are.
+ */
+test('a folder dropped is read whole, and each file in it is queued by its path inside the drop', async ({ page }) => {
+  await openUploads(page);
+  const sent = await answer(page, [], { json: GOOD });
+  await page.evaluate(() => {
+    const file = (name, path) => ({ name, isFile: true, isDirectory: false, file: done => done(new File([`${path}\n`], name, { type: 'text/plain' })) });
+    const folder = (name, children) => ({
+      name, isFile: false, isDirectory: true,
+      createReader: () => { let read = false; return { readEntries: done => { const given = read ? [] : children; read = true; done(given); } }; }
+    });
+    const roots = [folder('docs', [file('a.md', 'docs/a.md'), folder('guides', [file('b.md', 'docs/guides/b.md')])]), file('top.txt', 'top.txt')];
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', { value: { items: roots.map(entry => ({ webkitGetAsEntry: () => entry })), files: [] } });
+    document.querySelector('#dropzone').dispatchEvent(drop);
+  });
+  await expect.poll(() => [...sent].sort()).toEqual(['docs/a.md', 'docs/guides/b.md', 'top.txt']);
+});
+
+/* "Select a whole folder" opens the folder chooser, and each file chosen is queued by its path inside the folder. */
+test('the whole-folder button opens the folder chooser, and the files chosen are queued by their paths', async ({ page }) => {
+  const choosers = [];
+  page.on('filechooser', chooser => choosers.push(chooser));
+  await openUploads(page);
+  await page.locator('#folderPickBtn').click();
+  await expect.poll(() => choosers.length).toBe(1);
+  expect(await choosers[0].element().evaluate(el => el.id)).toBe('folderPicker');
+  expect(choosers[0].isMultiple()).toBe(true);
+  const sent = await answer(page, [], { json: GOOD });
+  await selectFiles(page, ['notes/one.md', 'notes/deep/two.md', 'top.md']);
+  await expect.poll(() => [...sent].sort()).toEqual(['notes/deep/two.md', 'notes/one.md', 'top.md']);
+});
+
 test('browse reads as the words around it, in every theme', async ({ page }) => {
   await openUploads(page);
   const browse = page.locator('#dropzone .dz-browse');

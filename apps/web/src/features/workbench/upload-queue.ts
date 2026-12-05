@@ -50,6 +50,13 @@ export interface UploadForm {
 /* The repository and branch open, and who reads it. */
 export interface UploadWork { readonly owner: string; readonly repo: string; readonly branch: string }
 export interface UploadReader { readonly provider?: unknown; readonly offlineCacheScope?: unknown; readonly login?: unknown }
+/* Whether `value` is a repository and branch a file can be sent to: its owner, name and branch, strings. */
+export function isUploadWork(value: unknown): value is UploadWork {
+  if (typeof value !== 'object' || value === null) return false;
+  return ['owner', 'repo', 'branch'].every(name => typeof Reflect.get(value, name) === 'string');
+}
+/* Where a file or a batch was queued: the repository, the branch and the reader. */
+export type UploadPlace = Pick<UploadSettings, 'owner' | 'repo' | 'branch' | 'provider' | 'account' | 'login'>;
 
 export function settingsFor(form: UploadForm, work: UploadWork, me: UploadReader | null | undefined, product: string, name: string, rel: string): UploadSettings {
   const folder = form.folder.trim().replace(/^\/+|\/+$/g, '');
@@ -66,7 +73,7 @@ export function settingsFor(form: UploadForm, work: UploadWork, me: UploadReader
 }
 
 /* Whether the page is where a file was queued: the same account, repository and branch. */
-export function atPlace(settings: UploadSettings, work: UploadWork | null | undefined, me: UploadReader | null | undefined): boolean {
+export function atPlace(settings: UploadPlace, work: UploadWork | null | undefined, me: UploadReader | null | undefined): boolean {
   return Boolean(work && me
     && settings.owner === work.owner && settings.repo === work.repo
     && settings.branch === work.branch && settings.provider === me.provider

@@ -47,18 +47,10 @@ export interface BatchEntry<F> {
 }
 
 /* What the commit needs of an XMLHttpRequest to send a blob. */
-export interface BlobRequest<F> {
-  open(method: string, url: string): void;
-  setRequestHeader(name: string, value: string): void;
-  readonly upload: { onprogress: ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
-  onload: (() => void) | null;
-  onerror: (() => void) | null;
-  onloadend: (() => void) | null;
-  readonly responseText: string;
-  send(body: F): void;
-}
+/* The request that carries it: the browser's own XMLHttpRequest, as far as it is used here. */
+export type BlobRequest = Pick<XMLHttpRequest, 'open' | 'setRequestHeader' | 'upload' | 'onload' | 'onerror' | 'onloadend' | 'responseText' | 'send'>;
 
-export interface BatchCommitDeps<F> {
+export interface BatchCommitDeps<F extends Blob> {
   /* Whether the page is where a batch was queued: the same account, repository and branch. */
   readonly here: (place: BatchPlace) => boolean;
   readonly ask: (request: { title: string; okText: string; bodyHTML: string }) => Promise<unknown>;
@@ -73,7 +65,7 @@ export interface BatchCommitDeps<F> {
   readonly product: string;
   /* The request-security token, asked for each blob so a long batch never sends one that has lapsed. */
   readonly csrf: () => Promise<string>;
-  readonly request: () => BlobRequest<F>;
+  readonly request: () => BlobRequest;
   /* The commit of a part: its files' blobs put at their paths on the place's branch. */
   readonly commit: (place: BatchPlace, message: string, ops: readonly { op: 'put'; path: string; sha: string }[]) => Promise<unknown>;
   /* A part committed, with the page still where the batch was queued: the branch's head is now that commit. */
@@ -86,7 +78,7 @@ export interface BatchCommitDeps<F> {
   readonly limit?: number;
 }
 
-export interface BatchCommit<F> {
+export interface BatchCommit<F extends Blob> {
   /* A file queued for the batch; the words why when it cannot join the one waiting, else null. */
   add(entry: BatchEntry<F>): string | null;
   /* The batch let go: its repository closed, or its reader gone. */
@@ -104,7 +96,7 @@ const samePlace = (a: BatchPlace, b: BatchPlace): boolean =>
   a.owner === b.owner && a.repo === b.repo && a.branch === b.branch
   && a.provider === b.provider && a.account === b.account && a.login === b.login;
 
-export function createBatchCommit<F>(deps: BatchCommitDeps<F>): BatchCommit<F> {
+export function createBatchCommit<F extends Blob>(deps: BatchCommitDeps<F>): BatchCommit<F> {
   const plan = (count: number): BatchPlan => planBatchCommits(count, deps.limit);
   let waiting: BatchEntry<F>[] = [];
   let committing = false;

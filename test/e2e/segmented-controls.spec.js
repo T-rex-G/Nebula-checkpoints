@@ -63,7 +63,7 @@ test('a segmented control is one stop for Tab, and the arrow keys make the next 
   expect(sent).toEqual(['lfs']);
 });
 
-test('a choice the deployment withholds is passed over by the arrow keys', async ({ page }) => {
+test('a choice the deployment withholds is not drawn, is passed over by the arrow keys, and a press on it chooses nothing', async ({ page }) => {
   await openWorkbench(page, 'upload', { demote: ['lfs'] });
   await expect(choice(page, 'uploadTransport', 'lfs')).toHaveAttribute('aria-disabled', 'true');
   await choice(page, 'uploadTransport', 'auto').focus();
@@ -73,6 +73,11 @@ test('a choice the deployment withholds is passed over by the arrow keys', async
   await expect(choice(page, 'uploadTransport', 'auto')).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(choice(page, 'uploadTransport', 'git')).toBeFocused();
+  await expect.poll(() => choices(page, 'uploadTransport')).toEqual([['auto', 'false', '-1'], ['git', 'true', '0'], ['lfs', 'false', '-1']]);
+  /* Withheld, the choice is not drawn; a press made on it all the same is refused before it chooses. */
+  await expect(choice(page, 'uploadTransport', 'lfs')).toBeHidden();
+  await choice(page, 'uploadTransport', 'lfs').dispatchEvent('click');
+  await page.waitForTimeout(300);
   await expect.poll(() => choices(page, 'uploadTransport')).toEqual([['auto', 'false', '-1'], ['git', 'true', '0'], ['lfs', 'false', '-1']]);
 });
 

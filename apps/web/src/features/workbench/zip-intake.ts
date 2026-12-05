@@ -22,7 +22,7 @@
 import ArchiveSafety from './archive-safety.ts';
 
 /* A decompressor: raw deflate in, a stream of bytes out. */
-export type Inflater = (compressed: Uint8Array) => ReadableStream<Uint8Array>;
+export type Inflater = (compressed: Uint8Array<ArrayBuffer>) => ReadableStream<Uint8Array>;
 
 /* A file to queue: its bytes and its path in the repository, relative to the folder chosen. */
 export interface QueuedEntry<F> {
@@ -38,7 +38,7 @@ const ENCRYPTED = 0x41;
 const UTF8_NAMES = 0x800;
 
 /* The bytes an inflated entry comes to, refused at the first byte past what it declared. */
-async function inflateWithin(stream: ReadableStream<Uint8Array>, declared: number, name: string): Promise<Uint8Array> {
+async function inflateWithin(stream: ReadableStream<Uint8Array>, declared: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
   const reader = stream.getReader();
   const out = new Uint8Array(declared);
   let filled = 0;
@@ -61,7 +61,7 @@ async function inflateWithin(stream: ReadableStream<Uint8Array>, declared: numbe
 }
 
 /* The archive's files, by path, in the order the archive lists them. */
-export async function readZip(buffer: ArrayBuffer, inflate: Inflater | null): Promise<Map<string, Uint8Array>> {
+export async function readZip(buffer: ArrayBuffer, inflate: Inflater | null): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
   if (!inflate) throw new Error('This browser lacks built-in decompression (needs iOS 16.4+/modern Chrome)');
   const guard = ArchiveSafety;
   const dv = new DataView(buffer);
@@ -118,7 +118,7 @@ export async function readZip(buffer: ArrayBuffer, inflate: Inflater | null): Pr
    * total, and each entry below is refused unless it comes to exactly what it
    * declared: what is extracted can be no larger than what was allowed.
    */
-  const out = new Map<string, Uint8Array>();
+  const out = new Map<string, Uint8Array<ArrayBuffer>>();
   for (const entry of validated.entries) {
     const localOff = Number(entry.localOff);
     if (localOff + 30 > buffer.byteLength || dv.getUint32(localOff, true) !== LOCAL) throw new Error('Corrupt zip local header');
@@ -182,14 +182,14 @@ export interface ZipFileLike {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
-export interface ZipIntakeDeps<F> {
+export interface ZipIntakeDeps<F extends ZipFileLike> {
   readonly ask: (request: { title: string; bodyHTML: string; okText: string }) => Promise<unknown>;
   /* Whether the reader left "Extract" ticked in the question just answered. */
   readonly extract: () => boolean;
   readonly inflate: Inflater | null;
   /* A file made of extracted bytes, named for the last part of its path. */
-  readonly fileOf: (data: Uint8Array, name: string) => F;
-  readonly queue: (entries: QueuedEntry<F | ZipFileLike>[]) => unknown;
+  readonly fileOf: (data: Uint8Array<ArrayBuffer>, name: string) => F;
+  readonly queue: (entries: QueuedEntry<F>[]) => unknown;
   readonly batch: { chosen(): boolean; choose(): void };
   readonly toast: (message: string, kind?: string) => void;
   readonly size: (bytes: number) => string;
@@ -199,15 +199,15 @@ export interface ZipIntakeDeps<F> {
 /* The largest zip read in the browser: past it, a phone's memory is the limit. The guard caps an archive at 500 files. */
 export const ZIP_MAX_BYTES = 120 * 1048576;
 
-export interface ZipIntake<F> {
+export interface ZipIntake<F extends ZipFileLike> {
   /* A zip chosen: extracted and queued as a batch, or pushed as one file, as the reader answers. */
-  take(zip: ZipFileLike): Promise<void>;
+  take(zip: F): Promise<void>;
   /* Files chosen: a zip alone is taken as one; anything else is queued as it is. */
-  pick(files: readonly (F & { readonly name: string })[]): unknown;
+  pick(files: Iterable<F>): unknown;
 }
 
-export function createZipIntake<F>(deps: ZipIntakeDeps<F>): ZipIntake<F> {
-  async function take(zip: ZipFileLike): Promise<void> {
+export function createZipIntake<F extends ZipFileLike>(deps: ZipIntakeDeps<F>): ZipIntake<F> {
+  async function take(zip: F): Promise<void> {
     if (zip.size > ZIP_MAX_BYTES) { deps.toast('Zip over 120 MB \u2014 push it as a plain file instead (mobile memory limits)', 'err'); return; }
     const chosen = await deps.ask({
       title: 'Zip archive',
@@ -233,10 +233,10 @@ export function createZipIntake<F>(deps: ZipIntakeDeps<F>): ZipIntake<F> {
     }
   }
 
-  function pick(files: readonly (F & { readonly name: string })[]): unknown {
+  function pick(files: Iterable<F>): unknown {
     const list = [...files];
     const only = list.length === 1 ? list[0] : null;
-    if (only && /\.zip$/i.test(only.name)) return take(only as unknown as ZipFileLike);
+    if (only && /\.zip$/i.test(only.name)) return take(only);
     return deps.queue(list.map(file => ({ file, rel: file.name })));
   }
 

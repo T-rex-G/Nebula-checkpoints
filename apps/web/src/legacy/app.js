@@ -11,13 +11,7 @@ import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
-import { createZipIntake, walkDropped } from '../features/workbench/zip-intake.ts';
-import { createBatchCommit } from '../features/workbench/batch-commit.ts';
-import { createUploadQueue, atPlace, placingFor } from '../features/workbench/upload-queue.ts';
-import { createFileUpload, createFolderIndex, gitBlobSha } from '../features/workbench/file-upload.ts';
-import { createUploadDrop, createUploadCards } from '../features/workbench/upload-panel.ts';
 import { createActionRuns } from '../features/workbench/action-runs.ts';
-import { createUploadChoices } from '../features/workbench/upload-choices.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import { createPullList } from '../features/workbench/pull-list.ts';
 import { createPullGate, renderPullGate } from '../features/workbench/pull-gate.ts';
@@ -40,12 +34,12 @@ import { composeSecurity } from '../app/security.ts';
 import { composeSafeguards } from '../app/safeguards.ts';
 import { composeEditor } from '../app/editor.ts';
 import { composeNavigation } from '../app/navigation.ts';
+import { composeUpload } from '../app/upload.ts';
 import { renderMarkdownInto } from '../components/markdown.ts';
-import { PRODUCT_NAME as NV_PRODUCT_NAME } from '../app/product.ts';
-import { branchHead as currentHeadSha, guardedWrite, rememberHead, workPath as wPath } from '../app/work.ts';
+import { guardedWrite, rememberHead, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
-import { formatSize as fmtSize, timeAgo } from '../platform/text.ts';
+import { timeAgo } from '../platform/text.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
 import { auditMoment } from '../features/uranus/audit-triage-controller.ts';
@@ -174,8 +168,8 @@ function restoreRoute() { return routes.restore(); }
  * the deployment and the account allow, and the bell.
  */
 const reader = composeSession(shell, chrome, {
-  offerUploads: offer => uploadChoices.offered(offer),
-  relabelUploads: () => uploadChoices.relabel(),
+  offerUploads: offer => upload.choices.offered(offer),
+  relabelUploads: () => upload.choices.relabel(),
   restoreRoute: () => restoreRoute(),
   showOverview: arrive => showOverview(arrive),
   refreshSafety: () => refreshSafety(),
@@ -279,10 +273,10 @@ const repository = composeRepository(shell, chrome, {
     issueList.clear();
     releaseList.clear();
     comparison.clear();
-    batchCommit.clear();
+    upload.batch.clear();
   },
   forgetWork: () => {
-    batchCommit.clear();
+    upload.batch.clear();
     const view = navigation.neural.loaded();
     if (view) view.reset();
   },
@@ -410,127 +404,14 @@ function switchTab(name) { navigation.switchTab(name); }
 function closeDrawer() { navigation.drawer.close(); }
 
 /* ================= UPLOAD ================= */
-/* The drop zone (features/workbench/upload-panel.ts): files dropped or chosen, a folder dropped read whole. */
-createUploadDrop({
-  zone: $('#dropzone'),
-  picker: $('#filePicker'),
-  files: files => zipIntake.pick(files),
-  folders: entries => walkDropped(entries).then(found => queueEntries(found))
-});
 /*
- * How the next files are sent -- a commit for each or one for all, by Git, Git
- * LFS or by size -- and the route each queued file is labelled with, read
- * again when the deployment's limits arrive (features/workbench/upload-choices.ts).
+ * Files sent to the open repository (app/upload.ts): the drop zone and the
+ * pickers; how the next files are sent; a zip given whole; the queue; one
+ * file's upload, with its card and its Retry; and the batch, landed as one
+ * commit.
  */
-const uploadChoices = createUploadChoices({
-  paint: (control, value) => selectSegment(control === 'mode' ? '#uploadMode' : '#uploadTransport', button => button.dataset.v === value),
-  limits: () => state.runtime,
-  provider: () => state.me && state.me.provider,
-  queued: () => $$('#uploadQueue .uq-strategy')
-});
-/* The repository's folders as a selection reads them, for the comparison before a file is sent. */
-const folderIndex = createFolderIndex((settings, dir) =>
-  api(`/api/repo/${settings.owner}/${settings.repo}/tree?ref=${encodeURIComponent(settings.branch)}&path=${encodeURIComponent(dir)}`));
-$('#uploadTransport').addEventListener('click', e => {
-  const b = e.target.closest('.seg-btn');
-  if (!b || b.dataset.capabilityBlocked === 'true') return;
-  uploadChoices.chooseTransport(b.dataset.v);
-});
-$('#uploadMode').addEventListener('click', e => {
-  const b = e.target.closest('.seg-btn'); if (!b) return;
-  uploadChoices.chooseMode(b.dataset.v);
-});
-$('#folderPickBtn').addEventListener('click', () => $('#folderPicker').click());
-$('#folderPicker').addEventListener('change', e => {
-  const entries = [...e.target.files].map(f => ({ file: f, rel: f.webkitRelativePath || f.name }));
-  queueEntries(entries);
-  e.target.value = '';
-});
-/*
- * A zip given to the upload, and the folders dropped on it
- * (features/workbench/zip-intake.ts): the archive read and checked whole
- * before anything in it is queued, each entry inflated within the size it
- * declares; a zip chosen alone asks whether to extract it or push it whole.
- */
-const zipIntake = createZipIntake({
-  ask: request => modal(request),
-  extract: () => Boolean($('#zipExtract') && $('#zipExtract').checked),
-  inflate: window.DecompressionStream ? bytes => new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')) : null,
-  fileOf: (data, name) => new File([data], name),
-  queue: entries => queueEntries(entries),
-  batch: {
-    chosen: () => uploadChoices.mode() === 'batch',
-    choose: () => uploadChoices.chooseMode('batch')
-  },
-  toast: (message, kind) => toast(message, kind),
-  size: bytes => fmtSize(bytes),
-  escape: text => esc(text)
-});
-$('#zipUploadBtn').addEventListener('click', () => $('#zipPicker').click());
-$('#zipPicker').addEventListener('change', e => { if (e.target.files[0]) zipIntake.take(e.target.files[0]); e.target.value = ''; });
-/*
- * The upload queue (features/workbench/upload-queue.ts): a selection's files
- * given where they land and how they travel, sent one at a time once the
- * selections before it have been, and what did not land offered again.
- */
-const uploadQueue = createUploadQueue({
-  ask: request => modal(request),
-  strip: () => Boolean($('#stripTop') && $('#stripTop').checked),
-  placing: () => uploadPlacing(),
-  send: (file, rel, settings) => uploadOne(file, rel, settings),
-  fresh: () => folderIndex.clear(),
-  settled: () => batchCommit.paint(),
-  discard: item => item.remove(),
-  toast: (message, kind) => toast(message, kind),
-  escape: text => esc(text)
-});
-function queueEntries(entries) { return uploadQueue.queue(entries); }
-/* The form, the repository and the reader as they stand as a selection is queued: where its files land and how they travel. */
-function uploadPlacing() {
-  const place = placingFor({ folder: $('#uploadDir').value, message: $('#uploadMsg').value, transport: uploadChoices.transport(), mode: uploadChoices.mode() },
-    state.work, state.me, NV_PRODUCT_NAME);
-  return (file, rel) => place(file.name, rel);
-}
-function uploadContextMatches(settings) { return atPlace(settings, state.work, state.me); }
-/*
- * One file's upload (features/workbench/file-upload.ts): its card, the checks
- * before it is sent, the comparison with the repository's copy, the hand-off
- * to the batch, and the request that carries it.
- */
-const fileUpload = createFileUpload({
-  card: (file, settings) => uploadCards.card(file, settings),
-  here: settings => uploadContextMatches(settings),
-  limits: { known: () => runtimeLimitsKnown(), load: () => loadRuntimeConfig(), maxMb: () => state.runtime.uploadMaxMb },
-  plan: (size, transport) => uploadChoices.plan(size, transport),
-  index: (settings, dir) => folderIndex.get(settings, dir),
-  blobSha: file => file.arrayBuffer().then(gitBlobSha),
-  batch: (file, targetPath, place, card) => batchCommit.add({ file, targetPath, place, card }),
-  csrf: () => ensureCsrfToken(),
-  head: branch => currentHeadSha(branch),
-  request: () => new XMLHttpRequest(),
-  landed: (settings, commit) => {
-    rememberHead(commit, settings.branch);
-    state.fileIndex = null;
-    loadTree('', $('#tree'), true);
-    refreshRate();
-  },
-  toast: (message, kind) => toast(message, kind),
-  retry: (file, rel, settings, card) => uploadCards.retry(file, rel, settings, card)
-});
-function uploadOne(file, rel, settings) { return fileUpload.send(file, rel, settings); }
-/*
- * A queued file's card, at the top of the queue: its path, size and route,
- * its bar, its verdict and its words; a failed one's Retry, named for its
- * file, keeps the focus on its card until the file is sent again
- * (features/workbench/upload-panel.ts).
- */
-const uploadCards = createUploadCards({
-  document,
-  queue: () => $('#uploadQueue'),
-  size: bytes => fmtSize(bytes),
-  route: (size, transport) => uploadChoices.label(size, transport),
-  again: entry => uploadQueue.retry(entry)
-});
+const upload = composeUpload(shell, reader, repository);
+
 
 /* ================= COMMITS ================= */
 /*
@@ -833,41 +714,8 @@ const historyActions = createHistoryActions({
 function historyAction(kind, sha, msg) { return historyActions.run(kind, sha, msg); }
 
 /* ---------------- utils ---------------- */
-/*
- * The batch commit (features/workbench/batch-commit.ts): the files queued in
- * batch mode, their blobs sent and landed as one commit, or as several once
- * the reader agrees; kept for the account, repository and branch they were
- * queued on, committed there, and let go with them.
- */
-const batchCommit = createBatchCommit({
-  here: place => uploadContextMatches(place),
-  ask: request => modal(request),
-  bar: {
-    show: shown => { $('#batchBar').hidden = !shown; },
-    info: text => { $('#batchInfo').textContent = text; },
-    label: text => { $('#batchCommitBtn').textContent = text; },
-    busy: busy => { $('#batchCommitBtn').disabled = busy; }
-  },
-  message: () => $('#uploadMsg').value.trim(),
-  product: NV_PRODUCT_NAME,
-  csrf: () => ensureCsrfToken(),
-  request: () => new XMLHttpRequest(),
-  commit: (place, message, ops) => api(`/api/repo/${place.owner}/${place.repo}/batch`, {
-    method: 'POST', body: guardedWrite({ branch: place.branch, message, ops }, place.branch)
-  }),
-  head: (place, commit) => rememberHead(commit, place.branch),
-  reread: rate => {
-    state.fileIndex = null;
-    loadTree('', $('#tree'), true);
-    if (rate) refreshRate();
-  },
-  toast: (message, kind) => toast(message, kind),
-  escape: text => esc(text)
-});
-$('#batchCommitBtn').addEventListener('click', () => batchCommit.commit());
-
 window.addEventListener('beforeunload', e => {
-  if ((state.file && state.file.dirty) || state.staged.length || batchCommit.count()) { e.preventDefault(); e.returnValue = ''; }
+  if ((state.file && state.file.dirty) || state.staged.length || upload.batch.count()) { e.preventDefault(); e.returnValue = ''; }
 });
 
 /* ================= v3 MODULES ================= */

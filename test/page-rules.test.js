@@ -473,6 +473,7 @@ const HANDOFFS = Object.freeze({
   'greeting <- me': 'reads the reader\'s name or login, strings, into the overview\'s greeting (features/overview/overview-core.ts)',
   'isProtectedBranch <- work': 'finds the named branch in the repository\'s list and reads whether it is protected, changing nothing (repository-branches.ts\'s branchProtected)',
   'isNeuralWork <- work': 'reads whether the owner and name are strings, and the branch one when there is a branch, and keeps nothing (features/neural/neural-reading.ts)',
+  'isUploadWork <- work': 'reads whether the owner, name and branch are strings, and keeps nothing (features/workbench/upload-queue.ts)',
   'isOpenFile <- file': 'reads whether the record has a path, a string, and keeps nothing (features/workbench/file-opener.ts)',
   'limitsKnown <- runtime': 'reads the four limits, numbers, into a flag (features/access/login-screen.ts\'s runtimeLimitsKnown)',
   'limitsText <- runtime': 'reads the limits, numbers, into the sign-in screen\'s words (features/access/login-screen.ts)',

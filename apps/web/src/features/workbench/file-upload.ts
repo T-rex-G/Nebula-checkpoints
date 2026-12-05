@@ -35,21 +35,11 @@ export interface UploadCard {
 }
 
 /* What the upload needs of an XMLHttpRequest. */
-export interface UploadRequest<F> {
-  open(method: string, url: string): void;
-  setRequestHeader(name: string, value: string): void;
-  readonly upload: { onprogress: ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
-  onload: (() => void) | null;
-  onerror: (() => void) | null;
-  onabort: (() => void) | null;
-  ontimeout: (() => void) | null;
-  readonly status: number;
-  readonly responseText: string;
-  addEventListener(type: 'loadend', listener: () => void, options: { once: true }): void;
-  send(body: F): void;
-}
+/* The request that carries it: the browser's own XMLHttpRequest, as far as it is used here. */
+export type UploadRequest = Pick<XMLHttpRequest, 'open' | 'setRequestHeader' | 'upload' | 'onload' | 'onerror' | 'onabort' | 'ontimeout' | 'status' | 'responseText' | 'addEventListener' | 'send'>;
 
-export interface UploadFile { readonly name: string; readonly size: number }
+/* A file sent: its name, its size, and its bytes, as the request carries them. */
+export interface UploadFile extends Blob { readonly name: string }
 
 export interface FileUploadDeps<F extends UploadFile> {
   readonly card: (file: F, settings: UploadSettings) => UploadCard;
@@ -65,7 +55,7 @@ export interface FileUploadDeps<F extends UploadFile> {
   readonly csrf: () => Promise<string>;
   /* The head the page last read of a branch, sent so a commit on a head moved since is refused; empty when unknown. */
   readonly head: (branch: string) => string;
-  readonly request: () => UploadRequest<F>;
+  readonly request: () => UploadRequest;
   /* Landed with the page still where it was queued: the branch's head written, the tree and rate read again. */
   readonly landed: (settings: UploadSettings, commit: unknown) => void;
   readonly toast: (message: string, kind?: string) => void;
@@ -82,7 +72,11 @@ const STRATEGY: Readonly<Record<string, string>> = Object.freeze({
 
 type Answer = { ok?: unknown; error?: unknown; strategy?: unknown; commit?: unknown; transport?: { fallback?: { from?: unknown; reason?: unknown } | null } | null };
 
-export function createFileUpload<F extends UploadFile>(deps: FileUploadDeps<F>): { send(file: F, rel: string, settings: UploadSettings): Promise<Sent> } {
+export interface FileUpload<F extends UploadFile> {
+  send(file: F, rel: string, settings: UploadSettings): Promise<Sent>;
+}
+
+export function createFileUpload<F extends UploadFile>(deps: FileUploadDeps<F>): FileUpload<F> {
   async function send(file: F, rel: string, settings: UploadSettings): Promise<Sent> {
     const { targetPath, message, transport, mode, owner, repo, branch } = settings;
     const card = deps.card(file, settings);

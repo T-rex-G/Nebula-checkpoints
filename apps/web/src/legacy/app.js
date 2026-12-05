@@ -2069,7 +2069,11 @@ $('#stageCommitBtn').addEventListener('click', () => stagedChanges.commit());
  * worker precaches, so that first showing is instant and works offline too.
  */
 const neuralView = createLazyView({
-  load: () => import('../visualizations/neural.js').then(module => module.default),
+  load: () => import('../features/neural/neural-map.ts').then(module => module.createNeuralMap({
+    state, api, toast, exposureRuleLabel, dispositionWords: EXPOSURE_DISPOSITION_WORDS, modal, securityScanFlow,
+    exportActivityFlow, openFile, switchTab, recoveryFlow, openSafeguards, setSafety, stepUpApi,
+    dlFile, currentTab, purgeLocalData
+  })),
   wanted: () => currentTab() === 'neural',
   failed: () => toast('Neural module could not load', 'err')
 });
@@ -3037,15 +3041,3 @@ AlphaUI.boot().then(result => {
 }).catch(() => {
   AlphaUI.showWaking('Temporarily unavailable');
 });
-
-/*
- * What the Neural module, loaded on demand, uses of the workbench. A classic
- * script shared every top-level name with every other script on the page;
- * a module shares only what it names here.
- */
-export {
-  state, api, toast, exposureRuleLabel, EXPOSURE_DISPOSITION_WORDS, modal, securityScanFlow,
-  exportActivityFlow, openFile, switchTab, recoveryFlow, openSafeguards, setSafety, stepUpApi,
-  dlFile, currentTab, purgeLocalData
-};
-

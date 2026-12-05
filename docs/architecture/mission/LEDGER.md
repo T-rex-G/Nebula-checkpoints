@@ -3773,8 +3773,63 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-3c, the map's drawing, stage and controls as typed modules; then `neural.js` itself.
 - **Checks:** the unit gate (`package-release` in the main checkout, where the new files are tracked), and 22 browser specs on desktop and phone: 461 passed, 45 skipped.
 
+### E4l-3c — The neural map as typed modules, `neural.js` gone; the stream's light says what the reading said
+
+- **What changed.** `visualizations/neural.js` is gone. The map is `features/neural/neural-map.ts`, which composes its parts around one shared state (`neural-map-state.ts`):
+  - the stage (`neural-stage.ts`): the canvas sized to its pane, the layout, the frame loop, the camera, and the enlarged view;
+  - the groups (`neural-groups.ts`): rows opened, folded and paged; panels moved and remembered; groups lit and hidden;
+  - the view (`neural-view.ts`): the summary, the selection and its card, the groups list, and the timeline;
+  - the canvas by pointer, finger, wheel and keyboard (`neural-input.ts`).
+
+  The parts reach each other through one context (`neural-context.ts`), which also names what the map asks of the workbench. The reading and the actions are E4l-3b's and E4l-3a's. `app.js` lazy-imports the map and hands it the workbench by name; the map no longer imports `app.js`, and the export list `app.js` kept for it is gone.
+- **Found and fixed.**
+  - Resuming a paused map turned the stream's light steady whatever the words beside it said: "EVENT HISTORY UNAVAILABLE" stood beside a light that said all was well. The light is now the reading's verdict, kept apart from the pause. It is amber while the map is paused, and once resumed it is again what the reading said. The reading says whether the map stands whole; the pause is the view's to show.
+  - After a whole reading the stream's words stood bare ("POLLING TOPOLOGY") until something else was redrawn; every other state carries the count of what is drawn. A settled reading now adds the count, unless its words are a message of their own, such as a failure or a containment.
+- **The same answers.**
+  - The whole-map differential of E4l-3b. The old side is `neural.js` as E4l-3b left it, with the status line's count as fixed above, so the two differ only by the move; the new side is the composed map. Over 400 generated sessions they make the same requests, streams, toasts, warnings, purges and reloads, in the same order, with the same state and text after every step.
+  - In the browser, 24 screenshots: the map at rest, with a node's card open, and enlarged, in four presets and themes on desktop and phone. 20 are pixel-identical to the old page. The other four differ by 1 to 112 pixels, at the rail's collapse button, the card's close button and two single pixels. Between its own runs, the old page differs in the same places, by up to 6,331 pixels.
+- **Tests.**
+  - `test/page-neural-groups.test.js` (new, 7 checks), the groups asked directly:
+    - A group hidden is remembered in this browser, and its light let go. "Show all" brings every group back and forgets the choice.
+    - The hub's group, and a name that is no group, are never hidden.
+    - A group folded again forgets the page it was on, and lets go of a node it folds away.
+    - Pages step within their group and are announced.
+    - A group's name pressed lights and frames it; pressed again, it lets go.
+    - A panel moved is remembered for the repository, mode and shape of stage it was put in.
+  - `test/page-neural-stage.test.js` (new, 4 checks), the stage in a stand-in browser:
+    - The stage is as tall as the pane it scrolls in shows, within 420 and 860 pixels.
+    - The canvases are drawn at the screen's density, up to two device pixels a point.
+    - The page an opened group shows is the page the map keeps.
+    - A zoom by the wheel or a pinch holds the camera.
+  - `test/e2e/neural-panels.spec.js` (4 new tests):
+    - A pause turns the stream's light amber, and resuming gives back the light the reading left.
+    - A map read whole has a steady light, with words that carry the count.
+    - A pause and a resume while the map is read again keep saying it is syncing.
+    - A severity filter takes its nodes off the graph, and back.
+
+    The old page fails the first three.
+  - `test/e2e/neural-card.spec.js` (5 new tests):
+    - A refresh that no longer has the chosen node lets its card go.
+    - Hiding the chosen node's group lets its card go.
+    - A folded node chosen from a card opens its group.
+    - A double press on empty ground frames the whole graph again.
+    - A finger dragged on the page leaves the graph where it is and says how to move it.
+
+    The paging test now presses Page Up after Page Down.
+  - `test/e2e/neural-stage.spec.js` (2 new tests): leaving the enlarged view by Escape gives focus back to its control; the graph is drawn at the screen's pixel density.
+  - `test/e2e/neural-layout.spec.js` (2 new tests): a zoom by the wheel holds the full view through a resize; two fingers spread on the graph zoom it in.
+  - `test/page-neural-reading.test.js`: a whole reading is said whole, paused or not.
+  - `test/pulsar-reliability.test.js` composes the map from its module, with the workbench it is handed.
+  - `test/alpha-ui-contract.test.js` searched `neural.js` for `ctx.font` assignments. Since E3g-3 moved the drawing to `graph-renderer.ts` there were none, so the check checked nothing. It now lays out a graph (the hub, a panel of rows, a folded group with its footer) and draws it on a recording canvas in the Nebula dark and Obsidian light presets. Every face the drawing sets must be one the stylesheet declares.
+  - `test/neural-tool-icons.test.js` sliced the pause control out of `neural.js`. `test/e2e/neural-stage.spec.js` now presses it twice: both icons must be solid, unstroked and different.
+  - `test/page-rules.test.js` held `neural.js`'s four hand-offs of the page's state to another module's function. They go from its record. The map now receives that state as a parameter, typed read-only as deep as it reads, so a write to a slice there does not compile: a planted one fails with TS2540.
+  - `scripts/verify.js` checks the map's module where it checked `neural.js`, and the syntax gate no longer names it (the typecheck holds the modules). The page-read census goes from 75 to 67.
+- **Mutants.** 57 of the composition, the stage, the groups, the view and the canvas's input. They ran against the reliability test, the whole-map differential, the reading's unit test and the seven neural specs: on desktop, and on the phone where the behaviour is a phone's. 40 were caught by the tests as they stood once this step's fixes had their own. The other 17 became the tests above, and each is caught by its test. One of them, hiding the hub's group, is out of the page's reach: no control names that group, and what the browser remembers drops it. The groups' own check holds it.
+- **Next:** E4l-4, `app.js` as typed composition; then `main.tsx`, the census at zero, and Gate E.
+- **Checks:** the unit gate (`package-release` in the main checkout, where the new files are tracked), and 22 browser specs on desktop and phone: 485 passed, 47 skipped.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `neural.js` and `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, and the neural map's actions and reading went first, as E4l-1, E4l-2, E4l-3a and E4l-3b.
+- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks and the neural map went first, as E4l-1, E4l-2 and E4l-3a to E4l-3c.

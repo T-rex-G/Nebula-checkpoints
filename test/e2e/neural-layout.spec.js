@@ -499,6 +499,41 @@ test('the full view re-frames itself when the screen changes size, until the rea
   expect(await page.evaluate(() => window.__NV_PROBE__.read('neural').userCamera)).toBe(false);
 });
 
+/* A zoom by the wheel is the reader moving the view as much as the zoom buttons are: a resize leaves it alone. */
+test('a zoom by the wheel holds the full view through a resize', async ({ page }) => {
+  test.skip((page.viewportSize() || {}).width < 900, 'resizing a window is a desktop gesture');
+  await openGraph(page);
+  await expand(page);
+  const zoom = () => page.evaluate(() => (window.__NV_PROBE__.read('neural').camTarget || window.__NV_PROBE__.read('neural')).zoom);
+  await expect.poll(() => page.evaluate(() => window.__NV_PROBE__.read('neural').camTarget)).toBeNull();
+  const before = await zoom();
+  const box = await page.locator('#neuralCanvas').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -240);
+  await expect.poll(zoom).toBeGreaterThan(before + .01);
+  const chosen = await zoom();
+  await page.setViewportSize({ width: 960, height: 720 });
+  await page.waitForTimeout(500);
+  expect(await zoom()).toBeCloseTo(chosen, 3);
+});
+
+/* Two fingers spread on the graph zoom it in around their middle, and the view is the reader's from then on. */
+test('two fingers spread on the graph zoom it in', async ({ page }) => {
+  await openGraph(page);
+  await expect.poll(() => page.evaluate(() => window.__NV_PROBE__.read('neural').camTarget)).toBeNull();
+  const before = await page.evaluate(() => window.__NV_PROBE__.read('neural').zoom);
+  await page.locator('#neuralCanvas').evaluate(canvas => {
+    const r = canvas.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const finger = (type, id, x) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: cy, bubbles: true }));
+    finger('pointerdown', 1, cx - 20); finger('pointerdown', 2, cx + 20);
+    for (let step = 1; step <= 4; step += 1) { finger('pointermove', 1, cx - 20 - step * 6); finger('pointermove', 2, cx + 20 + step * 6); }
+    finger('pointerup', 1, cx - 44); finger('pointerup', 2, cx + 44);
+  });
+  const after = await page.evaluate(() => window.__NV_PROBE__.read('neural'));
+  expect(after.zoom).toBeGreaterThan(before * 1.4);
+  expect(after.userCamera).toBe(true);
+});
+
 test('credentials an Exposure scan found are in the graph, masked, and lead back to Exposure', async ({ page }) => {
   await openGraph(page, target => target.route(url => new URL(url).pathname === '/api/repo/sandbox/demo/exposure/findings', route => route.fulfill({
     status: 200, contentType: 'application/json',

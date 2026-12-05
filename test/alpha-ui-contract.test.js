@@ -106,15 +106,39 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
 
   /*
    * Canvas text names its own face and is reached by no stylesheet rule, which
-   * is how neural.js kept asking for a typeface nobody shipped. Interpolations
-   * are removed first: the quoted values inside them are weights and node
-   * kinds, not families.
+   * is how the neural map once kept asking for a typeface nobody shipped. So
+   * the map's text, all of it drawn with the graph (features/neural/graph-renderer.ts),
+   * is drawn on a recording canvas over a laid-out graph -- the hub, a panel of rows, a folded group
+   * with its footer -- and every font it sets is held to the faces declared.
    */
-  const neural = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'visualizations', 'neural.js'), 'utf8');
-  for (const [, literal] of neural.matchAll(/ctx\.font\s*=\s*`([^`]*)`/g)) {
-    for (const [, family] of literal.replace(/\$\{[^}]*\}/g, '').matchAll(/'([^']+)'/g)) {
-      assert(declared.has(family), `canvas text asks for ${family}, which this origin never loads`);
+  {
+    const { recordingCanvas } = require('./helpers/recording-canvas');
+    const { addNode } = require('../apps/web/src/features/neural/graph-model.ts');
+    const { placeGraph } = require('../apps/web/src/features/neural/graph-layout.ts');
+    const { paletteFor } = require('../apps/web/src/features/neural/graph-paint.ts');
+    const { drawStatic } = require('../apps/web/src/features/neural/graph-renderer.ts');
+    const map = new Map();
+    addNode(map, 'repo:o/r', 'repo', 'o/r');
+    addNode(map, 'branch:main', 'branch', 'main');
+    for (let i = 0; i < 14; i += 1) addNode(map, `commit:${i}`, 'commit', `Commit ${i}`);
+    const nodes = [...map.values()].map(node => ({ ...node, visible: true }));
+    const layout = placeGraph({ nodes, expanded: new Set(), pages: new Map(), totals: {}, aspect: 1.6, placed: {} });
+    for (const [node, target] of layout.targets) Object.assign(node, { x: target.x, y: target.y, tx: target.x, ty: target.y, folded: target.folded, appear: 1 });
+    const scene = {
+      width: 1200, height: 800, dpr: 1, zoom: 1, panX: 600, panY: 400, nodes, edges: [], panels: layout.panels, panelByType: layout.byType,
+      layoutMode: 'split', selected: null, hover: null, focusGroup: null, highlightNodes: new Set(), highlightEdges: new Set(), interacting: false
+    };
+    const hub = nodes.find(node => node.type === 'repo');
+    const view = { minX: -5000, minY: -5000, maxX: 5000, maxY: 5000 };
+    const fonts = new Set();
+    for (const colors of [paletteFor('nebula', 'dark'), paletteFor('obsidian', 'light')]) {
+      const canvas = recordingCanvas();
+      drawStatic(canvas.ctx, scene, colors, null, hub, view, true);
+      for (const font of canvas.written('font')) fonts.add(font);
     }
+    const families = [...fonts].flatMap(font => [...font.matchAll(/'([^']+)'/g)].map(match => match[1]));
+    assert(families.length > 0, 'the map draws its text in a named face');
+    for (const family of families) assert(declared.has(family), `canvas text asks for ${family}, which this origin never loads`);
   }
 
   /*

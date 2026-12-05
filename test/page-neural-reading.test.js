@@ -126,7 +126,7 @@ check('a partial reading is kept with what it could not read, said as such and n
   assert.deepStrictEqual(p.of('synced'), [['synced', 'Partial read \u00b7 10:00']]);
   const paused = page({ state: { paused: true } });
   await paused.reading.load(true);
-  assert.deepStrictEqual(paused.of('setStream').at(-1), ['setStream', 'LABEL', false], 'a paused map is not said live');
+  assert.deepStrictEqual(paused.of('setStream').at(-1), ['setStream', 'LABEL', true], 'a whole reading is said whole, paused or not: the pause is the view\'s to show');
 });
 
 check('a map kept from before is shown again rather than read; a refresh keeps it up while it is read', async () => {

@@ -323,6 +323,39 @@ test('a drag on empty ground pans rather than selecting anything', async ({ page
   await expect(page.locator('#neuralCard')).toBeHidden();
 });
 
+/* A double press on empty ground frames the whole graph again and hands the camera back. */
+test('a double press on empty ground frames the whole graph again', async ({ page }) => {
+  await openGraph(page);
+  const held = () => page.evaluate(() => window.__NV_PROBE__.read('neural').userCamera);
+  await page.locator('#neuralCanvas').focus();
+  await page.keyboard.press('+');
+  await expect.poll(held).toBe(true);
+  const empty = await emptyPoint(page);
+  expect(empty).not.toBeNull();
+  await page.mouse.dblclick(empty.x, empty.y);
+  await expect.poll(held).toBe(false);
+});
+
+/* On the page a finger belongs to the page. What reaches the graph of a
+ * one-finger drag before the page takes it over (the browser then cancels the
+ * press) moves nothing, and a note says how to move the graph instead. */
+test('a finger dragged on the page leaves the graph where it is and says how to move it', async ({ page }) => {
+  await openGraph(page);
+  const empty = await emptyPoint(page);
+  expect(empty).not.toBeNull();
+  const camera = () => page.evaluate(() => { const s = window.__NV_PROBE__.read('neural'); return [s.panX, s.panY]; });
+  const before = await camera();
+  await page.locator('#neuralCanvas').evaluate((canvas, at) => {
+    const finger = (type, dx) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: at.x + dx, clientY: at.y, bubbles: true }));
+    finger('pointerdown', 0);
+    for (let step = 1; step <= 4; step += 1) finger('pointermove', step * 10);
+    finger('pointercancel', 40);
+  }, empty);
+  expect(await camera()).toEqual(before);
+  await expect(page.locator('#neuralGestureHint')).toBeVisible();
+  await expect(page.locator('#neuralGestureHint')).toContainText('Two fingers move the graph');
+});
+
 test('the keyboard walks the graph and every step is announced', async ({ page }) => {
   await openGraph(page);
   await page.locator('#neuralCanvas').focus();
@@ -529,6 +562,10 @@ test('an opened group pages ten rows at a time, and a node on another page opens
   await page.keyboard.press('PageDown');
   await expect.poll(async () => (await read()).page).toBe(1);
   await expect.poll(() => page.evaluate(() => window.__NV_PROBE__.read('neural').selected && window.__NV_PROBE__.read('neural').selected.label)).toBe('Pipeline 13');
+  /* Page Up turns it back, the selection again keeping its row. */
+  await page.keyboard.press('PageUp');
+  await expect.poll(async () => (await read()).page).toBe(0);
+  await expect.poll(() => page.evaluate(() => window.__NV_PROBE__.read('neural').selected && window.__NV_PROBE__.read('neural').selected.label)).toBe('Pipeline 03');
 });
 
 test('the eye hides a group from the graph and the list keeps it to bring back', async ({ page }) => {
@@ -558,6 +595,62 @@ test('the eye hides a group from the graph and the list keeps it to bring back',
   await page.locator('#neuralLegend [data-neural-groups="show"]').click();
   await expect.poll(visibleTypes).toContain(type);
   expect(await page.evaluate(() => localStorage.getItem('nv_neural_hidden_groups'))).toBeNull();
+});
+
+/* A node the reader chose can leave the graph: a branch deleted before the
+ * next reading, or a group the reader hides. Its card goes with it, rather
+ * than describing a node that is no longer on the stage. */
+test('a refresh that no longer has the chosen node lets its card go', async ({ page }) => {
+  const refs = { defaultBranch: 'main', refs: [{ name: 'main', sha: 'a'.repeat(40), protected: false }, { name: 'feature/gone', sha: 'c'.repeat(40), protected: false }], tags: [] };
+  await openGraph(page, { refs });
+  const target = await nodePoint(page, n => n.type === 'branch' && n.label === 'feature/gone');
+  expect(target).not.toBeNull();
+  await page.mouse.click(target.x, target.y);
+  const card = page.locator('#neuralCard');
+  await expect(card).toBeVisible();
+  await expect(page.locator('#neuralCardTitle')).toHaveText('feature/gone');
+  refs.refs = refs.refs.filter(ref => ref.name !== 'feature/gone');
+  await page.locator('#neuralRefreshBtn').click();
+  await expect.poll(() => page.evaluate(() => window.__NV_PROBE__.read('neural').nodes.some(n => n.label === 'feature/gone'))).toBe(false);
+  await expect(card).toBeHidden();
+  expect(await page.evaluate(() => window.__NV_PROBE__.read('neural').selected)).toBeNull();
+});
+
+test('hiding the chosen node\'s group lets its card go', async ({ page }) => {
+  test.skip((page.viewportSize() || {}).width < 900, 'on a narrow screen the groups list is a panel over the graph');
+  await openGraph(page);
+  await openGroups(page);
+  const target = await nodePoint(page, n => n.type !== 'repo');
+  expect(target).not.toBeNull();
+  await page.mouse.click(target.x, target.y);
+  const card = page.locator('#neuralCard');
+  await expect(card).toBeVisible();
+  const type = await page.evaluate(() => window.__NV_PROBE__.read('neural').selected.type);
+  await page.locator(`#neuralLegend [data-neural-toggle="${type}"]`).click();
+  await expect(card).toBeHidden();
+  expect(await page.evaluate(() => window.__NV_PROBE__.read('neural').selected)).toBeNull();
+});
+
+/* A node behind its group's "+ n more", chosen from a card's connections,
+ * opens the group, so the card stands beside a row on the stage. */
+test('a folded node chosen from a card opens its group', async ({ page }) => {
+  const names = Array.from({ length: 12 }, (_, i) => `feature/${String(i).padStart(2, '0')}`);
+  const refs = { defaultBranch: 'main', refs: [{ name: 'main', sha: 'a'.repeat(40), protected: false }, ...names.map(name => ({ name, sha: 'c'.repeat(40), protected: false }))], tags: [] };
+  await openGraph(page, { refs });
+  const folded = () => page.evaluate(() => window.__NV_PROBE__.read('neural').nodes.filter(n => n.type === 'branch' && n.folded).map(n => n.label));
+  const behind = await folded();
+  expect(behind.length).toBeGreaterThan(0);
+  /* The hub's card, opened from the keyboard, lists its first eight connections; one of them is behind "+ n more". */
+  await page.locator('#neuralCanvas').focus();
+  await page.keyboard.press('Enter');
+  const card = page.locator('#neuralCard');
+  await expect(card).toBeVisible();
+  const listed = await card.locator('.neural-card-links button b').allTextContents();
+  const name = listed.find(label => behind.includes(label));
+  expect(name, 'the hub card lists a folded branch').toBeTruthy();
+  await card.locator('.neural-card-links button').filter({ has: page.getByText(name, { exact: true }) }).click();
+  await expect(page.locator('#neuralCardTitle')).toHaveText(name);
+  await expect.poll(() => page.evaluate(n => window.__NV_PROBE__.read('neural').nodes.find(x => x.label === n).folded, name)).toBe(false);
 });
 
 test('a repository with more branches than the graph holds says so', async ({ page }) => {

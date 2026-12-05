@@ -23,7 +23,6 @@ const markup = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'ut
 /* The stylesheet's syntax tree (test/helpers/stylesheet.js): what the rules for a selector declare, outside any query. */
 const styled = require('./helpers/stylesheet').rules();
 const declared = selector => Object.assign({}, ...styled.filter(rule => rule.selectors.includes(selector) && !rule.within.length).map(rule => rule.decl));
-const neural = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'visualizations', 'neural.js'), 'utf8');
 
 /* The buttons centre what they hold. */
 const toolRule = declared('.neural-tool');
@@ -56,19 +55,7 @@ for (const attributes of svgs) {
   );
 }
 
-/* The pause control rebuilds its own markup, so the class has to be in that
- * string too or the icon changes shape after the first toggle. */
-const toggleStart = neural.indexOf('function togglePause(');
-assert(toggleStart > 0, 'the play control must rebuild its icon');
-const toggleBody = neural.slice(toggleStart, neural.indexOf('\n  }', toggleStart));
-const rebuilt = [...toggleBody.matchAll(/'<svg([^>]*)>/g)].map(match => match[1]);
-assert.strictEqual(rebuilt.length, 2, `the play control must rebuild exactly two icon states, found ${rebuilt.length}`);
-for (const attributes of rebuilt) {
-  assert(
-    /class="[^"]*\bnt-filled\b/.test(attributes),
-    `a rebuilt tool icon is missing the solid class: <svg${attributes}>`
-  );
-}
+/* The play control draws its icon again on every press, solid in both states: test/e2e/neural-stage.spec.js presses it. */
 
 /* Enlarge and fit sit next to each other. This compares the path data, so it
  * catches a literal duplicate and not two icons that merely look alike -- which

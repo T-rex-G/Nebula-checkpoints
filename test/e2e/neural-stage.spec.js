@@ -99,6 +99,35 @@ test('leaving the map while the graph is enlarged gives the next screen its bars
   if ((page.viewportSize() || {}).width < 900) await expect(page.locator('#bottomNav')).toBeVisible();
 });
 
+/* Escape leaves the enlarged view, and focus goes back to the control that enlarged it. */
+test('leaving the enlarged view by Escape gives focus back to its control', async ({ page }) => {
+  await openGraph(page);
+  const control = page.locator('#neuralExpandBtn');
+  const stage = page.locator('#neuralStage');
+  await control.click();
+  await expect(stage).toHaveClass(/is-expanded/);
+  await page.locator('#neuralCanvas').focus();
+  /* A step at a time: the panel first, where it opened with the enlargement, then the enlargement. */
+  if (await stage.evaluate(node => node.classList.contains('panel-open'))) {
+    await page.keyboard.press('Escape');
+    await expect(stage).not.toHaveClass(/panel-open/);
+    await expect(stage).toHaveClass(/is-expanded/);
+  }
+  await page.keyboard.press('Escape');
+  await expect(stage).not.toHaveClass(/is-expanded/);
+  await expect(control).toBeFocused();
+});
+
+/* The graph is drawn at the screen's own density, up to two device pixels a point, not blurred up from one. */
+test('the graph is drawn at the screen\'s pixel density', async ({ page }) => {
+  await openGraph(page);
+  const density = () => page.locator('#neuralCanvas').evaluate(canvas => ({
+    drawn: canvas.width,
+    wanted: Math.round(canvas.getBoundingClientRect().width * Math.min(window.devicePixelRatio || 1, 2))
+  }));
+  await expect.poll(async () => { const d = await density(); return d.drawn === d.wanted && d.drawn > 0; }).toBe(true);
+});
+
 test('the signal filters read as one object carrying colour and state', async ({ page }) => {
   await openGraph(page);
   await page.locator('#neuralExpandBtn').click();
@@ -314,4 +343,27 @@ test('every graph tool draws an icon that is visible against its own button' , a
     expect(finding.black, `${finding.id} falls back to a black fill`).toBe(false);
     expect(finding.dy, `${finding.id} is off centre by ${finding.dy}px`).toBeLessThanOrEqual(0.5);
   }
+
+  /*
+   * The play control draws its icon again on every press. Both of its states
+   * are solid shapes, and the tool stylesheet strokes every other icon, so a
+   * state drawn without the solid class would quietly become an outline.
+   */
+  const play = page.locator('#neuralPlayBtn');
+  const drawn = () => play.evaluate(button => {
+    const svg = button.querySelector('svg');
+    const shape = svg.querySelector('path');
+    const style = getComputedStyle(shape);
+    return { d: shape.getAttribute('d'), solid: svg.classList.contains('nt-filled'), fill: style.fill, stroke: style.stroke };
+  });
+  const states = [];
+  for (let press = 0; press < 2; press += 1) {
+    await play.click();
+    const icon = await drawn();
+    states.push(icon.d);
+    expect(icon.solid, `the play control's state ${press + 1} is not drawn solid`).toBe(true);
+    expect(icon.stroke).toBe('none');
+    expect(icon.fill).not.toBe('none');
+  }
+  expect(new Set(states).size, 'the play control does not change its icon between its two states').toBe(2);
 });

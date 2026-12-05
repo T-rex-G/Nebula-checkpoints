@@ -87,7 +87,8 @@ export interface ReadingView {
   /* The history caught up, or behind and saying so. */
   caughtUp(): void;
   behind(): void;
-  /* The map's status line, and the label it would say for the stream as it stands. */
+  /* The map's status line, and the label it would say for the stream as it stands. `live` is whether the
+   * map stands whole and current; a pause is the view's to show, not the reading's to fold in. */
   setStream(label: string, live: boolean): void;
   streamLabel(): string;
   /* Which readings came back incomplete. */
@@ -237,7 +238,7 @@ export function createNeuralReading(deps: NeuralReadingDeps): NeuralReading {
       NVN.loadedKey = key;
       view.drawn(refreshing);
       ensureStream();
-      view.setStream(view.streamLabel(), !NVN.paused && !(data.unavailable as string[]).length);
+      view.setStream(view.streamLabel(), !(data.unavailable as string[]).length);
       view.synced(`${view.gaps(data).length ? 'Partial read' : 'Polled'} \u00b7 ${deps.clock()}`);
     } catch (error) {
       if (mine !== generation) return;

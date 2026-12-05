@@ -453,10 +453,8 @@ module.exports = { violations };
 const HANDOFFS = Object.freeze({
   'CapabilityUI.load <- me': 'is handed the provider and authority, which are strings',
   'CodeMirror <- settings': 'takes the editor options, strings, numbers and flags, and keeps a copy of its own',
-  'addNode <- me': 'takes the reader\'s login, a string, as the label of the demonstration\'s identity node',
   'atPlace <- me': 'compares the provider, cache scope and login with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
   'atPlace <- work': 'compares the owner, repository and branch with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
-  'buildNeuralGraph <- work': 'reads the owner, repository and branch, strings, into nodes of the graph\'s own',
   'greeting <- me': 'reads the reader\'s name or login, strings, into the overview\'s greeting (features/overview/overview-core.ts)',
   'isProtectedBranch <- work': 'finds the named branch in the repository\'s list and reads whether it is protected, changing nothing (repository-branches.ts\'s branchProtected)',
   'limitsKnown <- runtime': 'reads the four limits, numbers, into a flag (features/access/login-screen.ts\'s runtimeLimitsKnown)',
@@ -470,9 +468,7 @@ const HANDOFFS = Object.freeze({
   'recentFiles <- work': 'reads the owner and repository, strings, into the key the repository\'s recent files are kept under, and keeps nothing (features/workbench/drafts.ts)',
   'rememberRecentFile <- work': 'reads the owner and repository, strings, into the key it writes the repository\'s recent files under, and keeps nothing (features/workbench/drafts.ts)',
   'settingsFor <- me': 'reads the provider, cache scope and login into the frozen settings a queued file is sent with, and keeps nothing else (features/workbench/upload-queue.ts)',
-  'settingsFor <- work': 'reads the owner, repository and branch, strings, into the frozen settings a queued file is sent with (features/workbench/upload-queue.ts)',
-  'summarize <- work': 'reads the owner and repository, strings, to find the repository\'s protected files (graph-summary.ts)',
-  'viewKey <- work': 'reads the owner and repository, strings, into the key of a view\'s panel arrangement (graph-memory.ts\'s placementKey)'
+  'settingsFor <- work': 'reads the owner, repository and branch, strings, into the frozen settings a queued file is sent with (features/workbench/upload-queue.ts)'
 });
 
 if (require.main === module) {

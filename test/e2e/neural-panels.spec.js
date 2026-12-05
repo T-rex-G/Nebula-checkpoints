@@ -91,6 +91,82 @@ test('a stream that cannot connect says why and cannot be pressed', async ({ pag
   await expect(live.locator('svg.ico')).toHaveCount(1);
 });
 
+/*
+ * The light beside the stream's words is steady when the map stands whole and
+ * current, amber otherwise, and amber while the map is paused. A pause only
+ * covers it. Resuming used to turn the light steady whatever the words beside
+ * it said, so "Event history unavailable" stood beside a light that said all
+ * was well.
+ */
+const streamLight = async page => ({
+  words: await page.locator('#neuralStreamLabel').textContent(),
+  amber: await page.locator('.neural-stream-state').evaluate(node => node.classList.contains('paused'))
+});
+async function pauseAndResume(page) {
+  const play = page.locator('#neuralPlayBtn');
+  const before = await streamLight(page);
+  await play.click();
+  expect(await streamLight(page)).toEqual({ words: before.words.replace(/^[^\u00b7]+\u00b7/, 'PAUSED \u00b7'), amber: true });
+  await play.click();
+  expect(await streamLight(page)).toEqual(before);
+}
+
+test('a pause turns the stream\'s light amber, and resuming gives back the light the reading left', async ({ page }) => {
+  await openGraph(page);
+  await expect.poll(() => streamLight(page)).toEqual({ words: expect.stringMatching(/^EVENT HISTORY UNAVAILABLE \u00b7 \d+ NODES$/), amber: true });
+  await pauseAndResume(page);
+});
+
+test('a map read whole has a steady light, amber only while it is paused', async ({ page }) => {
+  await openGraph(page, async p => {
+    for (const [path, body] of [
+      ['audit-deps', { scanned: 0, sources: [], vulnerable: [], details: {}, osv: { available: true }, dependabot: { alerts: [] } }],
+      ['live-events/status', { available: true, connected: false }],
+      ['intelligence/events', { available: true, events: [], cursor: 'c1' }],
+      ['signed-snapshots', { available: true, snapshots: [] }],
+      ['access-surface', { available: true, partial: false, collaborators: [], deployKeys: [], webhooks: [], risk: { score: 0, reasons: [] } }],
+      ['exposure/findings', { findings: [], verifications: {} }]
+    ]) await p.route(at(path), json(body));
+    await p.route(url => new URL(url).pathname === '/api/security/sessions', json({ available: true, sessions: [{ current: true, updated: iso(60e3) }] }));
+    await p.route(url => new URL(url).pathname === '/api/security/scanner-status', json({ builtin: { available: true }, yara: { configured: false, required: false } }));
+  });
+  /* Whole, the words carry the count as soon as the reading settles, as they do in every other state. */
+  await expect.poll(() => streamLight(page)).toEqual({ words: expect.stringMatching(/^POLLING TOPOLOGY \u00b7 \d+ NODES$/), amber: false });
+  await pauseAndResume(page);
+});
+
+/* While the map is read again the words say so; a pause and a resume meanwhile do not claim the reading done. */
+test('a pause and a resume while the map is read again keep saying it is syncing', async ({ page }) => {
+  let gate = null;
+  await openGraph(page, p => p.route(at('signed-snapshots'), async route => { if (gate) await gate; await route.fallback(); }));
+  let release;
+  gate = new Promise(resolve => { release = resolve; });
+  await page.locator('#neuralRefreshBtn').click();
+  await expect.poll(() => streamLight(page)).toEqual({ words: 'SYNCING', amber: true });
+  const play = page.locator('#neuralPlayBtn');
+  await play.click();
+  expect(await streamLight(page)).toEqual({ words: 'PAUSED', amber: true });
+  await play.click();
+  expect(await streamLight(page)).toEqual({ words: 'SYNCING', amber: true });
+  release();
+  await expect.poll(() => streamLight(page)).toEqual({ words: expect.stringMatching(/^(?!SYNCING)[A-Z ]+ \u00b7 \d+ NODES$/), amber: true });
+});
+
+/* A severity filter unchecked takes that severity off the graph; checked again, it is back. */
+test('a severity filter takes its nodes off the graph, and back', async ({ page }) => {
+  await openGraph(page);
+  /* The filters stand in the enlarged view's panel. */
+  await page.locator('#neuralExpandBtn').click();
+  if (!(await page.locator('#neuralStage').evaluate(node => node.classList.contains('panel-open')))) await page.locator('#neuralPanelBtn').click();
+  const shown = severity => page.evaluate(s => window.__NV_PROBE__.read('neural').nodes.filter(n => n.visible && (n.severity || 'normal') === s).length, severity);
+  expect(await shown('normal')).toBeGreaterThan(0);
+  const filter = page.locator('#neuralStage [data-neural-filter="normal"]');
+  await filter.uncheck();
+  await expect.poll(() => shown('normal')).toBe(0);
+  await filter.check();
+  await expect.poll(() => shown('normal')).toBeGreaterThan(0);
+});
+
 test('pressing an event in the strip moves the history to it, opens what it is about and keeps the press', async ({ page }) => {
   await openGraph(page);
   const strip = page.locator('#neuralEventStrip');

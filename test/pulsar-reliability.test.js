@@ -1,5 +1,5 @@
 'use strict';
-// Executes the unchanged browser entrypoint through its exported lifecycle API.
+// Runs the neural map as the page makes it (features/neural/neural-map.ts) through its lifecycle API.
 // Only DOM, network, clock scheduling and EventSource boundaries are synthetic.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,8 +9,8 @@ const { test } = require('node:test');
 const ROOT = path.resolve(__dirname, '..');
 const { loadPageModule } = require('./helpers/page-module');
 /*
- * The module runs as written. What it imports from the workbench is the
- * harness's stand-in for each name; the rest of the page is the context below.
+ * The map runs as written. What the workbench hands it is the harness's
+ * stand-in for each name; the rest of the page is the context below.
  */
 const WORKBENCH = ['state', 'api', 'toast', 'exposureRuleLabel', 'EXPOSURE_DISPOSITION_WORDS', 'modal', 'securityScanFlow',
   'exportActivityFlow', 'openFile', 'switchTab', 'recoveryFlow', 'openSafeguards', 'setSafety', 'stepUpApi', 'dlFile',
@@ -53,7 +53,7 @@ function harness(custom = {}) {
   c.purgeLocalData = custom.purgeLocalData || (async () => {});
   c.location = { reload: custom.reload || no };
   const workbench = Object.fromEntries(WORKBENCH.map(name => [name, c[name]]));
-  const ui = loadPageModule('apps/web/src/visualizations/neural.js', c, { imports: { '../legacy/app.js': workbench } }).default;
+  const ui = loadPageModule('apps/web/src/features/neural/neural-map.ts', c).createNeuralMap({ ...workbench, dispositionWords: workbench.EXPOSURE_DISPOSITION_WORDS });
   return {c,ui,elements,streams,requests,warnings,data,timers,listeners};
 }
 async function settleCatchup(h){for(let i=0;i<40;i++){await new Promise(setImmediate);if(!h.ui.state.catchUpBusy)return;}throw new Error('Catch-up stuck');}

@@ -2058,7 +2058,8 @@ button.dz-browse:focus-visible{outline-width:2px;outline-offset:1px}
 .design-note{font-size:.72rem;color:var(--muted);line-height:1.35;padding:0 4px}
 @media (max-width:360px){.design-choices{grid-template-columns:1fr}}
 /* A preset or theme change grows from the control that asked for it: the new
-   look is drawn over the old as a widening circle (app.js revealChange). */
+   look is drawn over the old as a widening circle
+   (features/shell/appearance-controller.ts). */
 html.vt-reveal::view-transition-old(root),
 html.vt-reveal::view-transition-new(root){animation:none;mix-blend-mode:normal}
 html.vt-reveal::view-transition-new(root){z-index:2}
@@ -4866,8 +4867,9 @@ body:has(#side.open, #neuralCard.is-sheet, .audit-export-menu:not([hidden])) .nv
 .wp-radar-area{stroke-width:1.5;stroke-linejoin:round}
 /*
  * The fill's stops live here rather than on the element, because the theme
- * toggles without redrawing the chart. app.js sets data-theme and syncs the
- * controls; it does not re-render the overview, so anything written into the
+ * toggles without redrawing the chart. The appearance sets data-theme and
+ * syncs the controls (features/shell/appearance-controller.ts); it does not
+ * re-render the overview, so anything written into the
  * SVG as an attribute when the chart was built keeps the value the theme it
  * was built under wanted. A stop styled from CSS follows the toggle.
  *

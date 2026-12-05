@@ -8,56 +8,13 @@
  * throws only when its code path runs. `no-undef` closes that gap.
  *
  * The browser application is ES modules under apps/web and packages/contracts:
- * a module sees only what it imports and the platform's own globals. Until the
- * interface is rebuilt from typed components, some modules still read each
- * other's published objects by name; those names are declared below exactly as
- * the sources publish them, so a name that is not genuinely published stays an
- * error and adding one requires declaring it here.
+ * a module sees only what it imports and the platform's own globals. The page
+ * publishes nothing on window (ADR-092), so no name of its own is declared
+ * here: a test program's page callback that reached for one stays an error.
  */
 
 const globals = require('globals');
 const tseslint = require('typescript-eslint');
-
-/* Published on `window` by the module wrappers that own them. */
-const PUBLISHED_MODULE_GLOBALS = Object.freeze({
-  NebulaAlphaUI: 'readonly',
-  NebulaArchiveSafety: 'readonly',
-  NebulaCapabilityUI: 'readonly',
-  NebulaExportSafety: 'readonly',
-  NebulaGovernanceUI: 'readonly',
-  NebulaNeural: 'readonly',
-  NebulaOverlayMotion: 'readonly',
-  NebulaTrustUI: 'readonly',
-  NebulaPwa: 'writable',
-  _oauthOn: 'writable'
-});
-
-/*
- * The workbench functions the browser suite still calls by name, published on
- * window by apps/web/src/legacy/app.js until the read-only diagnostics probe
- * replaces them. Test callbacks serialized into the page resolve against these.
- */
-const APP_SHELL_GLOBALS = Object.freeze({
-  switchTab: 'readonly',
-  toast: 'readonly',
-  showPage: 'readonly',
-  openSettings: 'readonly',
-  openFile: 'readonly',
-  stepUpApi: 'readonly',
-  strategyFor: 'readonly',
-  loadActivityFeed: 'readonly',
-  clearExposureState: 'readonly',
-  showSiteScan: 'readonly',
-  runtimeLimitsKnown: 'readonly',
-  uploadOne: 'readonly'
-});
-
-/* Bundled from their npm packages and published by apps/web/src/legacy/vendor-globals.js. */
-const VENDOR_GLOBALS = Object.freeze({
-  CodeMirror: 'writable',
-  DOMPurify: 'readonly',
-  marked: 'readonly'
-});
 
 const RULES = Object.freeze({ 'no-undef': 'error' });
 
@@ -101,23 +58,7 @@ module.exports = [
       sourceType: 'commonjs',
       globals: {
         ...globals.node,
-        ...globals.browser,
-        ...APP_SHELL_GLOBALS,
-        ...PUBLISHED_MODULE_GLOBALS
-      }
-    },
-    rules: RULES
-  },
-  {
-    name: 'nebulaverse/browser-modules',
-    files: ['apps/web/src/**/*.js'],
-    languageOptions: {
-      ecmaVersion: 2024,
-      sourceType: 'module',
-      globals: {
-        ...globals.browser,
-        ...VENDOR_GLOBALS,
-        ...PUBLISHED_MODULE_GLOBALS
+        ...globals.browser
       }
     },
     rules: RULES

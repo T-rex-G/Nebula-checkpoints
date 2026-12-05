@@ -16,7 +16,7 @@ const path = require('path');
 const ts = require('typescript');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ENTRY = path.join(ROOT, 'apps', 'web', 'src', 'main.js');
+const ENTRY = path.join(ROOT, 'apps', 'web', 'src', 'main.tsx');
 const BUILT = path.join(ROOT, 'dist', 'web');
 
 const SCRIPT = /\.(?:[cm]?js|tsx?)$/;

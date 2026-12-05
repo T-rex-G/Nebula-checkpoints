@@ -438,8 +438,8 @@ check('a scrim is found however it is reached, and a read, another layer or a co
 check('the page carries the overlay rules, and keeps them offline', () => {
   const order = shellImports();
   const motionAt = order.indexOf('apps/web/src/components/overlay-motion.ts');
-  assert.ok(motionAt !== -1 && motionAt < order.indexOf('apps/web/src/legacy/app.js'),
-    'overlay-motion.ts is not among the modules the workbench is evaluated after');
+  assert.ok(motionAt !== -1 && motionAt < order.indexOf('apps/web/src/main.tsx'),
+    'overlay-motion.ts is not among the modules the page is composed after');
   const shell = builtShell();
   assert.ok(shell.precaches(shell.entry),
     'the entry that carries overlay-motion.ts is not precached; offline, the whole app would be dead');

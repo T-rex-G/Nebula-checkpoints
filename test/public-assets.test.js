@@ -116,7 +116,7 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
   const ts = require('typescript');
   const postcss = require('postcss');
   /* The sheets the entry imports, in order, read from its syntax tree. */
-  const entry = path.join(root, 'apps', 'web', 'src', 'main.js');
+  const entry = path.join(root, 'apps', 'web', 'src', 'main.tsx');
   const program = ts.createSourceFile(entry, fs.readFileSync(entry, 'utf8'), ts.ScriptTarget.Latest);
   const sheets = program.statements.filter(ts.isImportDeclaration).map(node => node.moduleSpecifier.text).filter(name => name.endsWith('.css'))
     .map(name => (name.startsWith('.') ? path.resolve(path.dirname(entry), name) : require.resolve(name)));

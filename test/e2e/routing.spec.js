@@ -45,6 +45,33 @@ test('back and forward move between tabs, and an edited address is followed', as
  * names; that passage is not the reader's history, so Back leaves the
  * workbench the way the reader came in.
  */
+/* An address naming another branch of the repository open switches to it in place, and Back returns to the first. */
+test('an edited address naming another branch switches to it in place, and Back returns to the branch before', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await page.route('**/api/repo/sandbox/demo', route => route.fulfill({ json: {
+    full_name: 'sandbox/demo', private: true, default_branch: 'main',
+    branches: [{ name: 'main', protected: false, sha: 'a'.repeat(40) }, { name: 'dev', protected: false, sha: 'b'.repeat(40) }]
+  } }));
+  const trees = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/repo/sandbox/demo/tree') trees.push(url.searchParams.get('ref'));
+  });
+  await page.goto('/#/sandbox/demo@main/commits');
+  await expect(page.locator('#tab-commits')).toBeVisible();
+  await expect(page.locator('#branchSelect')).toHaveValue('main');
+  await expect.poll(() => trees.includes('main')).toBe(true);
+
+  await page.evaluate(() => { location.hash = '#/sandbox/demo@dev/commits'; });
+  await expect(page.locator('#branchSelect')).toHaveValue('dev');
+  await expect.poll(() => trees.includes('dev')).toBe(true);
+  await expect(page.locator('#tab-commits')).toBeVisible();
+
+  await page.goBack();
+  await expect(page.locator('#branchSelect')).toHaveValue('main');
+  await expect(page).toHaveURL(/#\/sandbox\/demo@main\/commits$/);
+});
+
 test('an opened link adds no steps of its own to the history', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('about:blank');

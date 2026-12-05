@@ -271,14 +271,14 @@ function bindRedemption(): void {
   const invite = byId('alphaInviteInput');
   if (button) button.addEventListener('click', () => { void redeemInvitation(); });
   if (invite) invite.addEventListener('keydown', event => { if (event.key === 'Enter') void redeemInvitation(); });
-  /* The same event the redemption path fires. app.js guards its own boot against a second call, so pressing this twice costs nothing. */
+  /* The same event the redemption path fires. The page guards its own start against a second call (app/session.ts), so pressing this twice costs nothing. */
   const pass = byId('alphaPassThrough');
   if (pass) pass.addEventListener('click', () => announce('nebula:alpha-access-granted'));
 }
 
 /*
- * The provider sign-in ends here, whichever way it went: app.js does not run
- * until the gate has handed over, so on an open deployment, where the reader
+ * The provider sign-in ends here, whichever way it went: the page does not
+ * start until the gate has handed over, so on an open deployment, where the reader
  * stays at the door, a failed sign-in would otherwise say nothing at all. The
  * door takes the marker out of the address before anything else runs; a
  * reader it lets straight through never sees the door, so the words go with

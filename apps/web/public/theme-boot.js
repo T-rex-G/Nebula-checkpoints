@@ -2,8 +2,9 @@
 'use strict';
 
 /*
- * Restoring the stored theme lived in app.js's loadSettings(), which runs
- * from boot() -- and boot() runs only once the access gate has granted. So
+ * Restoring the stored theme lived in the page's own Settings, read as the
+ * page starts (app/session.ts) -- and the page starts only once the access
+ * gate has granted. So
  * every visitor met the landing page in dark whatever they had chosen, and
  * toggling it there did not survive a reload: the choice was written and
  * never read back.
@@ -22,7 +23,7 @@
   try { stored = localStorage.getItem('nv_theme'); } catch (e) { stored = null; }
   if (stored === 'dark' || stored === 'light') root.dataset.theme = stored;
 
-  // The access gate appears before app.js restores Settings. Motion and the
+  // The access gate appears before the page restores Settings. Motion and the
   // design preset are product-wide choices too, including the landing page.
   var design = 'nebula';
   try {

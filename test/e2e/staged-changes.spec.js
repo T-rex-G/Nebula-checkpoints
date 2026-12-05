@@ -12,8 +12,10 @@ test.use({ serviceWorkers: 'block' });
  * staged changes, its head the next review's; Unstage takes away the change
  * pressed even after the list was reordered beneath it, which is drawn again
  * as it changes; one change is said as one, and a commit named only when the
- * provider names it; the panel takes focus and gives it back; and a commit
- * refused for want of a connection is kept in the offline queue.
+ * provider names it; the panel takes focus and gives it back; a commit
+ * refused for want of a connection is kept in the offline queue; and leaving
+ * for the repositories, or leaving the page, with something waiting asks
+ * first.
  */
 
 const FILES = { 'src/a.js': 'const a = 1;\n', 'src/b.js': 'const b = 2;\n' };
@@ -238,10 +240,17 @@ test('a change made while the commit is being made ready refuses it', async ({ p
   expect([...sent]).toEqual([]);
 });
 
-test('the staged changes are let go with the repository', async ({ page }) => {
+test('the staged changes are let go with the repository, once the reader agrees to lose them', async ({ page }) => {
   await workbench(page);
   await begin(page);
   await stageEdit(page, 'src/a.js', '// a\n');
+  await expect(page.locator('#stagedCount')).toHaveText('1');
+  /* Leaving for the repositories asks first; refused, the reader stays and nothing is lost. */
+  const asked = [];
+  page.once('dialog', dialog => { asked.push(dialog.message()); return dialog.dismiss(); });
+  await page.evaluate(() => document.querySelector('#backBtn').click());
+  await expect.poll(() => asked).toEqual(['You have staged changes that will be lost. Leave anyway?']);
+  await expect(page.locator('#page-work.active')).toBeVisible();
   await expect(page.locator('#stagedCount')).toHaveText('1');
   page.on('dialog', dialog => dialog.accept());
   await page.evaluate(() => document.querySelector('#backBtn').click());
@@ -252,6 +261,42 @@ test('the staged changes are let go with the repository', async ({ page }) => {
   await expect(page.locator('#stagedCount')).toBeHidden();
   await page.evaluate(() => document.querySelector('#stagedBtn').click());
   await expect(page.locator('#stageList')).toContainText('Nothing staged yet.');
+});
+
+/*
+ * The page closed as a reader leaves it, and whether it asked first. A press
+ * on the page comes first, as a reader's would: a browser asks only of a page
+ * that was used.
+ */
+async function leaves(page) {
+  await page.locator('#filePath').click();
+  let asked = false;
+  page.on('dialog', dialog => { if (dialog.type() === 'beforeunload') asked = true; return dialog.accept(); });
+  const closed = page.waitForEvent('close');
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  return asked;
+}
+
+test('leaving the page with a change staged or an edit unsaved asks first, and with nothing waiting asks nothing', async ({ page, context }) => {
+  await workbench(page);
+  await begin(page);
+  await stageEdit(page, 'src/a.js', '// staged\n');
+  /* Another file open, unedited: only the staged change is waiting. */
+  await page.evaluate(() => { location.hash = '#/sandbox/demo@main/editor/src/b.js'; });
+  await expect.poll(() => editorText(page)).toBe(FILES['src/b.js']);
+  expect(await leaves(page)).toBe(true);
+
+  const edited = await context.newPage();
+  await workbench(edited);
+  await begin(edited);
+  await edited.evaluate(() => document.querySelector('#tab-editor .CodeMirror').CodeMirror.replaceRange('// unsaved\n', { line: 0, ch: 0 }));
+  expect(await leaves(edited)).toBe(true);
+
+  const idle = await context.newPage();
+  await workbench(idle);
+  await begin(idle);
+  expect(await leaves(idle)).toBe(false);
 });
 
 test('a file created by a commit is offered by the palette', async ({ page }) => {

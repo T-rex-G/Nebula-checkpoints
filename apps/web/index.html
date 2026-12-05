@@ -126,9 +126,10 @@
       <span class="lp-nav-end">
         <span class="lp-state"><span class="lp-state-dot" aria-hidden="true"></span>Controlled alpha</span>
         <!--
-          app.js restores nv_theme in boot() and delegates clicks on
-          .theme-toggle at module scope, so this control rides the mechanism
-          the rest of the product already uses rather than a second one. A
+          The page restores nv_theme as it starts (app/session.ts) and
+          answers a press on any .theme-toggle wherever it is (app/chrome.ts),
+          so this control rides the mechanism the rest of the product already
+          uses rather than a second one. A
           visitor whose stored theme is light had no way to change it before
           the gate: the only other switch is inside the application. Drawn
           here as one icon that turns into the other, not a slider.
@@ -1095,9 +1096,10 @@
         The overview is where a signed-in session starts, and it was the one
         screen with no way to change the theme: the inventory and the workbench
         each carry this control, the overview did not, so a reader who landed
-        here had to leave to reach it. app.js delegates .theme-toggle at module
-        scope and syncs aria-checked across every copy, so this rides the
-        existing mechanism rather than adding a second.
+        here had to leave to reach it. The page answers a press on any
+        .theme-toggle (app/chrome.ts) and syncs aria-checked across every copy
+        (features/shell/appearance-controller.ts), so this rides the existing
+        mechanism rather than adding a second.
       -->
       <button class="theme-toggle" id="themeBtnOv" role="switch" aria-checked="true" aria-label="Toggle dark or light theme">
         <svg class="tt-ico tt-sun" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.2v2.4M12 19.4v2.4M21.8 12h-2.4M4.6 12H2.2M18.9 5.1l-1.7 1.7M6.8 17.2l-1.7 1.7M18.9 18.9l-1.7-1.7M6.8 6.8L5.1 5.1"/></svg>
@@ -2097,6 +2099,6 @@
 </div>
 <div class="toast-stack" id="toasts" role="status" aria-live="polite" aria-atomic="false" aria-label="Notifications"></div>
 
-<script type="module" src="/src/main.js"></script>
+<script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

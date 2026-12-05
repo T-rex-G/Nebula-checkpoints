@@ -606,7 +606,7 @@ for (const forbidden of [
 ]) assert.strictEqual(shouldInclude(forbidden), false, forbidden);
 for (const allowed of [
   'apps/api/src/main.ts', '.env.example', '.gitignore', '.github/workflows/ci.yml',
-  'apps/web/src/legacy/app.js', 'public/vendor/marked/15.0.12/marked.min.js',
+  'apps/web/src/main.tsx', 'public/vendor/marked/15.0.12/marked.min.js',
   ...task6Artifacts
 ]) assert.strictEqual(shouldInclude(allowed), true, allowed);
 

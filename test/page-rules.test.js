@@ -57,7 +57,7 @@ const ITERATIONS = new Map([
   ['forEach', 0], ['map', 0], ['flatMap', 0], ['filter', 0], ['find', 0], ['findIndex', 0], ['findLast', 0], ['findLastIndex', 0],
   ['some', 0], ['every', 0], ['reduce', 1], ['reduceRight', 1]
 ]);
-const PAGE_STATE_MODULES = /(?:^|\/)(?:platform\/page-state\.ts|legacy\/app\.js|\.\/app\.js)$/;
+const PAGE_STATE_MODULES = /(?:^|\/)platform\/page-state\.ts$/;
 
 const OPTIONS = Object.freeze({
   allowJs: true, checkJs: false, noResolve: true, noLib: true, noEmit: true, types: [],
@@ -485,7 +485,6 @@ const HANDOFFS = Object.freeze({
   'paintCoreState <- me': 'reads the provider, a string, into whether the rail claims a connection (features/overview/overview-core.ts)',
   'placingFor <- me': 'reads the provider, cache scope and login into a frozen copy, as a selection is queued, and keeps nothing else (features/workbench/upload-queue.ts)',
   'placingFor <- work': 'reads the owner, repository and branch, strings, into a frozen copy, as a selection is queued (features/workbench/upload-queue.ts)',
-  'reader.setAvatar <- me': 'sets the two avatars\' address from the reader\'s avatar URL, a string, and keeps nothing (app/session.ts)',
   'record <- file': 'answers the same open file, read-only, or null, for the composition to read whether it has unsaved changes; it keeps nothing (app/dom.ts)',
   'record <- caps': 'answers the same capabilities, read-only, or null, for the composition to read each flag; it keeps nothing (app/dom.ts)',
   'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
@@ -507,7 +506,7 @@ if (require.main === module) {
   const cases = [];
   const check = (name, run) => cases.push([name, run]);
   const IMPORTS = "import { pageStore, state } from '../platform/page-state.ts';\nimport * as Other from './other.js';\n";
-  const planted = text => violations(path.join(PAGE, 'legacy', 'planted.js'), IMPORTS + text).map(([, slice, what]) => `${slice}: ${what}`);
+  const planted = text => violations(path.join(PAGE, 'app', 'planted.js'), IMPORTS + text).map(([, slice, what]) => `${slice}: ${what}`);
 
   check('no slice of the page is changed in place outside a mutate of it', () => {
     assert.deepStrictEqual(changes, []);
@@ -580,7 +579,7 @@ if (require.main === module) {
   check('a state of its own, or one hidden by a local of that name, is not the page\'s', () => {
     assert.deepStrictEqual(violations(path.join(PAGE, 'x.js'), 'const state = el(); state.dataset.state = "on";'), []);
     assert.deepStrictEqual(planted('function f(state) { state.dataset.x = 1; } { const state = {}; state.y = 2; }'), []);
-    assert.deepStrictEqual(planted("import { state as page } from './app.js';\npage.work.branch = b;"), ['work: assigns into the slice']);
+    assert.deepStrictEqual(planted("import { state as page } from '../platform/page-state.ts';\npage.work.branch = b;"), ['work: assigns into the slice']);
   });
 
   check('a mutate announces only the slice it names', () => {

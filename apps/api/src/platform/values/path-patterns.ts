@@ -4,7 +4,7 @@
  * segment, and `**` crosses them. A pattern ending in `/` names a folder and
  * covers everything beneath it: `docs/` covers what `docs` does, and `src/*\/`
  * what `src/*\/**` does. The page reads a pattern the same way
- * (protectedPatternMatch in apps/web/src/legacy/app.js).
+ * (protectedPatternMatch in apps/web/src/features/safeguards/protected-paths.ts).
  */
 import { cleanPath } from './text.ts';
 

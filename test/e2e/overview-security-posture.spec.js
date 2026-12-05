@@ -172,6 +172,15 @@ test('a repository named on the card opens its audit', async ({ page }) => {
   await expect(page).toHaveURL(/#\/sandbox\/demo@main\/audit$/);
 });
 
+/* The open findings the card counts are worked through in the findings inbox, which its link opens, unfiltered. */
+test('the card\'s link opens the findings inbox on every open finding', async ({ page }) => {
+  const card = await overview(page);
+  const link = card.getByRole('button', { name: 'Work through the 6 open findings' });
+  await (await ui.settle(link)).click();
+  await expect(page.locator('#page-findings')).toHaveClass(/active/);
+  await expect(page).toHaveURL(/#\/findings$/);
+});
+
 /*
  * A press on a repository's name is delivered even when the reading lands
  * under it. Every card on the screen waits for the press, not only this one:

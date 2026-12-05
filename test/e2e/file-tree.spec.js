@@ -124,7 +124,12 @@ test('a file pressed in the tree opens in the editor, and a folder opens beneath
   await expect(rowOf(page, 'a.txt')).not.toHaveClass(/\bactive\b/);
 });
 
-test('a protected file offers to unprotect, and a rename sends the path typed', async ({ page }) => {
+/*
+ * A rename is a write: it is sent with the head the branch was read at, so
+ * the server refuses it if the branch moved meanwhile, and the next write
+ * expects the head the rename left.
+ */
+test('a protected file offers to unprotect, and a rename sends the path typed against the head it was read at', async ({ page }) => {
   await mockTask20Api(page);
   await serveTree(page, [entry('a.txt')]);
   await page.route('**/api/safety', route => route.fulfill({ json: { readOnly: false, freezeSync: false, protected: { 'acme/demo': ['a.txt'] } } }));
@@ -138,5 +143,14 @@ test('a protected file offers to unprotect, and a rename sends the path typed', 
   await page.locator('#rnTo2').fill('docs/b.txt');
   await page.locator('#modalOk').click();
   await expect.poll(() => renames.length).toBe(1);
-  expect(renames[0]).toMatchObject({ from: 'a.txt', to: 'docs/b.txt', branch: 'main' });
+  expect(renames[0]).toMatchObject({ from: 'a.txt', to: 'docs/b.txt', branch: 'main', expectedHeadSha: 'b'.repeat(40) });
+  await expect(page.locator('#modal')).toBeHidden();
+  /* The tree read again after the rename, wherever it is shown. */
+  await expect(rowOf(page, 'a.txt')).toHaveCount(1);
+  await rowOf(page, 'a.txt').dispatchEvent('contextmenu');
+  await page.locator('#modalBody [data-mi="rename"]').click();
+  await page.locator('#rnTo2').fill('docs/c.txt');
+  await page.locator('#modalOk').click();
+  await expect.poll(() => renames.length).toBe(2);
+  expect(renames[1]).toMatchObject({ from: 'a.txt', to: 'docs/c.txt', branch: 'main', expectedHeadSha: 'c'.repeat(40) });
 });

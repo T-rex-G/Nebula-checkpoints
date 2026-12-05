@@ -6,7 +6,9 @@
  * than the page's memory, and keeps the branch; an
  * answer read for a repository the reader has since left is not laid over the
  * one they opened; a branch created is switched to with its shield and its
- * address; and the archive is fetched for the branch open.
+ * address; the archive is fetched for the branch open; the tree's own Refresh
+ * reads it again; the provider's rate is said; and the star read as the
+ * repository opens decides what the palette's star command does.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -162,6 +164,58 @@ test('the archive is fetched for the branch open', async ({ page }) => {
   expect(url.searchParams.get('ref')).toBe('main');
   await expect(page.locator('.toast').filter({ hasText: 'Preparing archive' })).toBeVisible();
 });
+
+/* The tree's own Refresh reads the folder list again from the server, standing on a desk and in the phone's drawer alike. */
+test('Refresh tree reads the tree again from the server', async ({ page }) => {
+  let trees = 0;
+  await openSandbox(page, async browser => {
+    browser.on('request', request => { if (new URL(request.url()).pathname === '/api/repo/sandbox/demo/tree') trees += 1; });
+  });
+  await expect.poll(() => trees).toBeGreaterThan(0);
+  const before = trees;
+  await (await sideControl(page, '#refreshTreeBtn')).click();
+  await expect.poll(() => trees).toBe(before + 1);
+});
+
+/*
+ * The provider's rate is said beside the header once a repository is open:
+ * the calls left of the hour's allowance, in amber once fewer than 200 are
+ * left. The chip is set whatever the width; a phone's header does not show it.
+ */
+for (const [remaining, amber] of [[4321, false], [150, true]]) {
+  test(`the provider's rate is said beside the header once a repository is open${amber ? ', in amber when it runs low' : ''}`, async ({ page }) => {
+    await openSandbox(page, async browser => {
+      await browser.route(url => url.pathname === '/api/rate', route => route.fulfill({ json: { remaining, limit: 5000 } }));
+    });
+    await expect(page.locator('#rateChip')).toHaveJSProperty('hidden', false);
+    await expect(page.locator('#rateVal')).toHaveText(`${remaining}/5000`);
+    expect(await page.locator('#rateChip').evaluate(chip => chip.style.color)).toBe(amber ? 'var(--amber)' : '');
+  });
+}
+
+/*
+ * Whether the repository is starred is read as it opens, so the palette's one
+ * command unstars a repository already starred and stars one that is not.
+ */
+for (const starred of [true, false]) {
+  test(`the star read as the repository opens decides that the palette ${starred ? 'unstars' : 'stars'} it`, async ({ page }) => {
+    let read = 0;
+    const sent = [];
+    await openSandbox(page, async browser => {
+      await browser.route(url => url.pathname === '/api/repo/sandbox/demo/star', route => {
+        if (route.request().method() === 'GET') { read += 1; return route.fulfill({ json: { starred } }); }
+        sent.push(route.request().method());
+        return route.fulfill({ json: { starred: !starred } });
+      });
+    });
+    await expect.poll(() => read).toBe(1);
+    await (await ui.action(page, 'Command palette')).click();
+    await ui.palette(page).fill('Star / unstar this repo');
+    await page.locator('#paletteList .pal-item').filter({ has: page.getByText('Star / unstar this repo', { exact: true }) }).first().click();
+    await expect.poll(() => sent).toEqual([starred ? 'DELETE' : 'PUT']);
+    await expect(page.locator('.toast').filter({ hasText: starred ? 'Unstarred' : '\u2605 Starred' })).toBeVisible();
+  });
+}
 
 /* A commit straight to a protected branch is asked about first, and once for that branch. */
 test('a commit to a protected branch asks first, and the question is not asked again', async ({ page }) => {

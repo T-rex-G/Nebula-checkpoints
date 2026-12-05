@@ -44,6 +44,27 @@ export function attached(node: unknown): boolean {
   return node instanceof Node && document.contains(node);
 }
 
+/*
+ * The editor, as the composition reaches it: its options set and drawn again,
+ * its cursor placed and brought into view, and focus given to it. Each is
+ * asked of the value before it is called one; null with no editor made.
+ */
+export interface Editor {
+  setOption(name: string, value: unknown): void;
+  refresh(): void;
+  setCursor(at: unknown): void;
+  scrollIntoView(at: unknown, margin: number): void;
+  focus(): void;
+}
+const EDITOR_METHODS = ['setOption', 'refresh', 'setCursor', 'scrollIntoView', 'focus'] as const;
+export function editor(value: unknown): Editor | null {
+  return isEditor(value) ? value : null;
+}
+function isEditor(value: unknown): value is Editor {
+  const candidate = record(value);
+  return !!candidate && EDITOR_METHODS.every(name => typeof candidate[name] === 'function');
+}
+
 /* A record the page keeps -- who is signed in, the editor -- read field by field; null for anything else. */
 export function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return isRecord(value) ? value : null;

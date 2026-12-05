@@ -247,14 +247,14 @@ function survey(source, checker) {
   }
 
   /*
-   * The composition's `record` (app/dom.ts) answers the very record it is
-   * handed, narrowed for reading, so what it answers is followed as that
-   * record: a slice read through it is still the slice, and what is handed
+   * The composition's `record` and `editor` (app/dom.ts) answer the very
+   * value they are handed, narrowed, so what they answer is followed as that
+   * value: a slice read through it is still the slice, and what is handed
    * on from it still a hand-off of the slice.
    */
   function passesThrough(callee) {
     return declarationOf(callee).some(declaration => ts.isImportSpecifier(declaration)
-      && (declaration.propertyName || declaration.name).text === 'record'
+      && ['record', 'editor'].includes((declaration.propertyName || declaration.name).text)
       && ts.isStringLiteral(declaration.parent.parent.parent.moduleSpecifier)
       && /(?:^|\/)app\/dom\.ts$|^\.\/dom\.ts$/.test(declaration.parent.parent.parent.moduleSpecifier.text));
   }
@@ -469,6 +469,7 @@ const HANDOFFS = Object.freeze({
   'CodeMirror <- settings': 'takes the editor options, strings, numbers and flags, and keeps a copy of its own',
   'atPlace <- me': 'compares the provider, cache scope and login with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
   'atPlace <- work': 'compares the owner, repository and branch with those a queued file was given, and keeps nothing (features/workbench/upload-queue.ts)',
+  'editor <- cm': 'answers the same editor, or null when none is made, for the composition to set its options; it keeps nothing (app/dom.ts)',
   'greeting <- me': 'reads the reader\'s name or login, strings, into the overview\'s greeting (features/overview/overview-core.ts)',
   'isProtectedBranch <- work': 'finds the named branch in the repository\'s list and reads whether it is protected, changing nothing (repository-branches.ts\'s branchProtected)',
   'limitsKnown <- runtime': 'reads the four limits, numbers, into a flag (features/access/login-screen.ts\'s runtimeLimitsKnown)',
@@ -481,7 +482,6 @@ const HANDOFFS = Object.freeze({
   'placingFor <- me': 'reads the provider, cache scope and login into a frozen copy, as a selection is queued, and keeps nothing else (features/workbench/upload-queue.ts)',
   'placingFor <- work': 'reads the owner, repository and branch, strings, into a frozen copy, as a selection is queued (features/workbench/upload-queue.ts)',
   'reader.setAvatar <- me': 'sets the two avatars\' address from the reader\'s avatar URL, a string, and keeps nothing (app/session.ts)',
-  'record <- cm': 'answers the same editor, read-only, or null, for the composition to ask whether it can be given options; it keeps nothing (app/dom.ts)',
   'record <- caps': 'answers the same capabilities, read-only, or null, for the composition to read each flag; it keeps nothing (app/dom.ts)',
   'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
   'record <- work': 'answers the same open repository, read-only, or null, for the composition to read its owner and name; it keeps nothing (app/dom.ts)',

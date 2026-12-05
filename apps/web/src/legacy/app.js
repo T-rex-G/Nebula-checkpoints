@@ -32,8 +32,6 @@ import { createGovernance } from '../features/governance/governance-actions.ts';
 import { render as drawGovernance } from '../features/governance/GovernanceView.tsx';
 import RenderedAudit from '../features/parallax/RenderedAudit.tsx';
 import { POSTURE_TTL_MS } from '../features/posture/posture-controller.ts';
-import RepoSigil from '../features/repositories/repo-sigil.ts';
-import TrustUI from '../features/trust/TrustViews.tsx';
 import * as AuditScreen from '../features/uranus/AuditScreen.tsx';
 import * as AuditMemory from '../features/uranus/audit-memory.ts';
 import * as AuditReports from '../features/uranus/audit-reports.ts';
@@ -63,24 +61,19 @@ import { composeShell } from '../app/shell.ts';
 import { composeChrome } from '../app/chrome.ts';
 import { composeSession } from '../app/session.ts';
 import { composeHome } from '../app/home.ts';
+import { composeRepository } from '../app/repository.ts';
+import { branchHead as currentHeadSha, guardedWrite, rememberHead, visiting as visitingRepository, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
 import { formatSize as fmtSize, textFromBase64 as b64ToUtf8, timeAgo } from '../platform/text.ts';
 import { localStore as offlineStorage } from '../platform/storage.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
-import { repositoryReference, sessionHost } from '../features/repositories/repository-reference.ts';
-import { createRepositoryOpener } from '../features/repositories/repository-opener.ts';
-import { createRepositoryPicker } from '../features/repositories/repository-picker-controller.ts';
 import { pickTool } from '../features/repositories/repository-picker.ts';
-import { createRepositoryHeader } from '../features/repositories/repository-header-controller.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
-import { createFilesPanel } from '../features/workbench/files-panel.ts';
 import { DISPOSITION_WORDS as EXPOSURE_DISPOSITION_WORDS, historyPreferred, ruleLabel as exposureRuleLabel } from '../features/exposure/exposure-words.ts';
 import { createExposure } from '../features/exposure/exposure-controller.ts';
 import { createExposureView } from '../features/exposure/exposure-view.ts';
 import { bindExposureControls } from '../features/exposure/exposure-controls.ts';
-import { createFileTree } from '../features/workbench/file-tree.ts';
-import { createItemMenu } from '../features/workbench/item-menu.ts';
 import { createSafety } from '../features/safeguards/safety-controller.ts';
 import { createSafeguards } from '../features/safeguards/safeguards-screen.ts';
 import { createFileIndex } from '../features/workbench/file-index.ts';
@@ -89,36 +82,17 @@ import { createRepositoryDeletion } from '../features/repositories/repository-de
 import { createSnapshotRecovery } from '../features/safeguards/snapshot-recovery.ts';
 import { createRepositoryExports } from '../features/safeguards/repository-exports.ts';
 import { createSecurityScan } from '../features/safeguards/security-scan.ts';
-import { createWorkspace } from '../features/workbench/workspace.ts';
 import { createSiteCheck } from '../features/parallax/site-check.ts';
 import { AUDIT_POLL, createAuditController, transientAuditError as isTransientAudit } from '../features/uranus/audit-controller.ts';
 import { createAuditHistory } from '../features/uranus/audit-history-controller.ts';
 import { TRIAGE_EVENT_WORD, auditDay, auditMoment, createAuditTriage } from '../features/uranus/audit-triage-controller.ts';
-import { nameRepository } from '../features/repositories/repository-header.ts';
-import { VISITOR_TABS, forgetRepository, recentRepositories as readRecentRepositories } from '../features/repositories/recent-repositories.ts';
+import { VISITOR_TABS, forgetRepository } from '../features/repositories/recent-repositories.ts';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const isMobile = () => window.matchMedia('(max-width:900px)').matches;
 const NV_PRODUCT_NAME = 'Nebulaverse-X';
 
-
-function branchRecord(branch = state.work && state.work.branch) {
-  return state.work && Array.isArray(state.work.branches) ? state.work.branches.find(item => item.name === branch) : null;
-}
-function currentHeadSha(branch = state.work && state.work.branch) {
-  const record = branchRecord(branch);
-  return record && /^[0-9a-f]{40}$/i.test(record.sha || '') ? record.sha : '';
-}
-function guardedWrite(extra = {}, branch = state.work && state.work.branch) {
-  const expectedHeadSha = currentHeadSha(branch);
-  return expectedHeadSha ? { ...extra, expectedHeadSha } : extra;
-}
-function rememberHead(commit, branch = state.work && state.work.branch) {
-  if (!/^[0-9a-f]{40}$/i.test(String(commit || ''))) return;
-  const record = branchRecord(branch);
-  if (record) pageStore.mutate('work', () => { record.sha = String(commit); });
-}
 
 /* ---------------- fetch helper (platform/transport.ts) ---------------- */
 /*
@@ -300,16 +274,16 @@ $('#backBtn').addEventListener('click', () => {
 });
 /* ================= WORKSPACE ================= */
 /*
- * The workspace (features/workbench/workspace.ts). Everything on screen that
- * belongs to one repository is cleared together when another is opened --
- * before the first await, so no section is drawn with the last repository's
- * findings under the new one's name, and every request still in flight for
- * it (an audit poll, a scan status, a graph load, a branch-rule read) lands
- * on a view that is no longer its own and is dropped. Refresh reads the tool
- * open again, and another branch draws again the tools that belong to one.
+ * The repository open in the workbench (app/repository.ts): opened, named and
+ * let go of; another chosen when a tool asks for one; its header's controls;
+ * the files card; the file tree and an entry's menu; and the provider's rate.
+ * Each tool's views, cleared together when another repository is opened and
+ * read again by Refresh, are named here.
  */
-const workspace = createWorkspace({
-  tab: () => currentTab(),
+const repository = composeRepository(shell, chrome, {
+  arriving: () => reader.arriving(),
+  currentTab: () => currentTab(),
+  switchTab: tab => switchTab(tab),
   views: [
     () => clearGovernanceState(),
     () => clearExposureState(),
@@ -317,7 +291,6 @@ const workspace = createWorkspace({
     () => safeguards.reset(),
     () => { const view = neuralView.loaded(); if (view) view.reset(); }
   ],
-  tree: { forgetIndex: () => { state.fileIndex = null; }, load: () => loadTree('', $('#tree'), true) },
   commits: { reset: () => commitList.clear(), load: () => commitList.load(true) },
   reread: {
     pulls: () => loadPRs(),
@@ -335,31 +308,9 @@ const workspace = createWorkspace({
     audit: () => paintAudit(),
     neural: () => { const view = neuralView.loaded(); if (view) view.refresh(); }
   },
-  file: () => state.file,
-  openFile: path => openFile(path)
-});
-function resetRepositoryViews() { workspace.resetViews(); }
-/*
- * A repository opened into the workbench (features/repositories/repository-opener.ts):
- * the last one let go of first, named as typed then as the provider spells it,
- * read-only when it is somebody else's, its trust summary drawn for it alone
- * (repository-trust.ts), and a failure back to the list with focus on what
- * was pressed. Resolves true when this repository is the one open at the end,
- * false when it could not be opened, and null when another was opened
- * meanwhile -- that open owns the workbench.
- */
-const repositoryOpener = createRepositoryOpener({
-  state,
-  api: path => api(path),
-  arriving: () => reader.arriving(),
-  pressed: () => {
-    const active = document.activeElement;
-    return active instanceof HTMLElement && active !== document.body ? active : null;
-  },
-  showPage: name => showPage(name),
-  resetViews: () => resetRepositoryViews(),
+  openFile: path => openFile(path),
+  closeFile: () => closeFile(),
   emptyWorkbench: () => {
-    fileTree.wait($('#tree'));
     closeFile();
     state.staged = []; renderStagedCount();
     state.fileIndex = null;
@@ -371,132 +322,30 @@ const repositoryOpener = createRepositoryOpener({
     comparison.clear();
     batchCommit.clear();
   },
-  name: (owner, repo) => nameRepository($('#workRepoName'), document, owner, repo),
-  badges: (privateRepo, visitor) => {
-    $('#workPrivateBadge').hidden = !privateRepo;
-    $('#workVisitorBadge').hidden = !visitor;
-    document.body.classList.toggle('repo-visitor', visitor);
+  forgetWork: () => {
+    batchCommit.clear();
+    const view = neuralView.loaded();
+    if (view) view.reset();
   },
-  readOnly: visitor => { if (state.cm) state.cm.setOption('readOnly', visitor); },
-  branches: (names, defaultBranch) => {
-    fillBranchSelect($('#branchSelect'), names, defaultBranch);
-    fillBranchSelect($('#cmpBase'), names, defaultBranch);
-    fillBranchSelect($('#cmpHead'), names, names.find(n => n !== defaultBranch) || defaultBranch);
-  },
-  arrive: () => {
-    refreshShield();
-    switchTab('editor');
-    loadTree('', $('#tree'), true);
-    refreshRate();
-    saveRoute();
-  },
-  drawTrust: summary => TrustUI.renderSummary(summary),
-  presentError: error => presentError(error),
-  star: (work, starred) => pageStore.mutate('work', () => { work.starred = starred; }),
-  storage: () => localStorage
-});
-/* The account is leaving: a repository still opening for it never finishes opening, and its graph goes. */
-function forgetRepositoryWork() {
-  repositoryOpener.forget();
-  batchCommit.clear();
-  const view = neuralView.loaded();
-  if (view) view.reset();
-}
-function openRepo(owner, repo) { return repositoryOpener.open(owner, repo); }
-
-/*
- * A security tool chosen before a repository is: rather than refusing, it
- * asks which one, and lands in the tool (features/repositories/repository-picker.ts
- * and repository-picker-controller.ts). The recent list is names only, under
- * the nv_recent: prefix the account-boundary purge removes.
- */
-/* The recent list and who is visiting (features/repositories/recent-repositories.ts). */
-function recentRepositories() { return readRecentRepositories(() => localStorage); }
-function visitingRepository() { return Boolean(state.work && state.work.visitor); }
-const repositoryPicker = createRepositoryPicker({
-  state,
-  api: path => api(path),
-  modal: request => modal(request),
-  owner: () => modalOwner(),
-  closeModal: confirmed => closeModal(confirmed),
-  okButton: () => $('#modalOk'),
-  railMark: target => {
-    const mark = document.querySelector(`.nv-rail-item[data-rail="${target}"] .nv-rail-i`);
-    return mark ? mark.outerHTML : '';
-  },
-  coarse: () => Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches),
-  doc: document,
-  sigil: fullName => RepoSigil.render(fullName),
-  timeAgo: iso => timeAgo(iso),
-  host: () => sessionHost(),
-  recent: () => recentRepositories(),
-  reference: text => repositoryReference(text),
-  append: fresh => pageStore.mutate('repos', repos => { repos.push(...fresh); }),
-  open: (owner, name) => openRepo(owner, name),
-  switchTab: tool => switchTab(tool)
-});
-function pickRepository(target, pickOptions = {}) { return repositoryPicker.pick(target, pickOptions); }
-/*
- * The repository header's controls (features/repositories/repository-header-controller.ts
- * and repository-branches.ts): the repository read again and laid over the
- * one open in place, the branch chosen and its shield, a branch created and
- * switched to, the star and the archive.
- */
-const repositoryHeader = createRepositoryHeader({
-  state,
-  api: (path, options) => api(path, options),
-  mutateWork: change => pageStore.mutate('work', change),
-  doc: document,
-  branchSelect: () => $('#branchSelect'),
-  compareBase: () => $('#cmpBase'),
-  compareHead: () => $('#cmpHead'),
-  shield: () => $('#branchShield'),
-  modal: request => modal(request),
-  newBranchName: () => $('#nbName').value,
-  toast: (message, kind) => toast(message, kind),
-  presentError: error => presentError(error),
-  haptic: () => hapt(),
+  saveRoute: () => saveRoute(),
   closeDrawer: () => closeDrawer(),
-  closeFile: () => closeFile(),
-  reloadTree: () => reloadTree(),
-  reloadView: () => reloadView(),
-  forget: () => transport.cache.clear(),
-  resetCommits: () => resetCommits(),
-  branchChanged: () => workspace.branchChanged(),
-  refreshRate: () => refreshRate(),
-  saveRoute: () => saveRoute()
+  isProtected: path => isProtectedPath(path),
+  moveFolder: path => moveFolderFlow(path),
+  deleteFolder: path => deleteFolderFlow(path),
+  toggleProtect: path => toggleProtect(path)
 });
-function refreshRepoMetadata() { return repositoryHeader.refresh(); }
-function toggleStar() { return repositoryHeader.toggleStar(); }
-function refreshShield() { repositoryHeader.refreshShield(); }
-function downloadZip() { repositoryHeader.downloadZip(); }
+const { workspace, fileTree } = repository;
+function forgetRepositoryWork() { repository.forget(); }
+function openRepo(owner, repo) { return repository.open(owner, repo); }
+function pickRepository(target, pickOptions = {}) { return repository.picker.pick(target, pickOptions); }
+function refreshRepoMetadata() { return repository.header.refresh(); }
+function toggleStar() { return repository.header.toggleStar(); }
+function downloadZip() { repository.header.downloadZip(); }
 function fillBranchSelect(select, names, selected) { fillBranches(document, select, names, selected); }
 function branchProtected(name) { return isProtectedBranch(state.work, name); }
 function reloadTree() { workspace.reloadTree(); }
-function resetCommits() { workspace.resetCommits(); }
-function reloadView() { workspace.reloadView(); }
-$('#syncBtn').addEventListener('click', () => repositoryHeader.sync());
-$('#branchSelect').addEventListener('change', e => repositoryHeader.changeBranch(e.target.value));
-$('#newBranchBtn').addEventListener('click', () => repositoryHeader.createBranch());
-$('#refreshTreeBtn').addEventListener('click', () => reloadTree());
-$('#zipBtn').addEventListener('click', () => downloadZip());
-
-/* The files card stepping aside on a desk (features/workbench/files-panel.ts). */
-const filesPanel = createFilesPanel({
-  storage: () => localStorage,
-  workspace: () => $('#page-work .workspace'),
-  side: () => $('#side'),
-  toggle: () => $('#filesToggle'),
-  mobile: () => isMobile(),
-  onWork: () => Boolean($('#page-work')?.classList.contains('active')),
-  active: () => document.activeElement
-});
-$('#filesToggle')?.addEventListener('click', () => filesPanel.set(!filesPanel.hidden()));
-$('#filesCollapse')?.addEventListener('click', () => filesPanel.set(true));
-document.addEventListener('keydown', event => filesPanel.shortcut(event));
-window.addEventListener('resize', () => filesPanel.apply());
-filesPanel.apply();
-const wPath = () => `${state.work.owner}/${state.work.repo}`;
+function refreshRate() { return repository.refreshRate(); }
+function loadTree(dirPath, host, isRoot) { return repository.loadTree(dirPath, host, isRoot); }
 
 /*
  * Governance at work (features/governance/governance-actions.ts): the Policy
@@ -608,63 +457,6 @@ function filterExposure() { exposureScreen.filter(); }
 function loadExposure(options) { return exposureScreen.load(options); }
 
 governance.wire($('#govRoot'));
-
-async function refreshRate() {
-  try {
-    const r = await api('/api/rate');
-    $('#rateChip').hidden = false;
-    $('#rateVal').textContent = `${r.remaining}/${r.limit}`;
-    $('#rateChip').style.color = r.remaining < 200 ? 'var(--amber)' : '';
-  } catch {}
-}
-
-/* ---------------- tree ---------------- */
-/*
- * The file tree (features/workbench/file-tree.ts): a folder read and drawn, a
- * folder opened in place, a file opened, the editor told whether there is
- * anything to pick; a reading for another repository, branch or a later read
- * dropped. An entry's menu (features/workbench/item-menu.ts): open, rename,
- * download, protect and delete, heard by that menu alone and carried out on
- * the repository it was opened on.
- */
-const itemMenu = createItemMenu({
-  doc: document,
-  body: () => $('#modalBody'),
-  renameTo: () => $('#rnTo2').value,
-  modal: request => modal(request),
-  closeModal: confirmed => closeModal(confirmed),
-  capabilities: body => CapabilityUI.apply(body),
-  isProtected: path => isProtectedPath(path),
-  work: () => state.work,
-  api: (path, options) => api(path, options),
-  guardedWrite: extra => guardedWrite(extra),
-  rememberHead: commit => rememberHead(commit),
-  toast: (message, kind) => toast(message, kind),
-  openFile: path => openFile(path),
-  fileOpen: () => state.file,
-  closeFile: () => closeFile(),
-  reloadTree: () => reloadTree(),
-  deleteFolder: path => deleteFolderFlow(path),
-  moveFolder: path => moveFolderFlow(path),
-  toggleProtect: path => toggleProtect(path),
-  haptic: ms => hapt(ms),
-  timers: { set: (run, ms) => setTimeout(run, ms), clear: handle => clearTimeout(handle) }
-});
-const fileTree = createFileTree({
-  doc: document,
-  $: selector => $(selector),
-  rows: () => $$('.tree-item'),
-  shownRows: () => $$('#tree [role="treeitem"]').filter(row => row.getClientRects().length > 0),
-  api: path => api(path),
-  work: () => state.work,
-  visiting: () => visitingRepository(),
-  size: bytes => fmtSize(bytes),
-  attachMenu: (row, entry) => itemMenu.attach(row, entry),
-  openFile: path => openFile(path),
-  find: words => { state.pendingFind = words; },
-  closeDrawer: () => closeDrawer()
-});
-function loadTree(dirPath, host, isRoot) { return fileTree.load(dirPath, host, isRoot); }
 
 /* ================= SAFEGUARDS ================= */
 /*
@@ -947,7 +739,7 @@ const snapshotRecovery = createSnapshotRecovery({
   toast: (message, kind) => toast(message, kind),
   download: (name, text, type) => dlFile(name, text, type),
   snapshotTaken: () => { invalidatePosture(); if (currentTab() === 'safeguards') renderSafeguards(); },
-  restored: () => { repositoryHeader.refresh().catch(() => {}); reloadTree(); }
+  restored: () => { repository.header.refresh().catch(() => {}); reloadTree(); }
 });
 function snapshotFlow() { return snapshotRecovery.snapshot(); }
 /*
@@ -1060,14 +852,6 @@ const repositoryDeletion = createRepositoryDeletion({
 function moveFolderFlow(dirPath) { return folderFlows.move(dirPath); }
 function deleteFolderFlow(dirPath) { return folderFlows.remove(dirPath); }
 function deleteRepoFlow() { return repositoryDeletion.remove(); }
-
-/*
- * Code search (features/workbench/file-tree.ts): the paths whose contents
- * match, in the tree's place, each opening its file with the words to find.
- */
-$('#codeSearch').addEventListener('keydown', e => {
-  if (e.key === 'Enter') fileTree.search(e.target.value, $('#tree'));
-});
 
 /* ---------------- editor ---------------- */
 
@@ -1566,9 +1350,9 @@ $$('.nv-rail-item').forEach(item => item.addEventListener('click', () => {
   if (target === 'site') return siteCheck.openFromRail();
   /* A repository still opening is the one the tool is for: it lands there once it answers. */
   if (!state.work && state.opening) {
-    const opening = repositoryOpener.generation();
+    const opening = repository.opener.generation();
     return state.opening.then(() => {
-      if (opening !== repositoryOpener.generation() || !state.work) return;
+      if (opening !== repository.opener.generation() || !state.work) return;
       if (isRepositoryTool(target)) switchTab(target);
     });
   }

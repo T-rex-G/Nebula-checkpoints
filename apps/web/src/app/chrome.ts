@@ -34,7 +34,7 @@ import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { watchSpotlights } from '../components/spotlight.ts';
 import type { ToastKind } from '../components/toasts.ts';
 import type { Shell } from './shell.ts';
-import { attached, element, find, findAll, need, pressed, record } from './dom.ts';
+import { attached, editor, element, find, findAll, need, pressed, record } from './dom.ts';
 
 export interface ChromeHooks {
   /* The workbench is being left: the Time Machine, which belongs to it, closes. */
@@ -66,16 +66,6 @@ export interface Chrome {
   /* The sign-in screen, with the controlled alpha's two panels where its gate is on. */
   readonly showSignIn: () => void;
   readonly openSettings: () => Promise<void>;
-}
-
-/* The editor, as how the page looks reaches it: its options set, and drawn again. */
-interface EditorLook {
-  setOption(name: string, value: unknown): void;
-  refresh(): void;
-}
-function isEditorLook(value: unknown): value is EditorLook {
-  const editor = record(value);
-  return !!editor && typeof editor.setOption === 'function' && typeof editor.refresh === 'function';
 }
 
 /* A control of Settings as its panel reads it: an input as it is, a list's choice with nothing to tick. */
@@ -220,7 +210,7 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
     viewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
     startViewTransition: viewTransition,
     repaintVisuals: () => Visuals.repaint(),
-    editor: () => (isEditorLook(state.cm) ? state.cm : null)
+    editor: () => editor(state.cm)
   });
   document.addEventListener('click', event => look.onClick(pressed(event.target)));
   /* The Design choices are a radio group: the arrows move the choice, and the group is one tab stop. */

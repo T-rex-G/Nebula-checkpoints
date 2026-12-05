@@ -13,7 +13,8 @@
  * session is known and not before; a refused change starts the page again as
  * who is still signed in; and the list of repositories is one account's,
  * once, however many listings were in flight and whoever was signed in when
- * they were asked.
+ * they were asked; and a repository still opening when its reader signs out
+ * never opens.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -247,6 +248,31 @@ test('the last account removed leaves the page at sign-in, with nobody to start 
   await expect(sheet).toBeHidden();
   await expect(ui.screen(page, 'login')).toBeVisible();
   expect(session.asked, 'nobody is asked who they are').toBe(0);
+});
+
+/*
+ * A repository still opening when its reader signs out is never opened: its
+ * answer, once it lands, opens nothing and reads nothing more for anybody.
+ */
+test('a repository still opening when its reader signs out never opens', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  let release = () => {};
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(url => new URL(url).pathname === '/api/repo/sandbox/demo', async route => { await held; await route.fallback(); });
+  const after = [];
+  await page.goto('/');
+  const repos = await ui.enterRepositories(page);
+  await repos.locator('.repo-card', { hasText: 'demo' }).first().click();
+  await expect(page.locator('#page-work')).toHaveClass(/active/);
+  await page.evaluate(() => document.querySelector('#logoutBtn').click());
+  await expect(ui.screen(page, 'login')).toBeVisible();
+  page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/repo/sandbox/demo/')) after.push(new URL(request.url()).pathname); });
+  release();
+  await page.waitForTimeout(1000);
+  await screenSettled(page);
+  await expect(ui.screen(page, 'login')).toBeVisible();
+  await expect(page.locator('#page-work')).not.toHaveClass(/active/);
+  expect(after).toEqual([]);
 });
 
 test('two listings in flight list each repository once', async ({ page }) => {

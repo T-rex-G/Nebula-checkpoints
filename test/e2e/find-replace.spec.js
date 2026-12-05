@@ -180,3 +180,18 @@ test('a file in a repository the reader cannot change is searched, and not offer
   await expect(count(page)).toHaveText('2/4');
   expect(await value(page)).toBe(TEXT);
 });
+
+/*
+ * The editor is made once and kept: it is read-only while somebody else's
+ * repository is open, and writable again once the reader's own is opened in
+ * its place.
+ */
+test('the editor kept from a repository the reader cannot change is writable again for one they can', async ({ page }) => {
+  await editor(page, { repository: 'Octo/Spoon-Knife' });
+  const readOnly = () => page.evaluate(() => document.querySelector('#tab-editor .CodeMirror').CodeMirror.getOption('readOnly'));
+  expect(await readOnly()).toBe(true);
+  await page.evaluate(() => { location.hash = '#/sandbox/demo@main/editor/src/a.js'; });
+  await expect(page.locator('#workRepoName')).toHaveText('sandbox/demo');
+  await expect(page.locator('body')).not.toHaveClass(/repo-visitor/);
+  await expect.poll(readOnly).toBe(false);
+});

@@ -951,6 +951,16 @@ The run-time comment stripper, the `?v=` asset stamp derived from the version, t
 
 **Consequence:** Restyling or restructuring the markup is a separate, later decision; this mission changes how the page is built, not what it is.
 
+**Implemented, Phase E (recorded in Phase G).** The browser suite compared the contract on every run, and no deviation was ever listed: `test/oracles/dom-contract-deviations.json` was never created. Five changes the interface made on purpose re-recorded the contract instead, each in the commit that made it, which names the change:
+
+- the file tree's notes (66b5553);
+- the files drawer's name (16f56ac);
+- the code search field's name, with the tree's own name now carried only while it has rows (362224c);
+- the pull request list's rows as buttons (69310e3);
+- the upload's Browse control's name (5ab8293).
+
+Each change added a class, a role or an accessible name. The one token removed is the tree's name, which the tree now carries only while it has rows. A re-recording carries its reason in its commit rather than in the deviations file this decision names, and the [mission report](mission/REPORT.md) records that as a departure from the decision's letter.
+
 ## ADR-094 — Module boundaries, cycles and the route surface are enforced, not described
 
 **Status:** Accepted owner decision, 18 October 2026.

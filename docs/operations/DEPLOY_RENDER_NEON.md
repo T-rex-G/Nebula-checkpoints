@@ -26,10 +26,16 @@ Create or update the Blueprint from that repository. Confirm the review screen s
 The Blueprint runs:
 
 ```text
-Build: npm ci --omit=dev
+Build: npm ci && npm run build && npm prune --omit=dev
 Start: npm start
 Health check: /healthz
 ```
+
+The build installs every dependency, builds the page into `dist/web` and then
+prunes the build tools, so the running service carries only its runtime
+dependencies and the built page. The server refuses to start without that
+build. A service created before the page was built, whose build command is
+still `npm ci --omit=dev`, must take this command before it runs this release.
 
 ## 3. Environment
 

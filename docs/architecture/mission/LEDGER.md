@@ -4086,3 +4086,21 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - a scope, a GitHub App token, a catalogue or a batch hashed over another form;
   - a copy written again elsewhere.
 - **Checks.** The verify job's gates with the seven PostgreSQL suites, the production audit, the secret scan and the staging gate; every server-backed suite of the security foundation and the GitHub App; and the release test and the secret scan in the landing's checkout.
+
+### G4 — The documents tell the truth about the code; the mission's report
+
+- **What was wrong.**
+  - **The README's run steps** said `npm ci`, then `npm start`. The server starts only once the page is built, so a fresh checkout could not run as the README said. The README now builds the page first and says why.
+  - **The deployment guide's build command** was `npm ci --omit=dev`. That cannot build the page, and it has not been the Blueprint's command since the page was built (ADR-091). The guide now names the Blueprint's command, and says that a service created before must take it. The production service recorded at the baseline still had the old command.
+  - **The architecture document** described the service's boundaries but not its code. A new section describes the server, the page, the contracts, the database, the tooling and the tests as they are, each statement checked against the tree.
+  - **ADR-093** said a deviation from the DOM contract passes only when listed in its deviations file. None was ever listed. Instead, five intended changes re-recorded the contract in their own commits, and the decision now records them.
+- **The report.** `docs/architecture/mission/REPORT.md` measures what changed, says what was held, lists the phases, and names what is the owner's to decide: ADR-087's chrome, the build command a deployment needs, the hosted qualification, and Phases R, Q and H. It is entered in the documentation manifest.
+- **Gate G.** The residue the register named is removed with its proof (G1–G3). The documents describe the code as it is (G4), and the report is written. Two departures are recorded rather than claimed: ADR-087's chrome (Gate E) and ADR-093's re-recordings.
+- **Tests.** `test/render-public-alpha-contract.test.js`: the guide names the Blueprint's build and start commands. `test/documentation-architecture.test.js`: the README builds the page after installing and before starting the server.
+- **Mutants.** 5, every one caught:
+  - the guide's old build command;
+  - another start command;
+  - the README without the build;
+  - the README building after the server starts;
+  - the architecture document linking a report that is not there.
+- **Checks.** The documentation check and the inventory; the documentation, continuity, deployment, hardening, release and package contracts; and the release test and secret scan in the landing's checkout.

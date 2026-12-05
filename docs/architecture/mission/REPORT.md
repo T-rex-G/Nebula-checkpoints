@@ -1,0 +1,72 @@
+# Architecture mission report
+
+The owner approved *Architecture Foundation — Independent Review and Execution
+Plan, Revision 2* on 18 October 2026, starting from baseline `3bf017a`
+([BASELINE.md](BASELINE.md)). This report closes the plan's Phase G. Phases A
+to G are complete on the mission's branch. Phases R and Q (the dress rehearsal,
+then the freeze and final qualification) and Phase H (the decision) are the
+owner's to authorize. The evidence for every line below is in the
+[ledger](LEDGER.md), one entry per checkpoint, with the tests, mutants and
+checks each one ran.
+
+## What changed
+
+| | At the baseline | Now | Held by |
+|---|---|---|---|
+| The server | `server.js` (8,925 lines) and 96 server files in `src/`, JavaScript | 285 files of strict TypeScript under `apps/api/src`: ten modules on a shared platform, composed in one root; no JavaScript | `npm run typecheck`; the route oracles |
+| The page | classic scripts: 418 functions and 22 library objects reachable from any script on the page; `app.js` alone was 10,612 lines when E4 began | 196 strict TypeScript modules and 19 React files under `apps/web/src`, composed by `main.tsx`; no JavaScript; nothing published on `window`; no check reads its source as text | `test/e2e/no-globals.spec.js`, `test/page-rules.test.js`, `test/page-reads.test.js` |
+| Shared contracts | none | 15 platform-free modules in `packages/contracts/src`, loaded by the server, the page and the tooling | `test/contracts.test.js` |
+| The build | comment stripping at run time, `?v=` stamping, a hand-kept precache list, vendored copies served by a `/vendor/*` route with a CDN fallback | Vite builds the page into `dist/web` with content-hashed names and a generated precache list; packages are bundled; the vendor route and its copies are gone | the build check, built twice to the same digest |
+| Release identity | the source fingerprint alone | source, served page and compiled server, each held by the hosted gates | `test/deployment-identity.test.js` |
+| The unit gate | 394 programs chained by hand across four package scripts | every `test/*.test.js` found on disk (395), with 17 PostgreSQL programs left by name to the scripts CI runs | `test/run-unit-tests.test.js`, `test/package-contract.test.js` |
+| Canonical JSON | 12 copies writing 3 forms | 4 copies writing 2 forms, one per trust domain | `test/canonical-json-forms.test.js` |
+
+## What was held
+
+- **The server's surface.** The route policy (194 routes and 13 pipeline steps,
+  in order) and the negative-request matrix (1,008 refusals and answers across
+  8 caller contexts) were recorded from the monolith in A1–A3 and have never
+  been re-recorded. The server is held to them on every unit run. The
+  differences are the two intended removals listed with their reasons in
+  `test/oracles/intended-changes.js`: the run-time stripper (B2) and the vendor
+  route (G1).
+- **The page's markup.** The DOM contract's 38 recordings (19 views, at
+  desktop and phone sizes) are compared on every browser run. They were
+  re-recorded five times, for interface changes made on purpose. Its decision
+  record describes how that departs from the decision's letter (ADR-093).
+- **The behaviour.** At Gate E the whole browser suite ran on both projects:
+  1,919 passed, 83 skipped and none failed. The ledger records 6,164 mutants
+  across 101 of its entries.
+
+## The phases
+
+| Phase | Delivered | Ledger |
+|---|---|---|
+| A — baseline and oracles | The baseline inventory, and the route policy, negative-request matrix and DOM contract recorded from the monolith | A1–A3 |
+| B — decisions and pilots | ADR-087 to ADR-094, the Vite build and the React pilot; Gate B passed | B1–B3 |
+| C — foundation | The TypeScript foundation, the shared contracts, and which server runs and from what | C1–C4 |
+| D — backend | The server as modules on a platform in strict TypeScript, and `server.js` removed; Gate D holds | D1–D14, Gate D |
+| E — frontend | The page as typed modules and React views, and `app.js` removed; Gate E holds, with ADR-087's chrome not met (below) | E0–E4l |
+| F — release tooling | A deployment held to its candidate whole; a qualification program compared with everything it loads | C4, F2, the qualifier entries |
+| G — truth, residue and reports | G1: the vendored copies, their copy step and the vendor route. G2: the hand-kept unit chain and an unused review configuration. G3: canonical JSON. G4: the documents corrected, and this report | G1–G4 |
+
+Alongside the plan, the Uranus code-audit engine was closed with an
+independent qualification. Its benchmark claims are kept apart from its own
+corpus. The October and November 2026 dependency advisories and two Node
+updates were taken as they came (S1–S4).
+
+## For the owner
+
+1. **ADR-087 is met for the screens, not the chrome.** React renders the
+   screens it was given. The rail, the workbench's header, its sections,
+   sheets and dialogs are still the page's own markup, driven by typed
+   controllers. Gate E records this as not met. It needs the owner's
+   acceptance, or a decision to carry it forward.
+2. **Deploying this release needs the Blueprint's build command.** The
+   command is `npm ci && npm run build && npm prune --omit=dev`. The server
+   refuses to start without the built page. At the baseline the production
+   service built with `npm ci --omit=dev`, which builds no page.
+3. **Hosted qualification at the final head is the owner's to authorize**
+   (ADR-061). The automated qualification runs on every push. The hosted live
+   checks and drills run only on the owner's word.
+4. **Phases R, Q and H** are the owner's to authorize and decide.

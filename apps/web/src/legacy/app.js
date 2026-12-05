@@ -26,13 +26,7 @@ import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
 import { isRepositoryTool } from '../features/shell/rail.ts';
-import { createNotifications } from '../features/shell/notifications.ts';
 import { createRouteSync } from '../features/shell/route-sync.ts';
-import { limitsText, loginGuidanceHtml, runtimeLimitsKnown as limitsKnown } from '../features/access/login-screen.ts';
-import { createAccountBoundary, IDENTITY_BOUNDARY_CHANNEL } from '../features/access/account-boundary.ts';
-import { createSession, githubIdentity, requireGithubIdentity } from '../features/access/session.ts';
-import { createAccountsDialog } from '../features/access/accounts-dialog.ts';
-import AlphaUI from '../features/access/alpha-ui.ts';
 import CapabilityUI from '../features/capabilities/capability-ui.ts';
 import { createGovernance } from '../features/governance/governance-actions.ts';
 import { render as drawGovernance } from '../features/governance/GovernanceView.tsx';
@@ -71,13 +65,16 @@ import { createReveal } from '../components/reveal.ts';
 import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
 import { createOfflineQueue, offlineError } from '../features/workbench/offline-queue.ts';
 import ExportSafety from '../features/workbench/export-safety.ts';
-import { discardHeldRepaints, repaintCard } from '../components/held-repaint.ts';
-import { probeSource } from '../platform/probe.ts';
+import { repaintCard } from '../components/held-repaint.ts';
 import { currentRoute, formatRoute, onRouteChange, parseRoute, writeRoute } from '../platform/router.ts';
 import { pageStore, state } from '../platform/page-state.ts';
-import { offlineRepoKey, offlineRepoList as readOfflineRepos, offlineRepoStorageKey, withOfflineRepo } from '../platform/offline-repos.ts';
 import { composeShell } from '../app/shell.ts';
 import { composeChrome } from '../app/chrome.ts';
+import { composeSession } from '../app/session.ts';
+import { requireGithubIdentity } from '../features/access/session.ts';
+import { escapeHtml as esc } from '../platform/html.ts';
+import { formatSize as fmtSize, textFromBase64 as b64ToUtf8, timeAgo } from '../platform/text.ts';
+import { localStore as offlineStorage } from '../platform/storage.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { repositoryReference, sessionHost } from '../features/repositories/repository-reference.ts';
 import { createRepositoryList } from '../features/repositories/repository-list-controller.ts';
@@ -135,24 +132,6 @@ function rememberHead(commit, branch = state.work && state.work.branch) {
 }
 
 /* ---------------- fetch helper (platform/transport.ts) ---------------- */
-/* The repositories kept for offline use, under the reader's cache scope (platform/offline-repos.ts). */
-function offlineStorage() { try { return localStorage; } catch { return null; } }
-function offlineRepoList() { return readOfflineRepos(state.me, offlineStorage()); }
-function workOfflineRepoKey() {
-  if (!state.work || !state.me) return '';
-  return offlineRepoKey(state.me, state.work.owner, state.work.repo);
-}
-function isOfflineRepoEnabled() {
-  const key = workOfflineRepoKey();
-  return !!key && offlineRepoList().includes(key);
-}
-async function setOfflineRepoEnabled(enabled) {
-  const storageKey = offlineRepoStorageKey(state.me);
-  const repoKey = workOfflineRepoKey();
-  if (!storageKey || !repoKey) throw new Error('Sign in and open a repository first');
-  localStorage.setItem(storageKey, JSON.stringify(withOfflineRepo(offlineRepoList(), repoKey, enabled)));
-  if (!enabled) await accountBoundary.purgePrivateCaches();
-}
 /*
  * The page's shell (app/shell.ts): every request it makes, a sensitive action
  * authorized once, its short notices, Safe Passage, the overlays' motion and
@@ -162,13 +141,7 @@ async function setOfflineRepoEnabled(enabled) {
  */
 const shell = composeShell({
   onBranchChanged: () => { if (state.work) queueMicrotask(() => refreshRepoMetadata().catch(() => {})); },
-  onAlphaEnded: async code => {
-    await purgeLocalData(true);
-    broadcastIdentityBoundary();
-    alphaBootStarted = false;
-    AlphaUI.showExpired(code);
-    pages.setCurrent('alpha-access');
-  },
+  onAlphaEnded: code => reader.alphaEnded(code),
   repository: () => (state.work ? wPath() : null),
   dialogClosed: () => floatingActions.settle()
 });
@@ -223,8 +196,8 @@ function closeModal(confirmed) { dialog.close(confirmed); }
  */
 const chrome = composeChrome(shell, {
   leavingWorkbench: () => timeMachine.close(),
-  offline: () => (state.work ? isOfflineRepoEnabled() : null),
-  setOffline: enabled => setOfflineRepoEnabled(enabled),
+  offline: () => (state.work ? reader.isOfflineRepoEnabled() : null),
+  setOffline: enabled => reader.setOfflineRepoEnabled(enabled),
   purgeLocalData: full => purgeLocalData(full),
   broadcastIdentityBoundary: () => broadcastIdentityBoundary(),
   signedOut: () => { state.me = null; closeModal(false); showSignIn(); },
@@ -281,238 +254,42 @@ function saveRoute(push = false) { routes.save(push); }
 onRouteChange(() => { void routes.apply(); });
 function restoreRoute() { return routes.restore(); }
 
-/*
- * A sign-in that did not finish, said once. The alpha's door takes the marker
- * out of the address before this page runs, and says it itself to a reader
- * it keeps; one it lets straight through is handed the words instead
- * (features/access/alpha-ui.ts), and they are said here.
- */
-let handedSignInNotice = '';
-function oauthCallbackNotice() {
-  const notice = handedSignInNotice;
-  handedSignInNotice = '';
-  if (notice) toast(notice, 'err');
-}
-
 /* ================= AUTH ================= */
-function renderLoginGuidance() {
-  $('#loginHint').innerHTML = loginGuidanceHtml(!!(state.runtime.githubApp && state.runtime.githubApp.enabled));
-  $('#loginLimits').textContent = limitsText(state.runtime);
-}
-
-function applyCaps() {
-  const caps = state.caps || { prs: 1, issues: 1, releases: 1, actions: 1, lfs: 1, tm: 1, batch: 1, search: 1, notif: 1, compare: 1 };
-  uploadChoices.offered({ batch: !!caps.batch });
-  CapabilityUI.apply();
-  /*
-   * Read after apply(), because apply() is what decides whether Git LFS is
-   * reachable here. A blocked choice that stays selected is a choice the
-   * upload cannot honour, so it returns to Automatic.
-   */
-  const lfsChoice = $('#uploadTransport .seg-btn[data-v="lfs"]');
-  uploadChoices.offered({ lfs: !(lfsChoice && lfsChoice.dataset.capabilityBlocked === 'true') });
-  uploadChoices.relabel();
-}
-async function loadProviderCapabilities() {
-  const provider = state.me && state.me.provider || 'github';
-  const authority = state.me && (
-    state.me.authority || state.me.host || state.me.baseUrl
-  ) || (provider === 'github' ? 'github.com' : '');
-  await CapabilityUI.load(provider, authority, { connected: !!state.me });
-  CapabilityUI.apply();
-}
-function runCapabilityAction(feature, action) {
-  return CapabilityUI.attempt(feature, action, sentence => toast(sentence, 'err'));
-}
 /*
- * The same answer for a control that is pressed directly rather than chosen
- * from the palette. capability-ui stops the press -- it owns what is refused;
- * the sentence is spoken here, because the toast is this module's.
+ * Who the page is for (app/session.ts): the start, signing in and out, the
+ * accounts of the session, what this browser holds for a reader and lets go
+ * of when the reader changes, the repositories kept for offline use, what
+ * the deployment and the account allow, and the bell.
  */
-window.addEventListener('nebula:capability-refused', event => {
-  const refused = (event && event.detail) || {};
-  toast(CapabilityUI.explain(refused.feature), 'err');
-});
-/* Unknown means no number, not a small one (features/access/login-screen.ts). */
-function runtimeLimitsKnown() { return limitsKnown(state.runtime); }
-/* The limits as the browser suite may read them, under the test harness only. */
-probeSource('runtime', () => ({ ...state.runtime, known: runtimeLimitsKnown() }));
-/* Whether the deployment offers GitHub sign-in, as /api/config last said. */
-let oauthOn = false;
-async function loadRuntimeConfig(attempt = 0) {
-  try {
-    const c = await api('/api/config');
-    oauthOn = !!c.oauth;
-    state.runtime = { ...state.runtime, ...c };
-    uploadChoices.relabel();
-    $('#oauthBtn').hidden = !c.oauth;
-    renderLoginGuidance();
-  } catch {
-    /* One retry: a free instance's first request can arrive while it wakes. */
-    if (attempt === 0) return loadRuntimeConfig(1);
-    renderLoginGuidance();
-  }
-}
-$('#oauthBtn').addEventListener('click', () => { location.href = '/api/oauth/login'; });
-$('#findBtn').addEventListener('click', () => { if (state.file && !state.file.binary) openFindPanel(); });
-/*
- * A start in flight, until it has learned who is signed in or that nobody
- * is. The page starts once when it is opened and again at every change of
- * account, and until a start knows its reader nothing may be opened for them.
- */
-let sessionArriving = null;
-async function boot() {
-  let sessionKnown = () => {};
-  const arriving = new Promise(resolve => { sessionKnown = resolve; });
-  sessionArriving = arriving;
-  /*
-   * Where a start ends: at the address the page was opened on, or the
-   * overview. A reader who has gone to another screen since the start began
-   * is left on it -- a start that ended late used to send them back -- and
-   * the overview is drawn behind them for whoever is now signed in.
-   */
-  const arrivals = pages.arrivals();
-  const land = async () => { if (!(await restoreRoute())) showOverview(arrivals === pages.arrivals()); };
-  loadSettings();
-  githubAppCallbackNotice();
-  oauthCallbackNotice();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  updateNetBar();
-  /*
-   * Awaited, and retried once. It was fire-and-forget with a swallowed
-   * rejection, so a cold start -- which is the ordinary first request to a free
-   * instance -- left every size decision running on the defaults above for the
-   * rest of the session, with nothing said.
-   */
-  await loadRuntimeConfig();
-  try {
-    state.me = requireGithubIdentity(await api('/api/me'));
-    try { sessionStorage.setItem('nv_me', JSON.stringify(state.me)); } catch {}
-    refreshSafety();
-    state.caps = state.me.caps || null;
-    await loadProviderCapabilities();
-    applyCaps();
-    sessionKnown();
-    setAvatar(state.me.avatar);
-    flushQueue();
-    /* After capabilities, so a deployment that refuses notifications is not
-       asked; not awaited, so the marker never delays the first screen. */
-    refreshUnread();
-    loadPosture();
-    loadSecurityPosture();
-    loadRepos(true);
-    await land();
-  } catch (e) {
-    const cached = (() => { try { return JSON.parse(sessionStorage.getItem('nv_me') || 'null'); } catch { return null; } })();
-    if (githubIdentity(cached) && isOfflineError(e)) {
-      /* offline launch: proceed with the last-known identity and cached data */
-      state.me = cached;
-      state.caps = cached.caps || null;
-      await loadProviderCapabilities();
-      applyCaps();
-      sessionKnown();
-      setAvatar(cached.avatar);
-      updateNetBar();
-      loadRepos(true);
-      await land();
-      toast('Offline mode — showing cached data ✦', 'ok');
-    } else if (e.code === 'ACCOUNT_SELECTION_REQUIRED') {
-      /* A retired account is still the selected one: the person chooses a GitHub
-         account or removes it; nothing acts as another account meanwhile. */
-      await purgeLocalData(false);
-      state.me = null;
-      showSignIn();
-      openAccounts();
-    } else if (!['ALPHA_SESSION_EXPIRED', 'ALPHA_ACCESS_REVOKED'].includes(e.code)) {
-      if (cached && !githubIdentity(cached)) await purgeLocalData(true);
-      state.me = null;
-      showSignIn();
-    }
-  } finally {
-    /* Known, or known to be nobody's: whatever waited on this start goes on, and finds out which. */
-    sessionKnown();
-    if (sessionArriving === arriving) sessionArriving = null;
-  }
-}
-$('#loginBackBtn').addEventListener('click', () => session.back());
-$('#loginBtn').addEventListener('click', () => { session.signIn(); });
-$('#tokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') session.signIn(); });
-function setAvatar(url) {
-  /* Both home screens carry an account control, so both carry the avatar. */
-  for (const img of [$('#meAvatar'), $('#meAvatarOv')]) {
-    if (!img) continue;
-    img.hidden = true;
-    if (!url) continue;
-    img.onload = () => { img.hidden = false; };
-    img.onerror = () => { img.hidden = true; };
-    img.src = url;
-  }
-}
-/*
- * The account boundary (features/access/account-boundary.ts): what this
- * browser holds for a reader, let go of when the reader changes, and the
- * other tabs told.
- */
-const accountBoundary = createAccountBoundary({
-  state,
-  discardHeldRepaints: () => discardHeldRepaints(),
+const reader = composeSession(shell, chrome, {
+  offerUploads: offer => uploadChoices.offered(offer),
+  relabelUploads: () => uploadChoices.relabel(),
+  restoreRoute: () => restoreRoute(),
+  showOverview: arrive => showOverview(arrive),
+  refreshSafety: () => refreshSafety(),
+  flushQueue: () => flushQueue(),
+  loadPosture: () => loadPosture(),
+  loadSecurityPosture: () => loadSecurityPosture(),
+  loadRepos: reset => loadRepos(reset),
+  updateNetBar: () => updateNetBar(),
+  isOfflineError: error => isOfflineError(error),
   clearActivityFeed: () => clearActivityFeed(),
   clearPosture: () => clearPosture(),
-  paintUnread: list => notifications.paint(list),
-  clearCsrfToken: () => clearCsrfToken(),
   clearGovernanceState: () => clearGovernanceState(),
   clearExposureState: () => clearExposureState(),
   clearAuditState: () => clearAuditState(),
   clearSiteScanState: () => clearSiteScanState(),
   forgetRepositoryWork: () => forgetRepositoryWork(),
-  cacheNames: () => caches.keys(),
-  deleteCache: name => caches.delete(name),
-  sessionStorage: () => sessionStorage,
-  localStorage: () => localStorage,
-  serviceWorker: () => navigator.serviceWorker.controller,
-  openQueue: () => openQueueDatabase(indexedDB),
-  queueCleared: () => { void updateNetBar(); },
-  find: selector => $(selector),
-  forgetReads: () => transport.cache.clear(),
-  channel: () => (typeof BroadcastChannel === 'function' ? new BroadcastChannel(IDENTITY_BOUNDARY_CHANNEL) : null),
-  writeStorage: (key, value) => localStorage.setItem(key, value),
-  onStorage: listener => window.addEventListener('storage', listener),
-  marker: () => `${Date.now()}:${Math.random().toString(36).slice(2)}`,
-  reload: () => window.location.reload()
+  closeTimeMachine: () => timeMachine.close()
 });
-accountBoundary.listen();
-function purgeLocalData(full) { return accountBoundary.purge(full); }
-function broadcastIdentityBoundary() { accountBoundary.broadcast(); }
-
-/* Signing in with a token and signing out (features/access/session.ts). */
-const session = createSession({
-  api,
-  purge: full => purgeLocalData(full),
-  broadcast: () => broadcastIdentityBoundary(),
-  token: () => $('#tokenInput').value.trim(),
-  clearToken: () => { $('#tokenInput').value = ''; },
-  hideError: () => { $('#loginError').hidden = true; },
-  setBusy: busy => { $('#loginBtn').disabled = busy; $('#loginBtn').textContent = busy ? 'Docking…' : 'Enter orbit'; },
-  backShown: () => !$('#loginBackBtn').hidden,
-  showBack: shown => { $('#loginBackBtn').hidden = !shown; },
-  adopt: me => { state.me = me; },
-  adoptCapabilities: caps => { state.caps = caps; },
-  remember: me => sessionStorage.setItem('nv_me', JSON.stringify(me)),
-  loadProviderCapabilities: () => loadProviderCapabilities(),
-  applyCaps: () => applyCaps(),
-  setAvatar: url => setAvatar(url),
-  toast: (message, kind) => toast(message, kind),
-  presentError: error => presentError(error),
-  showRevocationGuidance: guidance => showRevocationGuidance(guidance),
-  arrive: () => { showOverview(); loadRepos(true); refreshUnread(); },
-  showSignIn: () => showSignIn(),
-  showWorkspace: () => showPage('repos'),
-  restart: () => boot()
-});
-function doLogout() { return session.signOut(); }
-$('#logoutBtn').addEventListener('click', doLogout);
-$('#logoutBtnM').addEventListener('click', doLogout);
-$('#logoutBtnOv') && $('#logoutBtnOv').addEventListener('click', doLogout);
+function purgeLocalData(full) { return reader.purgeLocalData(full); }
+function broadcastIdentityBoundary() { reader.broadcastIdentityBoundary(); }
+function applyCaps() { reader.applyCaps(); }
+function setAvatar(url) { reader.setAvatar(url); }
+function runCapabilityAction(feature, action) { return reader.runCapabilityAction(feature, action); }
+function runtimeLimitsKnown() { return reader.runtimeLimitsKnown(); }
+function loadRuntimeConfig() { return reader.loadRuntimeConfig(); }
+$('#findBtn').addEventListener('click', () => { if (state.file && !state.file.binary) openFindPanel(); });
 
 /* ================= REPOS ================= */
 /* The repository list (features/repositories/repository-list-controller.ts). */
@@ -668,52 +445,6 @@ function renderPullBoard() { pullBoard.render(); }
 /* Upload scanning, asked once the overview is shown (features/posture/posture-controller.ts). */
 function loadScannerPosture() { return posture.loadScanner(); }
 
-/* Both home screens open the same account sheet (features/access/accounts-dialog.ts). */
-const accountsDialog = createAccountsDialog({
-  api,
-  modal: request => modal(request),
-  owner: () => modalOwner(),
-  generation: () => dialog.generation(),
-  closeModal: confirmed => closeModal(confirmed),
-  setBody: html => { $('#modalBody').innerHTML = html; },
-  controls: selector => [...$$(selector)],
-  oauthOn: () => oauthOn,
-  purge: full => purgeLocalData(full),
-  broadcast: () => broadcastIdentityBoundary(),
-  clearAddress: () => { location.hash = ''; },
-  restart: () => boot(),
-  forgetRemembered: () => sessionStorage.removeItem('nv_me'),
-  showSignIn: () => showSignIn(),
-  addAccount: () => { $('#loginBackBtn').hidden = false; showSignIn(); },
-  signOut: () => doLogout(),
-  toast: (message, kind) => toast(message, kind),
-  showRevocationGuidance: guidance => showRevocationGuidance(guidance)
-});
-function openAccounts() { return accountsDialog.open(); }
-$('#accountBtn').addEventListener('click', openAccounts);
-$('#accountBtnOv') && $('#accountBtnOv').addEventListener('click', openAccounts);
-/*
- * The bell, its unread marker and the dialog it opens (features/shell/
- * notifications.ts): counted from the list the dialog renders, cleared for
- * nobody, not asked where the deployment refuses, and an answer for another
- * reader or screen dropped.
- */
-const notifications = createNotifications({
-  find: selector => $(selector),
-  identity: () => state.me,
-  epoch: () => state.uiEpoch,
-  api: path => api(path),
-  /* Refused by the server's answer: before it answers, asking is no harm (capability-ui.ts's withheld). */
-  blocked: () => CapabilityUI.withheld('notifications'),
-  modal: request => modal(request),
-  modalOwner: () => modalOwner(),
-  create: tag => document.createElement(tag),
-  escape: text => esc(text),
-  ago: iso => timeAgo(iso),
-  open: url => window.open(url, '_blank', 'noopener')
-});
-function refreshUnread() { return notifications.refresh(); }
-$('#notifBtn').addEventListener('click', () => notifications.show());
 $('#backBtn').addEventListener('click', () => {
   if (state.staged.length && !confirm('You have staged changes that will be lost. Leave anyway?')) return;
   state.staged = []; renderStagedCount();
@@ -801,7 +532,7 @@ function resetRepositoryViews() { workspace.resetViews(); }
 const repositoryOpener = createRepositoryOpener({
   state,
   api: path => api(path),
-  arriving: () => sessionArriving,
+  arriving: () => reader.arriving(),
   pressed: () => {
     const active = document.activeElement;
     return active instanceof HTMLElement && active !== document.body ? active : null;
@@ -2529,29 +2260,6 @@ const historyActions = createHistoryActions({
 function historyAction(kind, sha, msg) { return historyActions.run(kind, sha, msg); }
 
 /* ---------------- utils ---------------- */
-function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
-function b64ToUtf8(b64) {
-  const bin = atob((b64 || '').replace(/\n/g, ''));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder('utf-8').decode(bytes);
-}
-function fmtSize(b) {
-  if (b == null) return '';
-  if (b < 1024) return b + ' B';
-  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
-  if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
-  return (b / 1073741824).toFixed(2) + ' GB';
-}
-function timeAgo(iso) {
-  if (!iso) return '';
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return Math.floor(s / 60) + 'm ago';
-  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-  if (s < 2592000) return Math.floor(s / 86400) + 'd ago';
-  return new Date(iso).toLocaleDateString();
-}
 /*
  * The batch commit (features/workbench/batch-commit.ts): the files queued in
  * batch mode, their blobs sent and landed as one commit, or as several once
@@ -2679,31 +2387,5 @@ const branchManager = createBranchManager({
 function openBranchManager() { return branchManager.open(); }
 
 
-let alphaBootStarted = false;
-function startAuthorizedApp() {
-  if (alphaBootStarted) return;
-  alphaBootStarted = true;
-  boot();
-}
-window.addEventListener('nebula:alpha-access-granted', startAuthorizedApp);
-/*
- * The chrome belongs to the screens, and the gate replaces them. Naming the
- * screen in view does not repaint it: showPage returns early when handed the screen
- * that is already current, which the gate paths have just made true. So an
- * expired session left the workbench's floating action over the gate's own
- * Continue, offering an action against a workspace that was already gone.
- */
-window.addEventListener('nebula:alpha-access-gated', () => {
-  paintRail('alpha-access');
-  paintFloatingAction('alpha-access');
-  closeNavMenu();
-  timeMachine.close();
-});
-AlphaUI.boot().then(result => {
-  if (result.allowed) {
-    handedSignInNotice = result.notice || '';
-    startAuthorizedApp();
-  }
-}).catch(() => {
-  AlphaUI.showWaking('Temporarily unavailable');
-});
+/* The alpha's door, asked once the page is composed (app/session.ts). */
+reader.start();

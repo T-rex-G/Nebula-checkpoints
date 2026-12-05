@@ -480,8 +480,11 @@ const HANDOFFS = Object.freeze({
   'paintCoreState <- me': 'reads the provider, a string, into whether the rail claims a connection (features/overview/overview-core.ts)',
   'placingFor <- me': 'reads the provider, cache scope and login into a frozen copy, as a selection is queued, and keeps nothing else (features/workbench/upload-queue.ts)',
   'placingFor <- work': 'reads the owner, repository and branch, strings, into a frozen copy, as a selection is queued (features/workbench/upload-queue.ts)',
+  'reader.setAvatar <- me': 'sets the two avatars\' address from the reader\'s avatar URL, a string, and keeps nothing (app/session.ts)',
   'record <- cm': 'answers the same editor, read-only, or null, for the composition to ask whether it can be given options; it keeps nothing (app/dom.ts)',
+  'record <- caps': 'answers the same capabilities, read-only, or null, for the composition to read each flag; it keeps nothing (app/dom.ts)',
   'record <- me': 'answers the same identity, read-only, or null, for the composition to read field by field; it keeps nothing (app/dom.ts)',
+  'record <- work': 'answers the same open repository, read-only, or null, for the composition to read its owner and name; it keeps nothing (app/dom.ts)',
   'readOfflineRepos <- me': 'reads the offline cache scope, a string, to find the reader\'s offline list in storage',
   'recentFiles <- work': 'reads the owner and repository, strings, into the key the repository\'s recent files are kept under, and keeps nothing (features/workbench/drafts.ts)',
   'rememberRecentFile <- work': 'reads the owner and repository, strings, into the key it writes the repository\'s recent files under, and keeps nothing (features/workbench/drafts.ts)'

@@ -95,6 +95,23 @@ test('an unreachable config leaves the limits unknown rather than guessed', asyn
   expect(labels.smallLabel).toBe('checking limits…');
 });
 
+/* A free instance's first request can arrive while it wakes: a config refused once is asked for once more, and its limits are used. */
+test('a config the cold start missed is asked for once more, and its limits are the ones used', async ({ page }) => {
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  let asked = 0;
+  await page.route('**/api/config', route => {
+    asked += 1;
+    return asked === 1 ? route.fulfill({ status: 503, json: { error: 'waking' } }) : route.fulfill({ status: 200, json: CONFIG });
+  });
+  await page.goto('/');
+  await page.locator('#page-repos.active, #page-overview.active').first().waitFor();
+  expect(asked).toBeGreaterThanOrEqual(2);
+  const values = await runtime(page);
+  expect(values.uploadMaxMb).toBe(25);
+  expect(values.nativePushMaxMb).toBe(16);
+  expect(values.known).toBe(true);
+});
+
 test('a slow config is awaited rather than raced', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.route('**/api/config', async route => {

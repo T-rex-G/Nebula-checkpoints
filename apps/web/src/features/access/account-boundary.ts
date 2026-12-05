@@ -65,11 +65,12 @@ interface Channel {
   postMessage(message: unknown): void;
   addEventListener(type: 'message', listener: (event: { data?: unknown }) => void): void;
 }
+/* The queue's transaction, as IndexedDB hands one over: each of its ends is told the event that ended it. */
 interface QueueTransaction {
   objectStore(name: string): { clear(): unknown };
-  oncomplete: (() => void) | null;
-  onerror: (() => void) | null;
-  onabort: (() => void) | null;
+  oncomplete: ((event: Event) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onabort: ((event: Event) => void) | null;
 }
 
 export interface AccountBoundaryDeps {

@@ -56,18 +56,24 @@ independent qualification. Its benchmark claims are kept apart from its own
 corpus. The October and November 2026 dependency advisories and two Node
 updates were taken as they came (S1–S4).
 
+## Decided by the owner
+
+- **ADR-087's chrome: deferred, not fulfilled (5 December 2026).** React
+  renders the screens it was given. The rail, the workbench's header, its
+  sections, sheets and dialogs are still the page's own markup, driven by
+  typed controllers. The owner deferred React's ownership of the chrome to the
+  enterprise interface redesign. It stays recorded as deferred.
+- **ADR-093's re-recordings: reviewed (5 December 2026).** Each added a class,
+  a role or an accessible name, and moved no protected action, gate, route or
+  resource. A spec holds the behaviour each one adds (ADR-093).
+
 ## For the owner
 
-1. **ADR-087 is met for the screens, not the chrome.** React renders the
-   screens it was given. The rail, the workbench's header, its sections,
-   sheets and dialogs are still the page's own markup, driven by typed
-   controllers. Gate E records this as not met. It needs the owner's
-   acceptance, or a decision to carry it forward.
-2. **Deploying this release needs the Blueprint's build command.** The
+1. **Deploying this release needs the Blueprint's build command.** The
    command is `npm ci && npm run build && npm prune --omit=dev`. The server
    refuses to start without the built page. At the baseline the production
    service built with `npm ci --omit=dev`, which builds no page.
-3. **Hosted qualification at the final head is the owner's to authorize**
+2. **Hosted qualification at the final head is the owner's to authorize**
    (ADR-061). The automated qualification runs on every push. The hosted live
    checks and drills run only on the owner's word.
-4. **Phases R, Q and H** are the owner's to authorize and decide.
+3. **Phases R, Q and H** are the owner's to authorize and decide.

@@ -860,6 +860,8 @@ this PR must stay open and unmerged for another AI review.
 
 **Consequence:** Express, CodeMirror 5 and the hosting (Render free plan with Neon) are unchanged. React owns the application chrome; the WebGL and canvas engines keep their imperative internals behind typed adapters.
 
+**Owner decision, 5 December 2026: deferred, not fulfilled.** React owns the screens rebuilt as components, not the chrome. The rail, the workbench's header, its sections, sheets and dialogs remain `apps/web/index.html` markup, driven by the typed controllers composed in `apps/web/src/app/` (Gate E). The owner accepted deferring this consequence to the planned enterprise interface redesign, so the chrome is rebuilt once, in the new design. This decision is therefore recorded as deferred, and is not fulfilled until React owns the chrome. Until then, the browser suite, the DOM contract (ADR-093) and the page rules keep holding the chrome's keyboard and focus behaviour, phone layout, protected actions, route history, state isolation and contrast.
+
 ## ADR-088 — Server TypeScript runs natively in scoped ES-module folders, with a compiled runtime proven continuously
 
 **Status:** Accepted owner decision, 18 October 2026.
@@ -960,6 +962,18 @@ The run-time comment stripper, the `?v=` asset stamp derived from the version, t
 - the upload's Browse control's name (5ab8293).
 
 Each change added a class, a role or an accessible name. The one token removed is the tree's name, which the tree now carries only while it has rows. A re-recording carries its reason in its commit rather than in the deviations file this decision names, and the [mission report](mission/REPORT.md) records that as a departure from the decision's letter.
+
+**Reviewed, 5 December 2026, at the owner's request.** Each re-recording added one token across the views it touched, and 362224c also removed one; nothing else in any recorded view moved:
+- `.tree-note` added (66b5553);
+- `[aria-label=Files]` added (16f56ac);
+- `[aria-label=Repository files]` gave way to `[aria-label=Search code]` (362224c), because the tree now carries its name only while it has rows;
+- `[role=button]` added (69310e3);
+- `[aria-label=Browse for files to upload]` added (5ab8293).
+
+None of them touches a protected action, a capability gate, a route, a form's target or an external resource, and the contract's walk still fails on any Content-Security-Policy violation. The behaviour each one adds is held by its own spec:
+- `test/e2e/code-search.spec.js` and `test/e2e/file-tree-keyboard.spec.js`: the tree's notes, names and keys;
+- `test/e2e/pull-list.spec.js`: the rows as buttons;
+- `test/e2e/upload-panel.spec.js`: the Browse control's name.
 
 ## ADR-094 — Module boundaries, cycles and the route surface are enforced, not described
 

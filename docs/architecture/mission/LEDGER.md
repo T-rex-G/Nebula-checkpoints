@@ -4104,3 +4104,9 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - the README building after the server starts;
   - the architecture document linking a report that is not there.
 - **Checks.** The documentation check and the inventory; the documentation, continuity, deployment, hardening, release and package contracts; and the release test and secret scan in the landing's checkout.
+
+### Owner decisions, 5 December — ADR-087's chrome deferred; ADR-093's re-recordings reviewed
+
+- **ADR-087.** The owner accepted deferring React's ownership of the chrome to the planned enterprise interface redesign. ADR-087 and the [report](REPORT.md) record it as deferred, not fulfilled. Gate E's statement stands as written: the decision holds for the screens and not for the chrome.
+- **ADR-093.** The owner asked for its intended re-recordings to be reviewed. Each of the five added one token across the views it touched, and one of them also removed one. None moved a protected action, a capability gate, a route, a form's target or an external resource. Each change's behaviour is held by a named spec, and the contract's walk still fails on any Content-Security-Policy violation. The review is recorded on ADR-093.
+- **Next:** integrate PR #84's Uranus at `03d132e` into this branch at `9ee805c`, as the owner authorized.

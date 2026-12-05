@@ -3850,8 +3850,33 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Next:** E4l-4b, the palette's commands and the capability gate as typed modules.
 - **Checks:** the unit gate (package-release in the main checkout) and 25 browser specs on desktop and phone: 537 passed, 47 skipped.
 
+### E4l-4b — The palette's commands and the capability gate as typed modules; names the page has left behind, held over its syntax tree
+
+- **What changed.**
+  - `features/workbench/palette-commands.ts` (new) holds the palette's 26 commands: each one's label, its kind, the capability that gates it, and where it goes, over the page's actions handed in by name. The commands, and each command, are frozen: a command's capability is its gate, so nothing that holds the list can ungate one.
+  - `capability-ui.ts` gains `attempt(feature, action, refuse)`. What names no capability runs. What is Supported runs. Anything else is refused out loud, with the reason, and does not run. `app.js`'s `runCapabilityAction`, used by the palette, the phone's sheet and the workbench's sections, is that gate.
+  - `app.js` composes the commands from the module.
+- **The names the page has left behind.** `test/page-names.test.js` (new) holds them gone over the syntax tree of every module of `apps/web/src`: its identifiers, strings, template text and JSX text. The names are an opt-in for capabilities that are not Supported, governance's experimental view actions and their boundary, the cross-repository code search, and an asset stamp. Four tests searched `app.js` for these words. That search stopped covering the page as its parts moved into typed modules, where any of them could come back unseen. A comment may still tell the story; it runs nothing. Planted checks show a name found as a variable, a request's parameter, a template's text, a JSX attribute and a component's text, and a comment left alone.
+- **Tests.**
+  - `test/e2e/command-palette.spec.js`: every command the palette offers, in order and with its kind, does what it names, on desktop and phone. The named dialog opens, the section is shown, the request is made, the archive is downloaded, the theme turns, or the repositories come back. Before this, eleven of the 26 were run from the palette in some browser test. The other fifteen never were, among them seven of the sections, the Time Machine, the snapshot and the security scan.
+  - `test/capability-ui-behavior.test.js`: the gate before and after the server's answer.
+  - `test/capability-ui-contract.test.js` asks the module, through a recording stand-in for the page's actions, which capability each command names and where it goes. It matches each item of the phone's sheet to the command that goes where it goes, and holds the commands frozen. It no longer reads `app.js`.
+  - `scripts/verify.js`: three reads become pointers to the tests that hold them, and the boundary check asks `account-boundary.ts`.
+  - `test/governance-interface-client-contract.test.js` and `test/overlay-motion.test.js`: their name-absence checks are `page-names`'s.
+  - The page-read census goes from 48 to 27.
+- **Mutants.** 56:
+  - Seventeen of the commands: nine caught by the contract test, six by the new browser test, and two survived.
+  - Seven of the gate: all caught by its unit test.
+  - Seventeen of the page's wiring: thirteen caught by the new browser test, four by the palette's other tests.
+  - Ten of the names rule: nine caught by its planted checks, and one survived.
+  - Five names brought back into the page: all caught.
+
+  The three survivors became checks. Two left the commands open to change, and the commands are now held frozen. One stopped reading a component's text, and a planted check now reads it. All three are caught now.
+- **Next:** E4l-4c, the remaining small page reads.
+- **Checks:** the unit gate (package-release in the main checkout) and 39 browser specs on desktop and phone: 734 passed, 52 skipped.
+
 ### E4 — what remains, in order
 
 Each step moves one part of `legacy/app.js` into typed modules and React views, holds its behaviour with a differential against the code it replaces, converts the page reads that named it, and is committed with its mutants and the whole browser suite.
 
-- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map and the bell went first, as E4l-1, E4l-2, E4l-3a to E4l-3c and E4l-4a.
+- **E4l** — `app.js` as typed modules; `main.tsx`; the page-read census at zero; Gate E. The service worker, the stylesheet's checks, the neural map, the bell and the palette's commands went first, as E4l-1, E4l-2, E4l-3a to E4l-3c, E4l-4a and E4l-4b.

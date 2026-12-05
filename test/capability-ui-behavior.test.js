@@ -103,6 +103,18 @@ const CapabilityUI = loadPageModule('apps/web/src/features/capabilities/capabili
   /* Asked of the server for the provider, fresh, with the page's own header, before anything is decided. */
   assert.strictEqual(CapabilityUI.decision('file.read').status, 'Unavailable', 'nothing is offered before the server answers');
   assert.strictEqual(CapabilityUI.withheld('file.read'), false, 'and nothing is withheld for an answer not yet given');
+  /* An action asked for before that answer is refused in place, saying why; one that names no capability runs. */
+  const attempts = [];
+  const attempt = feature => {
+    const ran = CapabilityUI.attempt(feature, () => attempts.push(['ran', feature]), sentence => attempts.push(['refused', sentence]));
+    attempts.push(['answered', ran]);
+  };
+  attempt('file.read');
+  attempt(undefined);
+  assert.deepStrictEqual(attempts.splice(0), [
+    ['refused', 'Unavailable: Capability status could not be loaded. Retry after the service is ready.'], ['answered', false],
+    ['ran', undefined], ['answered', true]
+  ]);
   const asked = [];
   const answer = sandbox.fetch;
   sandbox.fetch = async (url, options) => { asked.push({ url, options }); return answer(); };
@@ -117,6 +129,14 @@ const CapabilityUI = loadPageModule('apps/web/src/features/capabilities/capabili
   assert.strictEqual(CapabilityUI.explain('file.batch'), 'Unavailable: Atomic batch is unavailable for this GitHub account.');
   assert.deepStrictEqual(['file.batch', 'governance', 'file.read', 'unknown.feature'].map(CapabilityUI.withheld), [true, true, false, true],
     'once the server has answered, anything not Supported is withheld, an unknown feature included');
+  /* Once it has answered, what is Supported runs and nothing else does, an unknown feature included: each refusal says why. */
+  for (const feature of ['file.read', 'file.batch', 'governance', 'unknown.feature']) attempt(feature);
+  assert.deepStrictEqual(attempts.splice(0), [
+    ['ran', 'file.read'], ['answered', true],
+    ['refused', 'Unavailable: Atomic batch is unavailable for this GitHub account.'], ['answered', false],
+    ['refused', CapabilityUI.explain('governance')], ['answered', false],
+    ['refused', CapabilityUI.explain('unknown.feature')], ['answered', false]
+  ]);
   /* There is no opt-in for anything less than Supported: a control that asks for one is withheld all the same. */
   const optingIn = control('governance', { allowExperimental: true });
   CapabilityUI.apply({ querySelectorAll: () => [optingIn] });

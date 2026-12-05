@@ -1753,10 +1753,9 @@ check('the repositories screen offers no cross-repository search, under any name
   /*
    * The handler is the other half. A hidden binding that still reaches the
    * endpoint is the control surviving without its label, which is exactly what
-   * "removed, not renamed" is supposed to rule out.
+   * "removed, not renamed" is supposed to rule out: no module of the page
+   * names it (test/page-names.test.js).
    */
-  assert.ok(!/globalCodeSearch/.test(appSource),
-    'app.js still carries a cross-repository search path, so the control was hidden rather than removed');
 });
 
 check('creating a repository is offered on the screen that lists them, once', () => {
@@ -2406,8 +2405,9 @@ check('the root element publishes no release version', () => {
   assert.ok(root, 'the root element is gone');
   assert.ok(!/data-nv-version/.test(root[0]),
     'the release version is back on the root element, where nothing reads it');
-  assert.ok(!/data-nv-asset-version/.test(root[0]) && !/nvAssetVersion/.test(appSource),
+  assert.ok(!/data-nv-asset-version/.test(root[0]),
     'an asset stamp is back on the root element; the build names every file by its content instead');
+  /* Nor does any module of the page stamp or read one (test/page-names.test.js). */
 });
 
 /*

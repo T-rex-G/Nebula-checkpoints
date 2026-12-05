@@ -11,6 +11,7 @@ import { createFileOpener } from '../features/workbench/file-opener.ts';
 import { createFileActions } from '../features/workbench/file-actions.ts';
 import { createStagedChanges } from '../features/workbench/staged-changes.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
+import { paletteCommands } from '../features/workbench/palette-commands.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
@@ -552,19 +553,7 @@ async function loadProviderCapabilities() {
   CapabilityUI.apply();
 }
 function runCapabilityAction(feature, action) {
-  if (!feature) {
-    action();
-    return true;
-  }
-  const resolved = CapabilityUI.decision(feature);
-  /* Only what is Supported runs. There is no opt-in for anything less. */
-  const blocked = resolved.status !== 'Supported';
-  if (blocked) {
-    toast(CapabilityUI.explain(feature), 'err');
-    return false;
-  }
-  action();
-  return true;
+  return CapabilityUI.attempt(feature, action, sentence => toast(sentence, 'err'));
 }
 /*
  * The same answer for a control that is pressed directly rather than chosen
@@ -2187,39 +2176,27 @@ $('#sheet').addEventListener('click', e => {
 });
 
 /* ================= COMMAND PALETTE ================= */
-const COMMANDS = [
-  { label: 'New file', kind: 'action', feature: 'file.write', run: () => $('#newFileBtn').click() },
-  { label: 'New branch', kind: 'action', feature: 'branches.write', run: () => $('#newBranchBtn').click() },
-  { label: 'Push files (upload)', kind: 'view', feature: 'native-push', run: () => switchTab('upload') },
-  { label: 'Pull requests', kind: 'view', feature: 'pulls.read', run: () => switchTab('pulls') },
-  { label: 'Issues', kind: 'view', feature: 'issues.read', run: () => switchTab('issues') },
-  { label: 'Releases', kind: 'view', feature: 'releases.read', run: () => switchTab('releases') },
-  { label: 'Compare branches', kind: 'view', feature: 'recovery', run: () => switchTab('compare') },
-  { label: 'Commits', kind: 'view', feature: 'repository.read', run: () => switchTab('commits') },
-  { label: 'Staged changes', kind: 'view', feature: 'file.batch', run: () => openStagePanel() },
-  { label: 'Download repo as zip', kind: 'action', feature: 'repository.read', run: () => downloadZip() },
-  { label: 'Settings', kind: 'action', run: () => openSettings() },
-  { label: 'Safeguards (read-only, protection, recovery)', kind: 'action', feature: 'recovery', run: () => openSafeguards() },
-  { label: 'Emergency recovery snapshot', kind: 'action', feature: 'recovery', run: () => snapshotFlow() },
-  { label: 'Security scan — vulnerable dependencies', kind: 'action', feature: 'dependency-audit', run: () => securityScanFlow() },
-  { label: 'Export recent activity', kind: 'action', feature: 'repository.read', run: () => exportActivityFlow() },
-  { label: 'Toggle theme', kind: 'action', run: () => toggleTheme() },
-  { label: 'Actions (CI)', kind: 'view', feature: 'workflows.read', run: () => switchTab('actions') },
-  { label: 'Neural', kind: 'view', feature: 'access-surface', run: () => switchTab('neural') },
-  /*
-   * Governance had no palette entry at all, while every other destination in
-   * the workbench had one -- so the one surface that is also hardest to see in
-   * the tab strip was the one a reader could not jump to by name either.
-   */
-  { label: 'Governance', kind: 'view', feature: 'governance', run: () => switchTab('governance') },
-  { label: 'Exposure', kind: 'view', feature: 'exposure.scan', run: () => switchTab('exposure') },
-  { label: 'Audit — code and site scanner', kind: 'view', feature: 'site-check', run: () => switchTab('audit') },
-  { label: 'Manage branches', kind: 'action', feature: 'branches.write', run: () => openBranchManager() },
-  { label: 'Star / unstar this repo', kind: 'action', feature: 'stars.write', run: () => toggleStar() },
-  { label: 'Open the Time Machine', kind: 'action', feature: 'recovery', run: () => openTimeMachine() },
-  { label: 'Delete this repository…', kind: 'danger', feature: 'repository.delete', run: () => deleteRepoFlow() },
-  { label: 'Back to repositories', kind: 'view', run: () => $('#backBtn').click() }
-];
+/*
+ * The palette's own commands (features/workbench/palette-commands.ts): every
+ * destination and the actions a reader can name, each with the capability
+ * that gates it.
+ */
+const COMMANDS = paletteCommands({
+  press: selector => $(selector).click(),
+  switchTab: tab => switchTab(tab),
+  openStagePanel: () => openStagePanel(),
+  downloadZip: () => downloadZip(),
+  openSettings: () => openSettings(),
+  openSafeguards: () => openSafeguards(),
+  snapshotFlow: () => snapshotFlow(),
+  securityScanFlow: () => securityScanFlow(),
+  exportActivityFlow: () => exportActivityFlow(),
+  toggleTheme: () => toggleTheme(),
+  openBranchManager: () => openBranchManager(),
+  toggleStar: () => toggleStar(),
+  openTimeMachine: () => openTimeMachine(),
+  deleteRepoFlow: () => deleteRepoFlow()
+});
 /*
  * The command palette (features/workbench/command-palette.ts): the commands
  * above, the repository's files and the files opened lately, chosen by keys

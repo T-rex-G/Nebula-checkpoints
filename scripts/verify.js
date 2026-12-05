@@ -318,18 +318,8 @@ must(at('apps/web/src/features/workbench/export-safety.ts') > -1 && at('apps/web
 must(!/\?v=/.test(html), 'An asset stamp is back in the page');
 must(html.includes('<script type="module" src="/src/main.js"></script>'), 'The page must load the one module entry');
 
-const app = read('apps/web/src/legacy/app.js');
-must(app.includes("{ name: 'neural', shown: () => neuralView.show()"), 'Neural tab activation hook missing');
-/* Leaving the Neural tab stops the graph drawing: test/e2e/neural-layout.spec.js reads it off the probe. */
-/*
- * Every destination in the workbench is reachable by name. Governance had no
- * entry here at all while every other one did, which is how the surface that
- * is hardest to see in the tab strip came to be the one that could not be
- * jumped to either.
- */
-for (const destination of ['Neural', 'Governance', 'Pull requests', 'Issues', 'Releases', 'Compare branches', 'Commits', 'Actions (CI)']) {
-  must(app.includes(`label: '${destination}'`), `Command palette entry missing for ${destination}`);
-}
+/* The Neural tab is opened, and left, by its section: the neural browser specs open it, and test/e2e/neural-layout.spec.js sees the graph stop once it is left. */
+/* Every destination in the workbench is reachable by name from the palette: test/capability-ui-contract.test.js runs each command and sees where it goes. */
 
 /*
  * A session's own security routes -- its sessions, revoking the others, the
@@ -362,10 +352,7 @@ must(!/fromDatabase:/.test(render), 'Render must not provision or bind a managed
  * before the private ones let go of on activation.
  */
 /* The purge is the account boundary's (features/access/account-boundary.ts); what it deletes is test/page-session.test.js's. */
-{
-  const boundary = read('apps/web/src/features/access/account-boundary.ts');
-  must(/export const PRIVATE_CACHE_PREFIX = 'nv-api-';/.test(boundary) && /startsWith\(PRIVATE_CACHE_PREFIX\)/.test(boundary), 'Identity boundaries must purge scoped API caches');
-}
+must(require('../apps/web/src/features/access/account-boundary.ts').PRIVATE_CACHE_PREFIX === 'nv-api-', 'Identity boundaries must purge the scoped API caches the service worker keeps');
 /*
  * A delivery is accepted only signed, and a sender held to the delivery
  * rate (test/pulsar-webhook-intake.test.js); the composed server's intake,

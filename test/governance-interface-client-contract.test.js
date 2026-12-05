@@ -8,10 +8,7 @@
  * governance browser tests press its controls (test/e2e/governance-lifecycle.spec.js).
  */
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
 const { createGovernance } = require('../apps/web/src/features/governance/governance-actions.ts');
-const app = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 
 /*
  * The page wires it: the section reads the twin as it is shown -- the
@@ -26,9 +23,11 @@ const app = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'le
  * does so before anything else (test/page-opener.test.js), and the
  * governance browser tests fail without it (test/e2e/governance-lifecycle.spec.js).
  */
-/* Governance is either Supported and whole, or not rendered and refused by the server; there is no view-only middle state. */
-assert(!app.includes('GOVERNANCE_EXPERIMENTAL_VIEW_ACTIONS') && !app.includes('applyGovernanceCapabilityBoundary'),
-  'the experimental view-only governance path is gone');
+/*
+ * Governance is either Supported and whole, or not rendered and refused by the
+ * server; there is no view-only middle state. No module of the page names the
+ * experimental view actions or their boundary (test/page-names.test.js).
+ */
 
 (async () => {
   const asked = [];

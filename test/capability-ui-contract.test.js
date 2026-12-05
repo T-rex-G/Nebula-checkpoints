@@ -6,7 +6,6 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'apps', 'web', 'src', 'legacy', 'app.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
 const registry = JSON.parse(fs.readFileSync(path.join(root, 'config', 'public-alpha-capabilities.json'), 'utf8'));
 const knownFeatures = new Set(Object.keys(registry.providers.github['hosted-alpha']));
@@ -25,54 +24,32 @@ function htmlTagWith(...attributes) {
   return uniqueMatch(htmlTagsWith(...attributes), `HTML tag with ${attributes.join(', ')}`);
 }
 
-function commandObjectAt(start) {
-  let depth = 0;
-  let quote = '';
-  let escapedCharacter = false;
-  for (let index = start; index < app.length; index += 1) {
-    const character = app[index];
-    if (quote) {
-      if (escapedCharacter) escapedCharacter = false;
-      else if (character === '\\') escapedCharacter = true;
-      else if (character === quote) quote = '';
-      continue;
-    }
-    if (["'", '"', '`'].includes(character)) quote = character;
-    else if (character === '{') depth += 1;
-    else if (character === '}' && --depth === 0) return app.slice(start, index + 1);
-  }
-  return null;
-}
-
-function commandObjects(label) {
-  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return [...app.matchAll(new RegExp(`\\{\\s*label:\\s*'${escaped}'`, 'g'))]
-    .map(marker => commandObjectAt(marker.index))
-    .filter(Boolean);
-}
-
 /*
- * The palette's own entries, told apart from anywhere else in the interface
- * that offers the same action. Every palette command declares a kind; the
- * floating action's entries do not. Without that distinction the arrival of a
- * second placement for "New branch" read as a duplicate palette command, when
- * what had actually happened is that the action is now reachable from two
- * places -- which is fine, and is exactly what the check below insists on:
- * wherever an action is offered, it is gated on the same capability.
+ * The palette's own commands (features/workbench/palette-commands.ts), built
+ * over actions that record what each one does. A command is found by its
+ * label and run, so what is checked is the capability it names and where it
+ * goes, not the words around it.
  */
+const { paletteCommands } = require('../apps/web/src/features/workbench/palette-commands.ts');
+const done = [];
+const commands = paletteCommands(new Proxy({}, { get: (_, name) => (...args) => { done.push([name, ...args]); } }));
 function commandObject(label) {
-  const palette = commandObjects(label).filter(entry => /\bkind:\s*'/.test(entry));
-  return uniqueMatch(palette, `palette command ${label}`);
+  return uniqueMatch(commands.filter(command => command.label === label), `palette command ${label}`);
+}
+function goesTo(command) {
+  done.length = 0;
+  command.run();
+  return done.splice(0);
 }
 
-function everyPlacement(label) {
-  const placements = commandObjects(label);
-  assert(placements.length >= 1, `${label} is offered nowhere`);
-  return placements;
-}
-
-assert.deepStrictEqual(commandObjects('Synthetic command that is absent'), []);
 assert.throws(() => uniqueMatch(['first', 'second'], 'synthetic duplicate'), /match exactly once/);
+/*
+ * The commands, and each command, are frozen: a command's capability is its
+ * gate, so nothing that holds the list can ungate one, add one or take one
+ * away.
+ */
+assert(Object.isFrozen(commands) && commands.every(command => Object.isFrozen(command)),
+  'the palette\'s commands, and each command, must be frozen: a command\'s capability is its gate');
 
 /*
  * What the capability interface does with the projection -- asks for it, offers
@@ -80,16 +57,21 @@ assert.throws(() => uniqueMatch(['first', 'second'], 'synthetic duplicate'), /ma
  * loud, keeps no experimental opt-in, freezes what it answers -- is asked of
  * the module itself: test/capability-ui-behavior.test.js.
  */
-for (const [name, source] of [['app.js', app], ['index.html', html]]) {
-  assert(!/allowExperimental|allow-experimental/.test(source), `${name} must not carry an experimental opt-in`);
-}
+/* The page's own modules hold no such opt-in either: test/page-names.test.js reads them over their syntax tree. */
+assert(!/allowExperimental|allow-experimental/.test(html), 'index.html must not carry an experimental opt-in');
 /*
  * That the workbench loads the projection and applies it -- every control of a
  * capability held back absent from the repositories screen, the workbench and
  * the palette, and every Supported one still there -- is the browser's:
  * test/e2e/supported-only.spec.js.
  */
-assert(app.includes('function runCapabilityAction'));
+/*
+ * Running what was asked for only when it is Supported, and saying why not
+ * otherwise, is the capability interface's attempt, asked of the module in
+ * test/capability-ui-behavior.test.js; the palette, the phone's sheet and the
+ * sections all ask it, and the browser refuses them out loud
+ * (test/e2e/command-palette.spec.js, test/e2e/supported-only.spec.js).
+ */
 /*
  * A section is shown only when its own capability lets it be, and a name no
  * section has leaves the workbench alone: selection is a toggle over every
@@ -156,16 +138,36 @@ for (const [label, feature] of [
   ['Security scan \u2014 vulnerable dependencies', 'dependency-audit'],
   ['Delete this repository\u2026', 'repository.delete']
 ]) {
-  const command = commandObject(label);
-  assert(command, `command ${label} is missing`);
-  /*
-   * Every placement, not just the palette's. An action that is gated in the
-   * palette and ungated in the floating menu is an action with no gate.
-   */
-  for (const placement of everyPlacement(label)) {
-    assert(placement.includes(`feature: '${feature}'`),
-      `${label} must map to ${feature} wherever it is offered`);
-  }
+  assert.strictEqual(commandObject(label).feature, feature, `${label} must map to ${feature}`);
+}
+/*
+ * Every placement, not just the palette's: an action gated in the palette and
+ * ungated in the phone's sheet is an action with no gate. Each item of the
+ * sheet is matched to the command that goes where it goes, and the two must
+ * name the same capability.
+ */
+for (const [act, destination] of Object.entries({
+  pulls: ['switchTab', 'pulls'], issues: ['switchTab', 'issues'], releases: ['switchTab', 'releases'],
+  actions: ['switchTab', 'actions'], compare: ['switchTab', 'compare'], neural: ['switchTab', 'neural'],
+  governance: ['switchTab', 'governance'], exposure: ['switchTab', 'exposure'], audit: ['switchTab', 'audit'],
+  safeguards: ['openSafeguards'], branches: ['openBranchManager'], zip: ['downloadZip'], delrepo: ['deleteRepoFlow'],
+  theme: ['toggleTheme'], settings: ['openSettings']
+})) {
+  const item = htmlTagWith('class="sheet-item', `data-act="${act}"`);
+  const command = uniqueMatch(commands.filter(entry => JSON.stringify(goesTo(entry)) === JSON.stringify([destination])),
+    `the palette command that goes where the sheet's ${act} goes`);
+  assert.strictEqual((item.match(/data-feature="([^"]+)"/) || [])[1], command.feature,
+    `the sheet's ${act} and the palette's ${command.label} must name the same capability`);
+}
+/*
+ * Every destination in the workbench is reachable by name. Governance had no
+ * entry at all while every other one did, which is how the surface that is
+ * hardest to see in the tab strip came to be the one that could not be
+ * jumped to either.
+ */
+for (const [label, tab] of [['Neural', 'neural'], ['Governance', 'governance'], ['Pull requests', 'pulls'], ['Issues', 'issues'],
+  ['Releases', 'releases'], ['Compare branches', 'compare'], ['Commits', 'commits'], ['Actions (CI)', 'actions'], ['Exposure', 'exposure']]) {
+  assert.deepStrictEqual(goesTo(commandObject(label)), [['switchTab', tab]], `${label} must open its section`);
 }
 for (const [label, feature] of [
   ['Pull requests', 'pulls.read'],
@@ -175,9 +177,7 @@ for (const [label, feature] of [
   ['Actions (CI)', 'workflows.read'],
   ['Star / unstar this repo', 'stars.write']
 ]) {
-  const command = commandObject(label);
-  assert(command, `command ${label} is missing`);
-  assert(command.includes(`feature: '${feature}'`), `command ${label} must name ${feature}`);
+  assert.strictEqual(commandObject(label).feature, feature, `command ${label} must name ${feature}`);
 }
 
 /* Each Safeguards tile names the capability that gates it (features/safeguards/safeguards-view.ts). */

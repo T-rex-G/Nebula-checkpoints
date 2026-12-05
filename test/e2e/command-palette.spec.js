@@ -11,7 +11,8 @@ test.use({ serviceWorkers: 'block' });
  * and nothing beneath it; opened again while open, it still gives focus back
  * to what opened it; with no matches the arrow keys select nothing; and the
  * rows are offered, moved through, drawn again as words are typed and as the
- * repository's files arrive, and run by a press or by Enter.
+ * repository's files arrive, and run by a press or by Enter; and every
+ * command it offers does what it names.
  */
 
 async function workbench(page, options = {}) {
@@ -259,4 +260,91 @@ test('a press on the backdrop closes the palette and gives focus back', async ({
   await page.waitForTimeout(300);
   await expect(scrim(page)).toBeVisible();
   await expect(scrim(page)).not.toHaveAttribute('data-closing', /.*/);
+});
+
+/*
+ * Every command the palette offers, in order, and what each one does as a
+ * reader sees it done: the dialog named for it opens, its section is shown,
+ * the request it names is made, the archive is downloaded, the theme turns,
+ * the repositories come back. The commands are a module of their own
+ * (features/workbench/palette-commands.ts), held to the destination each
+ * names (test/capability-ui-contract.test.js); that the page reaches it is
+ * the page's to show, and a command that runs nothing is shown here.
+ */
+const COMMANDS = [
+  ['New file', 'action', { dialog: 'New file' }],
+  ['New branch', 'action', { dialog: 'New branch' }],
+  ['Push files (upload)', 'view', { section: 'upload' }],
+  ['Pull requests', 'view', { section: 'pulls' }],
+  ['Issues', 'view', { section: 'issues' }],
+  ['Releases', 'view', { section: 'releases' }],
+  ['Compare branches', 'view', { section: 'compare' }],
+  ['Commits', 'view', { section: 'commits' }],
+  ['Staged changes', 'view', { shown: '#stagePanel' }],
+  ['Download repo as zip', 'action', { download: '/api/repo/sandbox/demo/zip?ref=main' }],
+  ['Settings', 'action', { dialog: 'Settings' }],
+  ['Safeguards (read-only, protection, recovery)', 'action', { section: 'safeguards' }],
+  ['Emergency recovery snapshot', 'action', { asks: /^POST \/api\/repo\/sandbox\/demo\/signed-snapshot$/ }],
+  ['Security scan \u2014 vulnerable dependencies', 'action', { asks: /^GET \/api\/repo\/sandbox\/demo\/audit-deps$/ }],
+  ['Export recent activity', 'action', { asks: /^GET \/api\/repo\/sandbox\/demo\/activity$/ }],
+  ['Toggle theme', 'action', { theme: true }],
+  ['Actions (CI)', 'view', { section: 'actions' }],
+  ['Neural', 'view', { section: 'neural' }],
+  ['Governance', 'view', { section: 'governance' }],
+  ['Exposure', 'view', { section: 'exposure' }],
+  ['Audit \u2014 code and site scanner', 'view', { section: 'audit' }],
+  ['Manage branches', 'action', { dialog: 'Branches' }],
+  ['Star / unstar this repo', 'action', { asks: /^(PUT|DELETE) \/api\/repo\/sandbox\/demo\/star$/ }],
+  ['Open the Time Machine', 'action', { dialog: 'Time Machine', says: ['#tmStats', 'You are at the present \u2014 0 files'] }],
+  ['Delete this repository\u2026', 'danger', { dialog: 'Delete repository' }],
+  ['Back to repositories', 'view', { screen: '#page-repos' }]
+];
+
+test('every command the palette offers does what it names', async ({ page }) => {
+  test.setTimeout(240000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  /* A history for the Time Machine to open on: one commit, with nothing in it. */
+  await page.route('**/api/repo/sandbox/demo/commits?**', route => route.fulfill({ json: [{ sha: 'a'.repeat(40), message: 'First', author: { name: 'A', date: new Date().toISOString() } }] }));
+  await page.route('**/api/repo/sandbox/demo/snapshot?**', route => route.fulfill({ json: { sha: 'a'.repeat(40), truncated: false, count: 0, files: [] } }));
+  const asked = [];
+  page.on('request', request => asked.push(`${request.method()} ${new URL(request.url()).pathname}`));
+
+  /* The workbench again, from a page of its own: what one command opened is not left over the next. */
+  const fresh = async () => {
+    await page.goto('about:blank');
+    await page.goto('/#/sandbox/demo@main/files');
+    await page.locator('#page-work.active').waitFor();
+  };
+  await fresh();
+  await openFromButton(page);
+  const offered = await rows(page).evaluateAll(list => list
+    .map(row => [row.querySelector('span').textContent, row.querySelector('.pal-kind').textContent])
+    .filter(([, kind]) => ['view', 'action', 'danger'].includes(kind)));
+  expect(offered, 'a command offered without a row here, or one gone').toEqual(COMMANDS.map(([name, kind]) => [name, kind]));
+
+  for (const [name, , does] of COMMANDS) {
+    await test.step(name, async () => {
+      await fresh();
+      const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+      asked.length = 0;
+      await openFromButton(page);
+      await ui.palette(page).fill(name);
+      const downloaded = does.download ? page.waitForEvent('download', { timeout: 15000 }) : null;
+      await rows(page).filter({ has: page.getByText(name, { exact: true }) }).first().click();
+      if (does.dialog) await expect(page.getByRole('dialog', { name: does.dialog })).toBeVisible();
+      if (does.says) await expect(page.locator(does.says[0])).toHaveText(does.says[1]);
+      if (does.section) await expect(page.locator(`#tab-${does.section}.active`)).toBeVisible();
+      if (does.shown) await expect(page.locator(does.shown)).toBeVisible();
+      if (does.screen) await expect(page.locator(does.screen)).toHaveClass(/active/);
+      if (does.asks) await expect.poll(() => asked.some(request => does.asks.test(request)), { message: `${name} asks ${does.asks}` }).toBe(true);
+      if (does.theme) await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).not.toBe(theme);
+      if (downloaded) {
+        const url = new URL((await downloaded).url());
+        expect(url.pathname + url.search).toBe(does.download);
+      }
+    });
+  }
+  expect(errors).toEqual([]);
 });

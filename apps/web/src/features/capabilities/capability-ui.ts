@@ -347,5 +347,27 @@ export function withheld(feature: unknown): boolean {
   return projection.answered && decision(feature).status !== 'Supported';
 }
 
-const CapabilityUI = Object.freeze({ load, decision, apply, explain, features, withheld });
+/*
+ * What a reader asked for, run only when its capability is Supported, and
+ * otherwise refused out loud with the reason (`refuse`): a palette command, an
+ * item of the phone's sheet, a section of the workbench. What names no
+ * capability runs. Before the server has answered nothing is Supported, so
+ * the action is refused as a control is during an outage: in place, and
+ * saying why.
+ */
+export function attempt(feature: unknown, action: () => void, refuse: (sentence: string) => void): boolean {
+  if (!feature) {
+    action();
+    return true;
+  }
+  /* Only what is Supported runs. There is no opt-in for anything less. */
+  if (decision(feature).status !== 'Supported') {
+    refuse(explain(feature));
+    return false;
+  }
+  action();
+  return true;
+}
+
+const CapabilityUI = Object.freeze({ load, decision, apply, explain, features, withheld, attempt });
 export default CapabilityUI;

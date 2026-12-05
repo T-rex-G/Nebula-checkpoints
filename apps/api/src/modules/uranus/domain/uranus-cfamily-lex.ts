@@ -11,6 +11,7 @@ export interface CToken {
   readonly t: CTokenKind;
   readonly v: string;
   readonly line: number;
+  readonly javaLiteral?: 'char' | 'string';
   readonly interp?: readonly string[] | null;
 }
 export type Tokens = readonly CToken[];
@@ -129,7 +130,12 @@ export function lex(text: string, language: Language): CToken[] {
         value += text.charAt(k);
         k += 1;
       }
+      const simpleJava = language === 'java' && quote !== '`' && k < n && line === startLine && k - i - 1 === value.length;
       i = k + 1;
+      if (simpleJava) {
+        tokens.push({ t: 'str', v: value, line: startLine, javaLiteral: quote === "'" ? 'char' : 'string' });
+        continue;
+      }
       const interp = language === 'php' && quote !== "'" ? [...value.matchAll(PHP_INTERPOLATION)].map(match => `$${match[1] ?? ''}`) : null;
       if (language === 'php' && quote === '`') tokens.push({ t: 'shell', v: value, line: startLine, interp });
       else tokens.push(interp && interp.length ? { t: 'str', v: value, line: startLine, interp } : { t: 'str', v: value, line: startLine });
@@ -154,6 +160,10 @@ export function lex(text: string, language: Language): CToken[] {
       push('num', text.slice(i, k));
       i = k;
       continue;
+    }
+    if (language === 'java' && text.startsWith('>>>', i)) {
+      const op = text[i + 3] === '=' ? '>>>=' : '>>>';
+      push('punc', op); i += op.length; continue;
     }
     const multi = PUNCTUATION.find(p => text.startsWith(p, i));
     if (multi) { push('punc', multi); i += multi.length; continue; }
@@ -271,6 +281,27 @@ export function calleeAt(tokens: Tokens, open: number): Callee {
 /* ---- Functions ----------------------------------------------------------------------- */
 
 export const JAVA_NOT_METHOD: ReadonlySet<string> = new Set(['if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'new', 'else', 'try', 'do', 'throw', 'assert', 'super', 'this']);
+
+/* A default assigned only when this input is empty or null leaves nonempty input untouched. */
+export function absentName(tokens: Tokens, from: number, to: number): string | null {
+  if (isPunc(tokens[from], '(') && closing(tokens, from) === to - 1) { from += 1; to -= 1; }
+  const name = at(tokens, from);
+  const empty = at(tokens, from + 2);
+  if (to !== from + 3 || name.t !== 'id' || !['==', '==='].includes(at(tokens, from + 1).v)) return null;
+  return (empty.t === 'str' && empty.v === '') || isWord(empty, 'null') ? name.v : null;
+}
+
+/* Strictly contained bodies are entered by their enclosing function. At equal starts,
+ * shorter bodies sort first so an equal start can never count as containment. */
+export function nestedFunctions(functions: readonly FunctionInfo[]): Set<FunctionInfo> {
+  const nested = new Set<FunctionInfo>();
+  let lastEnd = -1;
+  for (const fn of [...functions].sort((a, b) => a.body[0] - b.body[0] || a.body[1] - b.body[1])) {
+    if (fn.body[1] < lastEnd) nested.add(fn);
+    else lastEnd = fn.body[1];
+  }
+  return nested;
+}
 
 /*
  * Every function, method and closure with its parameter range, its body
@@ -407,4 +438,55 @@ export function parametersOf(tokens: Tokens, range: Span, language: Language): P
     }
     return { name, type, text: words.join(' '), index };
   });
+}
+
+
+/* Statement bounds for the token walk when structured Java proofs are unavailable. */
+export function branchBodyEnd(tokens: Tokens, language: Language, start: number, to: number,
+    statementEnd: (from: number, end: number) => number): number {
+  if (isPunc(tokens[start], '{')) {
+    const close = closing(tokens, start);
+    return close === -1 || close >= to ? -1 : close + 1;
+  }
+  const first = tokens[start];
+  if (language === 'go' || !first || isPunc(first, ':') || (first.t === 'id' && /^(if|while|for|foreach|switch|try|do|else|elseif)$/.test(first.v))) return -1;
+  const end = statementEnd(start, to);
+  return isPunc(tokens[end], ';') ? end + 1 : end;
+}
+
+export function caseBodies(tokens: Tokens, open: number, end: number, language: Language): { bodies: Span[]; covered: boolean } {
+  const close = end - 1;
+  const labels: number[] = [];
+  let depth = 0;
+  for (let m = open + 1; m < close; m++) {
+    const token = at(tokens, m);
+    if (token.t === 'punc' && (token.v === '(' || token.v === '[' || token.v === '{')) depth++;
+    else if (token.t === 'punc' && (token.v === ')' || token.v === ']' || token.v === '}')) depth--;
+    else if (depth === 0 && (isWord(token, 'case') || isWord(token, 'default'))) labels.push(m);
+  }
+  if (!labels.length) return { bodies: [[open + 1, close]], covered: false };
+  const bodies = labels.map((label, index): Span => {
+    const next = labels[index + 1] ?? close;
+    let body = label + 1;
+    while (body < next && !isPunc(tokens[body], ':') && !isPunc(tokens[body], ';') && !(language === 'java' && isPunc(tokens[body], '->'))) body++;
+    return [Math.min(body + 1, next), next];
+  });
+  return { bodies, covered: labels.some(label => isWord(tokens[label], 'default')) };
+}
+
+/* The `?` and `:` of a conditional expression at the top of [from, to), or null. */
+export function ternary(tokens: Tokens, from: number, to: number): readonly [number, number] | null {
+  let depth = 0;
+  let question = -1;
+  let pending = 0;
+  for (let k = from; k < to; k += 1) {
+    const token = at(tokens, k);
+    if (token.t !== 'punc') continue;
+    if (token.v === '(' || token.v === '[' || token.v === '{') depth += 1;
+    else if (token.v === ')' || token.v === ']' || token.v === '}') depth -= 1;
+    else if (depth !== 0) continue;
+    else if (token.v === '?') { if (question === -1) question = k; else pending += 1; }
+    else if (token.v === ':' && question !== -1) { if (pending === 0) return [question, k]; pending -= 1; }
+  }
+  return null;
 }

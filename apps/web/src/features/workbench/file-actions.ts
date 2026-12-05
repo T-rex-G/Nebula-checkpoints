@@ -15,9 +15,10 @@
 import { field, items } from '../../platform/values.ts';
 import { escapeAttribute, escapeHtml } from '../../platform/html.ts';
 import type { OpenFile } from './file-opener.ts';
+import type { StagedChange } from './staged-changes.ts';
 
 export interface FileActionsDeps {
-  readonly api: (path: string, options?: unknown) => Promise<unknown>;
+  readonly api: (path: string, options?: { readonly method: string; readonly body: unknown }) => Promise<unknown>;
   /* The open repository: owner, name and branch. */
   readonly work: () => unknown;
   readonly epoch: () => unknown;
@@ -25,7 +26,7 @@ export interface FileActionsDeps {
   readonly file: () => OpenFile | null;
   readonly mutateFile: (change: (file: OpenFile) => void) => void;
   readonly text: () => string;
-  readonly modal: (request: Record<string, unknown>) => Promise<unknown>;
+  readonly modal: (request: { readonly title: string; readonly okText: string; readonly bodyHTML: string; readonly danger?: boolean }) => Promise<unknown>;
   /* Whether the dialog opened last is still the one on the page, and its body redrawn. */
   readonly modalOwner: () => () => boolean;
   readonly modalBody: (html: string) => void;
@@ -44,7 +45,7 @@ export interface FileActionsDeps {
   readonly safePassage: (error: unknown, change: { content: string; message: string | undefined; sha: unknown }) => Promise<unknown>;
   readonly queueCommit: (op: Record<string, unknown>, error: unknown) => Promise<unknown>;
   readonly presentError: (error: unknown) => void;
-  readonly stage: (op: Record<string, unknown>) => void;
+  readonly stage: (change: StagedChange) => void;
   readonly openStage: () => void;
   readonly closeDrawer: () => void;
   readonly closeFile: () => void;

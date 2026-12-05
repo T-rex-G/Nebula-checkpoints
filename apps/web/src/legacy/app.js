@@ -3,22 +3,13 @@
    ============================================================ */
 'use strict';
 import * as findingsInbox from '../features/findings/findings-model.ts';
-import { createFileOpener } from '../features/workbench/file-opener.ts';
-import { createFileActions } from '../features/workbench/file-actions.ts';
-import { createStagedChanges } from '../features/workbench/staged-changes.ts';
 import { createCommandPalette } from '../features/workbench/command-palette.ts';
 import { paletteCommands } from '../features/workbench/palette-commands.ts';
 import { createSections, createLazyView } from '../features/workbench/sections.ts';
 import { createLayer, createPageKeys, keepTab } from '../features/workbench/workbench-layers.ts';
 import { createTimeMachine } from '../features/workbench/time-machine.ts';
-import { createFindReplace } from '../features/workbench/find-replace.ts';
 import { createHistoryActions } from '../features/workbench/history-actions.ts';
 import { createBranchManager } from '../features/workbench/branch-manager.ts';
-import { createDrafts, recentFiles, rememberRecent as rememberRecentFile } from '../features/workbench/drafts.ts';
-import { createEditorViews } from '../features/workbench/editor-views.ts';
-import DOMPurify from 'dompurify';
-import { marked } from 'marked';
-import CodeMirror from '../components/code-editor.ts';
 import { anchorOverlayOrigin } from '../components/overlay-origin.ts';
 import { renderDiffFiles as drawDiffFiles } from '../components/diff-view.ts';
 import { installSegmentKeys, selectSegment as markSegment, settleSegment } from '../components/segments.ts';
@@ -52,12 +43,13 @@ import { composeHome } from '../app/home.ts';
 import { composeRepository } from '../app/repository.ts';
 import { composeSecurity } from '../app/security.ts';
 import { composeSafeguards } from '../app/safeguards.ts';
+import { composeEditor } from '../app/editor.ts';
+import { renderMarkdownInto } from '../components/markdown.ts';
 import { PRODUCT_NAME as NV_PRODUCT_NAME } from '../app/product.ts';
 import { branchHead as currentHeadSha, guardedWrite, rememberHead, visiting as visitingRepository, workPath as wPath } from '../app/work.ts';
 import { requireGithubIdentity } from '../features/access/session.ts';
 import { escapeHtml as esc } from '../platform/html.ts';
-import { formatSize as fmtSize, textFromBase64 as b64ToUtf8, timeAgo } from '../platform/text.ts';
-import { localStore as offlineStorage } from '../platform/storage.ts';
+import { formatSize as fmtSize, timeAgo } from '../platform/text.ts';
 import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { pickTool } from '../features/repositories/repository-picker.ts';
 import { branchProtected as isProtectedBranch, fillBranchSelect as fillBranches } from '../features/repositories/repository-branches.ts';
@@ -217,7 +209,6 @@ function setAvatar(url) { reader.setAvatar(url); }
 function runCapabilityAction(feature, action) { return reader.runCapabilityAction(feature, action); }
 function runtimeLimitsKnown() { return reader.runtimeLimitsKnown(); }
 function loadRuntimeConfig() { return reader.loadRuntimeConfig(); }
-$('#findBtn').addEventListener('click', () => { if (state.file && !state.file.binary) openFindPanel(); });
 
 /* ================= REPOS ================= */
 /*
@@ -383,249 +374,25 @@ function moveFolderFlow(dirPath) { return safeguarding.folderFlows.move(dirPath)
 function deleteFolderFlow(dirPath) { return safeguarding.folderFlows.remove(dirPath); }
 function deleteRepoFlow() { return safeguarding.repositoryDeletion.remove(); }
 
-/* ---------------- editor ---------------- */
-
-function ensureCM() {
-  if (state.cm) return state.cm;
-  state.cm = CodeMirror($('#editorHost'), {
-    value: '', lineNumbers: true, theme: state.settings.editorTheme,
-    lineWrapping: !!state.settings.wrap, viewportMargin: 50,
-    readOnly: visitingRepository()
-  });
-  /*
-   * On a phone the editor runs down behind the bottom navigation until the
-   * page is scrolled to its end, and CodeMirror only knows its own box: a
-   * cursor moved to the last line, a search hit or a jump to a line landed
-   * under the navigation, where it could not be seen or tapped. After any
-   * cursor move, a cursor that sits under the navigation is scrolled clear
-   * of it, inside the editor.
-   */
-  state.cm.on('cursorActivity', cm => requestAnimationFrame(() => keepCursorClearOfNav(cm)));
-  state.cm.on('change', () => {
-    if (state.file && !state.file.binary && !state.file._loading) {
-      pageStore.mutate('file', file => { file.dirty = true; });
-      $('#commitFileBtn').disabled = false;
-      $('#stageFileBtn').disabled = false;
-      $('#diffBtn').disabled = false;
-      saveDraft();
-    }
-  });
-  // A restored route can open its file while the view transition still hides
-  // the workspace. Refresh when its host actually acquires a laid-out size;
-  // a fixed 30 ms delay can leave CodeMirror blank in WebKit after reload.
-  const editor = state.cm;
-  let measuredWidth = 0, measuredHeight = 0, refreshFrame = 0;
-  const editorSize = new ResizeObserver(entries => {
-    const { width, height } = entries[0].contentRect;
-    if (width === measuredWidth && height === measuredHeight) return;
-    measuredWidth = width; measuredHeight = height;
-    cancelAnimationFrame(refreshFrame);
-    if (width > 0 && height > 0) refreshFrame = requestAnimationFrame(() => editor.refresh());
-  });
-  editorSize.observe($('#editorHost'));
-  return state.cm;
-}
-
-function keepCursorClearOfNav(cm) {
-  const nav = $('#bottomNav');
-  /* offsetParent is always null for a fixed element; a laid-out box is the test. */
-  if (!nav || !nav.getClientRects().length) return;
-  const limit = nav.getBoundingClientRect().top - 12;
-  const cursor = cm.cursorCoords(null, 'window');
-  if (cursor.bottom <= limit) return;
-  const info = cm.getScrollInfo();
-  cm.scrollTo(null, Math.min(info.height - info.clientHeight, info.top + (cursor.bottom - limit)));
-}
-
 /*
- * A file opened in the editor, previewed, offered as a download, or closed
- * (features/workbench/file-opener.ts): each open in its own turn, so a file
- * answered after another was opened changes nothing, and the file asked for
- * is the file open from the moment it is asked for.
+ * The editor (app/editor.ts): the editor itself; a file opened, previewed or
+ * offered as a download; the views of the file open; a file's unsaved draft
+ * and the files opened lately; find and replace; a file's own actions; and
+ * the staged changes with their reviewed commit.
  */
-const fileOpener = createFileOpener({
-  api: path => api(path),
-  work: () => state.work,
-  editor: () => ensureCM(),
-  mode: path => (CodeMirror.findModeByFileName ? CodeMirror.findModeByFileName(path) : null),
-  decode: base64 => b64ToUtf8(base64),
-  size: bytes => fmtSize(bytes),
-  file: { set: file => { flushDraft(); state.file = file; }, mutate: change => pageStore.mutate('file', change) },
-  ui: {
-    shell: (path, markdown) => {
-      $('#editorEmpty').hidden = true;
-      $('#editorShell').hidden = false;
-      $('#filePath').textContent = path;
-      $('#fileSize').textContent = '';
-      $('#binaryPreview').hidden = true;
-      $('#diffBtn').disabled = true;
-      $('#mdPreviewBtn').hidden = !markdown;
-      editorViews.reset();
-    },
-    closed: () => { $('#editorShell').hidden = true; $('#editorEmpty').hidden = false; },
-    size: text => { $('#fileSize').textContent = text; },
-    preview: html => {
-      $('#editorHost').style.display = 'none';
-      const preview = $('#binaryPreview');
-      preview.hidden = false;
-      preview.innerHTML = html;
-    },
-    commitable: on => { $('#commitFileBtn').disabled = !on; $('#stageFileBtn').disabled = !on; }
-  },
-  closeFind: () => closeFindPanel(),
-  removeDraftBar: () => removeDraftBar(),
+const editing = composeEditor(shell, repository, {
   showEditor: () => switchTab('editor'),
-  remember: path => rememberRecent(path),
   saveRoute: () => saveRoute(),
-  offerDraft: (path, text) => offerDraft(path, text),
-  takeFind: () => { const words = state.pendingFind; state.pendingFind = null; return words || null; },
-  openFind: words => openFindPanel(words),
-  toast: (message, kind) => toast(message, kind),
-  later: (run, ms) => setTimeout(run, ms)
-});
-function openFile(p) { return fileOpener.open(p); }
-function closeFile() { fileOpener.close(); }
-
-/*
- * Markdown a provider sends -- a pull request's description, an issue, a
- * comment, release notes -- rendered the way the file preview renders it:
- * parsed by marked, then sanitised by DOMPurify with forms, frames and
- * embeds forbidden. Links open in a new tab without an opener. Both libraries
- * are imported by this module, so no page draws Markdown without them.
- */
-const MD_SANITIZE = Object.freeze({ USE_PROFILES: { html: true }, FORBID_TAGS: ['form', 'iframe', 'object', 'embed', 'style'], FORBID_ATTR: ['srcdoc', 'style'] });
-function renderMarkdownInto(el, source) {
-  el.classList.add('md-body');
-  const text = String(source || '');
-  el.innerHTML = DOMPurify.sanitize(marked.parse(text), MD_SANITIZE);
-  el.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
-}
-/*
- * The views of the file open -- the editor, a Markdown file's preview, the
- * diff of unsaved edits -- one shown at a time (features/workbench/editor-views.ts).
- */
-const editorViews = createEditorViews({
-  document,
-  elements: () => ({ host: $('#editorHost'), preview: $('#mdPreview'), previewButton: $('#mdPreviewBtn'), diff: $('#editDiff'), diffBody: $('#editDiffBody'), diffButton: $('#diffBtn') }),
-  original: () => (state.file && state.file.original) || '',
-  text: () => state.cm.getValue(),
-  /* The same rules as provider text: a file's <style> or inline style would restyle the workbench around it. */
-  markdown: (host, source) => {
-    host.innerHTML = DOMPurify.sanitize(marked.parse(source), MD_SANITIZE);
-    host.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; });
-  },
-  refresh: () => setTimeout(() => state.cm && state.cm.refresh(), 30)
-});
-$('#mdPreviewBtn').addEventListener('click', () => editorViews.togglePreview());
-$('#diffBtn').addEventListener('click', () => editorViews.toggleDiff());
-
-/*
- * A file's own actions in the editor (features/workbench/file-actions.ts):
- * each belongs to the file it was asked for, and a commit marks committed
- * only what it sent, so an edit made while it is out stays an edit.
- */
-const fileActions = createFileActions({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  epoch: () => state.uiEpoch,
-  file: () => state.file,
-  mutateFile: change => pageStore.mutate('file', change),
-  text: () => state.cm.getValue(),
-  modal: request => modal(request),
-  modalOwner: () => modalOwner(),
-  modalBody: html => { $('#modalBody').innerHTML = html; },
-  value: selector => { const input = $(selector); return input ? input.value : null; },
-  checked: selector => { const box = $(selector); return Boolean(box && box.checked); },
-  protectedBranch: name => branchProtected(name),
-  guardedWrite: body => guardedWrite(body),
-  headSha: () => currentHeadSha(),
-  rememberHead: commit => rememberHead(commit),
-  refreshMetadata: () => refreshRepoMetadata(),
-  refreshRate: () => refreshRate(),
-  drafts: {
-    clear: path => dropDraft(path),
-    keep: (path, text) => drafts.keep(path, text),
-    removeBar: () => removeDraftBar()
-  },
-  commitable: on => { $('#commitFileBtn').disabled = !on; $('#stageFileBtn').disabled = !on; },
-  safePassage: (error, change) => takeSafePassage(error, change),
   queueCommit: (op, error) => queueCommit(op, error),
-  presentError: error => presentError(error),
-  stage: op => addStaged(op),
-  openStage: () => openStagePanel(),
-  closeDrawer: () => closeDrawer(),
-  closeFile: () => closeFile(),
-  openFile: path => openFile(path),
-  reloadTree: () => { state.fileIndex = null; loadTree('', $('#tree'), true); },
-  timeAgo: at => timeAgo(at),
-  toast: (message, kind) => toast(message, kind)
+  closeDrawer: () => closeDrawer()
 });
-$('#commitFileBtn').addEventListener('click', () => fileActions.commit());
-$('#stageFileBtn').addEventListener('click', () => fileActions.stage());
-$('#deleteFileBtn').addEventListener('click', () => fileActions.remove());
-$('#renameFileBtn').addEventListener('click', () => fileActions.rename());
-$('#fileHistoryBtn').addEventListener('click', () => fileActions.history());
-$('#newFileBtn').addEventListener('click', () => fileActions.create());
-
-/* ================= STAGED CHANGES ================= */
-/*
- * The staged changes, their panel and their reviewed commit
- * (features/workbench/staged-changes.ts): what is committed is what was
- * reviewed, and once the provider has taken it, it is said and no longer
- * staged, whatever changed while it was out.
- */
-const stagedChanges = createStagedChanges({
-  api: (path, options) => api(path, options),
-  work: () => state.work,
-  epoch: () => state.uiEpoch,
-  identity: () => state.me,
-  staged: () => state.staged,
-  setStaged: changes => { state.staged = changes; },
-  mutateStaged: change => pageStore.mutate('staged', change),
-  headSha: () => currentHeadSha(),
-  rememberHead: (commit, branch) => rememberHead(commit, branch),
-  decode: base64 => b64ToUtf8(base64),
-  modal: request => modal(request),
-  ensureCsrf: () => ensureCsrfToken(),
-  queueCommit: (op, error) => queueCommit(op, error),
-  presentError: error => presentError(error),
-  toast: (message, kind) => toast(message, kind),
-  reloadTree: () => { state.fileIndex = null; loadTree('', $('#tree'), true); },
-  refreshRate: () => refreshRate(),
-  productName: NV_PRODUCT_NAME,
-  closeIcon: META_ICON.close,
-  ui: {
-    count: n => { $('#stagedCount').hidden = !n; $('#stagedCount').textContent = n; },
-    list: () => $('#stageList'),
-    row: () => document.createElement('div'),
-    message: () => $('#stageMsg').value,
-    clearMessage: () => { $('#stageMsg').value = ''; },
-    busy: on => {
-      const button = $('#stageCommitBtn');
-      button.disabled = on;
-      button.textContent = on ? 'Preparing review…' : 'Review staged changes';
-    },
-    isOpen: () => overlayOpen($('#stageScrim')),
-    open: () => openOverlay($('#stageScrim')),
-    close: () => closeOverlay($('#stageScrim')),
-    active: () => document.activeElement,
-    /* Focus is given back only from within the panel, and never into a dialog: one closing is inert, one open holds the focus. */
-    returnable: element => Boolean(element),
-    holdsFocus: () => $('#stageScrim').contains(document.activeElement),
-    /* On nothing, the page's body, or the dialog just dismissed. */
-    lost: () => !document.activeElement || document.activeElement === document.body || $('#scrim').contains(document.activeElement),
-    commitButton: () => $('#stageCommitBtn'),
-    closeButton: () => $('#stageClose')
-  }
-});
-function addStaged(op) { stagedChanges.add(op); }
-function renderStagedCount() { stagedChanges.count(); }
-function openStagePanel() { stagedChanges.open(); }
-function closeStagePanel() { stagedChanges.close(); }
-$('#stagedBtn').addEventListener('click', () => openStagePanel());
-$('#stageClose').addEventListener('click', () => closeStagePanel());
-$('#stageScrim').addEventListener('click', e => { if (e.target === $('#stageScrim')) closeStagePanel(); });
-$('#stageCommitBtn').addEventListener('click', () => stagedChanges.commit());
+function openFile(p) { return editing.openFile(p); }
+function closeFile() { editing.closeFile(); }
+function renderStagedCount() { editing.staged.count(); }
+function openStagePanel() { editing.staged.open(); }
+function closeStagePanel() { editing.staged.close(); }
+function openFindPanel(prefill) { editing.findReplace.open(prefill); }
+function getRecents() { return editing.recents(); }
 
 /* ================= NAVIGATION (adaptive) ================= */
 /*
@@ -1305,47 +1072,6 @@ function openTimeMachine() { return timeMachine.open(); }
 /* Back, Forward or an address typed: the reader has gone somewhere, and the timeline was for where they were. */
 onRouteChange(() => timeMachine.close());
 
-/* ================= FIND & REPLACE ================= */
-/*
- * Find and replace in the file open (features/workbench/find-replace.ts):
- * every match marked, stepped through either way, searched again as the
- * file is edited; replaced one at a time or all, never in a file the reader
- * cannot change.
- */
-const findReplace = createFindReplace({
-  editor: () => state.cm || null,
-  elements: () => ({
-    bar: $('#findBar'), input: $('#findInput'), count: $('#findCount'), matchCase: $('#findCase'), regex: $('#findRegex'),
-    replaceRow: $('#replaceRow'), replacement: $('#replaceInput')
-  }),
-  place: () => {
-    try {
-      const bar = document.querySelector('.editor-bar');
-      /* The bar's own sticky offset, which is 0 where the editor's pane scrolls by itself. */
-      const barTop = parseFloat(getComputedStyle(bar).top);
-      const topOff = (Number.isFinite(barTop) ? barTop : 74) + bar.offsetHeight;
-      $('#findBar').style.setProperty('--findtop', topOff + 'px');
-    } catch {}
-  },
-  showEditor: () => switchTab('editor'),
-  active: () => document.activeElement,
-  toast: (message, kind) => toast(message, kind),
-  later: (run, ms) => setTimeout(run, ms),
-  cancel: timer => clearTimeout(timer)
-});
-function openFindPanel(prefill) { findReplace.open(prefill); }
-function closeFindPanel() { findReplace.close(); }
-$('#findInput').addEventListener('input', () => findReplace.typed());
-$('#findInput').addEventListener('keydown', e => { if (findReplace.key(e, false)) e.preventDefault(); });
-$('#replaceInput').addEventListener('keydown', e => { if (findReplace.key(e, true)) e.preventDefault(); });
-$('#findNext').addEventListener('click', () => findReplace.step(1));
-$('#findPrev').addEventListener('click', () => findReplace.step(-1));
-$('#findClose').addEventListener('click', () => findReplace.close());
-$('#findCase').addEventListener('click', () => findReplace.toggleCase());
-$('#findRegex').addEventListener('click', () => findReplace.toggleRegex());
-$('#replaceOne').addEventListener('click', () => findReplace.replaceOne());
-$('#replaceAll').addEventListener('click', () => findReplace.replaceAll());
-
 /* ================= THE HISTORY'S OWN ACTIONS ================= */
 /*
  * A commit reverted, the repository restored to it, a file or folder
@@ -1407,43 +1133,6 @@ window.addEventListener('beforeunload', e => {
 window.addEventListener('resize', () => { if (!isMobile()) { $('#side').classList.remove('open'); closeOverlay($('#sideScrim')); } });
 
 /* ================= v3 MODULES ================= */
-
-/* ---- unsaved drafts and recent files ---- */
-/*
- * A file's unsaved draft, kept under its repository, branch and path and
- * offered when the file opens again, and the files a repository had open
- * lately (features/workbench/drafts.ts).
- */
-const workPlace = () => (state.work && state.work.repo ? { owner: state.work.owner, repo: state.work.repo, branch: state.work.branch } : null);
-const drafts = createDrafts({
-  storage: () => offlineStorage(),
-  place: () => workPlace(),
-  epoch: () => state.uiEpoch,
-  file: () => state.file,
-  text: () => state.cm.getValue(),
-  now: () => Date.now(),
-  later: (run, ms) => setTimeout(run, ms),
-  cancel: timer => clearTimeout(timer),
-  document,
-  anchor: () => $('.editor-bar'),
-  ago: iso => timeAgo(iso),
-  restored: content => {
-    state.cm.setValue(content);
-    pageStore.mutate('file', file => { file.dirty = true; });
-    $('#commitFileBtn').disabled = false; $('#stageFileBtn').disabled = false; $('#diffBtn').disabled = false;
-    toast('Draft restored', 'ok');
-  }
-});
-function saveDraft() { drafts.save(); }
-function flushDraft() { drafts.flush(); }
-function dropDraft(p) { drafts.drop(p); }
-function removeDraftBar() { drafts.removeBar(); }
-function offerDraft(p, loadedText) { drafts.offer(p, loadedText); }
-/* A page hidden can be ended without being told it is left: a waiting draft is written as it is hidden, too. */
-window.addEventListener('pagehide', () => flushDraft());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
-function getRecents() { return recentFiles(offlineStorage(), workPlace()); }
-function rememberRecent(p) { rememberRecentFile(offlineStorage(), workPlace(), p); }
 
 /* ---- Actions (CI) ---- */
 /*

@@ -55,6 +55,20 @@ test('an edit is kept once it rests, offered when its file opens again, and rest
   expect(errors).toEqual([]);
 });
 
+/* Another file opened before an edit rests: the edit is kept for its own file, at once, and the other file keeps none. */
+test('an edit not yet rested is kept for its own file when another is opened', async ({ page }) => {
+  await editor(page);
+  await open(page);
+  await expect.poll(() => value(page)).toBe(TEXT);
+  await type(page, 'TYPED ');
+  await page.evaluate(() => { location.hash = '#/sandbox/demo@main/editor/src/b.js'; });
+  await expect(page.locator('#filePath')).toHaveText('src/b.js');
+  expect(JSON.parse(await kept(page)).content).toBe(`TYPED ${TEXT}`);
+  await page.waitForTimeout(1500);
+  expect(JSON.parse(await kept(page)).content).toBe(`TYPED ${TEXT}`);
+  expect(await page.evaluate(() => localStorage.getItem('nv_draft:sandbox/demo@main:src/b.js'))).toBeNull();
+});
+
 test('a draft discarded is gone, and not offered again', async ({ page }) => {
   await editor(page);
   await page.addInitScript(([key]) => {

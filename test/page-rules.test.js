@@ -472,6 +472,7 @@ const HANDOFFS = Object.freeze({
   'editor <- cm': 'answers the same editor, or null when none is made, for the composition to set its options; it keeps nothing (app/dom.ts)',
   'greeting <- me': 'reads the reader\'s name or login, strings, into the overview\'s greeting (features/overview/overview-core.ts)',
   'isProtectedBranch <- work': 'finds the named branch in the repository\'s list and reads whether it is protected, changing nothing (repository-branches.ts\'s branchProtected)',
+  'isOpenFile <- file': 'reads whether the record has a path, a string, and keeps nothing (features/workbench/file-opener.ts)',
   'limitsKnown <- runtime': 'reads the four limits, numbers, into a flag (features/access/login-screen.ts\'s runtimeLimitsKnown)',
   'limitsText <- runtime': 'reads the limits, numbers, into the sign-in screen\'s words (features/access/login-screen.ts)',
   'offlineRepoKey <- me': 'reads the provider, a string, into the name the offline list keeps a repository by (platform/offline-repos.ts)',

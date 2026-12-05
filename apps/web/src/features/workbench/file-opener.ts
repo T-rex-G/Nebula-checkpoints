@@ -27,6 +27,11 @@ export interface OpenFile {
   _loading?: boolean;
 }
 
+/* Whether `value` is a file the opener made: a record with its path. */
+export function isOpenFile(value: unknown): value is OpenFile {
+  return typeof field(value, 'path') === 'string';
+}
+
 export interface FileOpenerDeps {
   readonly api: (path: string) => Promise<unknown>;
   /* The open repository: owner, name and branch. */

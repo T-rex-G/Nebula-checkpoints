@@ -7,7 +7,8 @@ to G are complete on the mission's branch. Phases R and Q (the dress rehearsal,
 then the freeze and final qualification) and Phase H (the decision) are the
 owner's to authorize. The evidence for every line below is in the
 [ledger](LEDGER.md), one entry per checkpoint, with the tests, mutants and
-checks each one ran.
+checks each one ran. After Phase G the owner authorized the integration of
+Uranus 3.0. It is reported in its own section below.
 
 ## What changed
 
@@ -55,6 +56,26 @@ Alongside the plan, the Uranus code-audit engine was closed with an
 independent qualification. Its benchmark claims are kept apart from its own
 corpus. The October and November 2026 dependency advisories and two Node
 updates were taken as they came (S1–S4).
+
+## After Phase G: Uranus 3.0 integrated
+
+PR #84's Uranus 3.0, at `03d132e`, was merged at `fc63150` with both histories
+kept. Migration 033 has been applied to isolated test databases only, and
+Uranus stays 3.0.0. The integration then changed how the engine meets the
+server (ADR-097):
+
+| | At the merge | Now | Held by |
+|---|---|---|---|
+| What the analysis worker loads | 206 files (2.89 MB of source), with every route, session, store and provider client of five modules | 99 files (1.52 MB): the engine and other modules' decisions, through their `domain.ts` | `test/module-boundaries.test.js` |
+| The analysis worker's environment | a copy of the server's, its secrets included | empty | `test/code-audit-worker.test.js` |
+| The ruleset digest | 213 files, moved by a route, the product version, a comment or any upgrade in the lockfile | the analyzer's 112 sources without comments, `.nvmrc` and TypeScript's lock entry | `test/uranus-ruleset.test.js` |
+| A production worker run on a small input, median of 15 fresh processes | 1.00 s wall, 1.38 s CPU, 204.2 MiB peak | 0.74 s wall, 1.06 s CPU, 189.8 MiB peak | [the integration record](../../qualification/URANUS_3_0_INTEGRATION.md) |
+
+Findings did not change. PR #84's head, the merge and the integration produced
+the same output on every replay of the 3.0 qualification: the internal corpus
+(262 findings in 337 cases), OWASP Benchmark Java and Python, the Juice Shop
+and DOM-policy cohorts, the whole-repository replay and the nine compositional
+panels.
 
 ## Decided by the owner
 

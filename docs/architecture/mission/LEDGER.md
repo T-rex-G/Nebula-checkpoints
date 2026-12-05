@@ -4110,3 +4110,61 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **ADR-087.** The owner accepted deferring React's ownership of the chrome to the planned enterprise interface redesign. ADR-087 and the [report](REPORT.md) record it as deferred, not fulfilled. Gate E's statement stands as written: the decision holds for the screens and not for the chrome.
 - **ADR-093.** The owner asked for its intended re-recordings to be reviewed. Each of the five added one token across the views it touched, and one of them also removed one. None moved a protected action, a capability gate, a route, a form's target or an external resource. Each change's behaviour is held by a named spec, and the contract's walk still fails on any Content-Security-Policy violation. The review is recorded on ADR-093.
 - **Next:** integrate PR #84's Uranus at `03d132e` into this branch at `9ee805c`, as the owner authorized.
+
+### M1 — Uranus 3.0 integrated; the worker reads no secret and loads no server surface; the digest covers the analyzer
+
+- **The merge (`fc63150`).**
+  - **What came in.** PR #84's 38 commits at `03d132e`, with both histories kept:
+    - compiler-backed JavaScript and TypeScript reasoning;
+    - async values;
+    - parameterized return summaries;
+    - Java values and control flow;
+    - verifiable retained-audit coverage;
+    - the 3.0 qualification record.
+  - **Conflicts.** Resolved toward G1: the vendor route, its copy step and the refreshed `public/vendor` copy stay retired, because the bundle ships the same DOMPurify 3.5.1.
+  - **Kept, as authorized.** Migration 033, applied to isolated test databases only. TypeScript as a runtime dependency. Uranus at 3.0.0.
+- **What the integration found.**
+  - **The worker's load.** The analysis worker loaded 206 files, among them every route, session, store and provider client of five modules. The cause was three engine imports through module indexes.
+  - **The worker's environment.** The worker was started with a copy of the server's environment.
+  - **The digest's drift.** The ruleset digest moved with routes, the product version, comments and every lockfile change.
+- **The change (ADR-097).**
+  - **Domain surfaces.** `domain.ts` for Quasar, Kepler, Posture, and Identity and access, each re-exporting its domain layer alone, and re-exported whole by its index. The engine, and the domain files that reached another module, now go through them.
+  - **The worker.** The analysis thread starts with an empty environment.
+  - **The digest.** It is taken over the analyzer's sources as the compiler prints them without comments, `.nvmrc`, and the lock entries of the packages the analyzer runs on.
+- **Measured.**
+  - **Load.** The worker's load goes from 206 to 99 files and from 2.89 to 1.52 MB of source, with no route file.
+  - **The digest's inputs.** From 213 sources to 112.
+  - **Findings.** Identical across PR #84's head, the merge and the change, on every replay:
+    - the internal corpus: 262 findings in 337 cases;
+    - OWASP Benchmark Java (2,038 scored cases) and Python (827);
+    - the Juice Shop and DOM-policy cohorts;
+    - the whole-repository replay through the production reader and workers;
+    - the nine compositional panels.
+
+  - **Cost.** A production worker run on a small input drops from 1.00 to 0.74 s of wall time, 1.38 to 1.06 s of CPU and 204.2 to 189.8 MiB of peak memory (medians of 15 fresh processes). The compositional panels move by as much. Every worker-path process of the integration peaked lower than every one of the merge's, the whole repository's included.
+  - **Without the worker.** The scorers' direct mode peaks higher, at 218.8 against 209.6 MiB on the internal corpus. The live heap after a collection is no higher, and preloading the Quasar modules no longer loaded restores the merge's peak. That is V8 sizing its heap from a smaller start.
+  - **Against the 3.0 record.** Its `evaluations` were recorded at `96ba464`, which reproduces them exactly here. Four results moved later in PR #84's own development, before its head:
+    - Java false positives, 309 to 109;
+    - Juice Shop and DOM-policy true positives across all verdicts, 3 to 5 and 3 to 21;
+    - whole-repository findings, 131 to 139.
+
+    The integration reproduces PR #84's head exactly. The Juice Shop and DOM-policy cohorts were opened at the first freeze, so their gains are not independent evidence.
+
+  The record: `docs/qualification/URANUS_3_0_INTEGRATION.md`, with `uranus-3.0-integration-results.json`.
+- **Digests.** The ruleset digest goes from `20e9e556...c427` (PR #84) to `746f0629...d575` (the merge), then to `8af79d45...ac9d` (the change). No kept audit carries a 3.0 digest.
+- **Tests.**
+  - `test/module-boundaries.test.js`:
+    - a domain surface re-exports its domain layer alone;
+    - a domain file reaches another module through its `domain.ts`;
+    - the worker's closure holds no index, route, store, session or provider client, and only nine named packages.
+  - `test/code-audit-worker.test.js`: the thread is handed an empty environment, and a thread started with those options sees no variable.
+  - `test/uranus-ruleset.test.js`: what moves the digest and what does not, edited in memory.
+- **Mutants.** 9, every one caught:
+  - the environment inherited;
+  - one variable passed;
+  - the engine reaching Quasar or Kepler through its index;
+  - a domain file reaching Posture, or Identity and access, through its index;
+  - a surface re-exporting an application file;
+  - `node:os` in the semantic layer;
+  - the engine loading its own store.
+- **Checks.** The verify job's gates with the seven PostgreSQL suites, the production audit, the secret scan and the staging gate. The release test and the secret scan in the landing's checkout. The replays above against the four pinned public corpora.

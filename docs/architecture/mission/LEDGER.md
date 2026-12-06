@@ -4246,3 +4246,6 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - The release test in the landing's checkout.
   - The browser specs that name the product.
   - The Uranus replays against the integration.
+- **Found by Alpha.17's candidate matrix, on `6400a4c`.**
+  - **The failure.** The matrix runs every program from the extracted release archive, where there is no Git. The naming test listed its files with `git ls-files`, so it failed there before it judged a line.
+  - **The fix.** It now lists them as the packager and the release fingerprint do, with `discoverReleaseFiles`. It sees the same 159 lines in a checkout and in an extracted archive, and the 20 mutants are caught as before.

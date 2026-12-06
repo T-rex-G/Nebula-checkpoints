@@ -8,7 +8,7 @@
  *    server's release identity and the page read it from there; the web
  *    manifest, the package and the records that state the project's name are
  *    held to it here.
- *  - Every mention of the earlier name in the tree is accounted for by
+ *  - Every mention of the earlier name in the release tree is accounted for by
  *    config/legacy-names.json: a record of what was done under it, one of the
  *    naming decision's own files, or an identifier that outlived the name,
  *    with its consumer and its reason, in a file that keeps it, tests it or is
@@ -20,7 +20,6 @@
  */
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -29,6 +28,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const product = require('../packages/contracts/src/product.ts');
 const release = require('../apps/api/src/platform/release/version.ts');
 const page = require('../apps/web/src/app/product.ts');
+const { discoverReleaseFiles } = require('../apps/api/src/platform/release/release-fingerprint.ts');
 const inventory = JSON.parse(read('config/legacy-names.json'));
 
 /* ---- One name, wherever the product says it ------------------------------------------------- */
@@ -58,8 +58,12 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
 /* ---- Every mention of the earlier name accounted for ------------------------------------------ */
 {
   const LEGACY = /nebulaverse/i;
-  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root })
-    .toString().split('\0').filter(Boolean).filter(file => fs.existsSync(path.join(root, file)));
+  /*
+   * The release's own files, as the packager and the release fingerprint
+   * find them: the same set in a checkout and in an extracted candidate,
+   * where there is no Git to ask.
+   */
+  const files = discoverReleaseFiles(root).map(file => file.relative);
   const exempt = [...inventory.historicalPaths.paths, ...inventory.namingRecords.paths];
   const covered = file => exempt.some(prefix => file === prefix || (prefix.endsWith('/') && file.startsWith(prefix)));
   /* A kept identifier is removed from a line before the line is judged, in the files that keep, test or quote it. */

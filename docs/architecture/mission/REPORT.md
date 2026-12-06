@@ -136,16 +136,20 @@ it.
 
 ## For the owner
 
-1. **Deploying this release needs the Blueprint's build command.**
-   - The command is `npm ci && npm run build && npm prune --omit=dev`. The
-     server refuses to start without the built page.
-   - At the baseline, the production service built with `npm ci --omit=dev`,
-     which builds no page.
-   - The production service also deploys every commit to `main` on its own.
-     A merge of this branch would therefore deploy it with that build, and
-     run migration 033 on production.
-   - Changing production's build command, or turning off its auto-deploy,
-     comes before any merge.
+1. **Deploying this release needs two things done first, by hand.**
+   - **The build command.** It is
+     `npm ci && npm run build && npm prune --omit=dev`. The server refuses
+     to start without the built page, and the production service still
+     builds with `npm ci --omit=dev`, which builds none.
+   - **Migration 033.** A hosted deployment verifies its database's
+     migrations and never applies one. The operator applies 033, after a
+     backup, immediately before the deploy
+     ([PHASE_R_Q_PLAN.md](PHASE_R_Q_PLAN.md), section 3).
+   - Auto-deploy is off since 6 December, so a merge no longer deploys.
+   - This report said on 5 December that a merge would run migration 033 on
+     production. That was wrong; the plan's section 3 has what was measured.
+   - An application cannot be rolled back across a migration. The way back
+     is a repair forward, or the database from before the migration.
 2. **Hosted qualification at the final head is the owner's to authorize**
    (ADR-061). The automated qualification runs on every push. The hosted live
    checks and drills run only on the owner's word.

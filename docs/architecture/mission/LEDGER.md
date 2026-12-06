@@ -4329,3 +4329,37 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - a slice matrix of eleven, or a required job renamed;
   - the local runner running the verdict, a step after it, the gate passing on no results, or the skip given no reason.
 - **Records.** `docs/release/RELEASE_SECURITY_GATES.md` describes the gates and the branch rule. The mission report records the owner's decisions of 6 December.
+
+### M5 — What a hosted deployment does with migrations, measured; Phase R's prerequisites read
+
+- **A correction.** The M3 entry above, the plan and the report said that merging would run migration 033 on production. That was wrong. It was inferred from the local default and never run. What follows was measured.
+- **Measured**, on the release's own server against scratch databases:
+
+  | Deployment | Database | What happens |
+  |---|---|---|
+  | Hosted, as the Blueprint sets it (verify) | one migration behind | The service stays up. `/healthz` is 200. `/readyz` is 503, `migration-mismatch`. Nothing is applied. |
+  | The same, after the operator migrates | current | Still 503. A running service does not look again. |
+  | The same, restarted | current | `/readyz` is 200, `connected`. |
+  | The previous release | one migration ahead | Refused: a migration it does not know. |
+  | A local checkout, or production without the hosted profile (apply) | one migration behind | The first use of the database applies it. |
+
+  A hosted production deployment refuses to start in any mode but verify.
+- **What follows.**
+  - **A migration is the operator's act**: a backup, then `scripts/alpha-db.js migrate`, then the deploy or a restart at once. That is the order migrations 031 and 032 were applied in.
+  - **An application cannot be rolled back across a migration.** The previous release refuses the migrated database. The way back is a repair forward, or the database from before the migration.
+  - **The hosted rollback drill** deploys the candidate's parent and then the candidate. It proves a rollback between releases that carry the same migrations, and nothing about one across a migration.
+- **Held by a test.** `test/migrations-postgres.test.js` now starts the real server as the Blueprint does, against a database one migration behind. It holds every row of the table but the local one, and the refusal of the previous release.
+- **Mutants.** 12, every one caught:
+  - a verify-mode server running the migrator;
+  - a mismatch published as connected, counted as ready, or answered 200;
+  - a migration the release does not know, or one the database lacks, tolerated;
+  - a running server looking again;
+  - health following the database;
+  - the verification's counts or its latest migration misreported;
+  - a hosted production deployment allowed apply mode;
+  - the Blueprint setting it.
+- **Read, and nothing changed.** The hosting provider's and the database provider's records, and production's public endpoints:
+  - **Production** is ready at migration 032 and serves the release before this one. Its auto-deploy is off. Its build command builds no page.
+  - **Staging and its restore target** exist and are suspended. Each tracks this branch, with auto-deploy off. Each still has the build command that builds no page, and no health check path. Their databases are at migration 032.
+  - **The qualification's secrets and variables** cannot be read from here. The plan lists each by name, for the owner to confirm.
+- **The plan** (`PHASE_R_Q_PLAN.md`) is revised: what exists, the owner's nine steps in order, the migration order, and no rollback across a migration. `docs/operations/DEPLOY_RENDER_NEON.md` gives the order.

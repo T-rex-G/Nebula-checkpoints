@@ -139,6 +139,27 @@ reports `"serverRuntime": "compiled"` and that tree's digest as
 same archive. `npm run check:deployment` and the hosted qualification gates
 hold a deployment to all of these.
 
+### When the release carries a migration the database does not have
+
+A hosted deployment verifies and never migrates. Deployed against a database
+one migration behind, the service stays up, `/healthz` stays green, and
+`/readyz` answers 503 with `"database": "migration-mismatch"` until the
+migration is applied and the service restarts. A running service does not look
+again on its own. So the order is:
+
+1. Take an encrypted backup and a database branch
+   ([runbook 07](runbooks/07-database-backup-restore.md)).
+2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
+   host.
+3. Deploy the release at once, or restart it if it is already deployed.
+4. Read `/readyz`: 200, `connected`, and the new migration's name.
+
+The release that was running before step 2 is refused by the migrated
+database in the same way, as soon as it reconnects. An application therefore
+cannot be rolled back across a migration
+([runbook 06](runbooks/06-failed-deploy-rollback.md)).
+`test/migrations-postgres.test.js` holds all of this on a real server.
+
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 
 ## 5. Connect GitHub live events

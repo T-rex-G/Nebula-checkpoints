@@ -397,6 +397,21 @@ const ENTRIES = Object.freeze([
   { name: 'NV_RESTORE_TARGET_KIND', group: 'ci', requirement: 'group', fallback: null,
     format: 'target kind', summary: 'Kind of restore target for the standalone restore validation.' },
 
+  /* ----------- A workflow run's verdict -----------
+   *
+   * What the last job of each workflow gives ci/aggregate-gate.js. The
+   * workflow sets them from the run itself; nobody sets them by hand, and the
+   * gate fails without the first two.
+   */
+  { name: 'NV_GATE_NEEDS', group: 'ci', requirement: 'group', fallback: null,
+    format: 'JSON object', summary: "Each job's result, as the workflow's needs context has it. The gate passes only when each ended as owed." },
+  { name: 'NV_GATE_EVENT', group: 'ci', requirement: 'group', fallback: null,
+    format: 'workflow event', summary: 'The event that started the run. An event the gate does not know fails it.' },
+  { name: 'NV_GATE_INPUTS', group: 'ci', requirement: 'optional', fallback: null,
+    format: 'JSON object', summary: "A dispatch's inputs, which decide the live jobs the gate owes. Read only on a dispatch, and required there." },
+  { name: 'GITHUB_STEP_SUMMARY', group: 'ci', requirement: 'optional', fallback: null,
+    format: 'file path', summary: "Set by the runner: the file the gate's verdict is appended to. Without it the verdict is only printed." },
+
   /* ---------------- Local tooling ---------------- */
   { name: 'NV_REVIEW_URL', group: 'tooling', requirement: 'optional', fallback: "'http://127.0.0.1:21999'",
     format: 'absolute URL',

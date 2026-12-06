@@ -30,7 +30,13 @@ const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'ci.yml');
 const SKIPPED = [
   { match: /^npm ci$/, why: 'dependencies are already installed in the working tree' },
   { match: /^bash ci\/install-postgres-client\.sh$/, why: 'PostgreSQL 17 clients must already be on PATH locally; the restore gate still runs' },
-  { match: /^(?:npx playwright install|bash ci\/install-browser\.sh(?:\s|$))/, why: 'browsers are provisioned by the environment; Chromium and WebKit are both required' }
+  { match: /^(?:npx playwright install|bash ci\/install-browser\.sh(?:\s|$))/, why: 'browsers are provisioned by the environment; Chromium and WebKit are both required' },
+  /*
+   * The workflow's last job judges the run by its other jobs' results, which
+   * only a run has. Here this runner is that verdict: it stops at the first
+   * step that fails, so it ends in a pass only when every step it ran passed.
+   */
+  { match: /^node ci\/aggregate-gate\.js ci$/, why: 'it judges a workflow run by its jobs; here this runner is that verdict, stopping at the first step that fails' }
 ];
 
 function readRunSteps(source) {

@@ -756,3 +756,29 @@ jobs:
         run: |
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && node ci/run-alpha17-hosted-drills.js)
+
+  # One verdict for the run (ci/aggregate-gate.js), as ci.yml's gate is for
+  # its run. The automated job and every browser slice must have succeeded.
+  # Each live job must have succeeded when the dispatch asked for it and must
+  # have been skipped otherwise: on a pull request all four are owed as
+  # skipped, and one that ran there fails the gate as surely as one that
+  # failed. On a pull request it reports as `alpha17-gate`; a dispatch says so
+  # in its name.
+  alpha17-gate:
+    name: alpha17-gate${{ github.event_name != 'pull_request' && format(' ({0})', github.event_name) || '' }}
+    if: always()
+    needs: [automated, browser-matrix, authorize-live, github-live, hosted-live, hosted-drills]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: ci/aggregate-gate.js
+          sparse-checkout-cone-mode: false
+      - run: node ci/aggregate-gate.js alpha17
+        env:
+          NV_GATE_NEEDS: ${{ toJSON(needs) }}
+          NV_GATE_EVENT: ${{ github.event_name }}
+          NV_GATE_INPUTS: ${{ toJSON(inputs) }}

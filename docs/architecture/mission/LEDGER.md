@@ -4280,3 +4280,52 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - **`main` has no branch protection and no ruleset.**
   - **The repository is public** while the project is proprietary.
 - **Checks.** Documentation and inventory checks; the CI and Alpha.17 runs of the head that carries the plan.
+
+### Owner decisions, 6 December — operations settled; one design system; the data architecture to be investigated
+
+- **Operations.**
+  - Production's auto-deploy is off, and a ruleset protects `main`: a pull request, resolved conversations, an up-to-date branch, no deletion, no force-push, no bypass, and 29 required checks.
+  - The repository stays public for now.
+  - Renaming the repository or a branch, and an independent backup of the repository, are deferred.
+  - PR #84 and its history are kept, and the product version stays until the Beta transition is decided.
+- **The interface.** The acceptance of the earlier look is withdrawn. Obsidian is to be the one design system: no violet, no nebula gradient or animated background, no second preset. It is its own milestone.
+- **The data architecture** is to be investigated and a target proposed. Nothing speculative is to be built.
+- **Standing limits.** No merge, no deployment, no change to a live database, an external account, the infrastructure or the protection settings, and no start on G1.
+
+### M4 — One verdict for each workflow, failing closed
+
+- **Why.** The ruleset names 29 checks one by one. A list of names is only as complete as the list:
+  - a browser slice added later would be on it nowhere, and its failure would block nothing;
+  - nothing in the repository held the workflows to the list.
+- **`ci/aggregate-gate.js`.** Each workflow ends with a gate job that runs whatever happened before it. It is given the result of every other job of its run, the event, and a dispatch's inputs. It passes only when each job ended as owed:
+  - **A job that always runs** must have succeeded. Failed, cancelled, timed out or skipped, it fails the gate. A matrix job succeeds only when every slice did.
+  - **A live job** must have succeeded when the dispatch asked for it, and must have been skipped otherwise. One that ran on a pull request fails the gate.
+  - **A job the gate does not name**, a result it does not know, a result not given, and an event it does not know each fail it.
+- **The two gates.**
+  - `ci-gate` owes `verify`, `browser`, `release`, `integration` and `server-compiled`.
+  - `alpha17-gate` owes `automated` and `browser-matrix`, and the four live jobs by the dispatch's inputs.
+  - On a pull request each reports under its plain name. On any other event the name carries the event, as in `ci-gate (push)`, so one commit never carries two checks of one name.
+- **The 29 names are unchanged.** The ruleset still requires them, and each is still reported. Moving the rule to the two gates is the owner's.
+- **The local runner.** `scripts/ci-local.js` runs every step of the CI workflow, and the verdict is the one step it cannot run: it judges a run's jobs, and there is no run. Left alone, the runner would have run it and failed at its last step every time. It is now skipped by name, with the reason printed. The runner stops at the first step that fails, so it is itself that verdict.
+- **The configuration registry** names the four variables the gate reads.
+- **Tests.** `test/aggregate-gate.test.js`:
+  - **The verdicts.** Every job with every result it can have; a result missing, malformed or unknown; an unknown job or event; all eight choices of a dispatch's inputs; inputs that cannot be read; the command's exit codes and its summary.
+  - **Each gate held to its workflow.** It needs every other job. It runs always. Each job's own condition, evaluated over every event and every choice of inputs, agrees with what the gate owes. The triggers and inputs are the gate's. No job may fail and count as passed, and none is renamed.
+  - **The 29 names.** The jobs carry no display name, and each matrix is exactly its twelve slices.
+
+  `test/ci-local.test.js`: the verdict is skipped, it is the workflow's last step, and the gate fails when given no results.
+- **Mutants.** 31, every one caught:
+  - a skipped, failed or cancelled job accepted;
+  - a missing result, an unknown job, an unknown event or an unreadable input accepted;
+  - a live job owed on a pull request, or on every dispatch;
+  - drills that do not owe their authorization;
+  - the command exiting 0 whatever it found;
+  - a gate that forgets a job, does not need the browser slices or the drills, runs only after success, has one name on every event, or judges by the other gate's rules;
+  - the inputs not passed;
+  - a hosted job allowed on a pull request, or a live job that needs no authorization;
+  - a new job the gate does not name;
+  - a job, or the gate's own step, allowed to fail and pass;
+  - a trigger or an input the gate does not know;
+  - a slice matrix of eleven, or a required job renamed;
+  - the local runner running the verdict, a step after it, the gate passing on no results, or the skip given no reason.
+- **Records.** `docs/release/RELEASE_SECURITY_GATES.md` describes the gates and the branch rule. The mission report records the owner's decisions of 6 December.

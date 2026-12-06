@@ -341,3 +341,31 @@ jobs:
       - run: npm run build:web
       - run: npm run build:server:check
       - run: npm run test:server-compiled
+
+  # One verdict for the run (ci/aggregate-gate.js): every job above must have
+  # succeeded. It runs last and whatever happened before it, so a job that
+  # failed, was cancelled or was skipped because the job before it failed
+  # leaves this one red; and `browser` counts as a success only when every
+  # slice did, however many slices there are. A branch rule can require this
+  # one check instead of naming each job and slice.
+  #
+  # On a pull request it reports as `ci-gate`. On any other event its name
+  # says which, so the check a branch rule requires is only ever the one that
+  # ran on the pull request's merge result, never a second answer of the same
+  # name for the same commit.
+  ci-gate:
+    name: ci-gate${{ github.event_name != 'pull_request' && format(' ({0})', github.event_name) || '' }}
+    if: always()
+    needs: [verify, browser, release, integration, server-compiled]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/aggregate-gate.js
+          sparse-checkout-cone-mode: false
+      - run: node ci/aggregate-gate.js ci
+        env:
+          NV_GATE_NEEDS: ${{ toJSON(needs) }}
+          NV_GATE_EVENT: ${{ github.event_name }}

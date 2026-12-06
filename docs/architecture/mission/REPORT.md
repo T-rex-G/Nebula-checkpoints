@@ -118,6 +118,21 @@ it.
 - **ADR-093's re-recordings: reviewed (5 December 2026).** Each added a class,
   a role or an accessible name, and moved no protected action, gate, route or
   resource. A spec holds the behaviour each one adds (ADR-093).
+- **Operations (6 December 2026).**
+  - **Production's auto-deploy is off.** A merge into `main` no longer
+    deploys.
+  - **A ruleset protects `main`.** It requires a pull request, resolved
+    conversations and an up-to-date branch, forbids deletion and force-push,
+    lets no one bypass it, and requires 29 named checks.
+  - **The repository stays public for now**, which keeps its CI free.
+  - **Deferred:** renaming the repository or a branch, and an independent
+    backup of the repository.
+  - **Kept:** PR #84 and its history, and the product version until the Beta
+    transition is decided.
+- **One design system (6 December 2026).** The owner withdrew the acceptance
+  of the earlier look. Obsidian is to be the only design system, with no
+  violet, no nebula gradient or animated background and no second preset. It
+  is its own milestone, tracked and qualified apart from this report.
 
 ## For the owner
 
@@ -150,3 +165,10 @@ it.
      with which one wins and the refusal of a disagreeing pair;
    - moving GitHub code scanning to a new tool name, with guidance for
      closing the old tool's alerts.
+5. **Moving the branch rule to the two gates.** Each workflow now ends
+   with one check that fails unless every job of its run ended as owed:
+   `ci-gate` and `alpha17-gate`
+   ([RELEASE_SECURITY_GATES.md](../../release/RELEASE_SECURITY_GATES.md)).
+   The ruleset still requires its 29 names, and they are still reported.
+   Requiring the two gates instead closes the gap a list of names leaves.
+   It is a change to the protection settings, so it is the owner's.

@@ -176,3 +176,12 @@ it.
    The ruleset still requires its 29 names, and they are still reported.
    Requiring the two gates instead closes the gap a list of names leaves.
    It is a change to the protection settings, so it is the owner's.
+6. **The data architecture.** The database and the persistence layer were
+   investigated: the migration history, the schema, every statement, and
+   measurements on synthetic workspaces
+   ([DATA_ARCHITECTURE.md](DATA_ARCHITECTURE.md)). It gives the findings, a
+   target in ten decisions, and the way there in steps. Nothing in it is
+   built. Its Step 0 is seven corrections with no schema change, two of them
+   limits the product will meet on its own: the event feed reads every event
+   of a tenant for each page, and retention stops for good once it falls
+   behind.

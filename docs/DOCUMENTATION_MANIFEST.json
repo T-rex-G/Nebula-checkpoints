@@ -95,6 +95,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/DATA_ARCHITECTURE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/architecture/mission/RESIDUE_REGISTER.md",
       "lifecycle": "architecture",
       "authority": "architecture-mission-record",

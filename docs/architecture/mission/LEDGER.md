@@ -4363,3 +4363,26 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - **Staging and its restore target** exist and are suspended. Each tracks this branch, with auto-deploy off. Each still has the build command that builds no page, and no health check path. Their databases are at migration 032.
   - **The qualification's secrets and variables** cannot be read from here. The plan lists each by name, for the owner to confirm.
 - **The plan** (`PHASE_R_Q_PLAN.md`) is revised: what exists, the owner's nine steps in order, the migration order, and no rollback across a migration. `docs/operations/DEPLOY_RENDER_NEON.md` gives the order.
+
+### M6 — The data architecture investigated: findings, a target, and the way there
+
+- **Asked for by the owner (6 December):** an evidence-based review of the database and the persistence layer, a target architecture, measured scalability considerations and a safe migration strategy. No speculative schema, and no new infrastructure whose need is not shown.
+- **The record** is `docs/architecture/mission/DATA_ARCHITECTURE.md`. Nothing in it is built.
+- **Read.**
+  - The 33 migrations and the schema they produce: 60 tables, 458 checks, 45 foreign keys, 44 triggers, no row-level security, one role.
+  - Every statement the release can send, from its syntax trees: 481 in 43 files, and 5 built at run time.
+- **Measured**, on an isolated local cluster and never on a deployed database: two synthetic workspaces, of 505 and 5,005 repositories. A seed tenant is written through the release's own stores and copied in SQL with its keys rewritten, so every declared constraint holds.
+- **Found.** The record has each with its evidence. The ones that change what is done next:
+  - **Ownership is a name in every table.** No person, organization, workspace, membership or repository is a row. The identity key has two derivations, chosen by a deployment setting.
+  - **Isolation is the application's alone**, and it holds: no statement was found that crosses a tenant. Row-level security as a second wall costs at most 15 per cent on one slow read.
+  - **The server cannot run as a role that owns nothing.** Its verifier opens by creating a table. That is the only statement in the release that is not a read or a change of rows.
+  - **The event feed reads every event of the tenant for each page:** 221,400 rows to return 201.
+  - **Retention has a cliff.** With 3.6 million events to remove, the server's own statement is cancelled by its own ten-second limit and removes nothing.
+  - **Three connections are shared by everything.** One slow read in twenty takes ordinary requests from 1,370 a second to 153.
+  - **One write makes a round trip per row:** a scan of 400 credentials takes 0.3 s on the same host and 4 s at a 5 ms round trip.
+  - **Migrations take their locks without limit**, in forms that cost seconds on 12 million rows where a non-blocking form exists.
+  - **What is right, and kept:** reads of one repository stay near 1 ms at ten times the rows; the queue that exists hands out 750 jobs a second with none claimed twice; nothing depends on a provider.
+- **Proposed.** A target in ten decisions, and the way there in eight steps. Step 0 is seven corrections with no schema change. Each later step leaves the release before it able to run, and rewrites no hashed or signed byte.
+- **Programs.** `test/data-architecture/` holds the fourteen programs behind the numbers, and what they share. Each refuses a server that is not on this machine, and creates and drops only databases named `nv_da_*`. None is part of a gate.
+- **Limits of the measurement.** One machine, every table in memory, PostgreSQL 16 where the hosted databases run 17. An absolute time is a floor; the shapes carry.
+- **Checks.** Documentation and inventory checks, lint, and the CI and Alpha.17 runs of the head that carries the record.

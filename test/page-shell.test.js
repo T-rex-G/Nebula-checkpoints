@@ -5,8 +5,8 @@
  * beside, the entry it marks, its narrowed titles, Magnetar Sec's fold, the
  * reader in its foot, the drawer and the drag that closes it
  * (features/shell/rail.ts, rail-controller.ts) -- and the floating action:
- * what it carries off a screen's bar, its menu, and stepping aside while the
- * reader reads (features/shell/floating-actions.ts, -controller.ts).
+ * what it carries off a screen's bar, and its menu
+ * (features/shell/floating-actions.ts, -controller.ts).
  */
 
 const assert = require('assert');
@@ -16,7 +16,7 @@ const dockModel = require('../apps/web/src/features/shell/floating-actions.ts');
 const { createFloatingActions } = require('../apps/web/src/features/shell/floating-actions-controller.ts');
 
 const { currentEntry, entryTitle, foldView, railUser, dragAxis, dragOffset, dragCloses, RAIL_SCREENS, WIDE_RAIL, isRepositoryTool } = railModel;
-const { dockAction, accessibleName, placedElsewhere, dockFor, retracted, DOCK_TOP, DOCK_JITTER } = dockModel;
+const { dockAction, accessibleName, placedElsewhere, dockFor } = dockModel;
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
 
@@ -358,16 +358,6 @@ check('the dock carries Settings and the palette the bar dropped, in that order,
   assert.strictEqual(placedElsewhere(screen([outer], [inner]), outer, 'Settings'), false, 'a part of the control is not elsewhere');
 });
 
-check('the dock steps aside reading down, returns reading up, near the top and with its menu open', () => {
-  assert.strictEqual(retracted(500, 400, false), true);
-  assert.strictEqual(retracted(300, 400, false), false);
-  assert.strictEqual(retracted(400 + DOCK_JITTER, 400, false), null, 'six pixels is jitter');
-  assert.strictEqual(retracted(400 - DOCK_JITTER, 400, false), null);
-  assert.strictEqual(retracted(DOCK_TOP - 1, 0, false), false);
-  assert.strictEqual(retracted(DOCK_TOP, 0, false), true);
-  assert.strictEqual(retracted(900, 100, true), false);
-});
-
 function dockWorld(over = {}) {
   const log = [];
   const dock = node({ offsetParent: over.dockHidden ? null : {}, contains: target => target === 'dock' });
@@ -379,11 +369,9 @@ function dockWorld(over = {}) {
     appendChild: child => items.push(child),
     querySelector: selector => (selector === '.nv-fab-item:not([hidden])' && items[0] ? { focus: options => log.push(['focus-first', JSON.stringify(options)]) } : null)
   };
-  const stand = { dataset: {} };
-  let y = 0;
   const created = [];
   const deps = {
-    dock: () => dock, menu: () => menu, stand: () => stand,
+    dock: () => dock, menu: () => menu,
     screen: () => over.screen,
     create: tag => {
       const element = { tag, className: '', textContent: null, dataset: {}, children: [], listeners: {}, appendChild(child) { this.children.push(child); }, addEventListener(type, listener) { this.listeners[type] = listener; } };
@@ -395,10 +383,9 @@ function dockWorld(over = {}) {
     overlayOpen: () => open,
     anchor: (overlay, origin) => log.push(['anchor', overlay === menu, origin === dock]),
     applyCapabilities: root => log.push(['capabilities', root === menu]),
-    activeElement: () => over.active,
-    scrollY: () => y
+    activeElement: () => over.active
   };
-  return { floating: createFloatingActions(deps), log, dock, menu, items, stand, created, setY: v => { y = v; }, focusLog: dock };
+  return { floating: createFloatingActions(deps), log, dock, menu, items, created, focusLog: dock };
 }
 
 check('the dock built for a screen: its entries carry the gate, the mark and the name; none leaves it hidden', () => {
@@ -428,7 +415,6 @@ check('an entry closes the menu and hands focus back before its control runs', (
   w.floating.paint('work');
   w.floating.toggle();
   assert.deepStrictEqual(w.log.slice(-3), [['open'], ['anchor', true, true], ['focus-first', '{"preventScroll":true}']]);
-  assert.strictEqual(w.stand.dataset.retracted, 'false');
   const order = [];
   w.dock.focus = () => order.push('dock focused');
   settings.click = () => order.push('control ran');
@@ -464,32 +450,6 @@ check('Escape only from inside, a press outside closes without taking focus, and
   hiddenDock.floating.open();
   hiddenDock.floating.close();
   assert.strictEqual(hiddenDock.dock.focused, null, 'a dock not on screen is not focused');
-});
-
-check('the dock steps aside as the page is read and comes back after a dialog', () => {
-  const w = dockWorld({ screen: screen([control('settingsBtnWork', 'Settings')]) });
-  w.floating.paint('work');
-  w.setY(300);
-  w.floating.onScroll();
-  assert.strictEqual(w.stand.dataset.retracted, 'true');
-  w.setY(303);
-  w.floating.onScroll();
-  assert.strictEqual(w.stand.dataset.retracted, 'true', 'jitter leaves it');
-  w.setY(200);
-  w.floating.onScroll();
-  assert.strictEqual(w.stand.dataset.retracted, 'false');
-  w.setY(700);
-  w.floating.onScroll();
-  /* The dialog left the page further up than the last scroll the dock saw. */
-  w.setY(400);
-  w.floating.settle();
-  assert.strictEqual(w.stand.dataset.retracted, 'false');
-  w.setY(410);
-  w.floating.onScroll();
-  assert.strictEqual(w.stand.dataset.retracted, 'true', 'measured from where the dialog left the page: ten pixels down is reading');
-  w.setY(-40);
-  w.floating.onScroll();
-  assert.strictEqual(w.stand.dataset.retracted, 'false', 'a rubber band above the top is the top');
 });
 
 process.exitCode = 1;

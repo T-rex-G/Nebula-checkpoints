@@ -6,6 +6,9 @@
  * drawn from the same four planes the dimensional mark extrudes and the same
  * sprite the sidebar and the sign-in hero use, so the icon on a home screen is
  * the mark in the product rather than a cousin of it.
+ *
+ * The mark is cut in silver and graphite on a black tile, as the interface
+ * draws it: the product's identity is black and white, and its icon is too.
  */
 const fs = require('fs');
 const path = require('path');
@@ -25,13 +28,13 @@ function markup({ size, pad, radius, background }) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
   <defs>
     <linearGradient id="deep" x1="1" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#4C2FD6"/><stop offset="1" stop-color="#1A1440"/>
+      <stop offset="0" stop-color="#858585"/><stop offset="1" stop-color="#333333"/>
     </linearGradient>
     <linearGradient id="light" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#B9A8FF"/><stop offset="1" stop-color="#6D54FF"/>
+      <stop offset="0" stop-color="#FAFAFA"/><stop offset="1" stop-color="#B3B3B3"/>
     </linearGradient>
     <radialGradient id="bloom" cx="0.72" cy="0.16" r="0.9">
-      <stop offset="0" stop-color="#3A1D8C"/><stop offset="1" stop-color="#0B0720"/>
+      <stop offset="0" stop-color="#2A2A2A"/><stop offset="1" stop-color="#0A0A0A"/>
     </radialGradient>
   </defs>
   ${background ? `<rect width="${size}" height="${size}" rx="${radius}" fill="url(#bloom)"/>` : ''}
@@ -60,7 +63,8 @@ const TARGETS = [
     const page = await browser.newPage({ viewport: { width: target.size, height: target.size } });
     await page.setContent(markup(target));
     await page.waitForTimeout(120);
-    await page.screenshot({ path: path.join(OUT, target.file), omitBackground: false });
+    /* Outside a rounded tile there is nothing: the corners are clear, not a white page showing through. */
+    await page.screenshot({ path: path.join(OUT, target.file), omitBackground: true });
     await page.close();
     process.stdout.write(`${target.file} ${target.size}x${target.size}\n`);
   }

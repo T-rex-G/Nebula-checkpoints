@@ -10,7 +10,7 @@
  * record opens in place; a bulk decision reaches each finding's own triage
  * route and the list reads itself again; an exposure finding leads to the
  * exposure screen; a database that did not answer is not an empty inbox; and
- * the page fits a phone in both presets and both themes.
+ * the page fits a phone in both themes.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -272,26 +272,24 @@ test('an empty inbox says so, and says how to fill it', async ({ page }) => {
   await expect(root.locator('.fi-empty-text')).toContainText('Audit or scan a repository');
 });
 
-test('the inbox fits a phone in both presets and both themes', async ({ page }) => {
+test('the inbox fits a phone in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   const root = await inbox(page);
   await expect(root.locator('.fi-item')).toHaveCount(4);
-  for (const design of ['nebula', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.design = d; document.documentElement.dataset.theme = t; }, [design, theme]);
-      const faults = await root.evaluate(host => {
-        const box = host.getBoundingClientRect();
-        const problems = [];
-        if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
-        for (const node of host.querySelectorAll('.fi-item, .fi-filter, .fi-selects > *, .fi-title, .fi-where, .fi-chip, .fi-open')) {
-          const b = node.getBoundingClientRect();
-          if (b.width === 0) continue;
-          if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the list`);
-        }
-        return problems;
-      });
-      expect(faults, `${design} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    const faults = await root.evaluate(host => {
+      const box = host.getBoundingClientRect();
+      const problems = [];
+      if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
+      for (const node of host.querySelectorAll('.fi-item, .fi-filter, .fi-selects > *, .fi-title, .fi-where, .fi-chip, .fi-open')) {
+        const b = node.getBoundingClientRect();
+        if (b.width === 0) continue;
+        if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the list`);
+      }
+      return problems;
+    });
+    expect(faults, theme).toEqual([]);
   }
 });
 

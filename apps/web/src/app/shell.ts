@@ -31,8 +31,6 @@ export interface ShellHooks {
   readonly onAlphaEnded: (code: string) => Promise<void>;
   /* The open repository's path in the API, or null with none open. */
   readonly repository: () => string | null;
-  /* A dialog just finished: a reader between actions, not one reading down the page. */
-  readonly dialogClosed: () => void;
 }
 
 export interface Shell {
@@ -95,12 +93,7 @@ export function composeShell(hooks: ShellHooks): Shell {
     identity: () => state.me,
     activeElement: () => document.activeElement,
     setTimeout: (run, ms) => setTimeout(run, ms),
-    requestAnimationFrame: run => requestAnimationFrame(run),
-    /*
-     * A dialog just finished is a reader between actions, not one reading down
-     * the page: the floating actions come back, wherever the page is scrolled.
-     */
-    onClosed: () => hooks.dialogClosed()
+    requestAnimationFrame: run => requestAnimationFrame(run)
   });
   dialog.wire();
   const modal = (request: ModalRequest<HTMLElement>): Promise<boolean> => dialog.open(request);

@@ -58,8 +58,8 @@ export function iconPath(type: string): string | undefined {
 
 /*
  * Four node types are drawn rather than typed. Every other type is a single
- * letter, set in Public Sans. These four were a sparkle, a restoring turn, a
- * diamond and a check -- characters that Public Sans does not carry, so they
+ * letter, set in Geist. These four were a sparkle, a restoring turn, a
+ * diamond and a check -- characters that the face does not carry, so they
  * fell through the stack to whatever font on the machine happened to have
  * them: two typefaces on one graph, decided by the viewer's system. Drawn as
  * paths they are the same on every machine, and they still read at these

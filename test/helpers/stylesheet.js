@@ -6,6 +6,12 @@
  * read it, so a check asks the tree what a rule declares rather than
  * matching the text it happens to be written in -- a comment, a line break
  * or a second rule for the same selector no longer moves the answer.
+ *
+ * The page's stylesheet is two files, read in the order the page loads them
+ * (apps/web/src/main.tsx): the design tokens, then the rules that read them.
+ * Asked for no file by name, a check is given both as one tree, so a token
+ * declared in the first resolves for a rule in the second and a rule's place
+ * in the cascade counts the file before it.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,10 +20,34 @@ const postcss = require('postcss');
 const STYLES = path.join(__dirname, '..', '..', 'apps', 'web', 'src', 'styles');
 const parsed = new Map();
 
-/* A stylesheet of the page, by file name, parsed once. */
-function sheet(name = 'style.css') {
+/* The files of the page's stylesheet, in the order the page loads them. */
+const PAGE_SHEETS = Object.freeze(['tokens.css', 'style.css']);
+/* One file of the stylesheet as its tree, handed straight to the parser and parsed once. */
+function file(name) {
   if (!parsed.has(name)) parsed.set(name, postcss.parse(fs.readFileSync(path.join(STYLES, name), 'utf8'), { from: name }));
   return parsed.get(name);
+}
+/* Where each file starts in the page's stylesheet, so a place in a later file is after every place in an earlier one. */
+const starts = new Map();
+let length = 0;
+for (const name of PAGE_SHEETS) { starts.set(name, length); length += file(name).source.input.css.length + 1; }
+
+/* A stylesheet: one file of it by name, or the page's whole stylesheet, its files' rules in the order the page loads them. */
+function sheet(name = '') {
+  if (name) return file(name);
+  if (!parsed.has('')) {
+    const whole = postcss.root();
+    /* Copies, so that a file asked for by name afterwards still holds its own rules. */
+    for (const one of PAGE_SHEETS) whole.append(file(one).clone().nodes);
+    parsed.set('', whole);
+  }
+  return parsed.get('');
+}
+
+/* Where a node stands in the stylesheet it was read from: in the page's, after everything in the files before its own. */
+function placeOf(node) {
+  const from = node.source && node.source.input ? path.basename(String(node.source.input.file || node.source.input.from || '')) : '';
+  return (starts.get(from) || 0) + node.source.start.offset;
 }
 
 /* The at-rules a node sits inside, nearest first, as "name params". */
@@ -42,7 +72,7 @@ function rules(root = sheet()) {
       declarations,
       /* What it declares, property by property: the last of each wins, as in the cascade. */
       decl: Object.fromEntries(declarations.map(d => [d.prop.toLowerCase(), d.value + (d.important ? ' !important' : '')])),
-      at: rule.source.start.offset,
+      at: placeOf(rule),
       within: within(rule),
       rule
     });
@@ -73,7 +103,7 @@ function keyframes(name, root = sheet()) {
 /* Every at-rule of a kind (media, supports, keyframes...), with what it holds. */
 function atRules(kind, root = sheet()) {
   const out = [];
-  root.walkAtRules(kind, at => out.push({ name: at.name, params: at.params, at: at.source.start.offset, node: at }));
+  root.walkAtRules(kind, at => out.push({ name: at.name, params: at.params, at: placeOf(at), node: at }));
   return out;
 }
 
@@ -99,4 +129,4 @@ function varCalls(value) {
   }
 }
 
-module.exports = { sheet, rules, declarations, keyframes, atRules, varCalls, within };
+module.exports = { sheet, rules, declarations, keyframes, atRules, varCalls, within, PAGE_SHEETS };

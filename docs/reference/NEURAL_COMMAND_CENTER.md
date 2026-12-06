@@ -11,17 +11,16 @@ events**, **Refresh**, **Shield**), each with its icon. Under the bar, the
 four readings -- risk posture, active signals, protected assets and recovery
 state -- are one strip divided by hairlines, two by two on a phone. Each
 reading is set in ink on one line; its state is the dot beside its label
-(green, amber or rose), never the colour of the figure. While this view is
+(green, amber or red), never the colour of the figure. While this view is
 open the workbench's repository trust bar stands aside: the view carries
 the same reading in its own summary, and the bar comes back with the other
 tabs.
 
 ## Reading the graph
 
-The repository is the hub at the centre, drawn as the NebulaVisory app icon
-in the design preset's colours: violet plates on a deep violet orb with a
-violet halo and rim in Nebula, and a graphite sphere with the mark cut in
-silver, lit white, in Obsidian. Its turning arcs and the spine follow suit.
+The repository is the hub at the centre, drawn as the NebulaVisory app icon:
+a graphite sphere with the mark cut in silver, lit white. Its turning arcs
+and the spine follow suit.
 Every other node belongs to a group -- branches, workflows, identities,
 vulnerabilities and so on -- and each group is a panel: a header with the
 group's icon and name and its count in a pill, then one row per member, its
@@ -136,14 +135,16 @@ effects layer above it, which takes no pointer events, redraws only what
 animates (the signals on the strands, a critical node's breathing ring, the
 hub's arcs, the relationship dashes and the card's line), at half rate once
 the graph is at rest. Paused, or scrolled out of view, or in a hidden tab, the
-graph does not draw at all. The ground is CSS, painted once by the browser,
-and follows the design preset: in Nebula, the violet deep of the nebula (a
-lavender field in light); in Obsidian, a black with a cool undertone, a soft
-light behind the hub, a diagonal sheen and a vignette, or quartz, a warm milky
-white, in light. A soft light follows the pointer across it; it is behind the
+graph does not draw at all. The ground is CSS, painted once by the browser:
+a black plate in either appearance, with a soft light behind the hub and a
+vignette. A soft light follows the pointer across it; it is behind the
 canvas, so the graph is never redrawn for it, and it stays put with motion off.
-The canvas palette follows the preset too, and the search is focused as one
-control: the ring goes round the whole box, not inside it.
+The canvas has one palette: every kind of node in one ink, and hue only
+where it means risk -- red for a vulnerability or a leak, amber for a
+credential or an outside party, green for what is protected. What stands on
+the plate -- the search, the tools, the minimap, a node's card -- is an
+opaque tile, and the search is focused as one control: the ring goes round
+the whole box, not inside it.
 
 Over that ground lies the **field**, on a canvas of its own beneath the graph
 (after Angelo Libero's Surface Field, re-made for a graph). Its dots belong to

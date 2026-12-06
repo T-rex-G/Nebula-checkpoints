@@ -71,8 +71,6 @@ export interface ModalDeps<Body extends ModalBody = ModalBody> {
   readonly activeElement: () => unknown;
   readonly setTimeout: (run: () => void, ms: number) => unknown;
   readonly requestAnimationFrame: (run: () => void) => unknown;
-  /* The page's own reaction to a dialog closing. */
-  readonly onClosed?: (() => void) | null;
 }
 
 export interface Modal<Body extends ModalBody = ModalBody> {
@@ -137,7 +135,6 @@ export function createModal<Body extends ModalBody>(deps: ModalDeps<Body>): Moda
     const parts = deps.elements();
     deps.overlay.closeOverlay(parts.scrim);
     if (pending) { pending(confirmed); pending = null; }
-    if (deps.onClosed) deps.onClosed();
     const restore = returnFocus;
     returnFocus = null;
     const closing = generation;

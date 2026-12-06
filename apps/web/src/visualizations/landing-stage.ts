@@ -525,8 +525,7 @@ function landingStage(): void {
   }
   reachListeners.push(on => scene.setReaching(on));
 
-  const themeName = (): string => (root.dataset.design === 'obsidian' ? 'obsidian-' : '') +
-    (root.dataset.theme === 'light' ? 'light' : 'dark');
+  const themeName = (): string => (root.dataset.theme === 'light' ? 'light' : 'dark');
   scene.setTheme(themeName());
 
   let intersecting = typeof IntersectionObserver !== 'function';
@@ -599,7 +598,7 @@ function landingStage(): void {
     new MutationObserver(() => {
       scene.setTheme(themeName());
       sync();
-    }).observe(root, { attributes: true, attributeFilter: ['data-motion', 'data-theme', 'data-design'] });
+    }).observe(root, { attributes: true, attributeFilter: ['data-motion', 'data-theme'] });
     if (gate) {
       new MutationObserver(sync).observe(gate, { attributes: true, attributeFilter: ['class', 'hidden'] });
     }

@@ -7,8 +7,8 @@
  * sheet, the audit's export menu -- stacked beneath the button whatever its
  * z-index: the button was drawn bright over the drawer's dimmed backdrop and
  * its edge, and a press there reached the button, not the layer. While such a
- * layer is open the button steps aside, fading as it slides away, and comes
- * back when the layer closes.
+ * layer is open the button leaves the page, and comes back when the layer
+ * closes.
  */
 
 const { test, expect } = require('@playwright/test');
@@ -84,12 +84,4 @@ test('the audit\'s export menu open, the button steps aside', async ({ page }) =
   await page.keyboard.press('Escape');
   await expect(page.locator('.audit-export-menu:not([hidden])')).toHaveCount(0);
   await expect(fab(page)).toBeVisible();
-});
-
-test('the button fades as it slides aside rather than vanishing at once', async ({ page }) => {
-  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-  await page.goto('/#/sandbox/demo@main/files');
-  await expect(fab(page)).toBeVisible();
-  const eased = await fab(page).evaluate(button => getComputedStyle(button).transitionProperty.split(',').map(name => name.trim()));
-  expect(eased).toEqual(expect.arrayContaining(['transform', 'opacity']));
 });

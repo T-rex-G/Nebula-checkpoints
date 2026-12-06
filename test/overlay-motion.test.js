@@ -598,46 +598,56 @@ check('every dialog offers a close control where a reader looks for one', () => 
 /*
  * Depth, as material rather than as z-index.
  *
- * Every glass surface in the product used one blur, so a dialog floating над a
- * card was cut from identical stock and nothing about it read as nearer. Real
- * frosted glass blurs more the further it floats from what is behind it, so
- * the three levels have to be strictly increasing -- read out of the cascade,
- * not asserted as numbers here.
+ * What rests on the page is solid: a card is a slab and blurs nothing. What
+ * floats over still content -- the section sheet, the palette, the floating
+ * action's menu -- is glass, made of the glass tokens, so where glass cannot
+ * be drawn the tokens turn it solid in one place. A dialog is solid as well,
+ * and it is the page behind it that steps back, dimmed and blurred by the
+ * scrim. So a blur is only ever a layer's, and the layers that blur are named
+ * here: a surface that blurs what moves beneath it is sampled again on every
+ * frame, and a surface a reader reads from is not one to see through.
  */
-check('a raised surface is made of different glass than the one it covers', () => {
-  const blurOf = selector => {
-    const own = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === selector
-      || one.selector.trim().endsWith(' ' + selector)));
-    for (const rule of own) {
-      const filter = rule.decl['backdrop-filter'] || '';
-      const direct = /^blur\(\s*([\d.]+)px/.exec(filter);
-      if (direct) return Number(direct[1]);
-      const token = /^blur\(\s*var\(\s*(--[\w-]+)/.exec(filter);
-      if (token) {
-        const value = sheet.declarations().map(declaration => declaration.prop === token[1] && /^([\d.]+)px/.exec(declaration.value)).find(Boolean);
-        if (value) return Number(value[1]);
-      }
-    }
-    return null;
-  };
-  /*
-   * A resting card is a solid slab now, not frosted glass -- the translucent
-   * cards were reported as looking cheap -- so it blurs nothing: zero, and the
-   * surfaces above it still blur more the nearer they float.
-   */
-  const card = blurOf('.card') ?? 0;
-  const solid = rules.filter(rule => eachSelector(rule).some(one => one.selector.trim() === '.card')).some(rule => declares(rule, 'background', /^var\(--surface-card\)/));
-  assert.ok(card > 0 || solid,
-    'a resting card neither blurs nor is solid, so it is a translucent sheet with nothing behind it');
-  const raised = blurOf('.sheet');
-  const top = blurOf('.modal');
-  [['.card', card], ['.sheet', raised], ['.modal', top]].forEach(([name, value]) => {
-    assert.ok(typeof value === 'number', `${name} has no resolvable backdrop blur`);
-  });
-  assert.ok(raised > card,
-    `a raised surface blurs ${raised}px and a resting card ${card}px; the same or less makes them one sheet`);
-  assert.ok(top > raised,
-    `a dialog blurs ${top}px and a raised surface ${raised}px; a dialog has to read as the nearest thing on screen`);
+check('what rests is solid, what floats is glass, and a dialog is solid over a page that steps back', () => {
+  const blurring = rules.filter(rule => !rule.within.some(at => at.startsWith('keyframes'))
+    && rule.declarations.some(d => /^(-webkit-)?backdrop-filter$/i.test(d.prop) && !/^none\b/.test(d.value)));
+  const named = [...new Set(blurring.flatMap(rule => rule.selectors))].sort();
+  assert.deepStrictEqual(named, ['.nv-fab-menu', '.palette', '.palette-scrim', '.scrim', '.sheet', '.sheet-scrim', '.side-scrim', '.stage-scrim', '.trust-error-backdrop', 'body::after'].sort(),
+    'something blurs the page that is not a floating layer or the veil behind one');
+  /* Each blur is said twice, for the engine that still wants its prefix. */
+  for (const rule of blurring) {
+    assert.strictEqual(rule.decl['-webkit-backdrop-filter'], rule.decl['backdrop-filter'], `${rule.selector} blurs in one engine and not in another`);
+  }
+  /* No blur is left to cancel: a rule that turns one off is answering a rule that should not turn it on. */
+  const cancelled = rules.filter(rule => rule.declarations.some(d => /^(-webkit-)?backdrop-filter$/i.test(d.prop) && /^none\b/.test(d.value))).map(rule => rule.selector);
+  assert.deepStrictEqual(cancelled, [], 'a blur is switched off somewhere, so something still switches it on');
+
+  /* Resting. */
+  const resting = rules.filter(rule => rule.selectors.includes('.card') && rule.selectors.includes('.glass') && !rule.within.length);
+  assert.ok(resting.some(rule => declares(rule, 'background', /^var\(--surface-raised\)$/) && declares(rule, 'box-shadow', /^var\(--shadow-raised\)$/)),
+    'a resting card is not the solid raised surface');
+
+  /* Floating: glass, by the tokens, so the fallback in tokens.css reaches every one of them. */
+  const floating = rules.filter(rule => ['.sheet', '.palette', '.nv-fab-menu'].every(one => rule.selectors.includes(one)) && declares(rule, 'backdrop-filter'));
+  assert.strictEqual(floating.length, 1, 'the floating layers are not one material');
+  assert.deepStrictEqual([floating[0].decl['backdrop-filter'], floating[0].decl.background], ['var(--glass-filter)', 'var(--glass-fill)']);
+  assert.ok(/var\(--glass-edge\)/.test(floating[0].decl.border) && /var\(--glass-sheen\)/.test(floating[0].decl['box-shadow']) && /var\(--shadow-overlay\)/.test(floating[0].decl['box-shadow']),
+    'glass has lost its edge, its sheen or its shadow');
+  const glass = Object.fromEntries(sheet.declarations().filter(d => /^--glass-(fill|filter)$/.test(d.prop) && !d.within.length && /^:root,\s*\.lens$/.test(d.selector.trim())).map(d => [d.prop, d.value]));
+  const alpha = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([\d.]+)\s*\)$/.exec(glass['--glass-fill']);
+  assert.ok(alpha && Number(alpha[1]) >= 0.5 && Number(alpha[1]) < 1, `glass is filled ${glass['--glass-fill']}: either nothing shows through it or what is on it cannot be read`);
+  assert.ok(/^blur\(\s*(\d+)px\)/.test(glass['--glass-filter']) && Number(/^blur\(\s*(\d+)px\)/.exec(glass['--glass-filter'])[1]) >= 16, `glass blurs ${glass['--glass-filter']}`);
+
+  /* Dialog: solid, over a scrim that dims and blurs the page. */
+  assert.ok(rulesFor('.modal').some(rule => declares(rule, 'background', /^var\(--surface-overlay\)$/)), 'a dialog is not the solid overlay surface');
+  for (const selector of ['.scrim', '.trust-error-backdrop']) {
+    const scrim = rulesFor(selector).find(rule => declares(rule, 'backdrop-filter'));
+    assert.ok(scrim && declares(scrim, 'background', /^var\(--surface-scrim\)$/), `${selector} does not dim the page`);
+    assert.ok(Number(/^blur\(\s*(\d+)px\)/.exec(scrim.decl['backdrop-filter'])[1]) >= 12, `${selector} leaves the page behind a dialog in focus`);
+  }
+  /* The veil behind a floating layer is lighter than the scrim behind a dialog: the page stays a place. */
+  const veils = rules.filter(rule => rule.selectors.includes('.sheet-scrim') && declares(rule, 'backdrop-filter'));
+  assert.ok(veils.length === 1 && Number(/^blur\(\s*(\d+)px\)/.exec(veils[0].decl['backdrop-filter'])[1]) < 18, 'the veil behind a floating layer blurs the page as hard as a dialog does');
+  assert.ok(rules.some(rule => rule.selectors.includes('.sheet-scrim') && declares(rule, 'background', /^var\(--surface-veil\)$/)), 'the veil is not the veil token');
 });
 
 /* ---------------- travelling down the page on a phone ---------------- */
@@ -944,7 +954,8 @@ check('every vortex preset and theme is complete, and a shape is clamped rather 
     assert.deepStrictEqual({ ...vortex.resolveShape(name) }, { ...preset },
       `${name} is not drawn as written: a field lies outside the range the shader accepts`);
   });
-  ['dark', 'light', 'obsidian-dark', 'obsidian-light'].forEach(name => {
+  assert.deepStrictEqual(Object.keys(vortex.THEMES), ['dark', 'light'], 'one palette for each theme, and none for a preset');
+  ['dark', 'light'].forEach(name => {
     const theme = vortex.THEMES[name];
     assert.ok(theme, `the ${name} palette is gone`);
     ['top', 'waist', 'bottom', 'hot', 'accent', 'dust'].forEach(key =>
@@ -952,6 +963,10 @@ check('every vortex preset and theme is complete, and a shape is clamped rather 
     assert.strictEqual(typeof theme.additive, 'boolean');
     /* Light grounds composite normally: adding light to white only washes out. */
     assert.strictEqual(theme.additive, !/light/.test(name), `${name} blends the wrong way for its ground`);
+    /* The form is black and white: every colour of it is a grey, and its comets are the one pure tone. */
+    ['top', 'waist', 'bottom', 'hot', 'accent', 'dust'].forEach(key =>
+      assert.ok(/^#([0-9a-f]{2})\1\1$/i.test(theme[key]), `${name}.${key} is ${theme[key]}, which carries a hue`));
+    assert.strictEqual(theme.accent.toUpperCase(), name === 'light' ? '#000000' : '#FFFFFF', `the ${name} comets are not the palette's one pure tone`);
   });
   const wild = vortex.resolveShape('hourglass', { top: 99, waist: -4, waistAt: 7, twist: 'x', direction: 'sideways', flow: Infinity });
   assert.strictEqual(wild.top, vortex.RANGES.top[1]);
@@ -1718,7 +1733,7 @@ check('the state chips keep their names after losing their words', () => {
 
 /* ---------------- chrome that had to be seen to be wrong ---------------- */
 
-check('a destructive confirm is filled, not red lettering on a violet fill', () => {
+check('a destructive confirm is filled, and its lettering is read against the fill', () => {
   const ok = htmlSource.match(/<button[^>]*id="modalOk"[^>]*>/);
   assert.ok(ok, '#modalOk is gone');
   assert.ok(/btn-primary/.test(ok[0]),
@@ -1726,13 +1741,27 @@ check('a destructive confirm is filled, not red lettering on a violet fill', () 
   /*
    * `.danger` sets only a colour, which is right on a ghost button and wrong
    * on a filled one. Without a rule for the pair, every dangerous dialog drew
-   * red text on the violet fill.
+   * red lettering on the primary button's own fill.
    */
   const fill = rulesFor('.btn-primary.danger').filter(rule => declares(rule, 'background'));
   assert.ok(fill.length,
-    'nothing gives the primary button a danger fill, so a destructive confirm is red text on violet');
-  assert.ok(fill.some(rule => declares(rule, 'color', /^(?:#fff|white)$/i)),
+    'nothing gives the primary button a danger fill, so a destructive confirm is red text on the ink fill');
+  assert.ok(fill.some(rule => declares(rule, 'background', /^var\(--danger\)$/) && declares(rule, 'color', /^var\(--danger-contrast\)$/)),
     'the danger fill does not set its own text colour, so it inherits the red and disappears into the fill');
+  /* The pair is legible in each theme, at rest and under the pointer: 4.5 to 1 or better, measured. */
+  const channel = value => { const c = value / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const luminance = hex => { const v = parseInt(hex.slice(1), 16); return 0.2126 * channel(v >> 16) + 0.7152 * channel((v >> 8) & 255) + 0.0722 * channel(v & 255); };
+  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  assert.ok(Math.abs(contrast('#FFFFFF', '#000000') - 21) < 1e-9 && contrast('#777777', '#FFFFFF') < 4.5, 'the measure itself is wrong');
+  const themes = sheet.rules().filter(rule => rule.decl['--danger'] && rule.decl['--danger-contrast']);
+  assert.deepStrictEqual(themes.map(rule => rule.selector.replace(/\s+/g, '')), [':root,.lens', ':root[data-theme="light"]'], 'the danger pair is not declared for each theme');
+  for (const theme of themes) {
+    for (const ground of ['--danger', '--danger-hover']) {
+      const ratio = contrast(theme.decl[ground], theme.decl['--danger-contrast']);
+      assert.ok(ratio >= 4.5, `${theme.selector} sets ${theme.decl['--danger-contrast']} on ${ground} ${theme.decl[ground]}: ${ratio.toFixed(2)} to 1`);
+    }
+  }
+  assert.ok(rulesFor('.btn-primary.danger:hover').some(rule => declares(rule, 'background', /^var\(--danger-hover\)$/)), 'under the pointer the fill is not the measured hover ground');
 });
 
 check('sign out keeps its name after losing its label', () => {
@@ -1951,8 +1980,12 @@ check('the overview keeps a ground under the artwork it may not be able to draw'
   ['ovOpenBrowser', 'ovWho'].forEach(id => {
     assert.ok(new RegExp(`id="${id}"`).test(htmlSource), `#${id} was lost in the rebuild`);
   });
-  const panel = htmlSource.match(/<aside[^>]*class="ov-core"[^>]*>/);
+  const panel = htmlSource.match(/<aside[^>]*class="ov-core(?: [^"]*)?"[^>]*>/);
   assert.ok(panel, 'the trust core panel is gone');
+  /* The instrument stands on the lens: a black plate in either theme, so it is drawn once, in light on black. */
+  assert.ok(/class="ov-core lens"/.test(panel[0]), 'the trust core is off the lens, so its instrument is drawn on whatever the theme\'s ground is');
+  assert.ok(sheet.rules().some(rule => rule.selectors.includes('.lens') && rule.selectors.includes(':root') && rule.decl['--surface-canvas']),
+    'the lens does not re-declare the dark theme\'s values, so what stands on it wears the page\'s theme');
   assert.ok(/aria-labelledby="([^"]+)"/.test(panel[0]),
     'the core panel is a landmark with no name');
   const labelled = panel[0].match(/aria-labelledby="([^"]+)"/)[1];
@@ -2407,14 +2440,18 @@ check('every safe-area inset carries a fallback', () => {
  * does nothing else.
  */
 check('the sticky bar carries no filter that could cost it its stickiness', () => {
-  const said = rulesFor('.lp-nav::after').flatMap(one => one.declarations);
+  /* Every rule for the scrim, whatever it is said under: the bar's own, and the themes'. */
+  const said = sheet.rules().filter(rule => rule.selectors.some(one => /(^|\s)\.lp-nav::after$/.test(one))).flatMap(one => one.declarations);
   assert.ok(said.length, 'the landing bar has no scrim, so content passes under it unreadably');
   assert.ok(!said.some(d => /backdrop-filter$/i.test(d.prop)),
     'the scrim promotes a layer inside the sticky bar, which is what takes the sticking with it');
   /* Opaque: a scrim that lets the copy it passes over show through reads as
      the bar glitching over the page, which is how it was reported. */
-  const ground = said.find(d => d.prop === 'background' && /^#[0-9a-f]{6}$/i.test(d.value));
-  assert.ok(ground, 'the scrim is not a solid colour, so the copy under the bar shows through it');
+  const grounds = said.filter(d => d.prop === 'background').map(d => d.value);
+  assert.deepStrictEqual(grounds, ['var(--surface-canvas)'], 'the scrim is not the page\'s own ground, so the bar reads as a strip laid over the page');
+  const values = sheet.rules().filter(rule => rule.decl['--surface-canvas'] && !rule.selector.includes('.lens ') && rule.selector.trim() !== '.lens').map(rule => rule.decl['--surface-canvas']);
+  assert.ok(values.length === 2 && values.every(value => /^#[0-9a-f]{6}$/i.test(value)),
+    `the page's ground is ${values.join(' and ')}; a scrim that is not a solid colour lets the copy under the bar show through it`);
 });
 
 /*
@@ -2453,23 +2490,46 @@ check('the root element publishes no release version', () => {
 });
 
 /*
- * The overview's instruments are drawn in one hue per preset.
+ * The overview's instruments are drawn in one ink.
  *
  * The gauges were painted by state -- green, amber, red -- and the ring by
  * state too, which put three unrelated hues on one card and was reported as
  * the colours looking bad. Every mark there measures how much, so each takes
- * the preset's series ink, stepped in lightness where it shows an order; state
+ * the chart ink, a grey stepped in lightness where it shows an order; state
  * stays on the glyph and the word beside each reading.
  */
-check('the overview charts draw in one hue per preset, never in status colours', () => {
+check('the overview charts draw in the chart ink, a grey ramp, never in status colours', () => {
   const marks = rules.filter(rule => /\.wp-(gauge|donut|meter)/.test(rule.selector) && rule.declarations.some(d => /^(stroke|background|fill)$/.test(d.prop)));
   assert.ok(marks.length, 'no chart mark rules found');
-  const painted = marks.filter(rule => rule.declarations.some(d => sheet.varCalls(d.value).some(call => /^--wp-(good|warning|critical)$/.test(call.name))));
+  const painted = marks.filter(rule => rule.declarations.some(d => /^(stroke|background|fill)$/.test(d.prop) && sheet.varCalls(d.value).some(call => /^--status-/.test(call.name))));
   assert.deepStrictEqual(painted.map(rule => rule.selector), [],
     'a chart mark is painted in a status colour again');
-  const obsidian = rulesFor('[data-design="obsidian"]').filter(rule => declares(rule, '--wp-series'));
-  assert.ok(obsidian.length, 'Obsidian has no series ink of its own, so its charts draw in Nebula violet');
-  assert.ok(!obsidian.some(rule => /8b5cf6|9a77f7|7c3aed|a78bfa/i.test(rule.decl['--wp-series'])), 'Obsidian draws its charts in violet');
+  assert.ok(marks.some(rule => rule.declarations.some(d => sheet.varCalls(d.value).some(call => /^--chart-(series|step-\d)$/.test(call.name)))), 'no chart mark reads the chart ink');
+  /* The ink is the design tokens', declared for each theme, and every step of it is a grey. */
+  const INKS = ['--chart-series', '--chart-series-lo', '--chart-series-hi', '--chart-step-1', '--chart-step-2', '--chart-step-3',
+    '--chart-bar-1', '--chart-bar-2', '--chart-bar-3', '--chart-bar-4', '--chart-bar-5', '--chart-opened', '--chart-fixed'];
+  const themes = sheet.rules().filter(rule => rule.decl['--chart-series']);
+  assert.deepStrictEqual(themes.map(rule => rule.selector.replace(/\s+/g, '')), [':root,.lens', ':root[data-theme="light"]'], 'the chart ink is not declared once for each theme');
+  const channel = value => { const c = value / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const luminance = hex => channel(parseInt(hex.slice(1, 3), 16));
+  const contrast = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  for (const theme of themes) {
+    for (const name of INKS) assert.ok(/^#([0-9a-f]{2})\1\1$/i.test(theme.decl[name] || ''), `${theme.selector} sets ${name} to ${theme.decl[name]}, which is not a grey`);
+    /* The ordered ramp: strongest first against the card, a visible gap between steps, the faintest still clear of the card. */
+    const card = theme.decl['--surface-raised'];
+    assert.ok(/^#[0-9a-f]{6}$/i.test(card || ''), `${theme.selector} does not say what a card is made of`);
+    const steps = [1, 2, 3].map(step => contrast(theme.decl[`--chart-step-${step}`], card));
+    assert.ok(steps[0] > steps[1] && steps[1] > steps[2], `${theme.selector}: the ramp is not strongest first (${steps.map(n => n.toFixed(2)).join(', ')})`);
+    assert.ok(steps[2] >= 1.8, `${theme.selector}: the faintest step is ${steps[2].toFixed(2)} to 1 against the card, and is lost in it`);
+    for (const [from, to] of [[1, 2], [2, 3]]) {
+      const gap = contrast(theme.decl[`--chart-step-${from}`], theme.decl[`--chart-step-${to}`]);
+      assert.ok(gap >= 2, `${theme.selector}: steps ${from} and ${to} are ${gap.toFixed(2)} to 1 apart, too close to tell`);
+    }
+    assert.ok(contrast(theme.decl['--chart-series'], card) >= 7, `${theme.selector}: the series is not read against the card`);
+    /* The age bars run light to dark in either theme, each a step from the last. */
+    const bars = [1, 2, 3, 4, 5].map(step => luminance(theme.decl[`--chart-bar-${step}`]));
+    assert.ok(bars.every((value, index) => index === 0 || value < bars[index - 1]), `${theme.selector}: the bars do not run light to dark`);
+  }
 });
 
 /*
@@ -2477,9 +2537,9 @@ check('the overview charts draw in one hue per preset, never in status colours',
  * no frosted surfaces over the WebGL ring, and no blur filter inside the map.
  */
 check('the landing scrolls without frosted surfaces or filtered strokes', () => {
-  assert.ok(['.lp .card', '.lp .glass'].every(one => rulesFor(one).some(rule => !rule.within.length
-    && declares(rule, 'backdrop-filter', /^none$/) && declares(rule, '-webkit-backdrop-filter', /^none$/))),
-    'the landing cards are frosted again');
+  const landing = rules.filter(rule => rule.declarations.some(d => /^(-webkit-)?backdrop-filter$/i.test(d.prop) && !/^none\b/.test(d.value))
+    && eachSelector(rule).some(one => /(^|[\s>+~(,])\.(lp|alpha)[\w-]*/.test(one.selector)));
+  assert.deepStrictEqual(landing.map(rule => rule.selector), [], 'a landing surface is frosted again');
   const halo = rulesFor('.lp-map-halo');
   assert.ok(halo.length && !halo.some(rule => rule.declarations.some(d => /filter$/i.test(d.prop))), 'the map halo is a blur filter again');
   assert.ok(['.lp-map-flow', '.lp-map-arcs'].every(one => rulesFor(one).some(rule => rule.within.length === 1

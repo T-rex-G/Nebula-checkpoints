@@ -23,7 +23,7 @@
 import type { NeuralContext, NeuralStage } from './neural-context.ts';
 import type { NeuralNode } from './neural-map-state.ts';
 import { layoutAspect, layoutModeOf, worldRadius, placeGraph, layoutBounds } from './graph-layout.ts';
-import { paletteFor, type Palette } from './graph-paint.ts';
+import { PALETTE, type Palette } from './graph-paint.ts';
 import { worldToScreen as sceneToScreen, screenToWorld as sceneToWorld, worldSpace, screenSpace, worldView, focusSets, type Box, type Point } from './graph-scene.ts';
 import { drawField as paintField, addRipple } from './graph-field.ts';
 import { drawStatic, drawAnimated, drawMinimap as paintMinimap, overflows, forgetFittedText } from './graph-renderer.ts';
@@ -185,12 +185,6 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     for (const n of NVN.nodes) n.wasVisible = n.visible;
   }
 
-  /* The palette for the page's design preset and theme (graph-paint.ts). */
-  function palette(): Palette {
-    const root = document.documentElement.dataset;
-    return paletteFor(root.design === 'obsidian' ? 'obsidian' : 'nebula', root.theme === 'light' ? 'light' : 'dark');
-  }
-
   /*
    * The minimap: the whole topology in miniature, with the part on screen
    * outlined. It appears only when the graph is larger than the stage, and a
@@ -269,9 +263,9 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     return moving;
   }
 
-  function staticKey(colors: Palette): string {
+  function staticKey(): string {
     return [NVN.width, NVN.height, NVN.dpr, NVN.zoom.toFixed(4), NVN.panX.toFixed(2), NVN.panY.toFixed(2),
-      colors.theme, NVN.version, NVN.hover ? NVN.hover.id : '', NVN.selected ? NVN.selected.id : '',
+      NVN.version, NVN.hover ? NVN.hover.id : '', NVN.selected ? NVN.selected.id : '',
       NVN.focusGroup || '', NVN.highlightNodes.size, state.settings.motion ? 1 : 0].join('|');
   }
   function draw(now: number, dt = 16): void {
@@ -279,8 +273,8 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     /* Before the stage has a size there is nothing to draw into. */
     if (!NVN.width || !NVN.height) return;
     const moving = integrate(dt);
-    const colors = palette();
-    const key = staticKey(colors);
+    const colors = PALETTE;
+    const key = staticKey();
     const animated = !!state.settings.motion && !NVN.paused;
     const dirty = !NVN.fxCtx || moving || NVN.panning || !!NVN.draggingPanel || key !== NVN.staticKey;
     NVN.interacting = moving || NVN.panning || !!NVN.draggingPanel;

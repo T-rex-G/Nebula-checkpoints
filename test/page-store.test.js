@@ -323,7 +323,7 @@ check('the page starts from what it started from before the store', () => {
     staged: [],
     fileIndex: null,
     prState: 'open', issueState: 'open',
-    settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono', design: 'nebula' },
+    settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono' },
     governance: { digitalTwin: null, access: null, loading: false, error: '', simulation: null, verification: null, scopeKey: '', decisionPages: [], delivery: { notifications: { events: [] }, preferences: {}, exports: [], webhooks: [], error: '' } },
     runtime: { uploadMaxMb: null, gitDataMaxMb: null, nativePushMaxMb: null, contentsMaxMb: null, githubApp: { enabled: false, webhookConfigured: false } }
   };

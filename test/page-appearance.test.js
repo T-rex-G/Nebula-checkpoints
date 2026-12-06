@@ -3,9 +3,10 @@
 /*
  * The page's look, asked directly: what a kept choice may be and how it is
  * read back (features/shell/appearance.ts), and the document dressed in it,
- * a change revealed from its control, the choices kept and the design
- * radio's arrows (features/shell/appearance-controller.ts); and the cursor's
- * light on a card (components/spotlight.ts).
+ * the system followed where the reader chose to, a change revealed from its
+ * control, the choices kept and the appearance radio's arrows
+ * (features/shell/appearance-controller.ts); and the cursor's light on a
+ * card (components/spotlight.ts).
  */
 
 const assert = require('assert');
@@ -13,35 +14,42 @@ const appearance = require('../apps/web/src/features/shell/appearance.ts');
 const { createAppearance } = require('../apps/web/src/features/shell/appearance-controller.ts');
 const { spotlightAt, SPOTLIGHT_REST } = require('../apps/web/src/components/spotlight.ts');
 
-const { DESIGNS, THEME_COLOR, EDITOR_THEMES, EDITOR_FONTS, FONT_SIZES, themeColor, nextTheme, settingsFrom, revealCircle, radioStep, isDesign } = appearance;
+const { APPEARANCES, APPEARANCE_LABELS, THEME_COLOR, EDITOR_THEMES, EDITOR_FONTS, FONT_SIZES, themeColor, nextTheme, settingsFrom, revealCircle, radioStep, isAppearance, appearanceFrom, resolveTheme } = appearance;
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
 
 /* ---- What a choice may be ------------------------------------------------------------ */
 
-check('two designs, each with a chrome colour for dark and light', () => {
-  assert.deepStrictEqual([...DESIGNS], ['nebula', 'obsidian']);
-  assert.strictEqual(themeColor('nebula', 'dark'), '#06030F');
-  assert.strictEqual(themeColor('nebula', 'light'), '#F5F3FB');
-  assert.strictEqual(themeColor('obsidian', 'dark'), '#07080A');
-  assert.strictEqual(themeColor('obsidian', 'light'), '#F4F2EE');
-  assert.strictEqual(themeColor('anything', undefined), THEME_COLOR.nebula.dark, 'what is not obsidian is nebula, what is not light is dark');
-  assert(isDesign('obsidian') && !isDesign('Obsidian') && !isDesign('constructor'));
+check('three appearances, one design, and a chrome colour for each of its two themes', () => {
+  assert.deepStrictEqual([...APPEARANCES], ['system', 'light', 'dark']);
+  assert.deepStrictEqual(APPEARANCES.map(name => APPEARANCE_LABELS[name]), ['System', 'Light', 'Dark']);
+  assert.deepStrictEqual({ ...THEME_COLOR }, { dark: '#0A0A0A', light: '#F3F3F3' });
+  assert.deepStrictEqual([themeColor('dark'), themeColor('light'), themeColor('system'), themeColor(undefined)], ['#0A0A0A', '#F3F3F3', '#0A0A0A', '#0A0A0A'], 'what is not light is dark');
+  assert(!('DESIGNS' in appearance) && !('isDesign' in appearance), 'there is no preset to choose');
+  assert(isAppearance('system') && isAppearance('light') && isAppearance('dark') && !isAppearance('Dark') && !isAppearance('constructor') && !isAppearance(undefined));
   assert.deepStrictEqual([nextTheme('dark'), nextTheme('light'), nextTheme(undefined)], ['light', 'dark', 'dark']);
 });
 
+check('a kept appearance is light or dark where one was chosen, and the system\'s otherwise', () => {
+  assert.deepStrictEqual(['light', 'dark', 'system', null, undefined, '', 'blue', 'Light', 42, {}].map(appearanceFrom),
+    ['light', 'dark', 'system', 'system', 'system', 'system', 'system', 'system', 'system', 'system']);
+  assert.deepStrictEqual([resolveTheme('system', true), resolveTheme('system', false)], ['light', 'dark'], 'the system\'s is whatever the device asks for');
+  assert.deepStrictEqual([resolveTheme('light', false), resolveTheme('dark', true)], ['light', 'dark'], 'a chosen theme holds whatever the device asks for');
+});
+
 check('what is kept is read back only as what it may be', () => {
-  assert.deepStrictEqual(settingsFrom({ fontSize: 16, wrap: false, motion: false, editorTheme: 'nord', editorFont: 'Fira Code', design: 'obsidian' }, false),
-    { fontSize: 16, wrap: false, motion: false, editorTheme: 'nord', editorFont: 'Fira Code', design: 'obsidian' });
-  assert.deepStrictEqual(settingsFrom({ fontSize: '16', wrap: 'yes', motion: 1, editorTheme: 'neon', editorFont: "x'; color: red", design: 'Obsidian' }, false), {},
-    'a string size, a word for a flag, a theme or font the editor does not offer, a design that is not one');
+  assert.deepStrictEqual(settingsFrom({ fontSize: 16, wrap: false, motion: false, editorTheme: 'nord', editorFont: 'Fira Code' }, false),
+    { fontSize: 16, wrap: false, motion: false, editorTheme: 'nord', editorFont: 'Fira Code' });
+  assert.deepStrictEqual(settingsFrom({ fontSize: 16, design: 'obsidian' }, false), { fontSize: 16 }, 'a preset an older page kept is read past');
+  assert.deepStrictEqual(settingsFrom({ fontSize: '16', wrap: 'yes', motion: 1, editorTheme: 'neon', editorFont: "x'; color: red", design: 'nebula' }, false), {},
+    'a string size, a word for a flag, a theme or font the editor does not offer, a preset');
   assert.deepStrictEqual(settingsFrom({ fontSize: FONT_SIZES.min - 1 }, false), {});
   assert.deepStrictEqual(settingsFrom({ fontSize: FONT_SIZES.max + 1 }, false), {});
   assert.deepStrictEqual(settingsFrom({ fontSize: NaN }, false), {});
   assert.deepStrictEqual(settingsFrom({ fontSize: FONT_SIZES.min }, false), { fontSize: FONT_SIZES.min });
   assert.deepStrictEqual(settingsFrom({ fontSize: FONT_SIZES.max }, false), { fontSize: FONT_SIZES.max });
   assert.deepStrictEqual(settingsFrom(JSON.parse('{"__proto__":{"motion":false},"constructor":1}'), false), {}, 'inherited names are not settings');
-  for (const garbage of [42, 'nebula', true, [], [1]]) assert.deepStrictEqual(settingsFrom(garbage, true), {}, `${JSON.stringify(garbage)} is not kept settings`);
+  for (const garbage of [42, 'dark', true, [], [1]]) assert.deepStrictEqual(settingsFrom(garbage, true), {}, `${JSON.stringify(garbage)} is not kept settings`);
   assert.deepStrictEqual(settingsFrom(null, true), { motion: false }, 'nothing kept, and the system asks for less motion: it starts off');
   assert.deepStrictEqual(settingsFrom(null, false), {});
   assert.deepStrictEqual(settingsFrom({}, true), {}, 'kept settings are the reader\'s choice over the system\'s');
@@ -60,51 +68,121 @@ check('the arrows move a radio choice, and no other key does', () => {
 
 /* ---- The document dressed ------------------------------------------------------------ */
 
-function page({ stored = {}, reduced = false, transitions = true, closing = false } = {}) {
+function page({ stored = {}, reduced = false, transitions = true, closing = false, systemLight = false, deferred = false } = {}) {
   const log = [];
   const storage = new Map(Object.entries(stored));
-  const settings = { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono', design: 'nebula' };
-  const root = { dataset: { theme: 'dark' }, props: {}, classes: new Set(),
+  const settings = { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono' };
+  const root = { dataset: {}, props: {}, classes: new Set(),
     style: { setProperty: (name, value) => { root.props[name] = value; } },
     classList: { add: name => root.classes.add(name), remove: name => root.classes.delete(name) },
     animate: (frames, options) => log.push(['animate', frames.clipPath[1], options.duration]) };
   const meta = { content: '' };
-  const choices = DESIGNS.map(name => ({ dataset: { designChoice: name }, attrs: {}, tabIndex: 5, setAttribute(k, v) { this.attrs[k] = v; }, focus() { log.push(['focus', name]); }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) }));
+  const choices = APPEARANCES.map(name => ({ dataset: { appearanceChoice: name }, attrs: {}, tabIndex: 5, setAttribute(k, v) { this.attrs[k] = v; }, focus() { log.push(['focus', name]); }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) }));
   const switches = [{ attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }];
   const logo = { paused: false, pauseAnimations() { this.paused = true; }, unpauseAnimations() { this.paused = false; } };
   const editor = { options: {}, refreshed: 0, setOption(k, v) { this.options[k] = v; }, refresh() { this.refreshed += 1; } };
+  const device = { light: systemLight, listeners: [] };
+  const frames = [];
   let pending = [];
-  const look = createAppearance({
-    root, themeMeta: () => meta, designChoices: () => choices, themeSwitches: () => switches, logos: () => [logo],
+  const deps = {
+    root, themeMeta: () => meta, appearanceChoices: () => choices, themeSwitches: () => switches, logos: () => [logo],
+    systemPrefersLight: () => device.light, onSystemThemeChange: listener => device.listeners.push(listener),
     storage: () => ({ getItem: key => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, value) }),
     settings: () => settings, mutateSettings: change => change(settings),
     prefersReducedMotion: () => reduced, anyOverlayClosing: () => closing, viewport: () => ({ width: 1000, height: 600 }),
-    startViewTransition: transitions ? change => { log.push(['transition']); change(); const ready = Promise.resolve(); pending.push(ready); return { ready, finished: Promise.resolve() }; } : null,
+    /* A browser makes a revealed change a frame after it is asked for: `deferred` holds each until `frame()` is called. */
+    startViewTransition: transitions ? change => { log.push(['transition']); if (deferred) frames.push(change); else change(); const ready = Promise.resolve(); pending.push(ready); return { ready, finished: Promise.resolve() }; } : null,
     repaintVisuals: () => log.push(['repaint']), editor: () => editor
-  });
-  return { look, root, meta, choices, switches, logo, editor, settings, storage, log, flush: async () => { await Promise.all(pending); await null; pending = []; } };
+  };
+  /* The device turns light or dark, and says so to whoever listens. */
+  const turn = light => { device.light = light; for (const listener of device.listeners) listener(); };
+  /* The frame comes: every change held for it is made, in the order it was asked for. */
+  const frame = () => { for (const change of frames.splice(0)) change(); };
+  return { look: createAppearance(deps), deps, root, meta, choices, switches, logo, editor, settings, storage, log, device, turn, frame, flush: async () => { await Promise.all(pending); await null; pending = []; } };
 }
+const checked = p => p.choices.map(choice => [choice.attrs['aria-checked'], choice.tabIndex]);
 
 check('stored choices are read back and the document dressed in them', () => {
-  const p = page({ stored: { nv_theme: 'light', nv_settings: JSON.stringify({ design: 'obsidian', fontSize: 18, editorFont: 'Fira Code', motion: false, wrap: false, editorTheme: 'nord' }) } });
+  const p = page({ stored: { nv_theme: 'light', nv_settings: JSON.stringify({ design: 'nebula', fontSize: 18, editorFont: 'Fira Code', motion: false, wrap: false, editorTheme: 'nord' }) } });
   p.look.load();
-  assert.deepStrictEqual([p.root.dataset.theme, p.root.dataset.design, p.root.dataset.motion], ['light', 'obsidian', 'off']);
-  assert.strictEqual(p.meta.content, '#F4F2EE');
+  assert.deepStrictEqual([p.root.dataset.theme, p.root.dataset.appearance, p.root.dataset.motion], ['light', 'light', 'off']);
+  assert(!('design' in p.root.dataset), 'no preset is written on the document');
+  assert.strictEqual(p.look.choice(), 'light');
+  assert.strictEqual(p.meta.content, '#F3F3F3');
   assert.deepStrictEqual(p.root.props, { '--ed-font': '1.125rem', '--ed-family': "'Fira Code', ui-monospace, monospace" });
-  assert.deepStrictEqual(p.choices.map(choice => [choice.attrs['aria-checked'], choice.tabIndex]), [['false', -1], ['true', 0]], 'one tab stop, on the chosen design');
+  assert.deepStrictEqual(checked(p), [['false', -1], ['true', 0], ['false', -1]], 'one tab stop, on the chosen appearance');
+  assert.strictEqual(p.switches[0].attrs['aria-checked'], 'false', 'the theme switch says dark or not');
   assert.strictEqual(p.logo.paused, true, 'motion off pauses the logo');
   assert.deepStrictEqual(p.editor.options, { lineWrapping: false, theme: 'nord' });
-  assert.deepStrictEqual(p.log, [['repaint']], 'a new design repaints the artwork');
+  assert.deepStrictEqual(p.log, [], 'the page is dressed before anything is drawn: there is nothing to repaint');
   assert.deepStrictEqual(JSON.parse(p.storage.get('nv_settings')), p.settings, 'what is applied is kept');
+  assert(!('design' in p.settings), 'and the preset an older page kept is not');
+});
+
+check('with nothing chosen the theme is the device\'s, and follows the device when it changes', () => {
+  const p = page({ systemLight: true });
+  p.look.load();
+  assert.deepStrictEqual([p.look.choice(), p.root.dataset.appearance, p.root.dataset.theme, p.meta.content], ['system', 'system', 'light', '#F3F3F3']);
+  assert.deepStrictEqual(checked(p), [['true', 0], ['false', -1], ['false', -1]]);
+  assert.strictEqual(p.storage.has('nv_theme'), false, 'following the system keeps nothing');
+  assert.strictEqual(p.device.listeners.length, 1, 'the device is listened to once');
+  p.turn(false);
+  assert.deepStrictEqual([p.root.dataset.theme, p.root.dataset.appearance, p.meta.content, p.switches[0].attrs['aria-checked']], ['dark', 'system', '#0A0A0A', 'true']);
+  assert.deepStrictEqual(p.log, [['repaint']], 'what draws itself is told once');
+  p.turn(false);
+  assert.deepStrictEqual(p.log, [['repaint']], 'a device that says the same again changes nothing');
+  assert.strictEqual(p.storage.has('nv_theme'), false);
+});
+
+check('a chosen theme holds whatever the device does, and choosing the system hands it back', () => {
+  const p = page({ stored: { nv_theme: 'dark' }, systemLight: true });
+  p.look.load();
+  assert.deepStrictEqual([p.root.dataset.theme, p.root.dataset.appearance], ['dark', 'dark']);
+  p.turn(false); p.turn(true);
+  assert.deepStrictEqual([p.root.dataset.theme, p.log.length], ['dark', 0], 'the device is not followed');
+  p.look.setAppearance('system');
+  assert.deepStrictEqual([p.look.choice(), p.root.dataset.theme, p.root.dataset.appearance, p.storage.get('nv_theme')], ['system', 'light', 'system', 'system']);
+  p.turn(false);
+  assert.strictEqual(p.root.dataset.theme, 'dark', 'and now it is');
+});
+
+check('choices made faster than a reveal end on the last one made', () => {
+  /* Light, then the system's (which is light here) before the reveal's frame: the first is not made over the second. */
+  const p = page({ deferred: true, systemLight: true, stored: { nv_theme: 'dark' } });
+  p.look.load();
+  p.look.setAppearance('light');
+  assert.deepStrictEqual([p.look.choice(), p.root.dataset.theme, p.storage.get('nv_theme')], ['light', 'dark', 'light'], 'asked for and kept at once; worn at the frame');
+  p.look.setAppearance('system');
+  assert.deepStrictEqual([p.look.choice(), p.storage.get('nv_theme')], ['system', 'system']);
+  p.frame();
+  assert.deepStrictEqual([p.look.choice(), p.root.dataset.theme, p.root.dataset.appearance, p.storage.get('nv_theme')], ['system', 'light', 'system', 'system'], 'the last choice is the one worn');
+  assert.deepStrictEqual(p.choices.map(choice => choice.attrs['aria-checked']), ['true', 'false', 'false']);
+  /* A choice and its undoing before the frame: the document is as it was, and so is what is kept. */
+  const q = page({ deferred: true, stored: { nv_theme: 'dark' } });
+  q.look.load();
+  q.look.setAppearance('light');
+  q.look.setAppearance('dark');
+  q.frame();
+  assert.deepStrictEqual([q.look.choice(), q.root.dataset.theme, q.root.dataset.appearance, q.storage.get('nv_theme')], ['dark', 'dark', 'dark', 'dark']);
+  /* The toggle pressed twice before the frame turns there and back. */
+  const r = page({ deferred: true });
+  r.look.load();
+  r.look.toggleTheme();
+  r.look.toggleTheme();
+  r.frame();
+  assert.deepStrictEqual([r.look.choice(), r.root.dataset.theme, r.storage.get('nv_theme')], ['dark', 'dark', 'dark'], 'twice is back where it began');
+  r.look.toggleTheme();
+  r.frame();
+  assert.deepStrictEqual([r.look.choice(), r.root.dataset.theme], ['light', 'light']);
 });
 
 check('kept settings that are not settings leave the defaults, and blocked storage changes nothing', () => {
   const p = page({ stored: { nv_settings: '{"fontSize":"huge","design":"neon"' } });
   p.look.load();
-  assert.deepStrictEqual([p.settings.fontSize, p.settings.design, p.root.props['--ed-font']], [14, 'nebula', '0.875rem']);
+  assert.deepStrictEqual([p.settings.fontSize, p.root.props['--ed-font']], [14, '0.875rem']);
   const odd = page({ stored: { nv_theme: 'blue' } });
   odd.look.load();
-  assert.strictEqual(odd.root.dataset.theme, 'dark', 'a kept theme is dark or light, as theme-boot.js reads it');
+  assert.deepStrictEqual([odd.root.dataset.theme, odd.root.dataset.appearance], ['dark', 'system'], 'a kept theme that is not one is the system\'s, as theme-boot.js reads it');
   const unreadable = page({ stored: { nv_settings: '{' }, reduced: true });
   unreadable.look.load();
   assert.strictEqual(unreadable.root.dataset.motion, 'on', 'kept settings that cannot be read are still the reader\'s, not the system\'s');
@@ -112,77 +190,81 @@ check('kept settings that are not settings leave the defaults, and blocked stora
   reduced.look.load();
   assert.strictEqual(reduced.root.dataset.motion, 'off', 'nothing kept and less motion asked for: motion off');
   const blocked = page();
-  const look = createAppearance({ ...blocked, root: blocked.root, themeMeta: () => null, designChoices: () => [], themeSwitches: () => [], logos: () => [],
-    storage: () => { throw new Error('blocked'); }, settings: () => blocked.settings, mutateSettings: change => change(blocked.settings),
-    prefersReducedMotion: () => false, anyOverlayClosing: () => false, viewport: () => ({ width: 1, height: 1 }), startViewTransition: null, repaintVisuals: () => {}, editor: () => null });
+  const look = createAppearance({ ...blocked.deps, themeMeta: () => null, appearanceChoices: () => [], themeSwitches: () => [], logos: () => [],
+    storage: () => { throw new Error('blocked'); }, startViewTransition: null, repaintVisuals: () => {}, editor: () => null });
   look.load();
   look.toggleTheme();
-  assert.strictEqual(blocked.root.dataset.theme, 'light', 'the look still changes when it cannot be kept');
-  const quiet = page();
-  const still = createAppearance({ root: quiet.root, themeMeta: () => null, designChoices: () => [], themeSwitches: () => [], logos: () => [],
-    storage: () => { throw new Error('blocked'); }, settings: () => quiet.settings, mutateSettings: change => change(quiet.settings),
-    prefersReducedMotion: () => true, anyOverlayClosing: () => false, viewport: () => ({ width: 1, height: 1 }), startViewTransition: null, repaintVisuals: () => {}, editor: () => null });
+  assert.deepStrictEqual([blocked.root.dataset.theme, look.choice()], ['light', 'light'], 'the look still changes when it cannot be kept');
+  const quiet = page({ reduced: true });
+  const still = createAppearance({ ...quiet.deps, themeMeta: () => null, appearanceChoices: () => [], themeSwitches: () => [], logos: () => [],
+    storage: () => { throw new Error('blocked'); }, startViewTransition: null, repaintVisuals: () => {}, editor: () => null });
   still.load();
   assert.strictEqual(quiet.root.dataset.motion, 'off', 'with storage blocked, a system that asks for less motion is heard');
 });
 
-check('a design that is not one is put back to nebula when applied', () => {
-  const p = page();
-  p.settings.design = 'neon';
-  p.look.apply();
-  assert.strictEqual(p.settings.design, 'nebula');
-  assert.strictEqual(p.root.dataset.design, 'nebula');
-});
-
 check('the theme toggles with a reveal from its control, kept and said by every switch', async () => {
   const p = page();
+  p.look.load();
   p.look.toggleTheme({ getBoundingClientRect: () => ({ left: 980, top: 580, width: 20, height: 20 }) });
-  assert.deepStrictEqual([p.root.dataset.theme, p.meta.content, p.storage.get('nv_theme'), p.switches[0].attrs['aria-checked']], ['light', '#F5F3FB', 'light', 'false']);
+  assert.deepStrictEqual([p.root.dataset.theme, p.root.dataset.appearance, p.meta.content, p.storage.get('nv_theme'), p.switches[0].attrs['aria-checked']], ['light', 'light', '#F3F3F3', 'light', 'false']);
   assert(p.root.classes.has('vt-reveal'));
   await p.flush();
   assert.deepStrictEqual(p.log.find(entry => entry[0] === 'animate'), ['animate', `circle(${Math.hypot(990, 590)}px at 990px 590px)`, 560]);
   await null; await null;
   assert(!p.root.classes.has('vt-reveal'), 'the reveal class leaves when it is done');
   p.look.toggleTheme();
-  assert.strictEqual(p.root.dataset.theme, 'dark');
+  assert.deepStrictEqual([p.root.dataset.theme, p.storage.get('nv_theme')], ['dark', 'dark'], 'the toggle chooses the other theme outright');
 });
 
 check('with motion off, no transition API, less motion asked for or a layer still leaving, the change is simply made', () => {
   for (const options of [{ transitions: false }, { reduced: true }, { closing: true }]) {
     const p = page(options);
+    p.look.load();
     p.look.toggleTheme();
     assert.strictEqual(p.root.dataset.theme, 'light');
     assert(!p.log.some(entry => entry[0] === 'transition'), JSON.stringify(options));
   }
   const p = page();
+  p.look.load();
   p.settings.motion = false;
   p.look.toggleTheme();
   assert(!p.log.some(entry => entry[0] === 'transition'));
   const q = page();
+  q.look.load();
   q.root.dataset.motion = 'off';
   q.look.toggleTheme();
   assert(!q.log.some(entry => entry[0] === 'transition'));
 });
 
-check('a design is chosen by press or arrow, once, and only a design', () => {
+check('an appearance is chosen by press or arrow, once, and only an appearance', () => {
   const p = page();
   p.look.load();
-  p.look.setDesign('obsidian');
-  assert.strictEqual(p.settings.design, 'obsidian');
-  assert.strictEqual(JSON.parse(p.storage.get('nv_settings')).design, 'obsidian', 'the choice is kept');
-  const transitions = p.log.filter(entry => entry[0] === 'transition').length;
-  p.look.setDesign('obsidian');
-  p.look.setDesign('neon');
-  assert.strictEqual(p.log.filter(entry => entry[0] === 'transition').length, transitions, 'the design already chosen, or none, changes nothing');
-  const onChoice = { closest: selector => (selector === '[data-design-choice]' ? p.choices[1] : null) };
-  assert.strictEqual(p.look.onKey(onChoice, 'ArrowRight'), true);
-  assert.strictEqual(p.settings.design, 'nebula', 'right from the last wraps to the first');
-  assert.deepStrictEqual(p.log.filter(entry => entry[0] === 'focus'), [['focus', 'nebula']]);
-  assert.strictEqual(p.look.onKey(onChoice, 'Enter'), false);
+  p.look.setAppearance('light');
+  assert.deepStrictEqual([p.look.choice(), p.root.dataset.theme, p.storage.get('nv_theme')], ['light', 'light', 'light'], 'the choice is kept');
+  assert.deepStrictEqual(checked(p), [['false', -1], ['true', 0], ['false', -1]]);
+  const transitions = () => p.log.filter(entry => entry[0] === 'transition').length;
+  const repaints = () => p.log.filter(entry => entry[0] === 'repaint').length;
+  assert.deepStrictEqual([transitions(), repaints()], [1, 1], 'a change of theme is revealed, and what draws itself repaints');
+  p.look.setAppearance('light');
+  p.look.setAppearance('neon');
+  p.look.setAppearance(undefined);
+  assert.deepStrictEqual([transitions(), repaints(), p.look.choice()], [1, 1, 'light'], 'the appearance already chosen, or none, changes nothing');
+  p.device.light = true;
+  p.look.setAppearance('system');
+  assert.deepStrictEqual([transitions(), p.look.choice(), p.root.dataset.theme, p.root.dataset.appearance], [1, 'system', 'light', 'system'], 'a choice that leaves the theme as it is has nothing to reveal');
+  assert.deepStrictEqual(checked(p), [['true', 0], ['false', -1], ['false', -1]]);
+  const on = index => ({ closest: selector => (selector === '[data-appearance-choice]' ? p.choices[index] : null) });
+  assert.strictEqual(p.look.onKey(on(0), 'ArrowLeft'), true);
+  assert.strictEqual(p.look.choice(), 'dark', 'left from the first wraps to the last');
+  assert.strictEqual(p.look.onKey(on(2), 'ArrowRight'), true);
+  assert.strictEqual(p.look.choice(), 'system', 'right from the last wraps to the first');
+  assert.deepStrictEqual(p.log.filter(entry => entry[0] === 'focus'), [['focus', 'dark'], ['focus', 'system']], 'focus goes with the choice');
+  assert.strictEqual(p.look.onKey(on(0), 'Enter'), false);
   assert.strictEqual(p.look.onKey({ closest: () => null }, 'ArrowRight'), false);
   assert.strictEqual(p.look.onKey(null, 'ArrowRight'), false);
-  p.look.onClick({ closest: selector => (selector === '[data-design-choice]' ? p.choices[1] : null) });
-  assert.strictEqual(p.settings.design, 'obsidian');
+  assert.strictEqual(p.look.choice(), 'system');
+  p.look.onClick(on(1));
+  assert.strictEqual(p.look.choice(), 'light');
   const theme = p.root.dataset.theme;
   p.look.onClick({ closest: selector => (selector === '.theme-toggle' ? {} : null) });
   assert.notStrictEqual(p.root.dataset.theme, theme);

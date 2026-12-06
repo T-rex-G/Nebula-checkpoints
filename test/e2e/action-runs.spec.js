@@ -173,11 +173,9 @@ test('the runs read in every theme, a run open', async ({ page }) => {
   await page.goto('/#/sandbox/demo@main/actions');
   await runs(page).nth(2).locator('.run-toggle').click();
   await expect(runs(page).nth(2).locator('.detail-actions')).toBeVisible();
-  for (const design of ['', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.theme = t; if (d) document.documentElement.dataset.design = d; else delete document.documentElement.dataset.design; }, [design, theme]);
-      const result = await new AxeBuilder({ page }).include('#tab-actions').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
-      expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), `${design || 'nebula'} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    const result = await new AxeBuilder({ page }).include('#tab-actions').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+    expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), theme).toEqual([]);
   }
 });

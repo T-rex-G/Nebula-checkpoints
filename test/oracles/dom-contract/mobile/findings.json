@@ -3,7 +3,7 @@
  "#findingsRefresh",
  "#findingsRoot",
  "#findingsTitle",
- "#nebula",
+ "#lightWaves",
  "#page-findings",
  "#settingsBtnFindings",
  "#themeBtnFindings",
@@ -91,7 +91,9 @@
  "[aria-label=Which findings]",
  "[aria-label=Workspace overview]",
  "[data-key]",
+ "[data-orientation]",
  "[data-state]",
+ "[data-wave-state]",
  "[role=group]",
  "[role=status]",
  "[role=switch]"

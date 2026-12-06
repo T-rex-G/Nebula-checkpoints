@@ -40,6 +40,13 @@ module.exports = defineConfig({
   reporter: [['list']],
   use: {
     baseURL: 'http://127.0.0.1:21852',
+    /*
+     * The device these tests run on asks for dark. The page's appearance is
+     * the device's until a reader chooses one, so a test that says nothing of
+     * the theme runs in dark; one about the light theme chooses it, and the
+     * ones about following the device say what the device asks for.
+     */
+    colorScheme: 'dark',
     trace: 'retain-on-failure',
     serviceWorkers: 'allow',
     launchOptions

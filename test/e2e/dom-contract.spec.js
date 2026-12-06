@@ -6,7 +6,7 @@
  *
  * Captured from the classic-script interface before the architecture mission
  * replaced it. The React interface must render the same contract -- that is
- * what keeps the stylesheet, both presets and the rest of this suite valid
+ * what keeps the stylesheet, both themes and the rest of this suite valid
  * oracles while every line of the interface changes underneath them. A token
  * that appears or disappears fails here unless it is listed, with its reason,
  * in dom-contract-deviations.json.

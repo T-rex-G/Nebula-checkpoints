@@ -15,7 +15,15 @@ async function openOverview(page, motion = true) {
   await expect(ui.screen(page, 'overview')).toBeVisible();
 }
 
-test('light waves follow the real motion setting and keep the page usable', async ({ page }, info) => {
+/* The ink of the ribbon: the colour of its strongest pixel, which is the ribbon's own where its lines cross. */
+const inkOf = canvas => canvas.evaluate(el => {
+  const data = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
+  let best = [0, 0, 0, 0];
+  for (let at = 3; at < data.length; at += 4) if (data[at] > best[3]) best = [data[at - 3], data[at - 2], data[at - 1], data[at]];
+  return best;
+});
+
+test('the waves follow the real motion setting in either appearance and keep the page usable', async ({ page }, info) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await openOverview(page);
@@ -29,7 +37,7 @@ test('light waves follow the real motion setting and keep the page usable', asyn
   await expect.poll(() => canvas.evaluate(el => el.toDataURL())).not.toBe(moving);
   await (await ui.action(page, 'Settings')).click();
   const settings = ui.dialog(page, 'Settings');
-  const motion = ui.checkbox(settings, 'Animated nebula background');
+  const motion = ui.toggle(settings, 'Interface animations');
   await motion.uncheck();
   await expect(canvas).toHaveAttribute('data-wave-state', 'still');
   const frozen = await canvas.evaluate(el => el.toDataURL());
@@ -46,10 +54,21 @@ test('light waves follow the real motion setting and keep the page usable', asyn
   await page.screenshot({ path: info.outputPath('light-waves-overview.png'), fullPage: false });
   await page.reload();
   await expect(canvas).toHaveAttribute('data-wave-state', 'still');
+  /* On the light ground the ribbon is inked. */
+  const inked = await inkOf(canvas);
+  expect(inked[3], 'the ribbon is drawn').toBeGreaterThan(0);
+  expect(Math.max(inked[0], inked[1], inked[2]), `the light ground's ribbon is ${inked}`).toBeLessThan(60);
+  /* The dark ground has the same waves, held as the reader left them and drawn in light. */
   await (await ui.action(page, 'Settings')).click();
-  await ui.dialog(page, 'Settings').getByRole('switch', { name: 'Toggle dark or light theme' }).click();
-  await expect(canvas).toBeHidden();
-  await expect(canvas).toHaveAttribute('data-wave-state', 'hidden');
+  await (await ui.settingsSection(page, 'Appearance')).getByRole('radio', { name: 'Dark', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-wave-state', 'still');
+  await expect.poll(async () => Math.min(...(await inkOf(canvas)).slice(0, 3)), 'the dark ground\'s ribbon is light').toBeGreaterThan(200);
+  await ui.toggle(ui.dialog(page, 'Settings'), 'Interface animations').check();
+  await expect(canvas).toHaveAttribute('data-wave-state', 'running');
+  const lit = await canvas.evaluate(el => el.toDataURL());
+  await expect.poll(() => canvas.evaluate(el => el.toDataURL())).not.toBe(lit);
   expect(errors).toEqual([]);
 });
 
@@ -63,12 +82,12 @@ test('reduced motion overrides an enabled setting and resizing preserves a still
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(canvas).toHaveAttribute('data-orientation', 'horizontal');
   await expect(canvas).toHaveAttribute('data-wave-state', 'still');
-  // The desktop shell adds its inset after the viewport changes. Wait for
+  // The waves are the whole ground: the canvas is the viewport's own size. Wait for
   // ResizeObserver to repaint that new size before sampling a stopped frame.
-  await expect(canvas).toHaveCSS('width', '1394px');
+  await expect(canvas).toHaveCSS('width', '1440px');
   const density = await page.evaluate(() => Math.min(window.devicePixelRatio, 1.5));
-  await expect(canvas).toHaveAttribute('width', String(Math.round(1394 * density)));
-  await expect(canvas).toHaveAttribute('height', String(Math.round(854 * density)));
+  await expect(canvas).toHaveAttribute('width', String(Math.round(1440 * density)));
+  await expect(canvas).toHaveAttribute('height', String(Math.round(900 * density)));
   const frozen = await canvas.evaluate(el => el.toDataURL());
   await page.waitForTimeout(200);
   expect(await canvas.evaluate(el => el.toDataURL())).toBe(frozen);

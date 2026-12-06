@@ -27,7 +27,7 @@ const OUT = path.join(ROOT, 'dist', 'web');
 const BUILD_DIR = 'build';
 /* Built on first use instead of on install: see apps/web/src/offline/sw.ts. */
 const NOT_PRECACHED = /^(three\.module|nebula-galaxy|nebula-singularity)-.+\.js$|\.woff2$/;
-const WARMED_FACES = /^(archivo-latin-standard-normal|public-sans-latin-wght-normal|jetbrains-mono-latin-wght-normal)-.+\.woff2$/;
+const WARMED_FACES = /^(geist-latin-wght-normal|geist-mono-latin-wght-normal|jetbrains-mono-latin-wght-normal)-.+\.woff2$/;
 
 async function buildApplication(vite) {
   await vite.build({ configFile: path.join(WEB, 'vite.config.js'), mode: 'production' });

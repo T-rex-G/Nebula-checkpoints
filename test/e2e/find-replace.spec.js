@@ -111,7 +111,7 @@ test('a regular expression is replaced from its match, what is around it counted
   /* Said in the red the page says refusals in. */
   const red = await page.evaluate(() => {
     const probe = document.createElement('span');
-    probe.style.color = 'var(--red)';
+    probe.style.color = 'var(--status-critical-solid)';
     document.body.appendChild(probe);
     const color = getComputedStyle(probe).color;
     probe.remove();

@@ -1,14 +1,14 @@
 /*
  * The floating action at work: built for the screen in view, opened and
  * closed as a layer, dismissed by Escape from inside it or a press outside
- * it, and stepping aside as the reader reads down the page.
+ * it.
  *
  * What it holds is floating-actions.ts's. An entry runs its bar control after
  * the menu has closed and handed focus back to the dock, so whatever the
  * control opens records the dock as where to return -- not an entry removed
  * with the menu, which left focus on the body.
  */
-import { dockFor, retracted, type BarControl, type Screen } from './floating-actions.ts';
+import { dockFor, type BarControl, type Screen } from './floating-actions.ts';
 
 interface Element {
   setAttribute(name: string, value: string): void;
@@ -24,7 +24,6 @@ export interface Dock {
   readonly offsetParent: unknown;
   readonly dataset: { action?: string };
   setAttribute(name: string, value: string): void;
-  getAttribute(name: string): string | null;
   contains(node: unknown): boolean;
   focus(): void;
 }
@@ -47,8 +46,6 @@ export interface DockControl extends BarControl {
 export interface FloatingActionsDeps {
   readonly dock: () => Dock | null;
   readonly menu: () => DockMenu | null;
-  /* The box the dock stands in, which carries whether it has stepped aside. */
-  readonly stand: () => { readonly dataset: { retracted?: string } } | null;
   readonly screen: (name: string) => Screen<DockControl> | null;
   readonly create: (tag: string) => {
     type?: string;
@@ -65,7 +62,6 @@ export interface FloatingActionsDeps {
   /* Freshly built entries are read again against the session's capabilities, or a blocked action arrives looking available. */
   readonly applyCapabilities: (root: unknown) => void;
   readonly activeElement: () => unknown;
-  readonly scrollY: () => number;
 }
 
 export interface FloatingActions {
@@ -74,11 +70,6 @@ export interface FloatingActions {
   close(options?: { restoreFocus?: boolean }): void;
   /* The dock pressed: its menu opens or closes. */
   toggle(): void;
-  setRetracted(retracted: boolean): void;
-  /* The page scrolled. */
-  onScroll(): void;
-  /* A dialog just finished: the reader is between actions, so the dock comes back wherever the page is. */
-  settle(): void;
   /* Escape, only while the reader is in the menu or on the dock. Whether it was used. */
   onKey(key: string): boolean;
   /* A press anywhere: outside the menu and the dock it closes without taking focus from where the reader went. */
@@ -86,13 +77,6 @@ export interface FloatingActions {
 }
 
 export function createFloatingActions(deps: FloatingActionsDeps): FloatingActions {
-  let lastY = 0;
-
-  function setRetracted(value: boolean): void {
-    const stand = deps.stand();
-    if (stand) stand.dataset.retracted = value ? 'true' : 'false';
-  }
-
   function close({ restoreFocus = true }: { restoreFocus?: boolean } = {}): void {
     const dock = deps.dock();
     const menu = deps.menu();
@@ -109,8 +93,6 @@ export function createFloatingActions(deps: FloatingActionsDeps): FloatingAction
     deps.openOverlay(menu);
     deps.anchor(menu, dock);
     dock.setAttribute('aria-expanded', 'true');
-    /* Whatever the page was doing, the control stays while its menu is open. */
-    setRetracted(false);
     const first = menu.querySelector('.nv-fab-item:not([hidden])');
     /* Focused while the menu is still rising; without preventScroll the browser scrolls it into view mid-animation. */
     if (first) first.focus({ preventScroll: true });
@@ -162,20 +144,9 @@ export function createFloatingActions(deps: FloatingActionsDeps): FloatingAction
     deps.applyCapabilities(menu);
   }
 
-  function onScroll(): void {
-    const dock = deps.dock();
-    if (!deps.stand() || !dock) return;
-    /* Above the top is near the top: a rubber band needs no clamping, the dock is there below DOCK_TOP whatever came before. */
-    const y = deps.scrollY();
-    const next = retracted(y, lastY, dock.getAttribute('aria-expanded') === 'true');
-    if (next !== null) setRetracted(next);
-    lastY = y;
-  }
-
   return {
-    paint, open, close, setRetracted, onScroll,
+    paint, open, close,
     toggle: () => { const menu = deps.menu(); if (!menu) return; if (menu.hidden) open(); else close(); },
-    settle: () => { setRetracted(false); lastY = Math.max(0, deps.scrollY()); },
     onKey: key => {
       const menu = deps.menu();
       const dock = deps.dock();

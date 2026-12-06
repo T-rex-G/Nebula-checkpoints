@@ -155,8 +155,6 @@ export function createVisuals(page: VisualsPage): Visuals {
    * decision belongs here where the viewport is known.
    */
   const density = (): 'low' | 'high' => (win.matchMedia?.('(max-width: 700px)').matches ? 'low' : 'high');
-  /* Which design preset the artwork is drawn for: Nebula's violets, or Obsidian's silver and graphite. */
-  const design = (): 'obsidian' | 'nebula' => (doc.documentElement.dataset.design === 'obsidian' ? 'obsidian' : 'nebula');
   const theme = (): 'light' | 'dark' => (doc.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 
   /*
@@ -264,7 +262,6 @@ export function createVisuals(page: VisualsPage): Visuals {
       if (!win.customElements?.get(tag)) throw new Error(`${tag} did not define`);
       const element = doc.createElement(tag);
       element.setAttribute('theme', theme());
-      element.setAttribute('design', design());
       element.setAttribute('density', density());
       host.appendChild(element);
       holdToBudget(host, element);
@@ -278,9 +275,8 @@ export function createVisuals(page: VisualsPage): Visuals {
 
   function repaint(): void {
     const next = theme();
-    const preset = design();
     doc.querySelectorAll(Object.values(TAGS).join(', '))
-      .forEach(element => { element.setAttribute('theme', next); element.setAttribute('design', preset); });
+      .forEach(element => { element.setAttribute('theme', next); });
   }
 
   return Object.freeze({ mount, repaint, supportsWebGL, watchAmbient });

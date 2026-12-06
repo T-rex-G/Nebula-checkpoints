@@ -57,7 +57,7 @@ test('reads of a repository kept for offline use carry the keeping headers, and 
   /* Nothing is kept yet: no read is marked. */
   expect(seen.filter(entry => entry.scope || entry.repo)).toEqual([]);
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#setOfflineRepo').check();
+  await ui.toggle(await ui.settingsSection(page, 'Data'), 'Enable offline access for this repository').check();
   await page.locator('#modalOk').click();
   const scope = await page.evaluate(() => Object.keys(localStorage).find(key => key.startsWith('nv_offline_repos:')).slice('nv_offline_repos:'.length));
   expect(scope).toBeTruthy();

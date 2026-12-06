@@ -423,7 +423,7 @@ export function createLandingMap(view: HTMLElement, env: MapEnv): LandingMap {
   }
 
   const observer = new env.MutationObserver(() => recolour());
-  observer.observe(html, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'data-design'] });
+  observer.observe(html, { attributes: true, attributeFilter: ['data-theme', 'data-motion'] });
   const sizeObserver = env.ResizeObserver ? new env.ResizeObserver(layout) : null;
   sizeObserver?.observe(view);
   const watch = env.IntersectionObserver ? new env.IntersectionObserver(entries => {

@@ -26,7 +26,7 @@ test.use({ serviceWorkers: 'block' });
 
 async function openLanding(page, motion = true) {
   await page.addInitScript(on => {
-    localStorage.setItem('nv_settings', JSON.stringify({ fontSize: 14, wrap: true, motion: on, design: 'nebula' }));
+    localStorage.setItem('nv_settings', JSON.stringify({ fontSize: 14, wrap: true, motion: on }));
   }, motion);
   await mockPublicAlphaApi(page, { access: 'required' });
   await page.goto('/');

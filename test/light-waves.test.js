@@ -19,6 +19,8 @@ function harness() {
   let id = 0;
   let paints = 0;
   let now = 0;
+  /* The ribbon's colours, as the latest paint laid them along its length. */
+  let stops = [];
   const observers = [];
   const doc = events({ documentElement: { dataset: { theme: 'light', motion: 'on' } }, hidden: false });
   const media = events({ matches: false });
@@ -26,7 +28,7 @@ function harness() {
   const rect = { width: 1280, height: 800 };
   const ctx = {
     setTransform() {}, clearRect() { paints++; }, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
-    createLinearGradient() { return { addColorStop() {} }; }
+    createLinearGradient() { stops = []; return { addColorStop(at, colour) { stops.push(colour); } }; }
   };
   const canvas = { dataset: {}, getContext: () => ctx, getBoundingClientRect: () => rect };
   const env = events({ document: doc, navigator: { connection }, devicePixelRatio: 3,
@@ -41,7 +43,7 @@ function harness() {
   });
   const api = createLightWaves(canvas, env);
   return { api, env, doc, media, connection, canvas, rect, frames, observers,
-    paints: () => paints,
+    paints: () => paints, stops: () => stops,
     tick() { now += 50; const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(now)); },
     change() { observers.filter(o => o.connected).forEach(o => o.callback()); }
   };
@@ -77,9 +79,23 @@ h.doc.hidden = true; h.doc.fire('visibilitychange');
 assert.equal(h.frames.size, 0, 'hidden tabs spend no frames');
 h.doc.hidden = false; h.doc.fire('visibilitychange');
 assert.equal(h.frames.size, 1);
+/* The waves are the ground's in both appearances: graphite on the light one, platinum on the dark. */
+const graphite = colours => colours.length === 5 && colours.every(colour => /^rgba\(10,10,10,/.test(colour));
+const platinum = colours => colours.length === 5 && colours.every(colour => /^rgba\(255,255,255,/.test(colour));
+assert(graphite(h.stops()), 'on the light ground the ribbon is inked');
+assert.deepEqual([h.stops()[0], h.stops()[4]], ['rgba(10,10,10,0)', 'rgba(10,10,10,0)'], 'and fades to nothing at both ends');
 h.doc.documentElement.dataset.theme = 'dark'; h.change();
-assert.equal(h.frames.size, 0, 'dark mode never animates the light-mode canvas');
+assert.equal(h.frames.size, 1, 'the dark ground keeps its waves moving');
+assert.equal(h.canvas.dataset.waveState, 'running');
+assert(platinum(h.stops()), 'and draws them in light');
+h.doc.documentElement.dataset.motion = 'off'; h.change();
+const stillPaints = h.paints();
 h.doc.documentElement.dataset.theme = 'light'; h.change();
+assert.equal(h.paints(), stillPaints + 1, 'a held ribbon is repainted once for the new appearance');
+assert(graphite(h.stops()), 'in that appearance\'s ink');
+assert.equal(h.frames.size, 0, 'and stays held');
+h.doc.documentElement.dataset.motion = 'on'; h.change();
+assert.equal(h.frames.size, 1);
 h.connection.saveData = true; h.connection.fire('change');
 assert.equal(h.frames.size, 0, 'Save-Data receives a composed still');
 h.connection.saveData = false; h.connection.fire('change');

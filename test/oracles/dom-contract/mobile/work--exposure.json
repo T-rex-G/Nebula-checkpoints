@@ -20,7 +20,7 @@
  "#exposureRefreshBtn",
  "#exposureScanBtn",
  "#exposureState",
- "#nebula",
+ "#lightWaves",
  "#newBranchBtn",
  "#newFileBtn",
  "#nv-capability-10",
@@ -135,10 +135,12 @@
  "[data-error]",
  "[data-feature]",
  "[data-nav]",
+ "[data-orientation]",
  "[data-ready]",
  "[data-scanning]",
  "[data-state]",
  "[data-tab]",
+ "[data-wave-state]",
  "[role=region]",
  "[role=status]"
 ]

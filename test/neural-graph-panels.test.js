@@ -495,7 +495,7 @@ function clean(html, label) {
   assert.ok(html.startsWith('<div class="neural-groups-tools"><button type="button" class="neural-groups-tool" data-neural-groups="open">Open all</button>'
     + '<button type="button" class="neural-groups-tool" data-neural-groups="show">Show all (1 hidden)</button>'
     + '<button type="button" class="neural-groups-tool" data-neural-groups="reset-layout">Reset layout</button></div>'));
-  assert.ok(html.includes('<section class="neural-group-cat" aria-label="Access"><h4>Access</h4><div class="neural-group-row is-hidden" style="--node:#ff8a5c">'
+  assert.ok(html.includes(`<section class="neural-group-cat" aria-label="Access"><h4>Access</h4><div class="neural-group-row is-hidden" style="--node:${TYPE_STYLE.leak.color}">`
     + '<button type="button" class="neural-chip" data-neural-group="leak" aria-pressed="false" aria-disabled="true"><span class="ng-icon" aria-hidden="true">'));
   assert.ok(html.includes('<span class="ng-name" title="Leaked credentials">Leaked keys</span><b>1</b></button>'
     + '<button type="button" class="neural-eye" data-neural-toggle="leak" aria-pressed="false" aria-label="Show leaked credentials" title="Show leaked credentials">'

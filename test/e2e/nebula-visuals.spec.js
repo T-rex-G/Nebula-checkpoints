@@ -208,7 +208,7 @@ test('a device that can draw it downloads the galaxy once, as decoration that ho
   /* The reader turns motion off: one still frame, and the loop stops. */
   await (await ui.action(page, 'Settings')).click();
   const settings = ui.dialog(page, 'Settings');
-  const motion = ui.checkbox(settings, 'Animated nebula background');
+  const motion = ui.toggle(settings, 'Interface animations');
   await motion.uncheck();
   await expect.poll(async () => (await piece()).held).toBe(true);
   expect((await piece()).running, 'a held frame is not drawn again').toBe(false);

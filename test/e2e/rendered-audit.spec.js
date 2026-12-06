@@ -225,7 +225,7 @@ test('a run acknowledged after the form was disposed is cancelled by its run alo
   await expect.poll(() => calls.filter(call => call.method === 'POST').length).toBe(1);
 
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#clearLocalBtn').click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
   await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
   acknowledge();
 

@@ -23,6 +23,7 @@ import 'codemirror/theme/nord.css';
 import 'codemirror/theme/ayu-mirage.css';
 import 'codemirror/theme/base16-light.css';
 import 'codemirror/theme/eclipse.css';
+import './styles/tokens.css';
 import './styles/style.css';
 import './styles/rendered-audit.css';
 
@@ -66,8 +67,7 @@ const isEntry = (value: unknown): value is Record<string, unknown> => typeof val
 const shell = composeShell({
   onBranchChanged: () => { if (state.work) queueMicrotask(() => { repository.header.refresh().catch(() => {}); }); },
   onAlphaEnded: code => reader.alphaEnded(code),
-  repository: () => (state.work ? workPath() : null),
-  dialogClosed: () => chrome.floatingActions.settle()
+  repository: () => (state.work ? workPath() : null)
 });
 /*
  * A segmented control is a radio group by keyboard (components/segments.ts):

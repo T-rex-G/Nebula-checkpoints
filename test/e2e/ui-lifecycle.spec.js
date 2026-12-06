@@ -41,7 +41,7 @@ test('late notification response cannot restore a purged account badge', async (
   await request.promise;
   /* The reader clears this browser's data from Settings while the read is on its way. */
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#clearLocalBtn').click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
   await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
   await page.keyboard.press('Escape');
   const response = page.waitForResponse('**/api/notifications');
@@ -131,11 +131,11 @@ for (const source of ['Notifications', 'Accounts']) {
       await ui.dialog(page, source).getByRole('button', { name: 'Close dialog', exact: true }).click();
       await (await ui.action(page, 'Settings')).click();
       const settings = ui.dialog(page, 'Settings');
-      await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+      await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
       const response = page.waitForResponse(path);
       release.resolve();
       await settleResponse(page, response);
-      await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+      await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
       await expect(settings).not.toContainText('Delayed');
     });
   }
@@ -153,7 +153,7 @@ test('Settings opens before optional connection status finishes, and ignores its
   await (await ui.action(page, 'Settings')).click();
   await started.promise;
   const settings = ui.dialog(page, 'Settings');
-  await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+  await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
   await settings.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await ui.button(page, 'Accounts').click();
   await expect(ui.dialog(page, 'Accounts')).toBeVisible();
@@ -172,7 +172,7 @@ test('mobile scroll effects obey the live Settings switch and system preference'
   await expect(art).toHaveCSS('animation-name', supports ? 'nv-drift' : 'none');
   await (await ui.action(page, 'Settings')).click();
   const settings = ui.dialog(page, 'Settings');
-  await ui.checkbox(settings, 'Animated nebula background').uncheck();
+  await ui.toggle(settings, 'Interface animations').uncheck();
   await ui.button(settings, 'Done').click();
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
   await expect(art).toHaveCSS('animation-name', 'none');
@@ -181,7 +181,7 @@ test('mobile scroll effects obey the live Settings switch and system preference'
   await page.reload();
   await expect(art).toHaveCSS('animation-name', 'none');
   await (await ui.action(page, 'Settings')).click();
-  await ui.checkbox(settings, 'Animated nebula background').check();
+  await ui.toggle(settings, 'Interface animations').check();
   await ui.button(settings, 'Done').click();
   await expect(art).toHaveCSS('animation-name', supports ? 'nv-drift' : 'none');
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -217,8 +217,7 @@ for (const motion of [true, false]) {
     // Otherwise it reopens the palette behind Settings and its autofocus
     // steals the next keyboard action from the dialog.
     await expect(ui.palette(page)).toBeHidden();
-    const disconnect = page.locator('[data-alpha-privacy-action="disconnect"]');
-    await ui.focusAndConfirm(expect, disconnect);
+    await ui.focusAndConfirm(expect, ui.toggle(settings, 'Interface animations'));
     await page.keyboard.press('Tab');
     await expect.poll(() => settings.evaluate(el => el.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');

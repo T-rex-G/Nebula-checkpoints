@@ -4,7 +4,7 @@
  "#bottomNav",
  "#branchSelect",
  "#codeSearch",
- "#nebula",
+ "#lightWaves",
  "#newBranchBtn",
  "#newFileBtn",
  "#newReleaseBtn",
@@ -95,6 +95,8 @@
  "[data-capability-status]",
  "[data-feature]",
  "[data-nav]",
+ "[data-orientation]",
  "[data-tab]",
+ "[data-wave-state]",
  "[role=status]"
 ]

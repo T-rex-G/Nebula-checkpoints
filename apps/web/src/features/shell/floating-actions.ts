@@ -10,10 +10,9 @@
  * stopped fitting became a second, longer menu. A control the screen already
  * offers somewhere a thumb can reach is not repeated.
  *
- * It steps aside while the reader moves down the page -- down is reading --
- * and returns as they move back up, near the top, whenever its menu is open,
- * and whenever it takes focus (the stylesheet's :focus-within, which needs no
- * listener to run).
+ * It stands in the bottom navigation's band, which the stylesheet gives it,
+ * and stays there: nothing of the page is under it, so it has nothing to
+ * step aside for.
  */
 
 export const DOCK_LABELS: Readonly<Record<string, string>> = Object.freeze({ overview: 'Overview actions', repos: 'Repository actions', work: 'Workspace actions' });
@@ -68,15 +67,4 @@ export function dockFor<C extends BarControl>(name: string, screen: Screen<C> | 
     .sort((a, b) => order(a) - order(b));
   if (!dropped.length) return null;
   return { label: DOCK_LABELS[name] || 'Actions', items: dropped };
-}
-
-/* Near the top it is always there, and a move of six pixels or less is jitter, not a gesture. */
-export const DOCK_TOP = 80;
-export const DOCK_JITTER = 6;
-/* Whether the dock steps aside after a scroll from `last` to `y`; null leaves it as it is. */
-export function retracted(y: number, last: number, menuOpen: boolean): boolean | null {
-  if (menuOpen || y < DOCK_TOP) return false;
-  if (y > last + DOCK_JITTER) return true;
-  if (y < last - DOCK_JITTER) return false;
-  return null;
 }

@@ -247,7 +247,7 @@ export function createNeuralView(ctx: NeuralContext, handlers: ViewHandlers): Ne
     context.setLineDash([3, 4]);
     context.beginPath(); context.moveTo(from.x, from.y); context.lineTo(to.x, to.y); context.stroke();
     context.setLineDash([]);
-    context.fillStyle = colors.ink(node.color);
+    context.fillStyle = node.color;
     context.beginPath(); context.arc(to.x, to.y, 3, 0, Math.PI * 2); context.fill();
     context.restore();
   }

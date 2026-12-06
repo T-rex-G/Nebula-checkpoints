@@ -67,7 +67,7 @@ test('invited tester completes the GitHub sandbox golden path and cleanup', asyn
   await (await ui.action(page, 'Command palette')).click();
   await page.locator('#paletteInput').fill('Settings');
   await page.locator('.pal-item', { hasText: 'Settings' }).first().click();
-  await page.locator('#modalBody [data-alpha-privacy-action="disconnect"]').click();
+  await (await ui.settingsSection(page, 'Privacy')).locator('[data-alpha-privacy-action="disconnect"]').click();
   await expect(ui.screen(page, 'login')).toBeVisible();
   await expect.poll(() => fixture.disconnected).toBe(true);
 

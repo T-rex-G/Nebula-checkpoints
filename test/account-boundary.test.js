@@ -88,9 +88,9 @@ process.exitCode = 1;
 /* Settings offers offline use for the repository in hand, and only with one in hand (features/settings/settings-panel.ts). */
 {
   const { settingsBody } = require('../apps/web/src/features/settings/settings-panel.ts');
-  const view = offline => ({ settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono', design: 'nebula' }, dark: true, offline, alphaActions: '', release: '' });
-  assert(settingsBody(view(false)).includes('<input type="checkbox" id="setOfflineRepo" > Enable offline access for this repository'), 'settings must expose explicit per-repository opt-in, off until chosen');
-  assert(settingsBody(view(true)).includes('id="setOfflineRepo" checked>'), 'and say when it was chosen');
+  const view = offline => ({ settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono' }, appearance: 'system', offline, alphaActions: '', release: '' });
+  assert(settingsBody(view(false)).includes('<input type="checkbox" role="switch" class="settings-switch" id="setOfflineRepo" aria-label="Enable offline access for this repository" >'), 'settings must expose explicit per-repository opt-in, off until chosen');
+  assert(settingsBody(view(true)).includes('id="setOfflineRepo" aria-label="Enable offline access for this repository" checked>'), 'and say when it was chosen');
   assert(!settingsBody(view(null)).includes('setOfflineRepo'), 'and offer nothing with no repository in hand');
 }
 /* A session revoked elsewhere purges this browser's private data before the reload: test/pulsar-reliability.test.js. */

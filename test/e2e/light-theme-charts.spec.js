@@ -73,8 +73,8 @@ const readTheme = (page, theme) => page.evaluate(async ([name, settle]) => {
   const to = document.querySelector('.wp-radar-fill-to');
   const button = document.querySelector('#ovOpenBrowser');
   return {
-    muted: token('--wp-muted'),
-    track: token('--wp-track'),
+    muted: token('--chart-muted'),
+    track: token('--chart-track'),
     ringStroke: ring && getComputedStyle(ring).stroke,
     fillFrom: from && Number(getComputedStyle(from).stopOpacity),
     fillTo: to && Number(getComputedStyle(to).stopOpacity),
@@ -88,9 +88,9 @@ test('the chart palette is themed, not reused from the dark surface', async ({ p
   const light = await readTheme(page, 'light');
 
   expect(dark.muted, 'the dark chart ink is gone').toBeTruthy();
-  expect(light.muted, '--wp-muted is the same in both themes, so one of them is unreadable')
+  expect(light.muted, '--chart-muted is the same in both themes, so one of them is unreadable')
     .not.toBe(dark.muted);
-  expect(light.track, '--wp-track is the same in both themes').not.toBe(dark.track);
+  expect(light.track, '--chart-track is the same in both themes').not.toBe(dark.track);
 
   /*
    * The direction, not merely a difference: the ink has to be dark on the
@@ -141,6 +141,6 @@ test('the primary button carries its own elevation on a light surface', async ({
   expect(light.buttonShadow).toBeTruthy();
   expect(dark.buttonShadow, 'the primary button lost its elevation').not.toBe('none');
   expect(light.buttonShadow,
-    'the deep-violet shadow tuned for the dark shell reads as a dark blob under the button on a light one')
+    'the shadow tuned for the dark shell reads as a dark blob under the button on a light one')
     .not.toBe(dark.buttonShadow);
 });

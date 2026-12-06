@@ -115,7 +115,7 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
     const { recordingCanvas } = require('./helpers/recording-canvas');
     const { addNode } = require('../apps/web/src/features/neural/graph-model.ts');
     const { placeGraph } = require('../apps/web/src/features/neural/graph-layout.ts');
-    const { paletteFor } = require('../apps/web/src/features/neural/graph-paint.ts');
+    const { PALETTE } = require('../apps/web/src/features/neural/graph-paint.ts');
     const { drawStatic } = require('../apps/web/src/features/neural/graph-renderer.ts');
     const map = new Map();
     addNode(map, 'repo:o/r', 'repo', 'o/r');
@@ -131,11 +131,9 @@ assert(!/class="[^"]*active[^"]*"[^>]*id="page-login"/.test(html));
     const hub = nodes.find(node => node.type === 'repo');
     const view = { minX: -5000, minY: -5000, maxX: 5000, maxY: 5000 };
     const fonts = new Set();
-    for (const colors of [paletteFor('nebula', 'dark'), paletteFor('obsidian', 'light')]) {
-      const canvas = recordingCanvas();
-      drawStatic(canvas.ctx, scene, colors, null, hub, view, true);
-      for (const font of canvas.written('font')) fonts.add(font);
-    }
+    const canvas = recordingCanvas();
+    drawStatic(canvas.ctx, scene, PALETTE, null, hub, view, true);
+    for (const font of canvas.written('font')) fonts.add(font);
     const families = [...fonts].flatMap(font => [...font.matchAll(/'([^']+)'/g)].map(match => match[1]));
     assert(families.length > 0, 'the map draws its text in a named face');
     for (const family of families) assert(declared.has(family), `canvas text asks for ${family}, which this origin never loads`);

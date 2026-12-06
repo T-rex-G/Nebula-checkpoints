@@ -154,7 +154,7 @@ function dialogPage() {
   const parts = { scrim: element(), modal: element(), title: element(), body: element(), ok: element('button'), cancel: element('button'), close: element('button') };
   parts.scrim.inside = [parts.modal, parts.ok, parts.cancel, parts.close];
   const time = clock();
-  const world = { epoch: 1, identity: { login: 'ada' }, open: false, closed: 0, anchored: [] };
+  const world = { epoch: 1, identity: { login: 'ada' }, open: false, anchored: [] };
   const opener = element('button');
   page.active = opener;
   const dialog = createModal({
@@ -165,8 +165,7 @@ function dialogPage() {
     identity: () => world.identity,
     activeElement: () => page.active,
     setTimeout: time.setTimeout,
-    requestAnimationFrame: time.requestAnimationFrame,
-    onClosed: () => { world.closed += 1; }
+    requestAnimationFrame: time.requestAnimationFrame
   });
   dialog.wire();
   return { parts, time, world, opener, dialog };
@@ -185,7 +184,6 @@ check('a dialog is filled, raised and grown from its opener, and answers how it 
   parts.ok.fire('click');
   assert.strictEqual(await answer, true);
   assert.strictEqual(world.open, false);
-  assert.strictEqual(world.closed, 1, 'the page hears the dialog close');
   page.active = null;
   time.flush();
   assert.strictEqual(page.active, opener, 'focus goes back to what opened it');

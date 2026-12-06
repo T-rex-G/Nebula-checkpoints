@@ -1,5 +1,5 @@
 /*!
- * Light-mode striped waves. Wave geometry adapted from Striped Waves by
+ * The striped waves of the ground. Wave geometry adapted from Striped Waves by
  * Sabo Sugi, https://codepen.io/editor/sabosugi/pen/01a08b9f-ebd8-701d-bfaf-7b84426036b1
  *
  * The MIT License (MIT)
@@ -74,10 +74,11 @@ function connectionOf(navigator: unknown): Connection | null {
 }
 
 type Stops = readonly (readonly [number, string])[];
-const NEBULA: Stops = [[0, 'rgba(144,114,225,0)'], [0.20, 'rgba(130,96,213,0.26)'], [0.48, 'rgba(109,64,207,0.46)'],
-  [0.72, 'rgba(112,132,213,0.32)'], [1, 'rgba(144,114,225,0)']];
-const QUARTZ: Stops = [[0, 'rgba(176,166,158,0)'], [0.20, 'rgba(168,158,150,0.22)'], [0.48, 'rgba(148,134,150,0.30)'],
-  [0.72, 'rgba(190,176,172,0.24)'], [1, 'rgba(176,166,158,0)']];
+/* The ribbon in each appearance: graphite silk on the light ground, platinum on the dark. */
+const GRAPHITE: Stops = [[0, 'rgba(10,10,10,0)'], [0.20, 'rgba(10,10,10,0.07)'], [0.48, 'rgba(10,10,10,0.11)'],
+  [0.72, 'rgba(10,10,10,0.08)'], [1, 'rgba(10,10,10,0)']];
+const PLATINUM: Stops = [[0, 'rgba(255,255,255,0)'], [0.20, 'rgba(255,255,255,0.055)'], [0.48, 'rgba(255,255,255,0.1)'],
+  [0.72, 'rgba(255,255,255,0.065)'], [1, 'rgba(255,255,255,0)']];
 
 export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv): LightWaves {
   const doc = env.document;
@@ -101,7 +102,7 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
 
   const light = (): boolean => doc.documentElement.dataset.theme === 'light';
   const suppressed = (): boolean => doc.documentElement.dataset.motion === 'off' || reduced.matches || Boolean(connection?.saveData);
-  const active = (): boolean => !destroyed && light() && !doc.hidden && width > 0 && height > 0;
+  const active = (): boolean => !destroyed && !doc.hidden && width > 0 && height > 0;
 
   function draw(): void {
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -116,9 +117,7 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
     const gradient = portrait
       ? pen.createLinearGradient(0, 0, 0, height)
       : pen.createLinearGradient(0, 0, width, 0);
-    /* Nebula: violet silk. Quartz (Obsidian's light): ribbons of the
-     * stone's own grey-rose, with a trace of violet where they are deepest. */
-    const stops = doc.documentElement.dataset.design === 'obsidian' ? QUARTZ : NEBULA;
+    const stops = light() ? GRAPHITE : PLATINUM;
     stops.forEach(([at, colour]) => gradient.addColorStop(at, colour));
     pen.strokeStyle = gradient;
     pen.lineCap = 'round';
@@ -200,9 +199,9 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
     }
     sync();
   }
-  /* A theme or preset change repaints even a still ribbon: its colours are the preset's. */
+  /* A change of appearance repaints even a still ribbon: its colours are the appearance's. */
   const observer = new env.MutationObserver(() => { needsPaint = true; resize(); });
-  observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion', 'data-design'] });
+  observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion'] });
   const sizeObserver = env.ResizeObserver ? new env.ResizeObserver(resize) : null;
   if (sizeObserver) sizeObserver.observe(surface);
   env.addEventListener('resize', resize);

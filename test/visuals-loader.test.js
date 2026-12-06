@@ -42,11 +42,11 @@ function element(tag, page) {
 
 /* A page with a renderer of the given name, a connection, a frame clock and the two modules. */
 function makePage({ renderer = 'ANGLE (NVIDIA GeForce RTX 3060)', debugInfo = true, context = true, throwsOnContext = false,
-  saveData = false, narrow = false, defines = true, design = 'nebula', theme = 'dark', frames = true } = {}) {
+  saveData = false, narrow = false, defines = true, theme = 'dark', frames = true } = {}) {
   const log = [];
   const page = { log, connected: new Set(), contexts: [], lost: 0, frameQueue: [], imports: { galaxy: 0, singularity: 0 } };
   const defined = new Set();
-  const documentElement = { dataset: { design, theme } };
+  const documentElement = { dataset: { theme } };
   const makeContext = attributes => {
     log.push(`context ${JSON.stringify(attributes || {})}`);
     const gl = {
@@ -150,7 +150,8 @@ process.exitCode = 1;
     assert.deepEqual(page.log.filter(line => !line.startsWith('lose')), ['context {"failIfMajorPerformanceCaveat":true}', 'import galaxy'],
       'the device is probed before the module is imported');
     assert.equal(piece.tagName, 'NEBULA-GALAXY');
-    assert.deepEqual([piece.getAttribute('theme'), piece.getAttribute('design'), piece.getAttribute('density')], ['dark', 'nebula', 'high']);
+    assert.deepEqual([piece.getAttribute('theme'), piece.getAttribute('density')], ['dark', 'high']);
+    assert.equal(piece.getAttribute('design'), null, 'there is one design: the artwork is told its theme and nothing else');
     assert.equal(host.dataset.nebulaMounted, 'true');
     assert.equal(await page.visuals.mount('galaxy', host), false, 'a host is drawn into once');
     assert.equal(page.imports.galaxy, 1);
@@ -180,10 +181,10 @@ process.exitCode = 1;
     assert.equal(piece, undefined, 'and no undefined element is left in the tree');
   }
   {
-    const { piece } = await mounted({ narrow: true, design: 'obsidian', theme: 'light' }, 'singularity');
+    const { piece } = await mounted({ narrow: true, theme: 'light' }, 'singularity');
     assert.equal(piece.tagName, 'NEBULA-SINGULARITY');
-    assert.deepEqual([piece.getAttribute('theme'), piece.getAttribute('design'), piece.getAttribute('density')], ['light', 'obsidian', 'low'],
-      'a small screen gets the cheaper draw, in the preset and theme the page shows');
+    assert.deepEqual([piece.getAttribute('theme'), piece.getAttribute('density')], ['light', 'low'],
+      'a small screen gets the cheaper draw, in the theme the page shows');
   }
   {
     const page = makePage();
@@ -194,11 +195,9 @@ process.exitCode = 1;
     await Promise.all([page.visuals.mount('galaxy', first), page.visuals.mount('galaxy', second)]);
     assert.equal(page.imports.galaxy, 1, 'two hosts share one download');
     page.document.documentElement.dataset.theme = 'light';
-    page.document.documentElement.dataset.design = 'obsidian';
     page.visuals.repaint();
     for (const host of [first, second]) {
-      assert.deepEqual([host.children[0].getAttribute('theme'), host.children[0].getAttribute('design')], ['light', 'obsidian'],
-        'every mounted piece follows the theme and the preset');
+      assert.equal(host.children[0].getAttribute('theme'), 'light', 'every mounted piece follows the theme');
     }
   }
 

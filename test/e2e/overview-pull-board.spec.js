@@ -10,7 +10,7 @@
  * in its own repository; a repository that could not be read is named rather
  * than drawn as one with nothing open, and the card says how many it read;
  * the lists are read a few at a time and read again on request; the card
- * fits a phone in both presets and both themes; and a deployment that does
+ * fits a phone in both themes; and a deployment that does
  * not offer pull-request reads draws none of it and asks for none of it.
  */
 
@@ -288,32 +288,30 @@ test('a deployment that does not offer pull-request reads draws none of it', asy
   expect(asked).toEqual([]);
 });
 
-test('the board fits a phone in both presets and both themes', async ({ page }) => {
+test('the board fits a phone in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await mockPublicAlphaApi(page, { access: 'active' });
   await page.goto('/#/overview');
   const card = page.locator('#wpPulls');
   await card.scrollIntoViewIfNeeded();
   await expect(card.locator('.pb-item')).toHaveCount(4);
-  for (const design of ['nebula', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.design = d; document.documentElement.dataset.theme = t; }, [design, theme]);
-      const faults = await card.evaluate(root => {
-        const box = root.getBoundingClientRect();
-        const problems = [];
-        if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
-        for (const node of root.querySelectorAll('.pb-col, .pb-item, .pb-chip, .pb-title, .pb-where, .pb-branch, .pb-sentence, .pb-refresh')) {
-          const b = node.getBoundingClientRect();
-          if (b.width === 0) continue;
-          if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the card`);
-          if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === 'visible') problems.push(`${node.className} overflows`);
-        }
-        const title = getComputedStyle(root.querySelector('.pb-title')).color;
-        if (!title || title === 'rgba(0, 0, 0, 0)') problems.push('a title has no ink');
-        return problems;
-      });
-      expect(faults, `${design} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    const faults = await card.evaluate(root => {
+      const box = root.getBoundingClientRect();
+      const problems = [];
+      if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
+      for (const node of root.querySelectorAll('.pb-col, .pb-item, .pb-chip, .pb-title, .pb-where, .pb-branch, .pb-sentence, .pb-refresh')) {
+        const b = node.getBoundingClientRect();
+        if (b.width === 0) continue;
+        if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the card`);
+        if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === 'visible') problems.push(`${node.className} overflows`);
+      }
+      const title = getComputedStyle(root.querySelector('.pb-title')).color;
+      if (!title || title === 'rgba(0, 0, 0, 0)') problems.push('a title has no ink');
+      return problems;
+    });
+    expect(faults, theme).toEqual([]);
   }
 });
 

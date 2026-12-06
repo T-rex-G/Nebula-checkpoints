@@ -143,12 +143,10 @@ test('browse reads as the words around it, in every theme', async ({ page }) => 
     };
   });
   expect(look).toEqual({ background: 'rgba(0, 0, 0, 0)', border: '0px', padding: '0px', decoration: 'underline', sameFont: true, baseline: true });
-  for (const design of ['', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.theme = t; if (d) document.documentElement.dataset.design = d; else delete document.documentElement.dataset.design; }, [design, theme]);
-      const result = await new AxeBuilder({ page }).include('#dropzone').withRules(['color-contrast', 'button-name', 'label-content-name-mismatch']).analyze();
-      expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), `${design || 'nebula'} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    const result = await new AxeBuilder({ page }).include('#dropzone').withRules(['color-contrast', 'button-name', 'label-content-name-mismatch']).analyze();
+    expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), theme).toEqual([]);
   }
 });
 
@@ -165,12 +163,10 @@ test('each failed file offers a Retry named for it, and its card reads in every 
     await expect(retry).toHaveText('Retry');
     await expect(retry).toHaveAttribute('type', 'button');
   }
-  for (const design of ['', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.theme = t; if (d) document.documentElement.dataset.design = d; else delete document.documentElement.dataset.design; }, [design, theme]);
-      const result = await new AxeBuilder({ page }).include('#uploadQueue').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
-      expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), `${design || 'nebula'} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    const result = await new AxeBuilder({ page }).include('#uploadQueue').withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+    expect(result.violations.map(v => [v.id, v.nodes.map(n => n.target.join(' '))]), theme).toEqual([]);
   }
 });
 

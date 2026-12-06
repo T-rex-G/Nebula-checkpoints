@@ -503,7 +503,7 @@ test('a late status response cannot restore a cleared repository scan', async ({
   await page.waitForRequest(request => request.method() === 'GET' && /\/exposure\/scans\//.test(request.url()));
   /* The reader clears this browser's data while the scan's status is still on its way. */
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#clearLocalBtn').click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
   await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
   await page.keyboard.press('Escape');
   const response = page.waitForResponse(url => /\/exposure\/scans\//.test(url.url()));

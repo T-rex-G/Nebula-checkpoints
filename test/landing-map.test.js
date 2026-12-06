@@ -230,7 +230,7 @@ function harness({ context = true, display = 'block', layout = null } = {}) {
   assert.equal(h.view.dataset.fx, 'running');
 
   /* It listens only for the attributes that change what it draws. */
-  assert.deepEqual(h.observers[0].options.attributeFilter, ['data-theme', 'data-motion', 'data-design']);
+  assert.deepEqual(h.observers[0].options.attributeFilter, ['data-theme', 'data-motion'], 'the theme and the motion setting: there is no preset to follow');
 
   h.api.destroy();
   h.api.destroy();

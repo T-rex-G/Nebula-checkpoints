@@ -77,7 +77,7 @@ export function drawField(ctx: CanvasRenderingContext2D, scene: Scene, f: FieldS
   let geometry = hubNode ? `${Math.round(hubNode.x)},${Math.round(hubNode.y)}` : '-';
   for (const p of scene.panels || []) geometry += `|${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.w)},${Math.round(p.h)}`;
   const sig = [scene.width, scene.height, scene.dpr, scene.zoom.toFixed(4), scene.panX.toFixed(2), scene.panY.toFixed(2),
-    colors.theme, geometry,
+    geometry,
     f.light ? `${Math.round(f.px)},${Math.round(f.py)},${f.light.toFixed(3)}` : '', f.ripples.length].join('|');
   if (settled && sig === f.sig) return;
   f.sig = settled ? sig : '';

@@ -24,7 +24,7 @@ test.beforeEach(async ({ page }) => { await ui.underHarness(page); });
 
 async function openGraph(page, motion = true) {
   await page.addInitScript(on => {
-    localStorage.setItem('nv_settings', JSON.stringify({ fontSize: 14, wrap: true, motion: on, design: 'nebula' }));
+    localStorage.setItem('nv_settings', JSON.stringify({ fontSize: 14, wrap: true, motion: on }));
   }, motion);
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   await page.goto('/#/sandbox/demo@main/neural');

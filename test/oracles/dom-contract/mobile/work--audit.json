@@ -8,7 +8,7 @@
  "#bottomNav",
  "#branchSelect",
  "#codeSearch",
- "#nebula",
+ "#lightWaves",
  "#newBranchBtn",
  "#newFileBtn",
  "#nv-capability-10",
@@ -148,7 +148,9 @@
  "[data-key]",
  "[data-name]",
  "[data-nav]",
+ "[data-orientation]",
  "[data-tab]",
+ "[data-wave-state]",
  "[role=img]",
  "[role=region]",
  "[role=status]"

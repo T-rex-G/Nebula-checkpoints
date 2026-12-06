@@ -317,7 +317,7 @@ async function waitForServer() {
       );
     }
 
-    const bodyFace = require('fs').readdirSync(path.join(root, 'dist', 'web', 'build')).find(file => /^public-sans-latin-wght-normal-.+\.woff2$/.test(file));
+    const bodyFace = require('fs').readdirSync(path.join(root, 'dist', 'web', 'build')).find(file => /^geist-latin-wght-normal-.+\.woff2$/.test(file));
     assert(bodyFace, 'the build carries the interface\'s body face');
     const servedFont = await request(`/build/${bodyFace}`);
     assert.strictEqual(servedFont.status, 200, 'the interface must serve its own body face');

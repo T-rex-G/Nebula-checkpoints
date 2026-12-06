@@ -11,6 +11,7 @@
  */
 import { field, items } from '../../platform/values.ts';
 import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
+import { INK, TONE } from './graph-paint.ts';
 
 export type Severity = 'normal' | 'warning' | 'critical';
 
@@ -32,27 +33,34 @@ export interface TypeStyle {
   readonly short?: string;
 }
 
+/*
+ * How each kind is drawn. A kind is told by its mark and its name; its colour
+ * is the map's ink, unless the kind is itself a meaning: a threat (a
+ * vulnerability, a leaked credential), an exposure (a destination outside, a
+ * deploy credential), or a safeguard (a protected asset, a recovery
+ * snapshot, a safety control, a scan).
+ */
 export const TYPE_STYLE: Readonly<Record<NodeType, TypeStyle>> = Object.freeze({
-  repo: { color: '#9a8cff', mark: 'star', radius: 22, label: 'Repository', plural: 'Repositories' },
-  user: { color: '#f3f5ff', glyph: 'U', radius: 13, label: 'Identity', plural: 'Identities' },
-  session: { color: '#61d8ff', glyph: 'S', radius: 11, label: 'Session', plural: 'Sessions' },
-  branch: { color: '#63a8ff', glyph: 'B', radius: 12, label: 'Branch', plural: 'Branches' },
-  tag: { color: '#ffc96b', glyph: 'T', radius: 10, label: 'Tag', plural: 'Tags' },
-  commit: { color: '#7f90ff', glyph: 'C', radius: 9, label: 'Commit', plural: 'Commits' },
-  pull: { color: '#d582ff', glyph: 'P', radius: 11, label: 'Pull request', plural: 'Pull requests' },
-  issue: { color: '#ff9c66', glyph: 'I', radius: 10, label: 'Issue', plural: 'Issues' },
-  release: { color: '#49d9ad', glyph: 'R', radius: 11, label: 'Release', plural: 'Releases' },
-  workflow: { color: '#55d7f4', glyph: 'W', radius: 11, label: 'Workflow', plural: 'Workflows' },
-  package: { color: '#b795ff', glyph: 'D', radius: 10, label: 'Dependency', plural: 'Dependencies' },
-  vulnerability: { color: '#F43F6E', glyph: '!', radius: 13, label: 'Vulnerability', plural: 'Vulnerabilities' },
-  protected: { color: '#22D3EE', glyph: 'L', radius: 12, label: 'Protected asset', plural: 'Protected assets' },
-  snapshot: { color: '#5c9fff', mark: 'restore', radius: 13, label: 'Recovery snapshot', plural: 'Recovery' },
-  safety: { color: '#ff6d8d', mark: 'shield', radius: 13, label: 'Safety control', plural: 'Safety controls' },
-  external: { color: '#ff7469', glyph: 'X', radius: 12, label: 'External destination', plural: 'Destinations' },
-  scan: { color: '#50e6c2', mark: 'check', radius: 12, label: 'Security scan', plural: 'Scans' },
-  credential: { color: '#ffd166', glyph: 'K', radius: 12, label: 'Deploy credential', plural: 'Credentials' },
-  leak: { color: '#ff8a5c', glyph: '!', radius: 12, label: 'Leaked credential', plural: 'Leaked credentials', short: 'Leaked keys' },
-  integration: { color: '#ff8fab', glyph: 'H', radius: 12, label: 'Webhook integration', plural: 'Webhooks' }
+  repo: { color: INK, mark: 'star', radius: 22, label: 'Repository', plural: 'Repositories' },
+  user: { color: INK, glyph: 'U', radius: 13, label: 'Identity', plural: 'Identities' },
+  session: { color: INK, glyph: 'S', radius: 11, label: 'Session', plural: 'Sessions' },
+  branch: { color: INK, glyph: 'B', radius: 12, label: 'Branch', plural: 'Branches' },
+  tag: { color: INK, glyph: 'T', radius: 10, label: 'Tag', plural: 'Tags' },
+  commit: { color: INK, glyph: 'C', radius: 9, label: 'Commit', plural: 'Commits' },
+  pull: { color: INK, glyph: 'P', radius: 11, label: 'Pull request', plural: 'Pull requests' },
+  issue: { color: INK, glyph: 'I', radius: 10, label: 'Issue', plural: 'Issues' },
+  release: { color: INK, glyph: 'R', radius: 11, label: 'Release', plural: 'Releases' },
+  workflow: { color: INK, glyph: 'W', radius: 11, label: 'Workflow', plural: 'Workflows' },
+  package: { color: INK, glyph: 'D', radius: 10, label: 'Dependency', plural: 'Dependencies' },
+  vulnerability: { color: TONE.critical, glyph: '!', radius: 13, label: 'Vulnerability', plural: 'Vulnerabilities' },
+  protected: { color: TONE.good, glyph: 'L', radius: 12, label: 'Protected asset', plural: 'Protected assets' },
+  snapshot: { color: TONE.good, mark: 'restore', radius: 13, label: 'Recovery snapshot', plural: 'Recovery' },
+  safety: { color: TONE.good, mark: 'shield', radius: 13, label: 'Safety control', plural: 'Safety controls' },
+  external: { color: TONE.serious, glyph: 'X', radius: 12, label: 'External destination', plural: 'Destinations' },
+  scan: { color: TONE.good, mark: 'check', radius: 12, label: 'Security scan', plural: 'Scans' },
+  credential: { color: TONE.serious, glyph: 'K', radius: 12, label: 'Deploy credential', plural: 'Credentials' },
+  leak: { color: TONE.critical, glyph: '!', radius: 12, label: 'Leaked credential', plural: 'Leaked credentials', short: 'Leaked keys' },
+  integration: { color: INK, glyph: 'H', radius: 12, label: 'Webhook integration', plural: 'Webhooks' }
 });
 
 export type Mode = 'security' | 'recovery' | 'dependencies' | 'governance' | 'activity';

@@ -33,7 +33,7 @@ check('the guidance asks for a short-lived fine-grained token, and names the App
   const token = 'Create a short-lived <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained token</a> limited to selected repositories. Start with Contents read access; add Contents write or other permissions only for the actions you need.';
   const storage = ' Sessions use an HttpOnly session cookie stored by your browser. GitHub credentials are encrypted in that cookie or in server-side session storage.';
   assert.strictEqual(loginGuidanceHtml(false), `${token}${storage}`, 'the token page opens without a handle on this one');
-  assert.strictEqual(loginGuidanceHtml(true), `${token} After sign-in, open Settings → GitHub App to connect an installation limited to selected repositories.${storage}`);
+  assert.strictEqual(loginGuidanceHtml(true), `${token} After sign-in, open Settings → Connections to connect a GitHub App installation limited to selected repositories.${storage}`);
 });
 
 function chromeWorld(gate) {

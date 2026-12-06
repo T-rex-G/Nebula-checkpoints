@@ -79,6 +79,8 @@ function settingControl(target: EventTarget | null): SettingControl | null {
 const toneOf = (kind: string | undefined): ToastKind => (kind === 'ok' || kind === 'err' ? kind : '');
 /* The reader's motion preference, as the system states it. */
 const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* The device's own wish for a light theme, read and listened to by the appearance. */
+const systemLight = window.matchMedia('(prefers-color-scheme: light)');
 /* A cross-fade between two states of the page, where the browser offers one. */
 const viewTransition = typeof document.startViewTransition === 'function'
   ? (change: () => void) => document.startViewTransition(change)
@@ -160,7 +162,6 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
   const floatingActions = createFloatingActions({
     dock: () => find('#paletteFab'),
     menu: () => find('#fabMenu'),
-    stand: () => find('.nv-fab-dock'),
     screen: name => find(`#page-${name}`),
     create: tag => document.createElement(tag),
     openOverlay: layer => openOverlay(element(layer)),
@@ -171,10 +172,8 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
       if (panel) anchorOverlayOrigin(panel, origin);
     },
     applyCapabilities: root => { CapabilityUI.apply(element(root) || document); },
-    activeElement: () => document.activeElement,
-    scrollY: () => window.scrollY
+    activeElement: () => document.activeElement
   });
-  window.addEventListener('scroll', () => floatingActions.onScroll(), { passive: true });
   const dock = find('#paletteFab');
   if (dock) dock.addEventListener('click', () => floatingActions.toggle());
   /* Escape closes it and hands focus back; a press outside closes it without taking focus from where the reader went. */
@@ -195,11 +194,13 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
     return pages.show(name);
   }
 
-  /* How the page looks: the theme, the design, motion and the editor (features/shell/appearance-controller.ts). */
+  /* How the page looks: its appearance, motion and the editor (features/shell/appearance-controller.ts). */
   const look = createAppearance({
     root: document.documentElement,
     themeMeta: () => find<HTMLMetaElement>('meta[name=theme-color]'),
-    designChoices: () => findAll('[data-design-choice]'),
+    appearanceChoices: () => findAll('[data-appearance-choice]'),
+    systemPrefersLight: () => systemLight.matches,
+    onSystemThemeChange: listener => { systemLight.addEventListener('change', listener); },
     themeSwitches: () => findAll('.theme-toggle'),
     logos: () => findAll<SVGSVGElement>('.nv-logo svg'),
     storage: () => localStorage,
@@ -213,7 +214,7 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
     editor: () => editor(state.cm)
   });
   document.addEventListener('click', event => look.onClick(pressed(event.target)));
-  /* The Design choices are a radio group: the arrows move the choice, and the group is one tab stop. */
+  /* The appearance choices are a radio group: the arrows move the choice, and the group is one tab stop. */
   document.addEventListener('keydown', event => { if (look.onKey(pressed(event.target), event.key)) event.preventDefault(); });
   need('#settingsBtnRepos').addEventListener('click', () => { void openSettings(); });
   const overviewSettings = find('#settingsBtnOv');
@@ -248,7 +249,7 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
       const me = record(state.me);
       return {
         settings: state.settings,
-        dark: document.documentElement.dataset.theme === 'dark',
+        appearance: look.choice(),
         offline: hooks.offline(),
         alphaActions: AlphaUI.gateEnabled() ? need('#alphaPrivacyActions').innerHTML : '',
         release: me && me.release ? String(me.release) : ''
@@ -256,6 +257,8 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
     },
     mutateSettings: change => pageStore.mutate('settings', change),
     apply: () => look.apply(),
+    sectionTabs: () => findAll<HTMLElement>('[data-settings-tab]'),
+    sectionPanes: () => findAll<HTMLElement>('[data-settings-pane]'),
     element: selector => find(selector),
     setOffline: enabled => hooks.setOffline(enabled),
     purgeLocalData: full => hooks.purgeLocalData(full),
@@ -279,6 +282,9 @@ export function composeChrome(shell: Shell, hooks: ChromeHooks): Chrome {
     attached
   });
   document.addEventListener('click', event => { void alphaPrivacy.onClick(pressed(event.target)); });
+  document.addEventListener('click', event => settingsPanel.onClick(pressed(event.target)));
+  /* The sections of Settings are a tab list: the arrows, Home and End move along it. */
+  document.addEventListener('keydown', event => { if (settingsPanel.onKey(pressed(event.target), event.key)) event.preventDefault(); });
   document.addEventListener('input', event => settingsPanel.onInput(settingControl(event.target)));
   document.addEventListener('change', event => { void settingsPanel.onChange(settingControl(event.target)); });
 

@@ -11,7 +11,7 @@
 import { TYPE_STYLE } from './graph-model.ts';
 import { FOOTER, HEAD_H, HUB_R, NODE_R, PAGE_ROWS, ROW_H, layoutBounds, type Panel } from './graph-layout.ts';
 import { drawIcon, drawNodeMark } from './graph-marks.ts';
-import { hexAlpha, type Palette } from './graph-paint.ts';
+import { TONE, hexAlpha, type Palette } from './graph-paint.ts';
 import {
   clamp, hashCode, inView, screenSpace, screenToWorld, worldSpace, worldToScreen,
   type Box, type Focus, type MapNode, type Scene
@@ -76,8 +76,8 @@ export function forgetFittedText(): void {
   FIT_CACHE.clear();
 }
 
-const ROW_FONT = "500 13px 'Public Sans Variable', system-ui, sans-serif";
-const ROW_FONT_BOLD = "700 13px 'Public Sans Variable', system-ui, sans-serif";
+const ROW_FONT = "500 13px 'Geist Variable', system-ui, sans-serif";
+const ROW_FONT_BOLD = "700 13px 'Geist Variable', system-ui, sans-serif";
 
 const letterSpacing = (ctx: CanvasRenderingContext2D, value: string): void => {
   if ('letterSpacing' in ctx) ctx.letterSpacing = value;
@@ -94,7 +94,7 @@ export function drawPanels(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
   for (const panel of scene.panels || []) {
     if (!inView(view, panel.x - 24, panel.y - 24, panel.x + panel.w + 24, panel.y + panel.h + 24)) continue;
     const st = TYPE_STYLE[panel.type];
-    const ink = colors.ink(st.color);
+    const ink = st.color;
     const lit = scene.focusGroup === panel.type || selectedType === panel.type;
     const dim = !!focus && !lit && !panel.members.some(n => focus.nodes.has(n.id));
     ctx.save();
@@ -102,10 +102,10 @@ export function drawPanels(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
     roundRect(ctx, panel.x, panel.y, panel.w, panel.h, 18);
     ctx.fillStyle = colors.panel; ctx.fill();
     const wash = ctx.createLinearGradient(panel.x, panel.y, panel.x + panel.w * .7, panel.y + panel.h);
-    wash.addColorStop(0, hexAlpha(st.color, colors.light ? .11 : .15));
+    wash.addColorStop(0, hexAlpha(st.color, .15));
     wash.addColorStop(1, hexAlpha(st.color, 0));
     ctx.fillStyle = wash; ctx.fill();
-    if (lit && colors.glow) { ctx.shadowColor = hexAlpha(st.color, .55); ctx.shadowBlur = 22; }
+    if (lit) { ctx.shadowColor = hexAlpha(st.color, .55); ctx.shadowBlur = 22; }
     ctx.lineWidth = lit ? 1.6 : 1;
     ctx.strokeStyle = hexAlpha(st.color, lit ? .8 : colors.panelEdge);
     ctx.stroke();
@@ -113,20 +113,19 @@ export function drawPanels(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
     /* Where the light catches the glass: a bright hairline along the top
      * edge, fading out toward the corners. */
     const edge = ctx.createLinearGradient(panel.x, 0, panel.x + panel.w, 0);
-    const shine = colors.glow ? .2 : .95;
-    edge.addColorStop(0, `rgba(255,255,255,0)`);
-    edge.addColorStop(.5, `rgba(255,255,255,${shine})`);
-    edge.addColorStop(1, `rgba(255,255,255,0)`);
+    edge.addColorStop(0, 'rgba(255,255,255,0)');
+    edge.addColorStop(.5, 'rgba(255,255,255,.2)');
+    edge.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.beginPath(); ctx.moveTo(panel.x + 18, panel.y + 1); ctx.lineTo(panel.x + panel.w - 18, panel.y + 1);
     ctx.lineWidth = 1; ctx.strokeStyle = edge; ctx.stroke();
     /* Header: the group's mark and name, and its count in a pill -- "60/312"
      * where the repository has more than the graph holds. */
     const hx = panel.x + 30, hy = panel.y + HEAD_H / 2 + 2;
     ctx.beginPath(); ctx.arc(hx, hy, 17, 0, Math.PI * 2);
-    ctx.fillStyle = hexAlpha(st.color, colors.light ? .12 : .18); ctx.fill();
+    ctx.fillStyle = hexAlpha(st.color, .18); ctx.fill();
     ctx.lineWidth = 1.2; ctx.strokeStyle = hexAlpha(st.color, .7); ctx.stroke();
     if (!drawIcon(ctx, panel.type, hx, hy, 18, ink) && st.glyph) {
-      ctx.fillStyle = ink; ctx.font = "700 13px 'Public Sans Variable', system-ui, sans-serif";
+      ctx.fillStyle = ink; ctx.font = "700 13px 'Geist Variable', system-ui, sans-serif";
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(st.glyph, hx, hy);
     }
     ctx.textBaseline = 'middle';
@@ -135,8 +134,8 @@ export function drawPanels(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
     const pillW = ctx.measureText(count).width + 16;
     const pillX = panel.x + panel.w - 16 - pillW;
     roundRect(ctx, pillX, hy - 11, pillW, 22, 11);
-    ctx.fillStyle = hexAlpha(st.color, colors.light ? .12 : .16); ctx.fill();
-    ctx.fillStyle = colors.light ? ink : colors.text;
+    ctx.fillStyle = hexAlpha(st.color, .16); ctx.fill();
+    ctx.fillStyle = colors.text;
     ctx.textAlign = 'center';
     ctx.fillText(count, pillX + pillW / 2, hy + .5);
     ctx.font = "700 12px 'JetBrains Mono Variable', ui-monospace, monospace";
@@ -155,7 +154,7 @@ export function drawPanels(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
       const hover = !!scene.hover && scene.hover.id === n.id;
       if (selected || hover) {
         roundRect(ctx, panel.x + 8, rowY + 3, panel.w - 16, ROW_H - 6, 12);
-        ctx.fillStyle = selected ? hexAlpha(st.color, colors.light ? .14 : .2) : colors.row; ctx.fill();
+        ctx.fillStyle = selected ? hexAlpha(st.color, .2) : colors.row; ctx.fill();
       }
       const rowDim = !!focus && !focus.nodes.has(n.id) && !dim;
       ctx.globalAlpha = (dim ? .4 : 1) * (rowDim ? .45 : 1) * Math.min(1, (n.appear ?? 1) * 1.4);
@@ -176,9 +175,9 @@ function drawPanelFooter(ctx: CanvasRenderingContext2D, panel: Panel, colors: Pa
   const y = panel.moreY ?? 0;
   ctx.beginPath();
   ctx.moveTo(panel.x + 16, y - ROW_H / 2); ctx.lineTo(panel.x + panel.w - 16, y - ROW_H / 2);
-  ctx.lineWidth = 1; ctx.strokeStyle = hexAlpha(panel.members[0] ? panel.members[0].color : '#818cf8', .18); ctx.stroke();
+  ctx.lineWidth = 1; ctx.strokeStyle = hexAlpha(panel.members[0] ? panel.members[0].color : colors.spine, .18); ctx.stroke();
   ctx.textBaseline = 'middle';
-  ctx.font = "600 12px 'Public Sans Variable', system-ui, sans-serif";
+  ctx.font = "600 12px 'Geist Variable', system-ui, sans-serif";
   ctx.fillStyle = ink;
   if (panel.footer === 'more') {
     ctx.textAlign = 'left';
@@ -220,32 +219,32 @@ export function drawNode(ctx: CanvasRenderingContext2D, scene: Scene, node: MapN
   const appear = node.appear ?? 1;
   let radius = NODE_R * (.55 + .45 * appear);
   if (hover || selected) radius *= 1.12;
-  const severity = node.severity === 'critical' ? '#F43F6E' : node.severity === 'warning' ? '#F59E0B' : null;
-  const ink = colors.ink(node.color);
+  const severity = node.severity === 'critical' ? TONE.critical : node.severity === 'warning' ? TONE.serious : null;
+  const ink = node.color;
   const x = node.x, y = node.y;
   ctx.save();
   ctx.globalAlpha = appear * (dim ? .35 : 1);
-  if (colors.glow) { ctx.shadowColor = hexAlpha(severity || node.color, selected ? .9 : .55); ctx.shadowBlur = selected ? 22 : hover ? 16 : 9; }
+  ctx.shadowColor = hexAlpha(severity || node.color, selected ? .9 : .55); ctx.shadowBlur = selected ? 22 : hover ? 16 : 9;
   ctx.fillStyle = colors.surface;
   ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
   ctx.shadowBlur = 0;
   const tint = ctx.createRadialGradient(x - radius * .35, y - radius * .4, radius * .1, x, y, radius);
-  tint.addColorStop(0, hexAlpha(node.color, colors.light ? .2 : .34));
-  tint.addColorStop(1, hexAlpha(node.color, colors.light ? .08 : .1));
+  tint.addColorStop(0, hexAlpha(node.color, .34));
+  tint.addColorStop(1, hexAlpha(node.color, .1));
   ctx.fillStyle = tint; ctx.fill();
   ctx.lineWidth = selected ? 2.4 : 1.6;
   ctx.strokeStyle = severity || ink;
   ctx.stroke();
   if (selected) {
     ctx.lineWidth = 1.4;
-    ctx.strokeStyle = colors.light ? hexAlpha('#312e81', .5) : 'rgba(255,255,255,.75)';
+    ctx.strokeStyle = 'rgba(255,255,255,.75)';
     ctx.beginPath(); ctx.arc(x, y, radius + 5, 0, Math.PI * 2); ctx.stroke();
   }
   if (drawIcon(ctx, node.type, x, y, radius * 1.08, ink)) { /* drawn */ }
   else if (node.mark) { ctx.fillStyle = ink; drawNodeMark(ctx, node.mark, x, y, radius * 1.02); }
   else if (node.glyph) {
     ctx.fillStyle = ink;
-    ctx.font = `600 ${Math.round(radius * .85)}px 'Public Sans Variable', system-ui, sans-serif`;
+    ctx.font = `600 ${Math.round(radius * .85)}px 'Geist Variable', system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(node.glyph, x, y + .3);
   }
   /* Severity is a badge on the rim as well as a colour, so it survives colour
@@ -275,9 +274,8 @@ export function drawHub(ctx: CanvasRenderingContext2D, scene: Scene, node: MapNo
   const active = (!!scene.selected && scene.selected.id === node.id) || (!!scene.hover && scene.hover.id === node.id);
   ctx.save();
   ctx.globalAlpha = dim ? .55 : 1;
-  /* One colour family per preset: the orb, its glow and its edge are the
-   * preset's -- Nebula's violet, Obsidian's graphite and silver -- and
-   * nothing else; a blue halo, a white highlight and a pale rim read as
+  /* One colour family: the orb, its glow and its edge are graphite and
+   * silver and nothing else; a tinted halo or a coloured rim reads as
    * layers stacked on the mark rather than as the mark. */
   const tone = colors.hub;
   const halo = ctx.createRadialGradient(x, y, r * .6, x, y, r * 2.6);
@@ -288,7 +286,7 @@ export function drawHub(ctx: CanvasRenderingContext2D, scene: Scene, node: MapNo
    * plates rather than white on blue. */
   const orb = ctx.createRadialGradient(x + r * .34, y - r * .5, r * .08, x, y, r * 1.05);
   orb.addColorStop(0, tone.orb[0]); orb.addColorStop(.5, tone.orb[1]); orb.addColorStop(1, tone.orb[2]);
-  if (colors.glow) { ctx.shadowColor = tone.glow; ctx.shadowBlur = active ? 40 : 26; }
+  ctx.shadowColor = tone.glow; ctx.shadowBlur = active ? 40 : 26;
   ctx.fillStyle = orb; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   ctx.shadowBlur = 0;
   ctx.lineWidth = active ? 2.2 : 1.4; ctx.strokeStyle = active ? tone.rimOn : tone.rim; ctx.stroke();
@@ -310,12 +308,12 @@ export function drawHub(ctx: CanvasRenderingContext2D, scene: Scene, node: MapNo
   }
   /* The repository's name, under the hub -- or above it where the spine of
    * the stacked layout runs down from its bottom. */
-  ctx.font = "700 14px 'Public Sans Variable', system-ui, sans-serif";
+  ctx.font = "700 14px 'Geist Variable', system-ui, sans-serif";
   const name = fitText(ctx, node.label, 240);
   const w = ctx.measureText(name).width + 22;
   const ly = scene.layoutMode === 'stack' ? y - r - 30 : y + r + 30;
   roundRect(ctx, x - w / 2, ly - 14, w, 28, 10);
-  ctx.fillStyle = colors.light ? 'rgba(255,255,255,.94)' : 'rgba(10,12,30,.9)'; ctx.fill();
+  ctx.fillStyle = colors.panel; ctx.fill();
   ctx.lineWidth = 1; ctx.strokeStyle = tone.label; ctx.stroke();
   ctx.fillStyle = colors.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(name, x, ly + .5);
@@ -351,7 +349,7 @@ export function drawAnimated(ctx: CanvasRenderingContext2D, scene: Scene, now: n
     if (!inView(view, n.x - 40, n.y - 40, n.x + 40, n.y + 40)) continue;
     /* A critical node breathes: one ring, expanding and fading, in red. */
     const phase = ((now * .0011) + (hashCode(n.id) % 100) / 100) % 1;
-    ctx.strokeStyle = hexAlpha('#F43F6E', .55 * (1 - phase) * (n.appear ?? 1));
+    ctx.strokeStyle = hexAlpha(TONE.critical, .55 * (1 - phase) * (n.appear ?? 1));
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(n.x, n.y, NODE_R * (1.2 + phase * .9), 0, Math.PI * 2); ctx.stroke();
   }
@@ -365,7 +363,7 @@ export function drawAnimated(ctx: CanvasRenderingContext2D, scene: Scene, now: n
     ctx.beginPath(); ctx.arc(hub.x, hub.y, r * 1.18, turn + Math.PI, turn + Math.PI + .8); ctx.stroke();
     const slow = now * .00012;
     ctx.lineWidth = 1.4;
-    ctx.strokeStyle = hexAlpha(colors.hub.arcOuter, colors.light ? .3 : .4);
+    ctx.strokeStyle = hexAlpha(colors.hub.arcOuter, .4);
     ctx.beginPath(); ctx.arc(hub.x, hub.y, r * 1.7, slow, slow + 1.1); ctx.stroke();
     ctx.beginPath(); ctx.arc(hub.x, hub.y, r * 1.7, slow + Math.PI, slow + Math.PI + .6); ctx.stroke();
     ctx.restore();
@@ -400,15 +398,15 @@ export function drawMinimap(g: CanvasRenderingContext2D, scene: Scene, colors: P
     const st = TYPE_STYLE[panel.type];
     const lit = scene.focusGroup === panel.type || (!!scene.selected && scene.selected.type === panel.type);
     roundRect(g, ox + panel.x * scale, oy + panel.y * scale, panel.w * scale, panel.h * scale, 3);
-    g.fillStyle = hexAlpha(colors.ink(st.color), lit ? .6 : .3); g.fill();
-    g.lineWidth = 1; g.strokeStyle = hexAlpha(colors.ink(st.color), lit ? .95 : .6); g.stroke();
+    g.fillStyle = hexAlpha(st.color, lit ? .6 : .3); g.fill();
+    g.lineWidth = 1; g.strokeStyle = hexAlpha(st.color, lit ? .95 : .6); g.stroke();
   }
   g.beginPath(); g.arc(ox, oy, Math.max(3, HUB_R * scale), 0, Math.PI * 2);
-  g.fillStyle = '#818cf8'; g.fill();
+  g.fillStyle = colors.spine; g.fill();
   const vx = ox + a.x * scale, vy = oy + a.y * scale, vw = (c.x - a.x) * scale, vh = (c.y - a.y) * scale;
-  g.fillStyle = colors.glow ? 'rgba(255,255,255,.07)' : 'rgba(49,46,129,.07)';
+  g.fillStyle = 'rgba(255,255,255,.07)';
   g.fillRect(vx, vy, vw, vh);
-  g.lineWidth = 1.5; g.strokeStyle = colors.glow ? 'rgba(255,255,255,.9)' : 'rgba(49,46,129,.8)';
+  g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.9)';
   g.strokeRect(vx, vy, vw, vh);
   return { scale, ox, oy };
 }

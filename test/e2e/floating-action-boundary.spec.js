@@ -62,7 +62,8 @@ test('the floating action stays inside a comfortable target size', async ({ page
   await expect(fab).toBeVisible();
   const box = await fab.boundingBox();
   /* WCAG 2.5.8 asks 24; a primary action wants more than the minimum, and it
-   * shares the corner with the bottom navigation, so it should not dominate. */
+   * stands in the bottom navigation's band, so it should not be taller than
+   * what it stands beside. */
   expect(box.width).toBeGreaterThanOrEqual(44);
   expect(box.width).toBeLessThanOrEqual(52);
   expect(Math.round(box.height)).toBe(Math.round(box.width));

@@ -4,7 +4,7 @@
  "#bottomNav",
  "#branchSelect",
  "#codeSearch",
- "#nebula",
+ "#lightWaves",
  "#neuralCanvas",
  "#neuralDemoBtn",
  "#neuralEmergencyBtn",
@@ -75,6 +75,7 @@
  ".hint",
  ".ico",
  ".icon-btn",
+ ".lens",
  ".main-pane",
  ".mono",
  ".nav-menu-btn",
@@ -172,7 +173,9 @@
  "[data-level]",
  "[data-nav]",
  "[data-neural-mode]",
+ "[data-orientation]",
  "[data-tab]",
+ "[data-wave-state]",
  "[data-wired]",
  "[role=status]"
 ]

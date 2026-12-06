@@ -1,9 +1,9 @@
 [
+ "#lightWaves",
  "#loginBtn",
  "#loginHint",
  "#loginLimits",
  "#loginTitle",
- "#nebula",
  "#page-login",
  "#toasts",
  "#tokenInput",
@@ -33,6 +33,8 @@
  ".tt-sun",
  "[aria-label=Notifications]",
  "[aria-label=Toggle dark or light theme]",
+ "[data-orientation]",
+ "[data-wave-state]",
  "[role=status]",
  "[role=switch]"
 ]

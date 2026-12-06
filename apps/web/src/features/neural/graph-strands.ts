@@ -4,7 +4,7 @@
  * members drawn on demand.
  */
 import { HUB_R, NODE_R, SPINE_X } from './graph-layout.ts';
-import { hexAlpha, type Palette } from './graph-paint.ts';
+import { TONE, hexAlpha, type Palette } from './graph-paint.ts';
 import {
   clamp, curveInView, hashCode, inView,
   type Box, type Cubic, type Focus, type MapNode, type Point, type Route, type Scene, type Segment
@@ -128,9 +128,9 @@ interface Style { readonly lit: boolean; readonly dim: boolean; readonly color: 
 function fiberStyle(scene: Scene, n: MapNode, focus: Focus | null, hub: MapNode, colors: Palette): Style {
   const lit = !!focus && focus.nodes.has(n.id) && (focus.nodes.has(hub.id) || scene.focusGroup === n.type);
   const dim = !!focus && !lit;
-  const color = n.severity === 'critical' ? '#F43F6E' : n.color;
+  const color = n.severity === 'critical' ? TONE.critical : n.color;
   const base = (n.appear ?? 1) * (dim ? .2 : 1);
-  return { lit, dim, color, stroke: colors.ink(color), base };
+  return { lit, dim, color, stroke: color, base };
 }
 
 interface Reach { x: number; from: number; to: number; lit: { to: number; color: string } | null; base: number }
@@ -143,7 +143,8 @@ interface Band { x: number; from: number; to: number; color: string; dim: boolea
  */
 export function drawFibers(ctx: CanvasRenderingContext2D, scene: Scene, colors: Palette, focus: Focus | null, hub: MapNode, view: Box): void {
   ctx.save();
-  if (colors.glow) ctx.globalCompositeOperation = 'lighter';
+  /* Light adds on the black plate: where strands cross they brighten. */
+  ctx.globalCompositeOperation = 'lighter';
   ctx.lineCap = 'round';
   /* The strands' fine offset threads are invisible past a certain distance
    * and while the graph is moving; they are drawn only when they can be seen,
@@ -182,12 +183,11 @@ export function drawFibers(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
     }
     if (!curveInView(view, geo.branch)) continue;
     const { lit, color, stroke, base } = style;
-    if (colors.glow) {
-      ctx.globalAlpha = base * (lit ? .24 : .1);
-      ctx.strokeStyle = color; ctx.lineWidth = lit ? 8 : 5.5;
-      strokeCubic(ctx, geo.branch);
-    }
-    ctx.globalAlpha = base * (lit ? 1 : colors.glow ? .62 : .5);
+    /* The glow under a strand, then the strand. */
+    ctx.globalAlpha = base * (lit ? .24 : .1);
+    ctx.strokeStyle = color; ctx.lineWidth = lit ? 8 : 5.5;
+    strokeCubic(ctx, geo.branch);
+    ctx.globalAlpha = base * (lit ? 1 : .62);
     ctx.strokeStyle = stroke; ctx.lineWidth = lit ? 2 : 1.3;
     strokeCubic(ctx, geo.branch);
     if (!fine || stack) continue;
@@ -201,23 +201,23 @@ export function drawFibers(ctx: CanvasRenderingContext2D, scene: Scene, colors: 
   const run = (x: number, from: number, to: number, color: string, alpha: number, width: number, glow: number): void => {
     if (!inView(view, x - 14, Math.min(from, to), x + 14, Math.max(from, to))) return;
     ctx.beginPath(); ctx.moveTo(x, from); ctx.lineTo(x, to);
-    if (colors.glow && glow) {
+    if (glow) {
       ctx.globalAlpha = alpha * glow;
       ctx.strokeStyle = color; ctx.lineWidth = width * 3.6;
       ctx.stroke();
     }
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = colors.ink(color); ctx.lineWidth = width;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
     ctx.stroke();
   };
   const spineColor = colors.spine;
   for (const reach of reaches.values()) {
-    run(reach.x, reach.from, reach.to, spineColor, reach.base * (focus ? .45 : colors.glow ? .78 : .6), 2.4, .16);
+    run(reach.x, reach.from, reach.to, spineColor, reach.base * (focus ? .45 : .78), 2.4, .16);
   }
   for (const band of bands.values()) {
     /* A group's band covers the stretch its rows branch from, and a little
      * either side so a single row's is still seen. */
-    run(band.x, band.from - 9, band.to + 9, band.color, band.base * (band.dim && focus ? .2 : colors.glow ? .9 : .75), 3, .22);
+    run(band.x, band.from - 9, band.to + 9, band.color, band.base * (band.dim && focus ? .2 : .9), 3, .22);
   }
   for (const reach of reaches.values()) {
     if (reach.lit) run(reach.x, reach.from, reach.lit.to, reach.lit.color, reach.base, 2.6, .3);
@@ -255,7 +255,8 @@ function signalSprite(color: string): Sprite {
 
 export function drawSignals(ctx: CanvasRenderingContext2D, scene: Scene, now: number, colors: Palette, focus: Focus | null, hub: MapNode): void {
   ctx.save();
-  if (colors.glow) ctx.globalCompositeOperation = 'lighter';
+  /* Light adds on the black plate: where strands cross they brighten. */
+  ctx.globalCompositeOperation = 'lighter';
   for (const n of scene.nodes) {
     if (!n.visible || n.folded || n.type === 'repo' || !n.path || n.onView === false) continue;
     const { lit, dim, color, base } = fiberStyle(scene, n, focus, hub, colors);
@@ -306,9 +307,10 @@ export function drawRelations(ctx: CanvasRenderingContext2D, scene: Scene, now: 
       start: { x: a.x - sa * (NODE_R + 2), y: a.y }, end: { x: b.x - sb * (NODE_R + 2), y: b.y },
       c1: { x: a.x - sa * bend, y: a.y }, c2: { x: b.x - sb * bend, y: b.y }
     };
-    const color = e.severity === 'critical' ? '#F43F6E' : e.severity === 'warning' ? '#F59E0B' : '#a78bfa';
+    /* A relation is drawn in the map's own ink; only one that carries a severity takes its hue. */
+    const tone = e.severity === 'critical' ? TONE.critical : e.severity === 'warning' ? TONE.serious : null;
     ctx.globalAlpha = .9;
-    ctx.strokeStyle = colors.ink(color); ctx.lineWidth = 1.6;
+    ctx.strokeStyle = tone || colors.spine; ctx.lineWidth = 1.6;
     if (animated) { ctx.setLineDash([6, 7]); ctx.lineDashOffset = -now * .03; }
     strokeCubic(ctx, curve);
     ctx.setLineDash([]);

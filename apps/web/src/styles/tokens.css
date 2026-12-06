@@ -1,0 +1,327 @@
+/*
+ * NebulaVisory's design system, as its tokens.
+ *
+ * Every colour, type size, radius, shadow and duration the interface uses is
+ * named here, once, and the rules in style.css read these names. There is one
+ * system with two appearances: dark is declared on the root, and light
+ * redeclares only what differs. "System" is not a third set of values: the
+ * page resolves it to one of the two before first paint (theme-boot.js) and
+ * follows the device when it changes.
+ *
+ * What the tokens hold to:
+ *
+ *  - Black and white. The interface is drawn in ink on its ground at the
+ *    highest contrast the two allow, with a ramp of greys between them. Its
+ *    accent is its own ink: a primary action is a solid ink control, and a
+ *    selected thing is marked in ink.
+ *  - Hue is reserved for meaning: the state of something (the status tones),
+ *    where the keyboard is (the focus ring), and what a mark in a chart or a
+ *    line of code is.
+ *  - Depth is material. A surface has a fill, an edge, a highlight where the
+ *    light meets it and a shadow where it leaves the page; what floats is
+ *    glass. These are named once, as materials, and a component takes one.
+ *  - The lens. Artwork and instruments are drawn on a black plate in both
+ *    appearances -- the black of the dark page, and a black plate set into
+ *    the light one -- so the product's pictures are one set of pictures.
+ *  - Text on every surface it is used on meets WCAG AA: the three text steps
+ *    measure at least 4.5:1 on canvas, raised, overlay and sunken, in both
+ *    appearances. --text-faint does not, and is for large or decorative text
+ *    and for what is disabled.
+ */
+:root,.lens{
+  color-scheme:dark;
+
+  /* -- Surfaces: where things sit, from the page up ----------------------- */
+  --surface-canvas:#0A0A0A;            /* the page */
+  --surface-raised:#121212;            /* cards, panels */
+  --surface-overlay:#1A1A1A;           /* menus, dialogs, sheets */
+  --surface-sunken:#000000;            /* wells: code, tracks, insets */
+  --surface-field:rgba(255,255,255,.04);
+  --surface-wash:rgba(255,255,255,.04);       /* a tile inside a surface */
+  --surface-hover:rgba(255,255,255,.07);
+  --surface-selected:rgba(255,255,255,.1);
+  --surface-pressed:rgba(255,255,255,.14);
+  --surface-scrim:rgba(0,0,0,.62);            /* behind a dialog: the page steps well back */
+  --surface-veil:rgba(0,0,0,.45);             /* behind a layer that floats: the page dims */
+  --surface-floating:rgba(16,16,16,.9);       /* a tile over moving artwork: opaque enough to need no blur of what moves under it */
+
+  /* The mark: its two lit planes and its two in shade, each a gradient from a to b. */
+  --mark-light-a:#FAFAFA; --mark-light-b:#B3B3B3;
+  --mark-deep-a:#858585;  --mark-deep-b:#333333;
+
+  /* -- The lens: the black plate artwork and instruments are drawn on ----- */
+  --lens:#000000;
+  --lens-raised:#0E0E0E;
+  --lens-edge:rgba(255,255,255,.12);
+  --lens-ink:#FFFFFF;
+  --lens-line:rgba(255,255,255,.16);          /* instrument lines */
+  --lens-line-strong:rgba(255,255,255,.42);
+
+  /* -- Borders ------------------------------------------------------------ */
+  --border-subtle:rgba(255,255,255,.08);      /* dividers inside a surface */
+  --border-default:rgba(255,255,255,.12);     /* the edge of a surface */
+  --border-strong:rgba(255,255,255,.22);      /* an edge under the pointer */
+  --border-control:rgba(255,255,255,.38);     /* what alone outlines a control: 3:1 */
+
+  /* -- Text --------------------------------------------------------------- */
+  --text-primary:#EDEDED;
+  --text-secondary:#A1A1A1;
+  --text-tertiary:#8F8F8F;
+  --text-faint:#6E6E6E;                       /* large, decorative or disabled only */
+
+  /* -- Ink: the one accent ------------------------------------------------ */
+  --ink:#EDEDED;
+  --ink-hover:#FFFFFF;
+  --ink-contrast:#0A0A0A;                     /* text and glyphs on ink */
+
+  /* -- Focus -------------------------------------------------------------- */
+  --focus-ring:#52A8FF;
+  --focus-halo:rgba(82,168,255,.3);
+
+  /* -- Status: text tones, and the solid marks beside them ---------------- */
+  --status-critical:#F2A7A7;
+  --status-serious:#E8CC92;
+  --status-warning:#A9C4DF;
+  --status-good:#A8D5BE;
+  --status-info:#D4D4D4;
+  --status-pending:#A1A1A1;
+  --status-critical-solid:#F87171;
+  --status-serious-solid:#F2B75B;
+  --status-good-solid:#34D399;
+  --status-wash:6%;                           /* how much of a tone tints its ground */
+  --status-edge:36%;                          /* and its border */
+  --status-beam:#FFFFFF;
+  --danger:#F87171;                           /* a destructive action's ground */
+  --danger-deep:#EF5350;
+  --danger-hover:#FCA5A5;
+  --danger-contrast:#0A0A0A;
+
+  /* -- What a repository's visibility is drawn in ------------------------- */
+  --vis-private:#E5E5E5;
+  --vis-public:#A8D5BE;
+
+  /* -- Charts ------------------------------------------------------------- */
+  --chart-series:#EDEDED;
+  --chart-series-lo:#8F8F8F;
+  --chart-series-hi:#FFFFFF;
+  --chart-step-1:#EDEDED;
+  --chart-step-2:#8F8F8F;
+  --chart-step-3:#454545;
+  --chart-bar-1:#EDEDED;
+  --chart-bar-2:#C4C4C4;
+  --chart-bar-3:#8F8F8F;
+  --chart-bar-4:#6E6E6E;
+  --chart-bar-5:#454545;
+  --chart-opened:#EDEDED;
+  --chart-fixed:#6E6E6E;
+  --chart-muted:rgba(237,237,237,.34);
+  --chart-track:rgba(255,255,255,.09);
+  --chart-glow:rgba(255,255,255,.28);
+
+  /* -- Materials: the light on a surface, and the shadow under it --------- */
+  --edge-highlight:rgba(255,255,255,.16);     /* the hairline of light along a top edge */
+  --sheen-1:rgba(255,255,255,.45);            /* the light a pointer draws along an edge */
+  --sheen-2:rgba(255,255,255,.12);
+  --sheen-3:rgba(255,255,255,.03);
+  --glow:rgba(255,255,255,.16);               /* what is live gives off light */
+  --shadow-raised:inset 0 1px 0 rgba(255,255,255,.05), 0 1px 2px rgba(0,0,0,.6), 0 18px 40px -24px rgba(0,0,0,.9);
+  --shadow-button:inset 0 1px 0 rgba(255,255,255,.4), 0 1px 2px rgba(0,0,0,.5), 0 10px 20px -12px rgba(255,255,255,.18);
+  --shadow-knob:0 1px 3px rgba(0,0,0,.55);
+  --shadow-overlay:0 0 0 1px rgba(255,255,255,.08), 0 4px 12px rgba(0,0,0,.5), 0 20px 48px -12px rgba(0,0,0,.85);
+  --shadow-modal:0 0 0 1px rgba(255,255,255,.1), 0 8px 24px rgba(0,0,0,.5), 0 40px 96px -20px rgba(0,0,0,.95);
+
+  /* -- Glass: what floats over content, never data or decisions ----------- */
+  --glass-fill:rgba(24,24,24,.62);
+  --glass-filter:blur(28px) saturate(1.7);
+  --glass-edge:rgba(255,255,255,.14);
+  --glass-sheen:inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.04);
+
+  /* -- The page's own light, and the artwork's presentation --------------- */
+  --canvas-art:radial-gradient(1200px 560px at 50% -22%, rgba(255,255,255,.107), transparent 70%);
+  --rail-art:none;
+  --art-aura:none;
+  --art-mask:radial-gradient(ellipse 74% 76% at 50% 50%, #000 58%, rgba(0,0,0,.55) 82%, transparent 100%);
+  --art-blend:normal;
+  --art-filter:brightness(1.1) saturate(1.05);
+
+  /* -- Radius ------------------------------------------------------------- */
+  --radius-2xs:2px;
+  --radius-xs:4px;                            /* tags, marks inside a control */
+  --radius-sm:6px;                            /* small controls */
+  --radius-md:8px;                            /* controls */
+  --radius-lg:12px;                           /* cards */
+  --radius-xl:16px;                           /* panels, dialogs, the lens */
+  --radius-2xl:24px;
+  --radius-full:999px;
+
+  /* -- Type --------------------------------------------------------------- */
+  --font-display:'Geist Variable',ui-sans-serif,system-ui,sans-serif;
+  --font-body:'Geist Variable',ui-sans-serif,system-ui,sans-serif;
+  --font-mono:'Geist Mono Variable',ui-monospace,monospace;
+  --font-size-2xs:.6875rem;                   /* 11px: the smallest text there is */
+  --font-size-xs:.75rem;                      /* 12 */
+  --font-size-sm:.8125rem;                    /* 13 */
+  --font-size-md:.875rem;                     /* 14: body */
+  --font-size-lg:1rem;                        /* 16 */
+  --font-size-xl:1.125rem;                    /* 18 */
+  --font-size-2xl:1.25rem;                    /* 20 */
+  --font-size-3xl:1.5rem;                     /* 24 */
+  --font-size-4xl:1.875rem;                   /* 30 */
+  --font-size-5xl:2.25rem;                    /* 36 */
+  --font-weight-regular:400;
+  --font-weight-medium:500;
+  --font-weight-semibold:600;
+  --font-weight-bold:700;
+
+  /* -- Space: a four-pixel grid ------------------------------------------- */
+  --space-1:4px;
+  --space-2:8px;
+  --space-3:12px;
+  --space-4:16px;
+  --space-5:20px;
+  --space-6:24px;
+  --space-8:32px;
+  --space-10:40px;
+  --space-12:48px;
+  --space-16:64px;
+
+  /* -- Motion ------------------------------------------------------------- */
+  --ease:cubic-bezier(0.16,1,0.3,1);
+  --ease-settle:cubic-bezier(0.22,1.12,0.36,1);
+  --duration-fast:.12s;
+  --duration-base:.2s;
+  --duration-slow:.36s;
+
+  /* -- Layout ------------------------------------------------------------- */
+  --topbar-h:62px;
+  /* The bottom navigation as it stands: 52px items, 6px of padding and a 1px edge either side. */
+  --bnav-h:66px;
+  --fab-h:48px;
+  --fab-gap:8px;
+
+  /* -- The editor's own type, set from Settings --------------------------- */
+  --ed-font:0.84rem;
+  --ed-family:'JetBrains Mono Variable',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+
+:root[data-theme="light"]{
+  color-scheme:light;
+
+  --surface-canvas:#F3F3F3;
+  --surface-raised:#FFFFFF;
+  --surface-overlay:#FFFFFF;
+  --surface-sunken:#E9E9E9;
+  --surface-field:#FFFFFF;
+  --surface-wash:rgba(10,10,10,.03);
+  --surface-hover:rgba(10,10,10,.05);
+  --surface-selected:rgba(10,10,10,.08);
+  --surface-pressed:rgba(10,10,10,.12);
+  --surface-scrim:rgba(10,10,10,.42);
+  --surface-veil:rgba(10,10,10,.28);
+  --surface-floating:rgba(255,255,255,.94);
+  --mark-light-a:#737373; --mark-light-b:#262626;
+  --mark-deep-a:#404040;  --mark-deep-b:#0A0A0A;
+
+  --border-subtle:rgba(10,10,10,.07);
+  --border-default:rgba(10,10,10,.11);
+  --border-strong:rgba(10,10,10,.2);
+  --border-control:rgba(10,10,10,.46);
+
+  --text-primary:#0A0A0A;
+  --text-secondary:#4D4D4D;
+  --text-tertiary:#666666;
+  --text-faint:#808080;
+
+  --ink:#0A0A0A;
+  --ink-hover:#303030;
+  --ink-contrast:#FFFFFF;
+
+  --focus-ring:#0068D6;
+  --focus-halo:rgba(0,104,214,.24);
+
+  --status-critical:#9F1239;
+  --status-serious:#8A5A12;
+  --status-warning:#1E4E7A;
+  --status-good:#276749;
+  --status-info:#262626;
+  --status-pending:#525252;
+  --status-critical-solid:#DC2626;
+  --status-serious-solid:#B45309;
+  --status-good-solid:#059669;
+  --status-wash:5%;
+  --status-edge:30%;
+  --status-beam:#0A0A0A;
+  --danger:#C81E1E;
+  --danger-deep:#991B1B;
+  --danger-hover:#A51616;
+  --danger-contrast:#FFFFFF;
+
+  --vis-private:#262626;
+  --vis-public:#276749;
+
+  --chart-series:#0A0A0A;
+  --chart-series-lo:#666666;
+  --chart-series-hi:#0A0A0A;
+  --chart-step-1:#0A0A0A;
+  --chart-step-2:#666666;
+  --chart-step-3:#B4B4B4;
+  --chart-bar-1:#D4D4D4;
+  --chart-bar-2:#A1A1A1;
+  --chart-bar-3:#666666;
+  --chart-bar-4:#3D3D3D;
+  --chart-bar-5:#0A0A0A;
+  --chart-opened:#0A0A0A;
+  --chart-fixed:#A1A1A1;
+  --chart-muted:rgba(10,10,10,.34);
+  --chart-track:rgba(10,10,10,.08);
+  --chart-glow:transparent;
+
+  --edge-highlight:#FFFFFF;
+  --sheen-1:rgba(10,10,10,.5);
+  --sheen-2:rgba(10,10,10,.14);
+  --sheen-3:rgba(10,10,10,.04);
+  --glow:rgba(10,10,10,.14);
+  --shadow-raised:0 1px 1px rgba(10,10,10,.03), 0 16px 32px -22px rgba(10,10,10,.26);
+  --shadow-button:inset 0 1px 0 rgba(255,255,255,.16), 0 1px 2px rgba(10,10,10,.2), 0 10px 18px -12px rgba(10,10,10,.6);
+  --shadow-knob:0 1px 2px rgba(10,10,10,.25);
+  --shadow-overlay:0 0 0 1px rgba(10,10,10,.07), 0 4px 12px -4px rgba(10,10,10,.1), 0 20px 48px -16px rgba(10,10,10,.3);
+  --shadow-modal:0 0 0 1px rgba(10,10,10,.08), 0 8px 24px -8px rgba(10,10,10,.14), 0 40px 96px -24px rgba(10,10,10,.4);
+
+  --glass-fill:rgba(255,255,255,.68);
+  --glass-edge:rgba(10,10,10,.08);
+  --glass-sheen:inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(255,255,255,.4);
+
+  --canvas-art:none;
+  --art-mask:radial-gradient(ellipse closest-side at 50% 50%, #000 46%, rgba(0,0,0,.34) 76%, transparent 100%);
+  --art-filter:saturate(1.12) contrast(1.03);
+}
+
+/*
+ * The lens is a dark place in either appearance. It is given the dark values
+ * above by name, so whatever stands in it -- text, edges, an instrument's
+ * lines -- reads them without knowing where it is; here it takes the plate
+ * itself as its ground.
+ */
+.lens{
+  --surface-canvas:var(--lens);
+  --surface-raised:var(--lens-raised);
+  --surface-sunken:var(--lens);
+  --border-default:var(--lens-edge);
+  --shadow-raised:inset 0 1px 0 rgba(255,255,255,.07), 0 1px 2px rgba(0,0,0,.5), 0 24px 48px -28px rgba(0,0,0,.55);
+  color:var(--text-primary);
+}
+
+/*
+ * Where glass cannot be drawn, or a reader has asked for less transparency,
+ * what would be glass is the solid overlay surface. The layer keeps its edge
+ * and its shadow, and nothing behind it is asked to show through.
+ */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  :root,.lens{--glass-fill:var(--surface-overlay)}
+  :root[data-theme="light"]{--glass-fill:var(--surface-overlay)}
+}
+@media (prefers-reduced-transparency:reduce){
+  :root,.lens{--glass-fill:var(--surface-overlay);--glass-filter:none}
+  :root[data-theme="light"]{--glass-fill:var(--surface-overlay)}
+}
+

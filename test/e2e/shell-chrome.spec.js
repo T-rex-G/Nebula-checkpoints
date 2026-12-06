@@ -199,49 +199,87 @@ test.describe('desktop shell regions', () => {
 });
 
 /*
- * The plate is the application's ground -- the surface the sidebar and every
- * screen sit on. It was a pseudo-element that another rule already claimed:
- * body::after belongs to the standalone status-bar backdrop as well, and an
- * element has only one. The two declarations merged, the status bar's
- * height:env(safe-area-inset-top) survived because nothing in the plate's own
- * rule set a height, and an explicit height beats a bottom offset -- so the
- * plate computed to zero pixels tall. All that ever reached the screen was its
- * two borders, a 2px band across the top of the page whose corner radii CSS
- * clamps away at that height. The ground was never drawn, which is exactly
- * what it looked like.
+ * The shell runs to the window's own edges. The rail is a region at the left
+ * edge, top to bottom; the screen beside it has all the rest -- its bar across
+ * the top from where the rail ends to the right edge, and its content under
+ * that, down to the bottom edge. Nothing frames the two, nothing is left
+ * unused round them, and none of the three is drawn as a card: a frame
+ * floated inside the window is what spent a wide screen on a margin.
+ *
+ * Measured with the rail wide and with it narrowed, because the screen takes
+ * back exactly what the rail gives up.
  */
-test.describe('the application plate', () => {
-  test.skip(({ viewport }) => !viewport || viewport.width < 1140, 'the plate is drawn above 1140px');
+test.describe('the application shell', () => {
+  test.skip(({ viewport }) => !viewport || viewport.width < 1140, 'the rail stands beside the screens above 1140px');
 
-  test('is a surface with real height and corners, not a hairline', async ({ page }) => {
-    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-    await page.goto('/');
-    await expect(ui.screen(page, 'overview')).toBeVisible();
+  for (const [name, address, screen, region] of [
+    ['the overview', '/', 'overview', '.container'],
+    ['the workbench', '/#/sandbox/demo@main/files', 'work', '.workspace']
+  ]) {
+    test(`runs to every edge of the window on ${name}`, async ({ page }) => {
+      await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+      await page.goto(address);
+      const shown = ui.screen(page, screen);
+      await expect(shown).toBeVisible();
 
-    const plate = page.locator('#shellPlate');
-    const box = await plate.boundingBox();
-    const viewport = page.viewportSize();
+      const parts = [
+        await page.getByRole('navigation', { name: 'Primary' }).elementHandle(),
+        await shown.locator('header').first().elementHandle(),
+        await shown.locator(region).first().elementHandle()
+      ];
+      const measure = () => page.evaluate(([railNode, barNode, regionNode]) => {
+        const read = node => {
+          const rect = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+            corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius]
+          };
+        };
+        return {
+          window: { width: innerWidth, height: innerHeight },
+          page: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight },
+          rail: read(railNode), bar: read(barNode), region: read(regionNode)
+        };
+      }, parts);
+      const near = (received, expected, what) => expect(Math.abs(received - expected), `${what}: ${received} against ${expected}`).toBeLessThanOrEqual(0.5);
 
-    /* It has to cover the workspace, not sit on top of it as a strip. */
-    expect(box.height).toBeGreaterThan(viewport.height * 0.8);
-    expect(box.width).toBeGreaterThan(viewport.width * 0.8);
+      for (const narrowed of [false, true]) {
+        if (narrowed) {
+          const wide = (await measure()).rail.right;
+          await ui.button(page, 'Collapse the sidebar').click();
+          /* The rail and the screen beside it move together and take a moment to arrive. */
+          await expect.poll(async () => {
+            const now = await measure();
+            return now.rail.right < wide - 80 && Math.abs(now.bar.left - now.rail.right) <= 0.5 && Math.abs(now.region.left - now.rail.right) <= 0.5;
+          }, { message: 'the screen takes back what the rail gives up' }).toBe(true);
+        }
+        const seen = await measure();
+        const state = narrowed ? 'narrowed' : 'wide';
 
-    /*
-     * And its corners have to be round. CSS scales border radii down when the
-     * box is too small to hold them, so a collapsed plate reports a radius it
-     * does not draw -- comparing the declared radius against the box is what
-     * catches that, not reading the radius alone.
-     */
-    const radius = await plate.evaluate(node => parseFloat(getComputedStyle(node).borderTopRightRadius));
-    expect(radius).toBeGreaterThan(8);
-    expect(box.height).toBeGreaterThan(radius * 2);
-    expect(box.width).toBeGreaterThan(radius * 2);
+        near(seen.rail.left, 0, `${state}: the rail starts at the left edge`);
+        near(seen.rail.top, 0, `${state}: the rail starts at the top edge`);
+        near(seen.rail.bottom, seen.window.height, `${state}: the rail ends at the bottom edge`);
 
-    /* The sidebar sits on the plate; it must not hang off it. */
-    const rail = await page.getByRole('navigation', { name: 'Primary' }).boundingBox();
-    expect(rail.x).toBeGreaterThanOrEqual(box.x);
-    expect(rail.y).toBeGreaterThanOrEqual(box.y);
-  });
+        near(seen.bar.left, seen.rail.right, `${state}: the bar starts where the rail ends`);
+        near(seen.bar.top, 0, `${state}: the bar is at the top edge`);
+        near(seen.bar.right, seen.window.width, `${state}: the bar ends at the right edge`);
+
+        near(seen.region.left, seen.rail.right, `${state}: the content starts where the rail ends`);
+        expect(Math.abs(seen.region.top - seen.bar.bottom), `${state}: the content starts under the bar`).toBeLessThanOrEqual(1);
+        near(seen.region.right, seen.window.width, `${state}: the content ends at the right edge`);
+        near(seen.region.bottom, seen.window.height, `${state}: the content ends at the bottom edge`);
+
+        /* A region of the shell has square corners; a rounded one is a card floated on it. */
+        for (const part of ['rail', 'bar', 'region']) {
+          expect(seen[part].corners, `${state}: the ${part} is not drawn as a card`).toEqual(['0px', '0px', '0px', '0px']);
+        }
+        /* And the window is the whole of it: nothing hangs past an edge to be scrolled to. */
+        expect(seen.page.width, `${state}: the page is as wide as the window`).toBeLessThanOrEqual(seen.window.width);
+        expect(seen.page.height, `${state}: the page is as tall as the window`).toBeLessThanOrEqual(seen.window.height);
+      }
+    });
+  }
 });
 
 /*
@@ -459,8 +497,8 @@ test('the inventory artwork is not clipped by the edge of the screen', async ({ 
  * the viewport itself moved. The width of the viewport is the thing to watch.
  *
  * On a desktop its three columns were chosen by a media query, which asks how
- * wide the window is. The pane is not the window -- inside the application
- * plate it is a little over eight hundred pixels on a 1440px screen -- so a
+ * wide the window is. The pane is not the window -- beside the rail and the
+ * file tree it is a little over eight hundred pixels on a 1440px screen -- so a
  * layout whose tracks add up to 946 overflowed its own container while the
  * window stayed comfortably above the breakpoint.
  */
@@ -790,7 +828,7 @@ test('the emergency control takes its colour from the active theme', async ({ pa
     const node = document.getElementById('neuralEmergencyBtn');
     return {
       painted: getComputedStyle(node).backgroundImage,
-      red: getComputedStyle(document.documentElement).getPropertyValue('--red').trim()
+      red: getComputedStyle(document.documentElement).getPropertyValue('--danger').trim()
     };
   }, theme);
 
@@ -802,10 +840,16 @@ test('the emergency control takes its colour from the active theme', async ({ pa
   expect(light.painted, 'switching theme has to repaint this control')
     .not.toBe(dark.painted);
 
-  /* And nothing in it may be the brand violet, whichever theme is in force. */
+  /*
+   * And every stop in it is a red, whichever theme is in force: the control
+   * that contains a repository wears the one hue kept for what destroys.
+   */
   for (const [name, reading] of [['dark', dark], ['light', light]]) {
-    expect(reading.painted, `${name}: a containment control must not wear the brand colour`)
-      .not.toMatch(/139,\s*92,\s*246|124,\s*58,\s*237|90,\s*72,\s*240/);
+    const stops = [...reading.painted.matchAll(/rgba?\((\d+),\s*(\d+),\s*(\d+)/g)].map(stop => stop.slice(1, 4).map(Number));
+    expect(stops.length, `${name}: the gradient names its stops`).toBeGreaterThanOrEqual(2);
+    for (const [red, green, blue] of stops) {
+      expect(red, `${name}: rgb(${red}, ${green}, ${blue}) is a red`).toBeGreaterThan(Math.max(green, blue) * 1.5);
+    }
   }
 });
 
@@ -919,7 +963,9 @@ test('the governance pane fits a 320px screen while reporting a failure', async 
  * three modes exist. Primary navigation does not go behind a sideways scroll.
  *
  * It wraps now, and this asserts the outcome rather than the apparatus: every
- * mode inside its container, and nothing to scroll to.
+ * mode inside its container, and nothing to scroll to. A mode's name is one
+ * line at every phone width: where two columns would break a name inside the
+ * word, the list is one column.
  */
 test('every neural mode is reachable without dragging', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
@@ -945,131 +991,137 @@ test('every neural mode is reachable without dragging', async ({ page }) => {
         };
       })
       .filter(entry => entry.over > 1);
-    return { clipped, scrolls: list.scrollWidth - list.clientWidth, modes: list.querySelectorAll('.neural-mode').length };
+    const broken = [...list.querySelectorAll('.neural-mode b')]
+      .filter(name => name.getBoundingClientRect().height > parseFloat(getComputedStyle(name).fontSize) * 1.9)
+      .map(name => (name.textContent || '').trim());
+    return { clipped, broken, scrolls: list.scrollWidth - list.clientWidth, modes: list.querySelectorAll('.neural-mode').length };
   });
 
   expect(reading.missing, 'the mode list has to be present to inspect').toBeUndefined();
   expect(reading.modes, 'all five modes should be rendered').toBeGreaterThanOrEqual(5);
   expect(reading.clipped, 'every mode must be fully inside the list').toEqual([]);
+  expect(reading.broken, 'a mode\'s name is one line, never broken inside a word').toEqual([]);
   expect(reading.scrolls, 'a wrapped list has nothing to scroll to').toBeLessThanOrEqual(1);
+
+  /* Wide enough for two columns, a phone has two: one column there is a longer rail for nothing. */
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(600);
+  const wide = await page.evaluate(() => {
+    const modes = [...document.querySelectorAll('.neural-mode-list .neural-mode')].filter(node => node.offsetParent !== null);
+    return {
+      columns: new Set(modes.map(node => Math.round(node.getBoundingClientRect().left))).size,
+      broken: modes.map(node => node.querySelector('b')).filter(name => name.getBoundingClientRect().height > parseFloat(getComputedStyle(name).fontSize) * 1.9).length
+    };
+  });
+  expect(wide).toEqual({ columns: 2, broken: 0 });
 });
 
 /*
- * The floating action gets out of the way while you read, and comes back.
+ * The floating action stands in the bottom navigation's band.
  *
- * It is anchored above the bottom navigation, and on a narrow screen that puts
- * it over whatever the page has in its lower right -- the intelligence-mode
- * grid, for one. A floating control does overlay content by definition, but
- * sitting on a destination while the reader is trying to reach it is not the
- * bargain: it exists to hold the controls the top bar had no room for, and
- * that job does not require it to be in front of them at every moment.
+ * It was anchored above the navigation, and on a narrow screen that put it
+ * over whatever the page had in its lower right: the end of a field on Push,
+ * a button on Safeguards, the graph's own controls on Neural, another at
+ * every height. It stepped aside while the reader moved down the page, which
+ * did nothing for a reader who had not moved.
  *
- * So it retracts while the reader is moving down the page and returns the
- * moment they move back up, which is when someone is looking for a control
- * rather than reading past one.
- *
- * Two things this must not become. It must never retract with its own menu
- * open -- the control would leave while the reader was using it. And it must
- * never be focusable while invisible, which is a keyboard trap in the precise
- * sense that focus goes somewhere the reader cannot see; focus brings it back.
+ * So it has a place of its own: the trailing end of the band the navigation
+ * already holds, with the navigation ending short of it. What passes under
+ * that band passes under the navigation as well, and the page keeps room
+ * below its last line for it. It no longer moves, so there is no state in
+ * which it is on screen and out of reach.
  */
 test.describe('the floating action', () => {
   test.skip(({ viewport }) => !viewport || viewport.width > 900, 'it exists below 901px');
 
-  const dockState = page => page.evaluate(() => {
-    const dock = document.querySelector('.nv-fab-dock');
-    const fab = document.querySelector('#paletteFab');
+  const band = page => page.evaluate(() => {
+    const box = element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+    const dock = document.querySelector('#paletteFab');
+    const middle = dock.getBoundingClientRect();
+    const reached = document.elementFromPoint(middle.left + middle.width / 2, middle.top + middle.height / 2);
     return {
-      retracted: dock.dataset.retracted === 'true',
-      onScreen: fab.getBoundingClientRect().bottom <= window.innerHeight + 1
-        && getComputedStyle(fab).opacity !== '0',
-      expanded: fab.getAttribute('aria-expanded')
+      dock: box(dock), nav: box(document.querySelector('#bottomNav')),
+      width: document.documentElement.clientWidth, height: window.innerHeight,
+      reached: Boolean(reached && reached.closest('#paletteFab')),
+      opacity: getComputedStyle(dock).opacity
     };
   });
-
-  test('retracts on the way down and returns on the way up', async ({ page }) => {
+  const open = async (page, section) => {
     await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-    await page.goto('/#/sandbox/demo@main/editor');
-    await page.reload();
+    await page.goto(`/#/sandbox/demo@main/${section}`);
     await page.locator('#page-work.active').waitFor();
-    await ui.openTab(page, 'neural');
-    await page.waitForTimeout(900);
     await expect(page.locator('#paletteFab')).toBeVisible();
+    await page.waitForTimeout(600);
+  };
 
-    expect((await dockState(page)).retracted, 'it starts in view').toBe(false);
+  /* The sections where it lay over a control of the page. */
+  for (const section of ['upload', 'neural', 'safeguards', 'audit']) {
+    test(`stands beside the navigation, inside its band, on ${section}`, async ({ page }) => {
+      await open(page, section);
+      const at = await band(page);
+      expect(at.dock.top, 'no higher than the navigation').toBeGreaterThanOrEqual(at.nav.top - 0.5);
+      expect(at.dock.bottom, 'no lower than the navigation').toBeLessThanOrEqual(at.nav.bottom + 0.5);
+      expect(Math.abs((at.dock.top + at.dock.bottom) - (at.nav.top + at.nav.bottom)), 'centred on the band').toBeLessThanOrEqual(1);
+      const gap = at.dock.left - at.nav.right;
+      expect(gap, 'the navigation ends short of it').toBeGreaterThanOrEqual(6);
+      expect(gap, 'and no further than that').toBeLessThanOrEqual(12);
+      expect(Math.round(at.width - at.dock.right), 'the margin the navigation keeps on its other side').toBe(Math.round(at.nav.left));
+      expect(at.reached, 'a press on it reaches it').toBe(true);
+    });
+  }
 
+  test('stays where it is as the page is read down and back', async ({ page }) => {
+    await open(page, 'neural');
+    const before = await band(page);
     await page.evaluate(() => window.scrollTo(0, 600));
-    await expect.poll(async () => (await dockState(page)).retracted,
-      { message: 'moving down the page must retract it' }).toBe(true);
-
-    await page.evaluate(() => window.scrollTo(0, 200));
-    await expect.poll(async () => (await dockState(page)).retracted,
-      { message: 'moving back up must return it' }).toBe(false);
+    await page.waitForTimeout(500);
+    const down = await band(page);
+    expect(down.dock, 'reading down does not move it').toEqual(before.dock);
+    expect([down.opacity, down.reached], 'or take it away').toEqual(['1', true]);
+    await page.evaluate(() => window.scrollTo(0, 120));
+    await page.waitForTimeout(500);
+    expect((await band(page)).dock).toEqual(before.dock);
   });
 
-  test('never leaves while its own menu is open', async ({ page }) => {
-    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-    await page.goto('/#/sandbox/demo@main/editor');
-    await page.reload();
-    await page.locator('#page-work.active').waitFor();
-    await ui.openTab(page, 'neural');
-    await page.waitForTimeout(900);
-
+  test('its menu opens over the page, above the band, and Escape hands the press back', async ({ page }) => {
+    await open(page, 'upload');
     await page.locator('#paletteFab').click();
-    await expect(page.locator('#fabMenu')).toBeVisible();
-
-    await page.evaluate(() => window.scrollTo(0, 700));
-    await page.waitForTimeout(400);
-    const state = await dockState(page);
-    expect(state.retracted, 'an open menu keeps its control on screen').toBe(false);
-    expect(state.expanded).toBe('true');
+    const menu = page.locator('#fabMenu');
+    await expect(menu).toBeVisible();
+    const at = await band(page);
+    /* Measured once it has arrived: it rises into place a little smaller than it ends. */
+    await expect.poll(async () => { const box = await menu.boundingBox(); return Math.round(box.x + box.width); },
+      { message: 'ending where the button ends' }).toBe(Math.round(at.dock.right));
+    const box = await menu.boundingBox();
+    expect(box.y + box.height, 'the menu ends above the band').toBeLessThanOrEqual(at.nav.top + 0.5);
+    expect(box.x, 'inside the screen').toBeGreaterThanOrEqual(0);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(page.locator('#paletteFab')).toBeFocused();
   });
 
-  /*
-   * A dialog just finished is a reader between actions, not one reading down
-   * the page: the floating action is back once the dialog closes, wherever
-   * the page was scrolled. Opened here from the palette, so nothing on the
-   * way scrolls the page back up.
-   */
-  test('returns once a dialog closes, wherever the page was scrolled', async ({ page }) => {
-    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-    await page.goto('/#/sandbox/demo@main/editor');
-    await page.reload();
-    await page.locator('#page-work.active').waitFor();
-    await ui.openTab(page, 'neural');
-    await page.waitForTimeout(900);
-
-    await page.evaluate(() => window.scrollTo(0, 600));
-    await expect.poll(async () => (await dockState(page)).retracted).toBe(true);
-    const place = await page.evaluate(() => window.scrollY);
-    await page.keyboard.press('Control+k');
-    await expect(ui.palette(page)).toBeFocused();
-    await ui.palette(page).fill('Settings');
-    await page.keyboard.press('Enter');
-    const settings = ui.dialog(page, 'Settings');
-    await expect(settings).toBeVisible();
-    await settings.getByRole('button', { name: 'Done', exact: true }).click();
-    await expect(settings).toBeHidden();
-    await expect.poll(async () => (await dockState(page)).retracted,
-      { message: 'a dialog just finished must bring it back' }).toBe(false);
-    expect(await page.evaluate(() => window.scrollY), 'the page is where the reader left it').toBe(place);
+  test('with nothing to carry, the navigation has the whole band', async ({ page }) => {
+    await open(page, 'files');
+    const carried = await band(page);
+    await page.evaluate(() => { document.querySelector('#paletteFab').hidden = true; });
+    const alone = await band(page);
+    expect(Math.round(alone.width - alone.nav.right), 'the same margin on both sides').toBe(Math.round(alone.nav.left));
+    expect(alone.nav.right, 'wider than with the button beside it').toBeGreaterThan(carried.nav.right + 40);
   });
 
-  test('is never focusable while it is out of sight', async ({ page }) => {
-    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-    await page.goto('/#/sandbox/demo@main/editor');
-    await page.reload();
-    await page.locator('#page-work.active').waitFor();
-    await ui.openTab(page, 'neural');
-    await page.waitForTimeout(900);
-
-    await page.evaluate(() => window.scrollTo(0, 600));
-    await expect.poll(async () => (await dockState(page)).retracted).toBe(true);
-
-    await page.locator('#paletteFab').focus();
-    await expect.poll(async () => (await dockState(page)).onScreen,
-      { message: 'focus has to bring it back rather than land on something invisible' }).toBe(true);
-  });
+  for (const section of ['upload', 'safeguards', 'commits']) {
+    test(`the end of ${section} scrolls clear of the band`, async ({ page }) => {
+      await open(page, section);
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await page.waitForTimeout(500);
+      const reading = await page.evaluate(name => {
+        const pane = document.querySelector(`#tab-${name}`).getBoundingClientRect();
+        return { end: pane.bottom, height: pane.height, navTop: document.querySelector('#bottomNav').getBoundingClientRect().top };
+      }, section);
+      expect(reading.height, 'the section is on the page').toBeGreaterThan(100);
+      expect(reading.end, 'the section ends above the band').toBeLessThanOrEqual(reading.navTop);
+    });
+  }
 });
 
 /*
@@ -1106,40 +1158,38 @@ test('a message never covers the bottom navigation', async ({ page }) => {
  * lost, so every phone toast stayed see-through: the Neural gesture hint
  * showed the header's text through its own.
  */
-for (const design of ['nebula', 'obsidian']) {
-  for (const theme of ['dark', 'light']) {
-    test(`a phone message is solid in ${design} ${theme}`, async ({ page }) => {
-      test.skip(page.viewportSize().width > 900, 'on a wider screen the message sits beside content, over the page ground');
-      await page.addInitScript(([chosen, mode]) => {
-        localStorage.setItem('nv_theme', mode);
-        localStorage.setItem('nv_settings', JSON.stringify({ motion: true, design: chosen }));
-      }, [design, theme]);
-      await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
-      await page.goto('/#/sandbox/demo@main/files');
-      await page.locator('#page-work.active').waitFor();
+for (const theme of ['dark', 'light']) {
+  test(`a phone message is solid in ${theme}`, async ({ page }) => {
+    test.skip(page.viewportSize().width > 900, 'on a wider screen the message sits beside content, over the page ground');
+    await page.addInitScript(mode => {
+      localStorage.setItem('nv_theme', mode);
+      localStorage.setItem('nv_settings', JSON.stringify({ motion: true }));
+    }, theme);
+    await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+    await page.goto('/#/sandbox/demo@main/files');
+    await page.locator('#page-work.active').waitFor();
 
-      await (await ui.action(page, 'Refresh repo')).click();
-      const message = page.locator('#toasts .toast').last();
-      await expect(message).toBeVisible();
-      await expect(message).toContainText('Refreshed');
-      const look = await message.evaluate(element => {
-        const style = getComputedStyle(element);
-        const probe = document.createElement('canvas').getContext('2d');
-        probe.fillStyle = style.backgroundColor;
-        probe.fillRect(0, 0, 1, 1);
-        return {
-          alpha: probe.getImageData(0, 0, 1, 1).data[3],
-          filter: style.backdropFilter,
-          animation: style.animationName,
-          root: document.documentElement.dataset.design + ' ' + document.documentElement.dataset.theme
-        };
-      });
-      expect(look.root).toBe(`${design} ${theme}`);
-      expect(look.alpha, 'nothing behind the message shows through it').toBe(255);
-      expect(look.filter).toBe('none');
-      expect(look.animation, 'it drops from the top it lives at').toBe('toastDrop');
+    await (await ui.action(page, 'Refresh repo')).click();
+    const message = page.locator('#toasts .toast').last();
+    await expect(message).toBeVisible();
+    await expect(message).toContainText('Refreshed');
+    const look = await message.evaluate(element => {
+      const style = getComputedStyle(element);
+      const probe = document.createElement('canvas').getContext('2d');
+      probe.fillStyle = style.backgroundColor;
+      probe.fillRect(0, 0, 1, 1);
+      return {
+        alpha: probe.getImageData(0, 0, 1, 1).data[3],
+        filter: style.backdropFilter,
+        animation: style.animationName,
+        theme: document.documentElement.dataset.theme
+      };
     });
-  }
+    expect(look.theme).toBe(theme);
+    expect(look.alpha, 'nothing behind the message shows through it').toBe(255);
+    expect(look.filter).toBe('none');
+    expect(look.animation, 'it drops from the top it lives at').toBe('toastDrop');
+  });
 }
 
 test('a message does not move for a reader who asked for less motion', async ({ page }) => {
@@ -1502,13 +1552,16 @@ test('safeguards open from the sidebar on a desktop, as their own section, and t
 });
 
 /*
- * Inside the plate on a laptop screen: the rail's foot -- the boundary and who
- * is signed in -- and the workbench's two panes all sit within the frame, the
- * panes a gutter in from every edge, and the section tabs never leave one or
- * two of their number alone on a line.
+ * On a laptop screen the shell fills the window and what stands in it keeps
+ * its distance: the rail's foot -- the boundary and who is signed in -- stays
+ * inside the rail, the rail ends at the window's bottom edge, and the
+ * workbench's two panes sit one gutter in from the bar above them, from the
+ * rail, and from the window's right and bottom edges. A gutter and no more:
+ * beyond it the window has nothing left unused. The section tabs never leave
+ * one or two of their number alone on a line.
  */
 for (const [width, height] of [[1280, 720], [1140, 720], [1440, 900]]) {
-  test(`at ${width}x${height} the rail and the workbench sit inside the frame`, async ({ page }) => {
+  test(`at ${width}x${height} the rail and the workbench fill the window, a gutter apart`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
     await page.goto('/#/sandbox/demo@main/pulls');
@@ -1517,19 +1570,23 @@ for (const [width, height] of [[1280, 720], [1140, 720], [1440, 900]]) {
       const rect = node.getBoundingClientRect();
       return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     });
-    const plate = await box('#shellPlate');
     const bar = await box('#page-work .topbar');
     const foot = await box('#navRail .nv-rail-foot');
     const rail = await box('#navRail');
-    expect(foot.bottom, 'the rail foot stays in the frame').toBeLessThanOrEqual(rail.bottom + 0.5);
-    expect(rail.bottom).toBeLessThanOrEqual(plate.bottom + 0.5);
+    expect(foot.bottom, 'the rail foot stays in the rail').toBeLessThanOrEqual(rail.bottom + 0.5);
+    expect(Math.abs(rail.bottom - height), 'the rail ends at the bottom edge of the window').toBeLessThanOrEqual(0.5);
+    expect(Math.abs(bar.right - width), 'the bar ends at the right edge of the window').toBeLessThanOrEqual(0.5);
+    const gutter = (distance, what) => {
+      expect(distance, `${what}: at least a gutter`).toBeGreaterThanOrEqual(10);
+      expect(distance, `${what}: a gutter, not a margin`).toBeLessThanOrEqual(24);
+    };
     for (const pane of ['#page-work .side', '#page-work .main-pane']) {
       const rect = await box(pane);
-      expect(rect.top - bar.bottom, `${pane} starts a gutter below the bar`).toBeGreaterThanOrEqual(10);
-      expect(plate.bottom - rect.bottom, `${pane} ends a gutter above the frame`).toBeGreaterThanOrEqual(10);
+      gutter(rect.top - bar.bottom, `${pane} under the bar`);
+      gutter(height - rect.bottom, `${pane} above the bottom edge of the window`);
     }
-    expect((await box('#page-work .side')).left - rail.right, 'the file tree stands off the rail').toBeGreaterThanOrEqual(10);
-    expect(plate.right - (await box('#page-work .main-pane')).right, 'the pane stands off the frame').toBeGreaterThanOrEqual(10);
+    gutter((await box('#page-work .side')).left - rail.right, 'the file tree beside the rail');
+    gutter(width - (await box('#page-work .main-pane')).right, 'the pane beside the right edge of the window');
     const rows = await page.locator('#deskTabs .tab-group').first().evaluate(group => {
       const lines = new Map();
       for (const tab of group.querySelectorAll('.tab')) {

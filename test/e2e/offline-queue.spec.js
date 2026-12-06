@@ -123,7 +123,7 @@ test('clearing this browser\'s data empties the queue and its bar: nothing queue
   const { sent } = await files(page, mode);
   await commitOffline(page, 'src/a.js', 1);
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#clearLocalBtn').click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
   await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
   await page.keyboard.press('Escape');
   await expect(page.locator('#netBar')).toBeHidden();

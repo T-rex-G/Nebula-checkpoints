@@ -34,9 +34,8 @@ import type { ArtworkPiece, ArtworkReading } from './artwork.ts';
 
 /*
  * The plasma's five temperatures, coolest to hottest, and the colours of the
- * horizon's rim, its haze and its dust. Nebula burns in the product's violets
- * and magentas; Obsidian in white, silver and graphite. The section is a
- * night sky in either theme, so there is no light palette.
+ * horizon's rim, its haze and its dust: white, silver and graphite. The
+ * section is a night sky in either theme, so there is no light palette.
  */
 type Rgb = readonly [number, number, number];
 interface Palette {
@@ -46,15 +45,9 @@ interface Palette {
   readonly corona: readonly [Rgb, Rgb];
   readonly dust: number;
 }
-const PALETTE: Readonly<Record<'nebula' | 'obsidian', Palette>> = Object.freeze({
-  nebula: {
-    plasma: [[0.07, 0.05, 0.16], [0.30, 0.14, 0.62], [1.25, 0.86, 1.6], [1.3, 0.26, 1.08], [0.72, 0.05, 0.44]],
-    rim: [0xd8b4fe, 0x8b5cf6], corona: [[0.03, 0.03, 0.12], [0.26, 0.07, 0.36]], dust: 0xe9d5ff
-  },
-  obsidian: {
-    plasma: [[0.07, 0.07, 0.08], [0.22, 0.23, 0.25], [1.3, 1.28, 1.24], [0.86, 0.87, 0.9], [0.44, 0.45, 0.5]],
-    rim: [0xf5f5f4, 0xa8a29e], corona: [[0.03, 0.03, 0.035], [0.2, 0.2, 0.22]], dust: 0xe7e5e4
-  }
+const PALETTE = Object.freeze<Palette>({
+  plasma: [[0.07, 0.07, 0.07], [0.23, 0.23, 0.23], [1.28, 1.28, 1.28], [0.88, 0.88, 0.88], [0.46, 0.46, 0.46]],
+  rim: [0xf5f5f5, 0xa3a3a3], corona: [[0.03, 0.03, 0.03], [0.2, 0.2, 0.2]], dust: 0xe5e5e5
 });
 
 /* The horizon's radius in scene units; the shot that frames the page's arc solves against it. */
@@ -317,7 +310,7 @@ function build(renderer: THREE.WebGLRenderer, low: boolean): Scene {
 }
 
 export class NebulaSingularity extends HTMLElement implements ArtworkPiece {
-  static get observedAttributes(): string[] { return ['design', 'density', 'theme']; }
+  static get observedAttributes(): string[] { return ['density', 'theme']; }
 
   #progress = 0;
   #horizon: Horizon | null = null;
@@ -427,14 +420,13 @@ export class NebulaSingularity extends HTMLElement implements ArtworkPiece {
 
   attributeChangedCallback(name: string, before: string | null, after: string | null): void {
     if (!this.#built || this.#failed || before === after) return;
-    if (name === 'design') this.paint();
-    else if (name === 'theme' && !this.#frame) this.render(0);
+    if (name === 'theme' && !this.#frame) this.render(0);
   }
 
   paint(): void {
     const drawing = this.#drawing;
     if (!drawing) return;
-    const palette = PALETTE[this.getAttribute('design') === 'obsidian' ? 'obsidian' : 'nebula'];
+    const palette = PALETTE;
     for (const plasma of [...drawing.disks, ...drawing.farDisks]) {
       palette.plasma.forEach((rgb, index) => plasma.colours[index]?.set(...rgb));
     }

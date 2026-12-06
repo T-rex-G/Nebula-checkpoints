@@ -9,7 +9,7 @@
  * be read without colour and without a pointer, every repository named leads
  * to its audit, a repository nothing has read is named as such, a store that
  * did not answer is never drawn as a clean workspace, the card fits a phone in
- * both presets and both themes, and a deployment that does not offer it draws
+ * both themes, and a deployment that does not offer it draws
  * nothing at all.
  */
 
@@ -303,31 +303,29 @@ test('a deployment that does not offer the posture draws none of it', async ({ p
   expect(asked).toBe(0);
 });
 
-test('the card fits a phone in both presets and both themes', async ({ page }) => {
+test('the card fits a phone in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   const card = await overview(page);
-  for (const design of ['nebula', 'obsidian']) {
-    for (const theme of ['dark', 'light']) {
-      await page.evaluate(([d, t]) => { document.documentElement.dataset.design = d; document.documentElement.dataset.theme = t; }, [design, theme]);
-      await settled(page);
-      const faults = await card.evaluate(root => {
-        const box = root.getBoundingClientRect();
-        const problems = [];
-        if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
-        for (const node of root.querySelectorAll('.pp-tile, .pp-week, .pp-repo, .pp-cat, .pp-legend, .pp-chip, .pp-chart-svg')) {
-          const b = node.getBoundingClientRect();
-          if (b.width === 0) continue;
-          if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the card`);
-          if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === 'visible') problems.push(`${node.className} overflows`);
-        }
-        const bars = [...root.querySelectorAll('.pp-bar-opened, .pp-bar-fixed')].map(bar => getComputedStyle(bar).fill);
-        if (new Set(bars).size < 2) problems.push('opened and fixed share one colour');
-        const text = getComputedStyle(root.querySelector('.pp-week')).color;
-        if (!text || text === 'rgba(0, 0, 0, 0)') problems.push('the headline has no ink');
-        return problems;
-      });
-      expect(faults, `${design} ${theme}`).toEqual([]);
-    }
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
+    await settled(page);
+    const faults = await card.evaluate(root => {
+      const box = root.getBoundingClientRect();
+      const problems = [];
+      if (document.documentElement.scrollWidth > window.innerWidth) problems.push('page scrolls sideways');
+      for (const node of root.querySelectorAll('.pp-tile, .pp-week, .pp-repo, .pp-cat, .pp-legend, .pp-chip, .pp-chart-svg')) {
+        const b = node.getBoundingClientRect();
+        if (b.width === 0) continue;
+        if (b.left < box.left - 1 || b.right > box.right + 1) problems.push(`${node.className} leaves the card`);
+        if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX === 'visible') problems.push(`${node.className} overflows`);
+      }
+      const bars = [...root.querySelectorAll('.pp-bar-opened, .pp-bar-fixed')].map(bar => getComputedStyle(bar).fill);
+      if (new Set(bars).size < 2) problems.push('opened and fixed share one colour');
+      const text = getComputedStyle(root.querySelector('.pp-week')).color;
+      if (!text || text === 'rgba(0, 0, 0, 0)') problems.push('the headline has no ink');
+      return problems;
+    });
+    expect(faults, theme).toEqual([]);
   }
 });
 

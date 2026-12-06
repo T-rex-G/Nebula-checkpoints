@@ -272,7 +272,7 @@ test('privacy cleanup clears the feed and rejects a response that arrives afterw
   await expect(feed(page)).toContainText('Reading recent activity');
   /* The reader clears this browser's data from Settings while the read is on its way. */
   await (await ui.action(page, 'Settings')).click();
-  await page.locator('#clearLocalBtn').click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
   await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
   await page.keyboard.press('Escape');
   const received = page.waitForResponse(response => response.url().includes('/api/activity/recent'));

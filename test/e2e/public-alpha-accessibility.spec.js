@@ -76,10 +76,16 @@ test('required alpha screens have no critical or serious axe violations', async 
 
   await (await ui.action(page, 'Command palette')).focus();
   await (await ui.action(page, 'Settings')).click();
-  await expect(page.locator('[data-alpha-privacy-action="disconnect"]')).toBeVisible();
-  await expect(page.locator('[data-alpha-privacy-action="delete"]')).toBeVisible();
+  /* Every section of Settings is held to the same floor, as a reader passes through them. */
+  for (const section of ['Appearance', 'Editor', 'Connections', 'Data', 'About']) {
+    await expect(await ui.settingsSection(page, section)).toBeVisible();
+    await expectNoHighImpactViolations(page, `settings: ${section}`);
+  }
+  const privacy = await ui.settingsSection(page, 'Privacy');
+  await expect(privacy.locator('[data-alpha-privacy-action="disconnect"]')).toBeVisible();
+  await expect(privacy.locator('[data-alpha-privacy-action="delete"]')).toBeVisible();
   await expectNoHighImpactViolations(page, 'disconnect and delete controls');
-  await page.locator('[data-alpha-privacy-action="delete"]').click();
+  await privacy.locator('[data-alpha-privacy-action="delete"]').click();
   await expect(ui.dialog(page, 'Delete alpha data')).toBeVisible();
   await expectNoHighImpactViolations(page, 'delete confirmation');
 });
@@ -176,9 +182,14 @@ test('keyboard-only tester path exposes visible focus and status announcements',
    * key that never arrived.
    */
   await expect(ui.dialog(page, 'Settings')).toBeVisible();
+  /* By keyboard alone: from the dialog's first focus to the list of sections, along it to Privacy, and into its pane. */
+  const sections = ui.dialog(page, 'Settings').getByRole('tablist', { name: 'Settings sections' });
+  await ui.focusAndConfirm(expect, sections.getByRole('tab', { selected: true }));
+  for (let step = 0; step < 6 && !(await sections.getByRole('tab', { name: 'Privacy', exact: true }).getAttribute('aria-selected') === 'true'); step += 1) await page.keyboard.press('ArrowDown');
+  await expect(sections.getByRole('tab', { name: 'Privacy', exact: true })).toBeFocused();
   const disconnect = await ui.focusAndConfirm(
     expect,
-    page.locator('[data-alpha-privacy-action="disconnect"]')
+    ui.dialog(page, 'Settings').getByRole('tabpanel', { name: 'Privacy', exact: true }).locator('[data-alpha-privacy-action="disconnect"]')
   );
   await disconnect.press('Enter');
   /*

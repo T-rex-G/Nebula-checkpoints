@@ -5,7 +5,7 @@
  * where they meet the document.
  */
 import type { EditorSettings } from '../../platform/page-state.ts';
-import { isDesign, nextTheme, radioStep, revealCircle, settingsFrom, themeColor, type Design } from './appearance.ts';
+import { appearanceFrom, isAppearance, nextTheme, radioStep, resolveTheme, revealCircle, settingsFrom, themeColor, type AppearanceChoice, type Theme } from './appearance.ts';
 import { field } from '../../platform/values.ts';
 
 interface Box {
@@ -16,7 +16,7 @@ interface Box {
 }
 
 interface Choice {
-  readonly dataset: { readonly designChoice?: string };
+  readonly dataset: { readonly appearanceChoice?: string };
   setAttribute(name: string, value: string): void;
   tabIndex: number;
   focus?(): void;
@@ -30,14 +30,18 @@ interface ViewTransition {
 
 export interface AppearanceDeps {
   readonly root: {
-    readonly dataset: { theme?: string; design?: string; motion?: string };
+    readonly dataset: { theme?: string; appearance?: string; motion?: string };
     readonly style: { setProperty(name: string, value: string): void };
     readonly classList: { add(name: string): void; remove(name: string): void };
     animate?(keyframes: unknown, options: unknown): unknown;
   };
   /* The browser chrome's colour, where the page sets one. */
   readonly themeMeta: () => { content: string } | null;
-  readonly designChoices: () => readonly Choice[];
+  /* The appearance choices showing, wherever they are drawn. */
+  readonly appearanceChoices: () => readonly Choice[];
+  /* Whether the device asks for a light theme, and a call whenever that changes. */
+  readonly systemPrefersLight: () => boolean;
+  readonly onSystemThemeChange: (listener: () => void) => void;
   readonly themeSwitches: () => readonly { setAttribute(name: string, value: string): void }[];
   /* The logo's animated drawings, paused with motion. */
   readonly logos: () => readonly { pauseAnimations(): void; unpauseAnimations(): void }[];
@@ -55,11 +59,14 @@ export interface AppearanceDeps {
 export interface Appearance {
   load(): void;
   apply(): void;
-  setDesign(next: unknown, origin?: unknown): void;
+  /* The appearance chosen: the system's, light or dark. */
+  choice(): AppearanceChoice;
+  setAppearance(next: unknown, origin?: unknown): void;
+  /* The other theme from the one showing, chosen outright. */
   toggleTheme(origin?: unknown): void;
-  /* A press inside the page: a theme switch or a design choice. */
+  /* A press inside the page: a theme switch or an appearance choice. */
   onClick(target: { closest(selector: string): unknown } | null): void;
-  /* A key on a design choice: the arrows move the choice, as in any radio group. Whether it was used. */
+  /* A key on an appearance choice: the arrows move the choice, as in any radio group. Whether it was used. */
   onKey(target: { closest?(selector: string): unknown } | null, key: string): boolean;
 }
 
@@ -74,8 +81,8 @@ function boxOf(origin: unknown): Box | null {
   return typeof left === 'number' && typeof top === 'number' && typeof width === 'number' && typeof height === 'number' ? { left, top, width, height } : null;
 }
 
-/* The design a choice names. */
-const choiceOf = (choice: unknown): unknown => field(field(choice, 'dataset'), 'designChoice');
+/* The appearance a choice names. */
+const choiceOf = (choice: unknown): unknown => field(field(choice, 'dataset'), 'appearanceChoice');
 const THEME_KEY = 'nv_theme';
 
 export function createAppearance(deps: AppearanceDeps): Appearance {
@@ -87,9 +94,31 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
     try { const storage = deps.storage(); if (storage) storage.setItem(key, value); } catch { /* not kept: the look still changes */ }
   };
 
+  /*
+   * The appearance the reader last asked for. A change of theme that is
+   * revealed is made a frame after it is asked for, so what is wanted and
+   * what the document wears can differ for that frame: every decision here
+   * is made from what is wanted, and a change that is no longer wanted when
+   * its frame comes is not made.
+   */
+  let wanted: AppearanceChoice = 'system';
+
   function paintThemeColor(): void {
     const meta = deps.themeMeta();
-    if (meta) meta.content = themeColor(root.dataset.design, root.dataset.theme);
+    if (meta) meta.content = themeColor(root.dataset.theme);
+  }
+
+  /* The document dressed in a theme, and every control that shows the theme or the choice told so. */
+  function dress(theme: Theme): void {
+    root.dataset.theme = theme;
+    root.dataset.appearance = wanted;
+    paintThemeColor();
+    for (const control of deps.themeSwitches()) control.setAttribute('aria-checked', String(theme === 'dark'));
+    for (const choice of deps.appearanceChoices()) {
+      const on = choice.dataset.appearanceChoice === wanted;
+      choice.setAttribute('aria-checked', String(on));
+      choice.tabIndex = on ? 0 : -1;
+    }
   }
 
   function reveal(change: () => void, origin: unknown): void {
@@ -108,19 +137,8 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
   }
 
   function apply(): void {
-    if (!isDesign(deps.settings().design)) deps.mutateSettings(settings => { settings.design = 'nebula'; });
     const settings = deps.settings();
-    const designChanged = root.dataset.design !== settings.design;
-    root.dataset.design = settings.design;
     paintThemeColor();
-    if (designChanged) {
-      for (const choice of deps.designChoices()) {
-        const on = choice.dataset.designChoice === settings.design;
-        choice.setAttribute('aria-checked', String(on));
-        choice.tabIndex = on ? 0 : -1;
-      }
-      deps.repaintVisuals();
-    }
     root.style.setProperty('--ed-font', `${settings.fontSize / 16}rem`);
     root.style.setProperty('--ed-family', `'${settings.editorFont}', ui-monospace, monospace`);
     root.dataset.motion = settings.motion ? 'on' : 'off';
@@ -137,9 +155,16 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
   }
 
   function load(): void {
-    /* As theme-boot.js reads it: dark or light, and nothing else. */
-    const theme = read(THEME_KEY);
-    if (theme === 'dark' || theme === 'light') root.dataset.theme = theme;
+    /* As theme-boot.js reads it: light or dark where one was chosen, and the system's otherwise. */
+    wanted = appearanceFrom(read(THEME_KEY));
+    dress(resolveTheme(wanted, deps.systemPrefersLight()));
+    deps.onSystemThemeChange(() => {
+      if (wanted !== 'system') return;
+      const theme = resolveTheme('system', deps.systemPrefersLight());
+      if (theme === root.dataset.theme) return;
+      dress(theme);
+      deps.repaintVisuals();
+    });
     let stored: unknown = null;
     /* Kept settings that cannot be read are no settings, but they were kept: the system's wish for less motion does not replace them. */
     try { stored = JSON.parse(read(SETTINGS_KEY) || 'null'); } catch { stored = 'unreadable'; }
@@ -148,47 +173,49 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
     apply();
   }
 
-  function setDesign(next: unknown, origin?: unknown): void {
-    if (!isDesign(next) || deps.settings().design === next) return;
-    const design: Design = next;
-    reveal(() => {
-      deps.mutateSettings(settings => { settings.design = design; });
-      apply();
-    }, origin);
+  function setAppearance(next: unknown, origin?: unknown): void {
+    if (!isAppearance(next) || next === wanted) return;
+    const choice: AppearanceChoice = next;
+    wanted = choice;
+    /* The choice is the reader's from the moment it is made, whenever the document comes to wear it. */
+    keep(THEME_KEY, choice);
+    const theme = resolveTheme(choice, deps.systemPrefersLight());
+    const change = (): void => {
+      /* Another appearance has been asked for since: this one is not made over it. */
+      if (wanted !== choice) return;
+      dress(theme);
+      /* What draws itself has its own palettes; it follows the theme like everything else. */
+      deps.repaintVisuals();
+    };
+    /* A choice that leaves the theme as it is has nothing to reveal. */
+    if (theme === root.dataset.theme) change(); else reveal(change, origin);
   }
 
   function toggleTheme(origin?: unknown): void {
-    const next = nextTheme(root.dataset.theme);
-    reveal(() => {
-      root.dataset.theme = next;
-      paintThemeColor();
-      keep(THEME_KEY, next);
-      for (const control of deps.themeSwitches()) control.setAttribute('aria-checked', String(next === 'dark'));
-      /* The artwork has its own palettes; it follows the toggle like everything else. */
-      deps.repaintVisuals();
-    }, origin);
+    /* The other theme from the one wanted, which is the one showing unless a change is on its way. */
+    setAppearance(nextTheme(resolveTheme(wanted, deps.systemPrefersLight())), origin);
   }
 
   function onClick(target: { closest(selector: string): unknown } | null): void {
     if (!target) return;
     const toggle = target.closest('.theme-toggle');
     if (toggle) toggleTheme(toggle);
-    const choice = target.closest('[data-design-choice]');
-    if (choice) setDesign(choiceOf(choice), choice);
+    const choice = target.closest('[data-appearance-choice]');
+    if (choice) setAppearance(choiceOf(choice), choice);
   }
 
   function onKey(target: { closest?(selector: string): unknown } | null, key: string): boolean {
-    const choice = target && typeof target.closest === 'function' ? target.closest('[data-design-choice]') : null;
+    const choice = target && typeof target.closest === 'function' ? target.closest('[data-appearance-choice]') : null;
     if (!choice) return false;
     const step = radioStep(key);
     if (!step) return false;
-    const all = deps.designChoices();
+    const all = deps.appearanceChoices();
     const next = all[(all.findIndex(item => item === choice) + step + all.length) % all.length];
     if (!next) return false;
     if (next.focus) next.focus();
-    setDesign(next.dataset.designChoice, next);
+    setAppearance(next.dataset.appearanceChoice, next);
     return true;
   }
 
-  return { load, apply, setDesign, toggleTheme, onClick, onKey };
+  return { load, apply, choice: () => wanted, setAppearance, toggleTheme, onClick, onKey };
 }

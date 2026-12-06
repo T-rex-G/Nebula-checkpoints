@@ -87,8 +87,9 @@ test('offline repository access is opt-in and account switching purges scoped ca
   await expect(page.locator('#page-work')).toHaveClass(/active/);
   await expect(page.getByRole('combobox', { name: 'Repository branch' }).locator('option')).toHaveCount(1);
   await (await ui.action(page, 'Settings')).click();
-  const toggle = page.locator('#setOfflineRepo');
+  const toggle = ui.toggle(await ui.settingsSection(page, 'Data'), 'Enable offline access for this repository');
   await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
   await toggle.check();
   await page.locator('#modalOk').click();
 
@@ -114,7 +115,7 @@ test('taking a repository out of offline use deletes the private caches and says
   await expect(page.locator('#page-work')).toHaveClass(/active/);
   await expect(page.getByRole('combobox', { name: 'Repository branch' }).locator('option')).toHaveCount(1);
   await (await ui.action(page, 'Settings')).click();
-  const toggle = page.locator('#setOfflineRepo');
+  const toggle = ui.toggle(await ui.settingsSection(page, 'Data'), 'Enable offline access for this repository');
   await toggle.check();
   await expect(page.locator('.toast').filter({ hasText: 'Offline access enabled for this repository' })).toBeVisible();
   await page.evaluate(scopeValue => caches.open(`nv-api-${scopeValue}`), scope);

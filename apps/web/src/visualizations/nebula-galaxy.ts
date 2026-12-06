@@ -197,41 +197,25 @@ void main() {
 }`;
 
 /*
- * Per design preset. Nebula draws the spiral in the product's violets and
- * magentas; Obsidian in silver on obsidian and graphite on quartz, the way a
- * long-exposure photograph of a galaxy reads on a screen built from stone.
+ * The spiral in each theme: silver on black and graphite on the light ground,
+ * the way a long-exposure photograph of a galaxy reads in print.
  */
-type Preset = 'nebula' | 'obsidian';
 type Shade = 'dark' | 'light';
 interface Palette {
   readonly core: number; readonly inner: number; readonly mid: number;
   readonly deep: number; readonly mag: number; readonly crim: number;
   readonly exposure: number;
 }
-const PALETTE: Readonly<Record<Preset, Readonly<Record<Shade, Palette>>>> = Object.freeze({
-  nebula: {
-    dark: {
-      core:  0xfff6ff, inner: 0xd8c4ff, mid: 0x8b5cf6,
-      deep:  0x5b2fd6, mag:   0xd946ef, crim: 0xe0218a,
-      exposure: 1.35
-    },
-    light: {
-      core:  0x2e1065, inner: 0x7c3aed, mid: 0x6d28d9,
-      deep:  0x4c1d95, mag:   0xa21caf, crim: 0x9d174d,
-      exposure: 1.0
-    }
+const PALETTE: Readonly<Record<Shade, Palette>> = Object.freeze({
+  dark: {
+    core:  0xffffff, inner: 0xe8e8e8, mid: 0xb0b0b0,
+    deep:  0x626262, mag:   0xd4d4d4, crim: 0x929292,
+    exposure: 1.15
   },
-  obsidian: {
-    dark: {
-      core:  0xffffff, inner: 0xe6e8ec, mid: 0xaab0ba,
-      deep:  0x5c626c, mag:   0xcfd3da, crim: 0x8b929d,
-      exposure: 1.15
-    },
-    light: {
-      core:  0x1c1917, inner: 0x44403c, mid: 0x78716c,
-      deep:  0x57534e, mag:   0xa8a29e, crim: 0x8a817a,
-      exposure: 0.95
-    }
+  light: {
+    core:  0x171717, inner: 0x404040, mid: 0x737373,
+    deep:  0x525252, mag:   0xa3a3a3, crim: 0x858585,
+    exposure: 0.95
   }
 });
 
@@ -268,7 +252,7 @@ interface Drawing {
 }
 
 export class NebulaGalaxy extends HTMLElement implements ArtworkPiece {
-  static get observedAttributes(): string[] { return ['theme', 'density', 'design']; }
+  static get observedAttributes(): string[] { return ['theme', 'density']; }
 
   #built = false;
   #failed = false;
@@ -388,8 +372,7 @@ export class NebulaGalaxy extends HTMLElement implements ArtworkPiece {
     const drawing = this.#drawing;
     if (!drawing) return;
     const light = (this.getAttribute('theme') || 'dark') === 'light';
-    const preset = PALETTE[this.getAttribute('design') === 'obsidian' ? 'obsidian' : 'nebula'];
-    const palette = preset[light ? 'light' : 'dark'];
+    const palette = PALETTE[light ? 'light' : 'dark'];
     const u = drawing.uniforms;
     u.uLight.value = light ? 1 : 0;
     u.uExposure.value = palette.exposure;

@@ -1,34 +1,33 @@
 /*
- * How the page looks: dark or light, the design preset, motion, and how the
- * editor writes.
+ * How the page looks: its appearance, motion, and how the editor writes.
  *
- * Two design presets, one product: Nebula (the default -- violet glass over
- * the nebula) and Obsidian (stone: near-black or quartz). The theme picks
- * dark or light within either. theme-boot.js applies the stored choices
- * before the first paint, so a reload never flashes the other look; this
- * applies them again once the page runs, keeps them, and changes them.
+ * One design system, Obsidian, in two themes. The appearance a reader
+ * chooses is light, dark, or the system's own: with the system's, the theme
+ * follows the device and changes when it does. theme-boot.js applies the
+ * stored choice before the first paint, so a reload never flashes the other
+ * theme; this applies it again once the page runs, keeps it, and changes it.
  *
- * A change of look is revealed rather than cut: the new one grows as a
+ * A change of theme is revealed rather than cut: the new one grows as a
  * circle from the control that asked for it, drawn by the browser's own view
  * transition on the compositor. Without the API, with motion off, or while a
  * layer is still leaving, the change is simply made.
  *
- * What is kept is read back only as what it may be: a design that is one of
- * the two, a size that is a number the editor can show, a theme and a font
- * the editor offers. Storage written by an older page, or by hand, is read
- * past, not applied.
+ * What is kept is read back only as what it may be: an appearance that is
+ * one of the three, a size that is a number the editor can show, a theme and
+ * a font the editor offers. Storage written by an older page, or by hand, is
+ * read past, not applied -- a design preset an older page kept among them.
  */
 import type { EditorSettings } from '../../platform/page-state.ts';
 
-export const DESIGNS = Object.freeze(['nebula', 'obsidian'] as const);
-export type Design = (typeof DESIGNS)[number];
 export type Theme = 'dark' | 'light';
 
-/* The browser's own chrome, coloured to match each look. */
-export const THEME_COLOR: Readonly<Record<Design, Readonly<Record<Theme, string>>>> = Object.freeze({
-  nebula: Object.freeze({ dark: '#06030F', light: '#F5F3FB' }),
-  obsidian: Object.freeze({ dark: '#07080A', light: '#F4F2EE' })
-});
+/* What a reader may choose: the system's theme, or one of the two whatever the system says. */
+export const APPEARANCES = Object.freeze(['system', 'light', 'dark'] as const);
+export type AppearanceChoice = (typeof APPEARANCES)[number];
+export const APPEARANCE_LABELS: Readonly<Record<AppearanceChoice, string>> = Object.freeze({ system: 'System', light: 'Light', dark: 'Dark' });
+
+/* The browser's own chrome, coloured as the page's ground in each theme. */
+export const THEME_COLOR: Readonly<Record<Theme, string>> = Object.freeze({ dark: '#0A0A0A', light: '#F3F3F3' });
 
 /* The editor's colour themes, as [CodeMirror name, what the reader is shown]. */
 export const EDITOR_THEMES: readonly (readonly [string, string])[] = Object.freeze([
@@ -40,17 +39,22 @@ export const EDITOR_FONTS: readonly string[] = Object.freeze(['DM Mono', 'JetBra
 /* The sizes the editor's text may take, in pixels: the settings' slider's own range. */
 export const FONT_SIZES = Object.freeze({ min: 11, max: 20 });
 
-export const isDesign = (value: unknown): value is Design => value === 'nebula' || value === 'obsidian';
+export const isAppearance = (value: unknown): value is AppearanceChoice => value === 'system' || value === 'light' || value === 'dark';
 
-/* Each design as Settings names and describes it. */
-export const DESIGN_LABELS: Readonly<Record<Design, Readonly<{ name: string; note: string }>>> = Object.freeze({
-  nebula: Object.freeze({ name: 'Nebula', note: 'Violet glass over the nebula' }),
-  obsidian: Object.freeze({ name: 'Obsidian', note: 'Polished stone · quartz in light' })
-});
+/* The appearance kept in storage, read as only what it may be: anything else is the system's. */
+export function appearanceFrom(stored: unknown): AppearanceChoice {
+  return stored === 'light' || stored === 'dark' ? stored : 'system';
+}
 
-/* The browser chrome's colour for a look; anything not obsidian is nebula, anything not light is dark. */
-export function themeColor(design: unknown, theme: unknown): string {
-  return THEME_COLOR[design === 'obsidian' ? 'obsidian' : 'nebula'][theme === 'light' ? 'light' : 'dark'];
+/* The theme an appearance comes to on this device. */
+export function resolveTheme(choice: AppearanceChoice, systemPrefersLight: boolean): Theme {
+  if (choice === 'system') return systemPrefersLight ? 'light' : 'dark';
+  return choice;
+}
+
+/* The browser chrome's colour for a theme; anything not light is dark. */
+export function themeColor(theme: unknown): string {
+  return THEME_COLOR[theme === 'light' ? 'light' : 'dark'];
 }
 
 /* The theme a press of the toggle turns to. */
@@ -78,8 +82,6 @@ export function settingsFrom(stored: unknown, reducedMotion: boolean): Partial<E
   if (typeof theme === 'string' && EDITOR_THEMES.some(([id]) => id === theme)) read.editorTheme = theme;
   const font = value('editorFont');
   if (typeof font === 'string' && EDITOR_FONTS.includes(font)) read.editorFont = font;
-  const design = value('design');
-  if (isDesign(design)) read.design = design;
   return read;
 }
 

@@ -5,7 +5,7 @@
  "#branchSelect",
  "#codeSearch",
  "#editorEmpty",
- "#nebula",
+ "#lightWaves",
  "#newBranchBtn",
  "#newFileBtn",
  "#nv-capability-10",
@@ -103,7 +103,9 @@
  "[data-capability-status]",
  "[data-feature]",
  "[data-nav]",
+ "[data-orientation]",
  "[data-tab]",
  "[data-trust-worst]",
+ "[data-wave-state]",
  "[role=status]"
 ]

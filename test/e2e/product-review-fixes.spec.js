@@ -79,11 +79,8 @@ for (const width of [320, 390]) {
     const filter = page.locator('#repoFilter');
     const first = page.locator('.repo-card').first();
     await expect(first).toBeVisible();
-    for (const design of ['nebula', 'obsidian']) for (const theme of ['dark', 'light']) {
-      await page.evaluate(({ design, theme }) => {
-        document.documentElement.dataset.design = design;
-        document.documentElement.dataset.theme = theme;
-      }, { design, theme });
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
       await expect(filter).toBeInViewport({ ratio: 1 });
       await expect(first).toBeInViewport({ ratio: 0.75 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -107,11 +104,8 @@ test('repository toolbar controls stay separate across its layout breakpoints', 
   await ui.enterRepositories(page);
   for (const width of [760, 768, 900, 901, 1280]) {
     await page.setViewportSize({ width, height: 844 });
-    for (const design of ['nebula', 'obsidian']) for (const theme of ['dark', 'light']) {
-      await page.evaluate(({ design, theme }) => {
-        document.documentElement.dataset.design = design;
-        document.documentElement.dataset.theme = theme;
-      }, { design, theme });
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(shade => { document.documentElement.dataset.theme = shade; }, theme);
       await expectSeparateRepositoryControls(page);
     }
   }
@@ -132,7 +126,7 @@ test('connection screen states deployment limits and a coherent least-privilege 
   await expect(login).toContainText('native push: 16 MB');
   await expect(login).toContainText('fine-grained');
   await expect(login).toContainText('selected repositories');
-  await expect(login).toContainText('Settings → GitHub App');
+  await expect(login).toContainText('Settings → Connections');
   await expect(login).toContainText('HttpOnly session cookie stored by your browser');
   await expect(login).not.toContainText(/pushes of any size|never stored in the browser|Tokens \(classic\)/i);
 });

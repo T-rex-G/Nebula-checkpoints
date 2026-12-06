@@ -17,7 +17,7 @@
 const assert = require('assert');
 const { recordingCanvas, RecordedPath } = require('./helpers/recording-canvas');
 const { addNode } = require('../apps/web/src/features/neural/graph-model.ts');
-const { paletteFor, hexAlpha } = require('../apps/web/src/features/neural/graph-paint.ts');
+const { PALETTE, hexAlpha } = require('../apps/web/src/features/neural/graph-paint.ts');
 const { drawNode, drawHub, drawAnimated } = require('../apps/web/src/features/neural/graph-renderer.ts');
 
 const scene = (nodes, extra = {}) => ({
@@ -29,13 +29,12 @@ const node = (type, extra = {}) => {
   const map = new Map();
   return { ...addNode(map, `${type}:1`, type, `${type} one`), ...extra };
 };
-const NEBULA = [paletteFor('nebula', 'dark'), paletteFor('nebula', 'light')];
 
 /* ---- The canvas never paints an absent glyph ----------------------------------------- */
 {
   /* Without Path2D no icon can be drawn: the node falls back to its mark, then its letter. */
   delete globalThis.Path2D;
-  const colors = paletteFor('nebula', 'dark');
+  const colors = PALETTE;
   const bare = recordingCanvas();
   drawNode(bare.ctx, scene([]), node('commit', { glyph: undefined, mark: undefined }), false, colors);
   assert.deepStrictEqual(bare.named('fillText'), [], 'an absent glyph must not be passed to fillText');
@@ -53,32 +52,36 @@ const NEBULA = [paletteFor('nebula', 'dark'), paletteFor('nebula', 'light')];
 
 /*
  * ---- Translucent ink -------------------------------------------------------------------
- * The pager's "next" button painted as a filled disc with its chevron gone.
- * The light palettes hand group colours over as rgb() strings, and the
- * translucency helper returned anything it could not read as hex unchanged --
- * so the button's "faint" fill was the chevron's own solid colour.
+ * The pager's "next" button painted as a filled disc with its chevron gone:
+ * a colour handed over as an rgb() string came back from the translucency
+ * helper unchanged, so the button's "faint" fill was the chevron's own solid
+ * colour. Ink takes the alpha it is asked for in whatever form it arrives.
  */
 assert.strictEqual(hexAlpha('rgb(76, 29, 149)', 0.1), 'rgba(76,29,149,0.1)', 'rgb() ink must take the requested alpha');
 assert.strictEqual(hexAlpha('rgba(10,20,30,.9)', 0.25), 'rgba(10,20,30,0.25)', 'rgba() ink must take the requested alpha');
-assert.strictEqual(hexAlpha('#8B5CF6', 0.5), 'rgba(139,92,246,0.5)');
+assert.strictEqual(hexAlpha('#2563EB', 0.5), 'rgba(37,99,235,0.5)');
 assert.strictEqual(hexAlpha('#abc', 1), 'rgba(170,187,204,1)');
-for (const colors of [paletteFor('nebula', 'light'), paletteFor('obsidian', 'light')]) {
-  const ink = colors.ink('#8B5CF6');
-  assert.match(ink, /^rgb\(/, 'the light palettes darken a group\'s colour into rgb() ink');
-  assert.match(hexAlpha(ink, .12), /^rgba\(\d+,\d+,\d+,0\.12\)$/, 'which still takes a translucency');
-}
 
 /*
- * ---- The hub is the product's violet mark --------------------------------------------
- * It was drawn under a blue halo, with a white highlight, a pale blue rim and a
- * white-and-blue N -- read on a phone as layers stacked on the node. On
- * Nebula nothing in it may be white or blue again; Obsidian's hub is graphite
- * and silver by design.
+ * ---- The hub is the product's mark, in graphite and silver ------------------------------
+ * It was once drawn under a blue halo, with a pale blue rim and a white-and-blue
+ * N -- read on a phone as layers stacked on the node. Nothing in it carries a
+ * hue: every colour the hub is drawn in is a grey.
  */
-const BANNED = ['#ffffff', '#fff', '255,255,255', '224,231,255', '191,219,254', '96,165,250', '#818cf8', '#60a5fa', '#38bdf8', '129,140,248', '56,189,248'];
-const banned = colour => BANNED.some(value => String(colour).toLowerCase().replace(/\s/g, '').includes(value) && (value !== '#fff' || /^#fff$/i.test(colour)));
+const channels = colour => {
+  const text = String(colour).toLowerCase().replace(/\s/g, '');
+  const rgb = /^rgba?\((\d+),(\d+),(\d+)/.exec(text);
+  if (rgb) return rgb.slice(1, 4).map(Number);
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text);
+  if (!hex) return null;
+  const full = hex[1].length === 3 ? hex[1].split('').map(c => c + c).join('') : hex[1];
+  return [0, 2, 4].map(at => parseInt(full.slice(at, at + 2), 16));
+};
+const grey = colour => { const c = channels(colour); return Boolean(c) && c[0] === c[1] && c[1] === c[2]; };
+assert.deepStrictEqual(['#4d4d4d', '#FFF', 'rgba(10, 10, 10, .4)', 'rgb(237,237,237)'].map(grey), [true, true, true, true]);
+assert.deepStrictEqual(['#818cf8', '#8B5CF6', 'rgba(96,165,250,.3)', 'rgb(11,10,10)', 'teal', ''].map(grey), [false, false, false, false, false, false], 'a tint is not a grey, and neither is a colour that cannot be read');
 globalThis.Path2D = RecordedPath;
-for (const colors of NEBULA) {
+for (const colors of [PALETTE]) {
   for (const active of [false, true]) {
     const hub = node('repo');
     const canvas = recordingCanvas();
@@ -92,27 +95,22 @@ for (const colors of NEBULA) {
       return [];
     });
     assert.ok(colours.length >= 8, 'the halo, the orb, its rim and the mark are drawn');
-    for (const colour of colours) assert.ok(!banned(colour), `${colors.theme}'s hub paints ${colour}`);
+    for (const colour of colours) assert.ok(grey(colour) || colour === 'transparent', `the hub paints ${colour}`);
     assert.strictEqual(canvas.named('fill').filter(entry => entry.args[0] instanceof RecordedPath).length, 4, 'the mark is its four plates');
   }
 }
-for (const design of ['nebula', 'obsidian']) {
-  for (const theme of ['dark', 'light']) {
-    const hub = paletteFor(design, theme).hub;
-    for (const key of ['halo', 'orb', 'glow', 'rim', 'rimOn', 'arc', 'arcOuter', 'light', 'deep', 'label']) {
-      assert.ok(hub[key], `${design} ${theme} must say how its hub's ${key} is drawn`);
-    }
+for (const colors of [PALETTE]) {
+  for (const key of ['halo', 'orb', 'glow', 'rim', 'rimOn', 'arc', 'arcOuter', 'light', 'deep', 'label']) {
+    assert.ok(colors.hub[key], `the palette must say how its hub's ${key} is drawn`);
   }
-}
-for (const colors of NEBULA) {
-  for (const value of JSON.stringify(colors.hub).match(/#[0-9a-f]{3,6}\b|\d+,\d+,\d+/gi)) assert.ok(!banned(value), `Nebula's hub tone holds ${value}`);
+  for (const value of JSON.stringify(colors.hub).match(/#[0-9a-f]{3,6}\b|rgba?\([^)]*\)/gi)) assert.ok(grey(value), `the hub tone holds ${value}`);
   /* And its turning arcs. */
   const hub = node('repo');
   const canvas = recordingCanvas();
   drawAnimated(canvas.ctx, scene([hub]), 1234, colors, null, hub, { minX: -1e4, minY: -1e4, maxX: 1e4, maxY: 1e4 }, true);
   const arcs = canvas.written('strokeStyle');
   assert.ok(arcs.length >= 2, 'the arcs are drawn');
-  for (const colour of arcs) assert.ok(!banned(colour), `the hub's turning arcs are ${colour}`);
+  for (const colour of arcs) assert.ok(grey(colour), `the hub's turning arcs are ${colour}`);
 }
 delete globalThis.Path2D;
 

@@ -104,15 +104,11 @@ test('read further down, the bar stays at the top of the editor, the find bar un
   expect(await meets(page, '#findInput')).toBe(true);
 });
 
-/* Each look the reader can choose: the bars over the file are solid in all of them, so the code does not show through, and in the look's own colour. */
-for (const [design, theme] of [['nebula', 'dark'], ['nebula', 'light'], ['obsidian', 'dark'], ['obsidian', 'light']]) {
-  test(`in ${design}, ${theme}, the editor's bar and the find bar are solid over the file`, async ({ page }) => {
-    await page.addInitScript(([chosen, shade]) => {
-      localStorage.setItem('nv_settings', JSON.stringify({ design: chosen }));
-      localStorage.setItem('nv_theme', shade);
-    }, [design, theme]);
+/* Each theme: the bars over the file are solid, so the code does not show through them, and neutral -- they carry no tint of any hue. */
+for (const theme of ['dark', 'light']) {
+  test(`in ${theme}, the editor's bar and the find bar are solid over the file`, async ({ page }) => {
+    await page.addInitScript(shade => { localStorage.setItem('nv_theme', shade); }, theme);
     await open(page);
-    await expect(page.locator('html')).toHaveAttribute('data-design', design);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await page.locator('#findBtn').click();
     await expect(page.locator('#findBar')).toBeVisible();
@@ -120,20 +116,17 @@ for (const [design, theme] of [['nebula', 'dark'], ['nebula', 'light'], ['obsidi
       const colour = getComputedStyle(element).backgroundColor.match(/[\d.]+/g).map(Number);
       return colour.length > 3 ? colour[3] : 1;
     });
-    expect(await alpha('.editor-bar')).toBeGreaterThanOrEqual(0.9);
-    expect(await alpha('#findBar')).toBeGreaterThanOrEqual(0.9);
-    /* One glass: the find bar blurs what passes beneath it as the editor's bar does. */
-    const glass = selector => page.locator(selector).evaluate(element => getComputedStyle(element).backdropFilter);
-    expect(await glass('#findBar')).toBe(await glass('.editor-bar'));
-    expect(await glass('#findBar')).not.toBe('none');
-    if (design === 'obsidian' && theme === 'dark') {
-      /* Obsidian is neutral: its bars carry no tint of Nebula's indigo. */
-      const tint = selector => page.locator(selector).evaluate(element => {
-        const [red, green, blue] = getComputedStyle(element).backgroundColor.match(/[\d.]+/g).map(Number);
-        return Math.max(red, green, blue) - Math.min(red, green, blue);
-      });
-      expect(await tint('.editor-bar')).toBeLessThanOrEqual(3);
-      expect(await tint('#findBar')).toBeLessThanOrEqual(3);
-    }
+    expect(await alpha('.editor-bar'), 'the editor\'s bar is opaque').toBe(1);
+    expect(await alpha('#findBar'), 'the find bar is opaque').toBe(1);
+    /* One material: both are the resting surface, and neither blurs the code that passes beneath it. */
+    const material = selector => page.locator(selector).evaluate(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.backdropFilter]; });
+    expect(await material('#findBar')).toEqual(await material('.editor-bar'));
+    expect((await material('#findBar'))[1]).toBe('none');
+    const tint = selector => page.locator(selector).evaluate(element => {
+      const [red, green, blue] = getComputedStyle(element).backgroundColor.match(/[\d.]+/g).map(Number);
+      return Math.max(red, green, blue) - Math.min(red, green, blue);
+    });
+    expect(await tint('.editor-bar')).toBeLessThanOrEqual(3);
+    expect(await tint('#findBar')).toBeLessThanOrEqual(3);
   });
 }

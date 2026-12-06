@@ -33,7 +33,7 @@ export function runtimeLimitsKnown(runtime: RuntimeLimits): boolean {
 /* The guidance under the token field: markup of the page's own words, and nothing of the server's. */
 export function loginGuidanceHtml(githubAppEnabled: boolean): string {
   const github = 'Create a short-lived <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained token</a> limited to selected repositories. Start with Contents read access; add Contents write or other permissions only for the actions you need.';
-  const app = githubAppEnabled ? ' After sign-in, open Settings → GitHub App to connect an installation limited to selected repositories.' : '';
+  const app = githubAppEnabled ? ' After sign-in, open Settings → Connections to connect a GitHub App installation limited to selected repositories.' : '';
   return `${github}${app} Sessions use an HttpOnly session cookie stored by your browser. GitHub credentials are encrypted in that cookie or in server-side session storage.`;
 }
 

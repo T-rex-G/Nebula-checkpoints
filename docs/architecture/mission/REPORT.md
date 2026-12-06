@@ -129,10 +129,23 @@ it.
     backup of the repository.
   - **Kept:** PR #84 and its history, and the product version until the Beta
     transition is decided.
-- **One design system (6 December 2026).** The owner withdrew the acceptance
-  of the earlier look. Obsidian is to be the only design system, with no
-  violet, no nebula gradient or animated background and no second preset. It
-  is its own milestone, tracked and qualified apart from this report.
+- **One design system (6 December 2026, ADR-099).** The owner withdrew the
+  acceptance of the earlier look and approved its replacement on review.
+  - **What it is.** One system in black and white, with a dark and a light
+    appearance and the device's own as the default. Hue is kept for meaning.
+    The Neural map and the trust core stand on a black plate in either
+    appearance. Glass is only what floats over still content; data and
+    decisions are on solid surfaces. The shell uses the whole viewport, and
+    settings are sections.
+  - **On a phone**, the floating action stands in the bottom navigation's
+    band, so no control of the page is under it.
+  - **What it changed in the contract ADR-093 holds:** the animated ground
+    and the plate round the application are gone, and the still ground and
+    the black plate's class appear. No control's id, role, name or data
+    attribute changed.
+  - **What it did not do.** It moved no rendering into React (ADR-087), and
+    it renamed nothing: the engines' names are the owner's to reconsider
+    with the navigation.
 
 ## For the owner
 

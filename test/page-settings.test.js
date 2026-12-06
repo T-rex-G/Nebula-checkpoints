@@ -12,13 +12,17 @@
  * sends its stable key and nothing that names a person. A control reaches a
  * connection by the key when there is one, so the alpha's refresh and
  * disconnect are not refused for want of a number the page was never sent.
+ *
+ * The panel is its sections: a list of them, one pane each, one shown. A
+ * section with nothing to show for this reader is not listed, and a group of
+ * sections is named only where there is more than one group to tell apart.
  */
 
 const assert = require('assert');
 const githubApp = require('../apps/web/src/features/settings/github-app.ts');
 const { createGithubApp } = require('../apps/web/src/features/settings/github-app-controller.ts');
-const { createSettingsPanel, settingsBody, settingChange } = require('../apps/web/src/features/settings/settings-panel.ts');
-const { DESIGN_LABELS, DESIGNS } = require('../apps/web/src/features/shell/appearance.ts');
+const { createSettingsPanel, settingsBody, settingChange, settingsSections, sectionShown, SETTINGS_SECTIONS, SETTINGS_GROUPS } = require('../apps/web/src/features/settings/settings-panel.ts');
+const { APPEARANCES, APPEARANCE_LABELS } = require('../apps/web/src/features/shell/appearance.ts');
 
 const { addressOf, addressFrom, addressAttributes, connectionView, githubAppBody, canAuthorize, callbackNotice, verifiedText, isGithubUrl } = githubApp;
 const checks = [];
@@ -277,21 +281,83 @@ check('GitHub\'s answer is said once and taken out of the address', () => {
 
 /* ---- The panel ---------------------------------------------------------------------------------- */
 
-const SETTINGS = Object.freeze({ fontSize: 15, wrap: false, motion: true, editorTheme: 'nord', editorFont: 'Fira Code', design: 'obsidian' });
+const SETTINGS = Object.freeze({ fontSize: 15, wrap: false, motion: true, editorTheme: 'nord', editorFont: 'Fira Code' });
+const VIEW = Object.freeze({ settings: SETTINGS, appearance: 'light', offline: null, alphaActions: '', release: '' });
+const FULL = Object.freeze({ settings: SETTINGS, appearance: 'system', offline: true, alphaActions: '<div id="alphaActionsCopy"></div>', release: '<v1>' });
 
-check('the panel shows each setting as it is', () => {
-  const html = settingsBody({ settings: SETTINGS, dark: false, offline: null, alphaActions: '', release: '' });
-  assert(html.includes('data-design-choice="obsidian" aria-checked="true" tabindex="0"') && html.includes('data-design-choice="nebula" aria-checked="false" tabindex="-1"'));
-  for (const name of DESIGNS) assert(html.includes(`<span class="design-name">${DESIGN_LABELS[name].name}</span>`) && html.includes(DESIGN_LABELS[name].note));
-  assert(html.includes('role="switch" aria-checked="false"'), 'the theme switch is off in light');
-  assert(html.includes('<option value="nord" selected>Nord</option>') && html.includes('<option selected>Fira Code</option>'));
-  assert(html.includes('<span id="setFsVal">15px</span>') && html.includes('min="11" max="20" value="15" id="setFs"'));
-  assert(html.includes('id="setWrap" >') && html.includes('id="setMotion" checked>'));
-  assert(!html.includes('setOfflineRepo') && !html.includes('setBuild'), 'no repository in hand, no build said');
-  assert(html.includes('<div id="githubAppSettingsBody"><p class="hint" role="status">Loading connection details…</p></div>'));
-  const full = settingsBody({ settings: SETTINGS, dark: true, offline: true, alphaActions: '<div id="alphaActionsCopy"></div>', release: '<v1>' });
-  assert(full.includes('id="setOfflineRepo" checked') && full.includes('<div id="alphaActionsCopy"></div>') && full.includes('Build &lt;v1&gt;') && full.includes('aria-checked="true" aria-label="Toggle dark'));
-  assert(settingsBody({ settings: SETTINGS, dark: true, offline: false, alphaActions: '', release: '' }).includes('id="setOfflineRepo" >'));
+/* The panel's markup, read as its parts: the tabs in order, and each pane by its section. */
+const tabsOf = html => [...html.matchAll(/<button type="button" class="settings-tab" role="tab" id="setTab-([a-z]+)" data-settings-tab="\1" aria-controls="setPane-\1" aria-selected="(true|false)" tabindex="(-?\d)">/g)].map(m => [m[1], m[2], Number(m[3])]);
+const panesOf = html => Object.fromEntries([...html.matchAll(/<section class="settings-pane" role="tabpanel" id="setPane-([a-z]+)" data-settings-pane="\1" aria-labelledby="setTab-\1"( hidden)?><h4 class="settings-pane-title">([^<]+)<\/h4>([\s\S]*?)<\/section>/g)].map(m => [m[1], { hidden: Boolean(m[2]), title: m[3], rows: m[4] }]));
+
+check('the panel is a list of sections and a pane for each, with one shown', () => {
+  const html = settingsBody(VIEW);
+  assert(html.startsWith('<div class="settings"><div class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">'));
+  assert.deepStrictEqual(tabsOf(html), [['appearance', 'true', 0], ['editor', 'false', -1], ['connections', 'false', -1], ['data', 'false', -1], ['about', 'false', -1]],
+    'the first section is shown, and it alone is a tab stop');
+  const panes = panesOf(html);
+  assert.deepStrictEqual(Object.keys(panes), ['appearance', 'editor', 'connections', 'data', 'about'], 'a pane for each tab, in the same order');
+  assert.deepStrictEqual(Object.values(panes).map(pane => pane.hidden), [false, true, true, true, true]);
+  assert.deepStrictEqual(Object.values(panes).map(pane => pane.title), ['Appearance', 'Editor', 'Connections', 'Data', 'About']);
+  assert(!html.includes('settings-nav-group'), 'one group of sections is not named');
+  assert(!/data-design-choice|design-choices/.test(html), 'there is no preset to choose');
+  const asked = settingsBody(VIEW, 'editor');
+  assert.deepStrictEqual(tabsOf(asked).filter(tab => tab[1] === 'true'), [['editor', 'true', 0]]);
+  assert.deepStrictEqual(Object.entries(panesOf(asked)).filter(([, pane]) => !pane.hidden).map(([id]) => id), ['editor']);
+  for (const missing of ['privacy', 'billing', '', null, undefined]) {
+    assert.deepStrictEqual(tabsOf(settingsBody(VIEW, missing)).filter(tab => tab[1] === 'true'), [['appearance', 'true', 0]], `${String(missing)} is not a section this reader has`);
+  }
+});
+
+check('each section shows its settings as they are', () => {
+  const panes = panesOf(settingsBody(VIEW));
+  const look = panes.appearance.rows;
+  assert(look.includes('<div class="seg-choices" role="radiogroup" aria-labelledby="setAppearanceLabel">') && look.includes('<span class="settings-row-label" id="setAppearanceLabel">Theme</span>'));
+  assert.deepStrictEqual([...look.matchAll(/role="radio" data-appearance-choice="([a-z]+)" aria-checked="(true|false)" tabindex="(-?\d)">([^<]+)</g)].map(m => [m[1], m[2], Number(m[3]), m[4]]),
+    APPEARANCES.map(name => [name, String(name === 'light'), name === 'light' ? 0 : -1, APPEARANCE_LABELS[name]]), 'the three appearances, the chosen one checked and the group\'s one tab stop');
+  assert(look.includes('<input type="checkbox" role="switch" class="settings-switch" id="setMotion" aria-label="Interface animations" checked>') && look.includes('<label for="setMotion">Interface animations</label>'));
+  const editor = panes.editor.rows;
+  assert(editor.includes('<option value="nord" selected>Nord</option>') && editor.includes('<option selected>Fira Code</option>'));
+  assert(editor.includes('<input type="range" min="11" max="20" value="15" id="setFs"><output id="setFsVal" for="setFs">15px</output>'));
+  assert(editor.includes('id="setWrap" aria-label="Wrap long lines in editor" >'), 'wrapping is off');
+  for (const id of ['setEdTheme', 'setEdFont', 'setFs', 'setWrap']) assert(editor.includes(`<label for="${id}">`), `${id} has its words`);
+  assert(panes.connections.rows.includes('<div id="githubAppSettingsBody"><p class="hint" role="status">Loading connection details…</p></div>'));
+  assert(!panes.data.rows.includes('setOfflineRepo') && panes.data.rows.includes('<button type="button" class="btn btn-ghost small" id="clearLocalBtn">Clear offline data</button>'), 'no repository in hand: only this device\'s data');
+  assert(!panes.about.rows.includes('setBuild') && panes.about.rows.includes('href="https://t.me/MonteCristo_X" target="_blank" rel="noopener noreferrer"'), 'no build said');
+  const dark = panesOf(settingsBody({ ...VIEW, appearance: 'dark', settings: { ...SETTINGS, wrap: true, motion: false } }));
+  assert(dark.appearance.rows.includes('data-appearance-choice="dark" aria-checked="true" tabindex="0"') && dark.appearance.rows.includes('id="setMotion" aria-label="Interface animations" >'));
+  assert(dark.editor.rows.includes('id="setWrap" aria-label="Wrap long lines in editor" checked>'));
+});
+
+check('a section with nothing to show is not listed, and one that has something is', () => {
+  assert.deepStrictEqual(settingsSections(VIEW).map(entry => entry.section.id), ['appearance', 'editor', 'connections', 'data', 'about']);
+  assert.deepStrictEqual(settingsSections(FULL).map(entry => entry.section.id), ['appearance', 'editor', 'connections', 'data', 'privacy', 'about']);
+  const full = panesOf(settingsBody(FULL, 'privacy'));
+  assert.deepStrictEqual([full.privacy.hidden, full.privacy.title], [false, 'Privacy']);
+  assert(full.privacy.rows.includes('<div id="alphaActionsCopy"></div>'), 'the alpha\'s own actions, as the page holds them');
+  assert(full.data.rows.includes('id="setOfflineRepo" aria-label="Enable offline access for this repository" checked>') && full.data.rows.includes('<label for="setOfflineRepo">'));
+  assert(full.about.rows.includes('<span class="settings-build mono" id="setBuild">Build &lt;v1&gt;</span>'), 'the build is text');
+  assert(full.appearance.rows.includes('data-appearance-choice="system" aria-checked="true" tabindex="0"'));
+  assert(panesOf(settingsBody({ ...FULL, offline: false })).data.rows.includes('id="setOfflineRepo" aria-label="Enable offline access for this repository" >'));
+  assert.deepStrictEqual([sectionShown(['a', 'b'], 'b'), sectionShown(['a', 'b'], 'c'), sectionShown(['a', 'b'], null), sectionShown([], 'a')], ['b', 'a', 'a', '']);
+});
+
+check('the registry: every section is one concern of its own, and a workspace\'s have their place before they exist', () => {
+  assert.deepStrictEqual(SETTINGS_SECTIONS.map(section => section.id), ['appearance', 'editor', 'connections', 'data', 'privacy', 'about']);
+  assert.strictEqual(new Set(SETTINGS_SECTIONS.map(section => section.id)).size, SETTINGS_SECTIONS.length);
+  assert.deepStrictEqual(SETTINGS_GROUPS.map(([id, name]) => [id, name]), [['you', 'You'], ['workspace', 'Workspace']]);
+  for (const section of SETTINGS_SECTIONS) {
+    assert(/^[a-z]+$/.test(section.id) && section.label && /^M[\d\s.,MmLlHhVvCcSsAaZz-]+$/.test(section.icon), `${section.id} is named and drawn`);
+    assert(SETTINGS_GROUPS.some(([id]) => id === section.group), `${section.id} belongs to a group`);
+  }
+  assert.deepStrictEqual(SETTINGS_SECTIONS.filter(section => section.group === 'workspace'), [], 'nothing of a workspace is offered before the server offers it');
+  /* With a workspace's section in the list, the groups are told apart by name, in their order. */
+  const members = { id: 'members', label: 'Members', group: 'workspace', icon: 'M4 4h16', rows: () => '<p id="membersRows"></p>' };
+  const empty = { id: 'billing', label: 'Billing', group: 'workspace', icon: 'M4 4h16', rows: () => '' };
+  const html = settingsBody(VIEW, 'members', [members, ...SETTINGS_SECTIONS, empty]);
+  assert.deepStrictEqual([...html.matchAll(/<p class="settings-nav-group">([^<]+)<\/p>|data-settings-tab="([a-z]+)"/g)].map(m => m[1] || m[2]),
+    ['You', 'appearance', 'editor', 'connections', 'data', 'about', 'Workspace', 'members'], 'the reader\'s own first, whatever order the list was written in, and a section with nothing to show left out');
+  assert.deepStrictEqual(tabsOf(html).filter(tab => tab[1] === 'true'), [['members', 'true', 0]]);
+  assert(panesOf(html).members.rows.includes('<p id="membersRows"></p>'));
 });
 
 check('each control changes its own setting', () => {
@@ -310,12 +376,17 @@ function panelHarness(over = {}) {
   const calls = [];
   const settings = { ...SETTINGS };
   const elements = {};
+  const view = { settings, appearance: 'dark', offline: null, alphaActions: over.alphaActions || '', release: '' };
+  /* The tabs and panes of the panel open now, as the page would hold them. */
+  const ids = () => settingsSections(view).map(entry => entry.section.id);
+  const tabs = ids().map((id, index) => ({ dataset: { settingsTab: id }, tabIndex: index ? -1 : 0, attrs: { 'aria-selected': String(!index) }, setAttribute(k, v) { this.attrs[k] = v; }, focus() { calls.push(['focus', id]); } }));
+  const panes = ids().map((id, index) => ({ dataset: { settingsPane: id }, hidden: Boolean(index) }));
   let closeDialog;
   let owner = 0;
   const deps = {
-    modal: request => { calls.push(['modal', request.title, request.okText]); owner += 1; return new Promise(resolve => { closeDialog = resolve; }); },
+    modal: request => { calls.push(['modal', request.title, request.okText, { wide: request.wide, cancel: request.cancel, autofocus: request.autofocus }, tabsOf(request.bodyHTML).filter(tab => tab[1] === 'true').map(tab => tab[0]).join()]); owner += 1; return new Promise(resolve => { closeDialog = resolve; }); },
     modalOwner: () => { const mine = owner; return () => mine === owner; },
-    view: () => ({ settings, dark: true, offline: null, alphaActions: '', release: '' }),
+    view: () => view,
     mutateSettings: change => { change(settings); calls.push(['mutate', JSON.stringify(settings)]); },
     apply: () => calls.push(['apply']),
     element: selector => {
@@ -325,15 +396,19 @@ function panelHarness(over = {}) {
     setOffline: async enabled => { calls.push(['offline', enabled]); if (over.offlineFails) throw new Error('Sign in and open a repository first'); },
     purgeLocalData: async full => calls.push(['purge', full]),
     toast: (message, kind) => calls.push(['toast', message, kind || '']),
-    githubApp: { show: async stillOpen => calls.push(['show', stillOpen()]) }
+    githubApp: { show: async stillOpen => calls.push(['show', stillOpen()]) },
+    sectionTabs: () => tabs, sectionPanes: () => panes
   };
-  return { panel: createSettingsPanel(deps), calls, settings, elements, close: () => closeDialog(true) };
+  const shown = () => [tabs.filter(tab => tab.attrs['aria-selected'] === 'true').map(tab => tab.dataset.settingsTab).join(), tabs.filter(tab => tab.tabIndex === 0).map(tab => tab.dataset.settingsTab).join(), panes.filter(pane => !pane.hidden).map(pane => pane.dataset.settingsPane).join()];
+  const on = id => ({ closest: selector => (selector === '[data-settings-tab]' ? tabs.find(tab => tab.dataset.settingsTab === id) || null : null) });
+  return { panel: createSettingsPanel(deps), calls, settings, elements, tabs, panes, shown, on, close: () => closeDialog(true) };
 }
 
 check('the panel opens at once, draws the App when it can, wires its clear control, and applies the look as it closes', async () => {
   const { panel, calls, elements, close } = panelHarness();
   const opened = panel.open();
-  assert.deepStrictEqual(calls, [['modal', 'Settings', 'Done'], ['show', true]]);
+  assert.deepStrictEqual(calls, [['modal', 'Settings', 'Done', { wide: true, cancel: false, autofocus: false }, 'appearance'], ['show', true]],
+    'a wide dialog with one way to finish, opened on its first section');
   const [[type, clear]] = elements['#clearLocalBtn'].listeners;
   assert.strictEqual(type, 'click');
   clear();
@@ -342,6 +417,51 @@ check('the panel opens at once, draws the App when it can, wires its clear contr
   close();
   await opened;
   assert.deepStrictEqual(calls.at(-1), ['apply']);
+});
+
+check('a section\'s tab shows its pane, by press or by key, and one section is shown at a time', () => {
+  const p = panelHarness();
+  assert.deepStrictEqual(p.shown(), ['appearance', 'appearance', 'appearance']);
+  p.panel.onClick(p.on('data'));
+  assert.deepStrictEqual(p.shown(), ['data', 'data', 'data'], 'selected, the one tab stop, and its pane the one shown');
+  assert.deepStrictEqual(p.calls, [], 'a press leaves focus where the press put it');
+  assert.strictEqual(p.panel.onKey(p.on('data'), 'ArrowDown'), true);
+  assert.deepStrictEqual([p.shown(), p.calls.at(-1)], [['about', 'about', 'about'], ['focus', 'about']], 'a key takes focus with it');
+  assert.strictEqual(p.panel.onKey(p.on('about'), 'ArrowDown'), true);
+  assert.deepStrictEqual(p.shown()[0], 'appearance', 'down from the last wraps to the first');
+  assert.strictEqual(p.panel.onKey(p.on('appearance'), 'ArrowUp'), true);
+  assert.deepStrictEqual(p.shown()[0], 'about', 'up from the first wraps to the last');
+  assert.deepStrictEqual(['ArrowLeft', 'ArrowRight', 'Home', 'End'].map(key => { p.panel.onKey(p.on('editor'), key); return p.shown()[0]; }), ['appearance', 'connections', 'appearance', 'about'],
+    'the other pair of arrows step the same way, and Home and End go to the ends');
+  const before = p.shown();
+  for (const key of ['Enter', ' ', 'Tab', 'a', 'Escape']) assert.strictEqual(p.panel.onKey(p.on('editor'), key), false, `${JSON.stringify(key)} is left to the page`);
+  assert.strictEqual(p.panel.onKey({ closest: () => null }, 'ArrowDown'), false, 'a key elsewhere is not the list\'s');
+  assert.strictEqual(p.panel.onKey(null, 'ArrowDown'), false);
+  assert.strictEqual(p.panel.onKey({}, 'ArrowDown'), false);
+  /* A tab that is not one of the panel's own -- another list's, or one drawn by what a section brought -- moves nothing. */
+  const foreign = { dataset: { settingsTab: 'data' }, tabIndex: -1, setAttribute() {} };
+  assert.strictEqual(p.panel.onKey({ closest: () => foreign }, 'ArrowDown'), false);
+  p.panel.onClick({ closest: () => foreign });
+  p.panel.onClick({ closest: () => null });
+  p.panel.onClick(null);
+  assert.deepStrictEqual(p.shown(), before);
+});
+
+check('Settings reopens on the section last shown, and opens on one asked for where the reader has it', () => {
+  const p = panelHarness();
+  const opened = () => p.calls.filter(call => call[0] === 'modal').at(-1)[4];
+  p.panel.open();
+  assert.strictEqual(opened(), 'appearance');
+  p.panel.onClick(p.on('editor'));
+  p.panel.open();
+  assert.strictEqual(opened(), 'editor', 'where the reader left it');
+  p.panel.open('connections');
+  assert.strictEqual(opened(), 'connections', 'the section asked for');
+  p.panel.open('privacy');
+  assert.strictEqual(opened(), 'editor', 'a section this reader does not have: the one last shown');
+  const alpha = panelHarness({ alphaActions: '<i></i>' });
+  alpha.panel.open('privacy');
+  assert.strictEqual(alpha.calls.filter(call => call[0] === 'modal').at(-1)[4], 'privacy', 'with the alpha\'s gate on, privacy is a section');
 });
 
 check('the slider changes the size as it moves; the other controls as they settle', async () => {

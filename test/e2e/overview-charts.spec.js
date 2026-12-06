@@ -62,12 +62,12 @@ test('the grid is a solid hairline, not a dashed rule', async ({ page }) => {
 });
 
 /*
- * Every chart takes its colours from the preset: a gradient that carried a
- * colour of its own would stay Nebula violet under Obsidian, and stay
- * whatever theme was current when it was drawn. The stops carry classes the
- * stylesheet colours, and change with the preset without being drawn again.
+ * Every chart takes its colours from the theme: a gradient that carried a
+ * colour of its own would stay whatever theme was current when it was drawn.
+ * The stops carry classes the stylesheet colours, and change with the theme
+ * without being drawn again.
  */
-test('the charts take their colours from the preset, not from their markup', async ({ page }) => {
+test('the charts take their colours from the theme, not from their markup', async ({ page }) => {
   await overview(page);
   await expect(page.locator('#wpActivity svg.wp-area')).toBeVisible();
   const stops = page.locator('#page-overview svg.wp-area stop');
@@ -76,8 +76,8 @@ test('the charts take their colours from the preset, not from their markup', asy
   const ink = () => page.locator('#wpActivity svg.wp-area .wp-stroke-to').evaluate(stop => getComputedStyle(stop).stopColor);
   const before = await ink();
   const drawn = await page.locator('#wpActivity svg.wp-area').elementHandle();
-  await page.evaluate(() => { document.documentElement.dataset.design = document.documentElement.dataset.design === 'obsidian' ? 'nebula' : 'obsidian'; });
-  await expect.poll(ink, { message: 'the series ink follows the preset' }).not.toBe(before);
+  await page.evaluate(() => { document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; });
+  await expect.poll(ink, { message: 'the series ink follows the theme' }).not.toBe(before);
   expect(await drawn.evaluate(node => node.isConnected), 'without the chart being drawn again').toBe(true);
 });
 

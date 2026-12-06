@@ -75,6 +75,11 @@ function checkbox(target, name) {
   return target.getByRole('checkbox', { name });
 }
 
+/* A setting that is on or off and takes effect as it is thrown. */
+function toggle(target, name) {
+  return target.getByRole('switch', { name });
+}
+
 function heading(target, name) {
   return target.getByRole('heading', { name });
 }
@@ -172,6 +177,20 @@ function paletteOption(target, name) {
  */
 function dialog(target, name) {
   return target.getByRole('dialog', { name });
+}
+
+/*
+ * Settings is its sections: a list of them, and one section's pane showing.
+ * A control is reached where a reader reaches it -- through its section's tab
+ * -- and it is looked for in that section's pane, so a control that has moved
+ * to another section fails the journey that uses it rather than being found
+ * wherever it went.
+ */
+async function settingsSection(page, name) {
+  const settings = dialog(page, 'Settings');
+  const tab = settings.getByRole('tab', { name, exact: true });
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+  return settings.getByRole('tabpanel', { name, exact: true });
 }
 
 /*
@@ -334,7 +353,9 @@ module.exports = Object.freeze({
   screen,
   focusAndConfirm,
   secretField,
+  settingsSection,
   status,
+  toggle,
   trust,
   trustArticle,
   openTrustDetail,

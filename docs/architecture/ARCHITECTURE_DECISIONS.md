@@ -1291,3 +1291,42 @@ These are tests: `test/module-boundaries.test.js`, `test/code-audit-worker.test.
 - **Unclassified mentions fail.** `test/product-naming.test.js` fails on any mention of the earlier name that the inventory does not account for, and on a kept identifier in a file the inventory does not record as keeping, testing or quoting it. It also fails when an identifier the inventory keeps moves from where the inventory says.
 - **A retired identifier takes its migration with it.** One leaves the inventory only together with its migration: a period of sending both values, or an accepted second path with precedence and refusal of a disagreeing pair.
 - **The owner's decisions.** Moving the SARIF identity, a second webhook contract, a `.nebulavisory/` policy path, and renaming the Render service, the repository or the GitHub App are the owner's to schedule.
+
+## ADR-099 — One design system: black and white, two appearances, material by distance
+
+**Status:** Accepted owner decision, 6 December 2026. It retires the Nebula preset and the choice between presets. It changes the contract ADR-093 holds, in the way that record allows, and it leaves ADR-087 as it stands.
+
+**Decision:**
+
+- **One system, named once.** `apps/web/src/styles/tokens.css` names every colour, type size, radius, shadow and duration the interface uses. The rules of the page read those names and write out no colour that is not a grey.
+- **Two appearances and the device's own.** Dark is declared on the root and light redeclares what differs. "System" is the default: it is resolved to one of the two before first paint and follows the device.
+- **Black and white.** The interface is ink on its ground. Its accent is its own ink. Hue is kept for meaning: a state, where the keyboard is, danger, and a repository that is public. Type is Geist.
+- **The lens.** An instrument or a picture stands on a black plate in either appearance: the trust core, the Neural map and the landing's picture of it. The map has one palette, with hue only for risk.
+- **Material by distance.**
+  - What rests on the page is solid.
+  - What floats over still content for a moment is glass: the section sheet, the command palette and the floating action's menu. Glass is made of tokens, and is the solid overlay where it cannot be drawn or a reader has asked for less transparency.
+  - A dialog is solid, over a page that is dimmed and blurred.
+  - Nothing blurs what moves beneath it, and no surface of data or of a decision is seen through.
+- **The shell uses the viewport.** There is no plate round the application and no margin round the plate. On a phone the floating action stands in the bottom navigation's band, beside it, so no control of the page is under it.
+- **Settings are sections**, each reached on its own.
+- **Names are kept.** The engines' names and the product's vocabulary stay as they are; the owner reconsiders them with the navigation, during the enterprise work.
+
+**Reason:** Two presets were two products to keep legible, and the first of them spent colour on decoration that the security screens need for meaning. One system with its values in one place is what lets a rule be checked: a hue that is not a token fails a test, and so does a surface that blurs.
+
+**Reconciled with ADR-087.** This changes the stylesheet, its tokens, classes in the markup and the typed modules that draw the map, the shell and the settings. It moves no rendering into React and claims none: what that record defers is still deferred.
+
+**Reconciled with ADR-093.** The contract is re-recorded in the commit that makes the change, as that record provides. Across the 38 recorded views:
+
+- removed: `#nebula` (the animated ground) and `#shellPlate` (the plate round the application);
+- added: `#lightWaves` with its `[data-orientation]` and `[data-wave-state]` (the still ground, now seen), and `.lens`.
+
+No id, role, accessible name or data attribute of any control changed. The walk still fails on any Content-Security-Policy violation.
+
+**Consequence:**
+
+- **Held by tests.**
+  - `test/design-tokens.test.js`: the file's three scopes; the two appearances say the same things; what is not a hue kept for meaning is a grey; text, ink, focus and edges measured as contrast on every surface; the glass fallbacks; no hue in a rule or in the markup; no name from before the tokens, read or mentioned.
+  - `test/overlay-motion.test.js`: what rests is solid, what floats is glass, a dialog is solid over a page that steps back, and the layers that may blur are named.
+  - `test/e2e/design-system.spec.js` and `test/e2e/shell-chrome.spec.js`: the appearances, the shell's edges, and the floating action in the navigation's band on the sections where it lay over a control.
+- **What is left.** The stylesheet still carries a later layer of rules, scoped to the root, that restate component surfaces over their first rules. They read tokens only, which the checks above hold. Each is folded into its first rule when its component is next changed.
+- **The roadmap's `#171717`.** A flat near-black was tried and withdrawn by the owner on review. The canvas is `#0A0A0A`, with the artwork and motion kept on it.

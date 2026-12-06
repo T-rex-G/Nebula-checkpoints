@@ -4386,3 +4386,28 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Programs.** `test/data-architecture/` holds the fourteen programs behind the numbers, and what they share. Each refuses a server that is not on this machine, and creates and drops only databases named `nv_da_*`. None is part of a gate.
 - **Limits of the measurement.** One machine, every table in memory, PostgreSQL 16 where the hosted databases run 17. An absolute time is a floor; the shapes carry.
 - **Checks.** Documentation and inventory checks, lint, and the CI and Alpha.17 runs of the head that carries the record.
+
+### M7 — One design system: black and white, two appearances, material by distance
+
+- **Asked for by the owner (6 December):** Obsidian as the only design system, with coherent light, dark and system appearances; the shell using the viewport; settings in sections; glass used where it helps and not on data or decisions; a maintainable architecture and not a recolouring; reconciled with ADR-087 and ADR-093.
+- **Reviewed twice by the owner.** A flat `#171717` pass was withdrawn on the first review. The second direction was approved on 6 December: the monochrome identity, the artwork and motion, Geist, selective glass, System as the default appearance, the Neural map on black in both appearances, and the names kept.
+- **The record** is ADR-099.
+- **Built.**
+  - **Tokens.** `apps/web/src/styles/tokens.css` names every value once: the dark appearance with the scales, the light appearance, and the lens. The page's rules read them. The preset, its picker and its attribute are gone.
+  - **Appearances.** System, light and dark, resolved before first paint; System is the default.
+  - **The lens.** The trust core, the Neural stage and the landing's picture of the map stand on a black plate in either appearance. The map has one palette, with red, amber and green only for what they mean.
+  - **Material.** What rests is solid. The section sheet, the palette and the floating action's menu are glass, from tokens, with a solid fallback where glass cannot be drawn or less transparency is asked for. A dialog is solid over a dimmed and blurred page. Sixteen rules that existed to switch a blur off are gone with the blurs they answered.
+  - **The shell.** No plate and no perimeter margin; the rail and the bars reach the viewport's edges.
+  - **Settings.** Sections, each reached on its own.
+  - **The landing and sign-in.** In the same ink, with the artwork kept; the proof rows on a phone no longer carry the wide layout's lit column across the stacked answers.
+- **Found and corrected on the way.**
+  - **The floating action lay over a control** on Push, Neural and Safeguards at a phone's resting position, and over others at other heights. It stepped aside only while the page moved. It now stands in the bottom navigation's band, and the code that moved it is removed.
+  - **The phone's top bar was see-through in light**, with the page's text showing in it.
+  - **A field inside a composite field drew a second ring** inside the first.
+  - **On the narrowest phones a Neural mode's name broke inside the word.**
+  - **Forty-one colours written out in rules were tinted greys**, and eighty-four in the landing map's markup were the earlier palette. A rule or a mark that writes out a hue now fails a test.
+  - **Fifty comments in the stylesheet described the presets**, six of them by tokens that no longer exist. They say what is there now.
+  - **A text contrast failure on the landing's proof rows on a phone** (3.52 to 1), from the stacked fills.
+- **The DOM contract** is re-recorded in this commit. Removed: `#nebula`, `#shellPlate`. Added: `#lightWaves`, `[data-orientation]`, `[data-wave-state]`, `.lens`. Nothing else in any of the 38 recorded views moved.
+- **Not done.** The later layer of root-scoped rules that restate component surfaces is still a layer; ADR-099 says how it is retired. No rendering moved into React.
+- **Checks.** The unit gate; lint and the type check; the whole browser suite on desktop and phone (1,923 passed, 87 skipped by their own conditions, none failed); mutants against the new checks, all caught: 21 on material, hue and tokens, 8 on the floating action's place, 2 on the mode list, 2 on the proof rows.

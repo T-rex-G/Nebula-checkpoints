@@ -3,9 +3,10 @@
 /*
  * The page's look, used by the page: settings kept by an older page or by
  * hand -- a size that is a word, a font the editor does not offer, a design
- * that is not one -- are read past, so the editor keeps a size and a font it
- * can show; a kept theme is dark or light and nothing else; and the light on
- * a card follows a fine pointer in the card's own box. The modules are asked
+ * from when there was one to choose -- are read past, so the editor keeps a
+ * size and a font it can show and the page wears its one design; a kept theme
+ * that is not one leaves the page following its device; and the light on a
+ * card follows a fine pointer in the card's own box. The modules are asked
  * directly by test/page-appearance.test.js.
  */
 
@@ -24,11 +25,16 @@ test('settings that are not settings are read past, and the editor keeps a size 
   await expect(page.locator('#page-work')).toHaveClass(/active/);
   const look = await page.evaluate(() => {
     const root = document.documentElement;
-    return { font: root.style.getPropertyValue('--ed-font'), family: root.style.getPropertyValue('--ed-family'), design: root.dataset.design, theme: root.dataset.theme };
+    return {
+      font: root.style.getPropertyValue('--ed-font'), family: root.style.getPropertyValue('--ed-family'),
+      design: root.getAttribute('data-design'), appearance: root.dataset.appearance, theme: root.dataset.theme
+    };
   });
-  expect(look).toEqual({ font: '0.875rem', family: "'DM Mono', ui-monospace, monospace", design: 'nebula', theme: 'dark' });
+  /* The test device prefers dark, and a theme that is not one is the device's own. */
+  expect(look).toEqual({ font: '0.875rem', family: "'DM Mono', ui-monospace, monospace", design: null, appearance: 'system', theme: 'dark' });
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('nv_settings')));
-  expect(kept).toMatchObject({ fontSize: 14, editorFont: 'DM Mono', design: 'nebula', wrap: true });
+  expect(kept).toMatchObject({ fontSize: 14, editorFont: 'DM Mono', wrap: true });
+  expect(kept, 'a design is not kept: there is one').not.toHaveProperty('design');
 });
 
 test('the light on a card follows a fine pointer, and rests when it leaves', async ({ page }, testInfo) => {

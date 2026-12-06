@@ -23,7 +23,6 @@ export interface EditorSettings {
   motion: boolean;
   editorTheme: string;
   editorFont: string;
-  design: string;
 }
 
 /* Each limit in megabytes, or null until the deployment has said. */
@@ -86,7 +85,7 @@ function initialPageState(): PageState {
     staged: [],
     fileIndex: null,
     prState: 'open', issueState: 'open',
-    settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono', design: 'nebula' },
+    settings: { fontSize: 14, wrap: true, motion: true, editorTheme: 'material-ocean', editorFont: 'DM Mono' },
     governance: {
       digitalTwin: null, access: null, loading: false, error: '', simulation: null, verification: null, scopeKey: '',
       decisionPages: [], delivery: { notifications: { events: [] }, preferences: {}, exports: [], webhooks: [], error: '' }

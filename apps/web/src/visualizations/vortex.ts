@@ -265,36 +265,25 @@ export const RANGES: Readonly<Record<ShapeNumber, readonly [number, number]>> = 
  * themes composite normally with inked colours instead: the same form
  * drawn as a stipple, densest (darkest) at the waist for the same reason.
  *
- * The comets are the one warm colour in a cool palette, on purpose: they
- * are the thing moving through the form, and the eye should find them.
+ * The comets are the one pure tone in the palette, on purpose -- white on
+ * the dark ground, black on the light: they are the thing moving through
+ * the form, and the eye should find them.
  */
+/* Platinum over black. */
 const DARK: Theme = Object.freeze({
   additive: true,
-  top: '#5EEAD4', waist: '#EDE9FE', bottom: '#A78BFA',
-  hot: '#F8F7FF', accent: '#FDBA74', dust: '#E4DEFF',
-  line: 0.1, mote: 0.85, field: 0.45
+  top: '#D4D4D4', waist: '#FAFAFA', bottom: '#A3A3A3',
+  hot: '#FAFAFA', accent: '#FFFFFF', dust: '#F5F5F5',
+  line: 0.09, mote: 0.8, field: 0.4
 });
-export const THEMES: Readonly<Record<'dark' | 'light' | 'obsidian-dark' | 'obsidian-light', Theme>> = Object.freeze({
+export const THEMES: Readonly<Record<'dark' | 'light', Theme>> = Object.freeze({
   dark: DARK,
+  /* The same form inked in graphite. Its loose field is kept thin: on a
+     light ground a stipple reads as dust on the page rather than as light. */
   light: Object.freeze({
     additive: false,
-    top: '#0E7490', waist: '#2E1065', bottom: '#6D28D9',
-    hot: '#1E1B4B', accent: '#C2410C', dust: '#312E81',
-    line: 0.12, mote: 0.5, field: 0.3
-  }),
-  /* Platinum over the stone, the product violet kept for the comets. */
-  'obsidian-dark': Object.freeze({
-    additive: true,
-    top: '#D4D4D8', waist: '#FAFAFA', bottom: '#A1A1AA',
-    hot: '#FAFAFA', accent: '#A78BFA', dust: '#F4F4F5',
-    line: 0.09, mote: 0.8, field: 0.4
-  }),
-  /* Quartz: the same form inked in graphite. Its loose field is kept thin:
-     on stone a stipple reads as dust on the page rather than as light. */
-  'obsidian-light': Object.freeze({
-    additive: false,
-    top: '#57534E', waist: '#1C1917', bottom: '#44403C',
-    hot: '#0C0A09', accent: '#5B3FD0', dust: '#292524',
+    top: '#525252', waist: '#171717', bottom: '#404040',
+    hot: '#0A0A0A', accent: '#000000', dust: '#262626',
     line: 0.11, mote: 0.46, field: 0.16
   })
 });

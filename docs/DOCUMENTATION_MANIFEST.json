@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "project": "Nebulaverse-X",
+  "project": "NebulaVisory",
   "historicalIntegrityBaseline": "config/historical-document-integrity.json",
   "documents": [
     {
@@ -532,6 +532,13 @@
       "path": "docs/qualification/accessibility/PUBLIC_ALPHA_MANUAL_AUDIT.md",
       "lifecycle": "qualification",
       "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/reference/NAMING_INVENTORY.md",
+      "lifecycle": "current",
+      "authority": "authored-feature-reference",
       "releaseIncluded": true,
       "immutableHistory": false
     },

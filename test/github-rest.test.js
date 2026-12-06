@@ -107,7 +107,7 @@ async function main() {
     const make = ({ alphaEnabled = false, broker = true } = {}) => createGithubRestClient({
       fetch: (url, options, ms) => { calls.push({ url: String(url), options, ms }); return global.fetch(url, options); },
       assertProviderMutation: descriptor => { gateway.push(descriptor); if (descriptor.apiPath === '/forbidden') throw new Error('gateway refused'); },
-      userAgent: 'Nebulaverse-X/test', transferTimeoutMs: 600000,
+      userAgent: 'NebulaVisory/test', transferTimeoutMs: 600000,
       appBroker: broker ? { invalidate: id => invalidated.push(id) } : null, alphaEnabled
     });
     const { gh, githubArchiveResponse } = make();
@@ -119,7 +119,7 @@ async function main() {
     const first = calls.at(-1);
     assert.strictEqual(first.url, 'https://api.github.com/user');
     assert.deepStrictEqual(first.options.headers, {
-      Authorization: 'Bearer tok', Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'Nebulaverse-X/test'
+      Authorization: 'Bearer tok', Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'NebulaVisory/test'
     });
     assert.deepStrictEqual([first.options.method, first.options.redirect, first.options.body, first.ms], ['GET', 'error', undefined, 20000]);
     assert.strictEqual(gateway.length, 0, 'a read is not a mutation');
@@ -211,7 +211,7 @@ async function main() {
     assert.strictEqual(zipball.url, 'https://api.github.com/repos/acme/demo/zipball/refs%2Fheads%2Fx%20y');
     assert.deepStrictEqual([zipball.options.redirect, zipball.ms], ['manual', 600000]);
     assert.strictEqual(codeload.url, 'https://codeload.github.com/ACME/Demo/legacy.zip/refs/heads/main');
-    assert.deepStrictEqual([codeload.options.headers, codeload.options.redirect, codeload.ms], [{ Accept: 'application/zip', 'User-Agent': 'Nebulaverse-X/test' }, 'error', 600000],
+    assert.deepStrictEqual([codeload.options.headers, codeload.options.redirect, codeload.ms], [{ Accept: 'application/zip', 'User-Agent': 'NebulaVisory/test' }, 'error', 600000],
       'codeload is asked without the token');
     answer = respond(200, 'direct');
     assert.strictEqual(await (await githubArchiveResponse({ token: 'tok' }, 'acme', 'demo', 'main')).text(), 'direct', 'an answer that is not a redirect is the archive');

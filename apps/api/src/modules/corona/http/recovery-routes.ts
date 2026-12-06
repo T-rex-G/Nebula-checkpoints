@@ -261,8 +261,8 @@ export function registerSnapshotRoutes(app: Application, deps: SnapshotDeps): vo
       const requiresReset = actions.some(action => action.action === 'reset');
       if (requiresReset) warnings.push('Existing branch resets are unavailable: this provider API has no expected-old compare-and-swap. Use commit restoration to recover file contents while preserving newer commits.');
       if (actions.length > 50) warnings.push('This preview contains more than 50 branch changes. Split recovery into smaller, reviewed snapshots before restoring.');
-      if (deps.protectedPatternsForReq(req).length) warnings.push('Nebulaverse-X protected-path policies are active. The actual restore remains blocked until those policies are unlocked.');
-      if (deps.safetyOf(req).readOnly) warnings.push('Nebulaverse-X read-only mode is active. Disable it before restoring branch references.');
+      if (deps.protectedPatternsForReq(req).length) warnings.push(`${PRODUCT_NAME} protected-path policies are active. The actual restore remains blocked until those policies are unlocked.`);
+      if (deps.safetyOf(req).readOnly) warnings.push(`${PRODUCT_NAME} read-only mode is active. Disable it before restoring branch references.`);
       const canRestore = !requiresReset && result.comparison.compatible && actions.length > 0 && actions.length <= 50 && !member(result.baseline, 'refsTruncated') && !deps.protectedPatternsForReq(req).length && !deps.safetyOf(req).readOnly;
       const authorization = canRestore ? recovery.createRestoreAuthorization(targetOf(req, account(req)), actions) : '';
       res.json({

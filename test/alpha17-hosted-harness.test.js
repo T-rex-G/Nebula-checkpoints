@@ -144,7 +144,7 @@ function startFixtureServer(candidate) {
     if (supported.has(url.pathname)) {
       response.statusCode = 200;
       const body = JSON.stringify(url.pathname === '/api/version'
-        ? { product: 'Nebulaverse-X', releaseTreeSha256, servedAssetsSha256, ...runtime }
+        ? { product: 'NebulaVisory', releaseTreeSha256, servedAssetsSha256, ...runtime }
         : { ok: true, memoryMb: 128, mutationPresent });
       response.setHeader('Content-Length', String(Buffer.byteLength(body)));
       response.end(body);

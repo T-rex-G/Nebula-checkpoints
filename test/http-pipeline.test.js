@@ -35,7 +35,7 @@ function response() {
   return res;
 }
 function request(fields = {}) {
-  const host = fields.host === undefined ? 'nebulaverse.example' : fields.host;
+  const host = fields.host === undefined ? 'nebulavisory.example' : fields.host;
   return { method: 'GET', headers: {}, protocol: 'https', get: name => name === 'host' ? host : undefined, ...fields };
 }
 function step(handler, req, res = response()) {
@@ -110,7 +110,7 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
 
 /* Unsafe API calls must be intentional and same-origin. */
 {
-  const env = { PUBLIC_BASE_URL: 'https://app.nebulaverse.example' };
+  const env = { PUBLIC_BASE_URL: 'https://app.nebulavisory.example' };
   const send = (method, headers, host) => step(apiSameOrigin(env), request({ method, headers, host }));
   for (const method of SAFE_API_METHODS) assert(send(method, {}).passed, `${method} is safe`);
   const missing = send('POST', {});
@@ -119,9 +119,9 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
   const crossSite = send('POST', { 'x-nv': '1', 'sec-fetch-site': 'Cross-Site' });
   assert.deepStrictEqual([crossSite.passed, crossSite.res.body.code], [false, 'CROSS_SITE_REQUEST']);
   assert(send('POST', { 'x-nv': '1' }).passed, 'no Origin header: the app header and fetch metadata decide');
-  assert(send('DELETE', { 'x-nv': '1', origin: 'https://nebulaverse.example' }).passed, 'the request\'s own host');
-  assert(send('PATCH', { 'x-nv': '1', origin: 'https://app.nebulaverse.example' }).passed, 'the configured public origin');
-  for (const origin of ['https://evil.example', 'http://nebulaverse.example', 'null', 'not a url', 'https://app.nebulaverse.example.evil.example']) {
+  assert(send('DELETE', { 'x-nv': '1', origin: 'https://nebulavisory.example' }).passed, 'the request\'s own host');
+  assert(send('PATCH', { 'x-nv': '1', origin: 'https://app.nebulavisory.example' }).passed, 'the configured public origin');
+  for (const origin of ['https://evil.example', 'http://nebulavisory.example', 'null', 'not a url', 'https://app.nebulavisory.example.evil.example']) {
     const refused = send('POST', { 'x-nv': '1', origin });
     assert.deepStrictEqual([refused.passed, refused.res.statusCode, refused.res.body.code], [false, 403, 'CROSS_SITE_REQUEST'], origin);
   }

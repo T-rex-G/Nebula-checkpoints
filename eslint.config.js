@@ -31,7 +31,7 @@ module.exports = [
     ]
   },
   {
-    name: 'nebulaverse/node-commonjs',
+    name: 'nebulavisory/node-commonjs',
     files: [
       'eslint.config.js',
       'playwright*.config.js',
@@ -50,7 +50,7 @@ module.exports = [
   },
   {
     /* Node programs whose page callbacks are serialized into the browser. */
-    name: 'nebulaverse/browser-test-programs',
+    name: 'nebulavisory/browser-test-programs',
     files: ['test/e2e/**/*.js', 'test/integration/app-fixture.js', 'scripts/design-review.js', 'scripts/accessibility-audit.js'],
     languageOptions: {
       ecmaVersion: 2024,
@@ -64,7 +64,7 @@ module.exports = [
   },
   {
     /* Classic, blocking, and first: it decides the theme of the first paint. */
-    name: 'nebulaverse/theme-boot',
+    name: 'nebulavisory/theme-boot',
     files: ['apps/web/public/theme-boot.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'script', globals: { ...globals.browser } },
     rules: RULES
@@ -80,7 +80,7 @@ module.exports = [
      * types may still be added to (`declare module 'react'`), like the global
      * scope's, since both are types only.
      */
-    name: 'nebulaverse/typescript',
+    name: 'nebulavisory/typescript',
     files: ['apps/**/*.ts', 'apps/**/*.tsx', 'packages/**/*.ts'],
     languageOptions: { parser: tseslint.parser, ecmaVersion: 2024, sourceType: 'module' },
     plugins: { '@typescript-eslint': tseslint.plugin },
@@ -105,7 +105,7 @@ module.exports = [
      * TypeScript, not for a list of names. The page holds them module by
      * module as Phase E rebuilds it in TypeScript.
      */
-    name: 'nebulaverse/promises',
+    name: 'nebulavisory/promises',
     files: ['apps/api/src/**/*.ts', 'packages/contracts/src/**/*.ts', 'apps/web/src/**/*.ts', 'apps/web/src/**/*.tsx'],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: __dirname } },
     rules: {
@@ -115,17 +115,17 @@ module.exports = [
     }
   },
   {
-    name: 'nebulaverse/contracts-boundary',
+    name: 'nebulavisory/contracts-boundary',
     files: ['packages/**/*.ts'],
     rules: { 'no-restricted-imports': ['error', { patterns: [{ group: ['**/apps/**'], message: 'The contracts are shared; they import neither application.' }] }] }
   },
   {
-    name: 'nebulaverse/web-boundary',
+    name: 'nebulavisory/web-boundary',
     files: ['apps/web/**/*.ts', 'apps/web/**/*.tsx'],
     rules: { 'no-restricted-imports': ['error', { patterns: [{ group: ['**/apps/api/**', '**/api/src/**'], message: 'The page never imports the server.' }] }] }
   },
   {
-    name: 'nebulaverse/build-configuration',
+    name: 'nebulavisory/build-configuration',
     files: ['apps/web/vite.config.js'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'module', globals: { ...globals.node } },
     rules: RULES

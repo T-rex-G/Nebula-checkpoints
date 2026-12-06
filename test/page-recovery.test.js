@@ -189,8 +189,8 @@ check('a snapshot pasted is used before the one kept; one unreadable or of anoth
   const nothingKept = setup({ dialogs: [true] });
   await nothingKept.tools.recover();
   assert.ok(!read(nothingKept.dialogsShown()[0][2]).textContent.includes('Leave empty'));
-  assert.deepStrictEqual(nothingKept.said(), [['Not a Nebulaverse-X snapshot or emergency manifest', 'err']]);
-  for (const [json, said] of [['{not json', 'That snapshot could not be read'], ['{"kind":"other","refs":[]}', 'Not a Nebulaverse-X snapshot or emergency manifest'], ['{"kind":"nebulaverse-snapshot"}', 'Not a Nebulaverse-X snapshot or emergency manifest']]) {
+  assert.deepStrictEqual(nothingKept.said(), [['Not a NebulaVisory snapshot or emergency manifest', 'err']]);
+  for (const [json, said] of [['{not json', 'That snapshot could not be read'], ['{"kind":"other","refs":[]}', 'Not a NebulaVisory snapshot or emergency manifest'], ['{"kind":"nebulaverse-snapshot"}', 'Not a NebulaVisory snapshot or emergency manifest']]) {
     const odd = setup({ typed: { '#recJson': json } });
     await odd.tools.recover();
     assert.deepStrictEqual([odd.said(), odd.sent()], [[[said, 'err']], []], json);

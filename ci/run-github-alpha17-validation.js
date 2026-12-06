@@ -86,7 +86,7 @@ function createGithubClient({ env, fetchImpl }) {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${credential}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'Nebulaverse-X-alpha17-qualification'
+      'User-Agent': 'NebulaVisory-alpha17-qualification'
     };
   }
 
@@ -533,7 +533,7 @@ function createGithubClient({ env, fetchImpl }) {
       Accept: 'application/vnd.git-lfs+json',
       'Content-Type': 'application/vnd.git-lfs+json',
       Authorization: `Basic ${Buffer.from(`${login}:${token}`).toString('base64')}`,
-      'User-Agent': 'Nebulaverse-X-alpha17-qualification'
+      'User-Agent': 'NebulaVisory-alpha17-qualification'
     };
   }
 
@@ -625,7 +625,7 @@ function createGithubClient({ env, fetchImpl }) {
   async function lfsChecks({ branch, prefix }) {
     const headBefore = await getBranch(branch, 'mutation');
     const objectBytes = Buffer.concat([
-      Buffer.from(`Nebulaverse-X alpha.17 lfs object ${prefix}\n`, 'utf8'),
+      Buffer.from(`NebulaVisory alpha.17 lfs object ${prefix}\n`, 'utf8'),
       crypto.randomBytes(64)
     ]);
     const oid = crypto.createHash('sha256').update(objectBytes).digest('hex');
@@ -733,8 +733,8 @@ function createGithubClient({ env, fetchImpl }) {
   }
 
   async function pushChecks({ branch, prefix }) {
-    const blobBytes = Buffer.from('Nebulaverse-X alpha.17 native push object\n', 'utf8');
-    const inlineBytes = Buffer.from('Nebulaverse-X alpha.17 batch inline entry\n', 'utf8');
+    const blobBytes = Buffer.from('NebulaVisory alpha.17 native push object\n', 'utf8');
+    const inlineBytes = Buffer.from('NebulaVisory alpha.17 batch inline entry\n', 'utf8');
     const blobPath = `${prefix}-push-object.txt`;
     const inlinePath = `${prefix}-batch-inline.txt`;
 
@@ -1003,7 +1003,7 @@ function createGithubClient({ env, fetchImpl }) {
       branch,
       message: 'test(alpha): folder move fixture',
       expectedHead: (await getBranch(branch, 'mutation')).sha,
-      entries: [{ path: `${folder}/second.txt`, content: 'Nebulaverse-X alpha.17 folder move entry\n' }]
+      entries: [{ path: `${folder}/second.txt`, content: 'NebulaVisory alpha.17 folder move entry\n' }]
     });
     await observe(() => getBranch(branch, 'mutation'), current => Boolean(current) && current.sha === seeded.commitSha);
 
@@ -1058,8 +1058,8 @@ function createGithubClient({ env, fetchImpl }) {
    * one the issue must be refused as well.
    */
   async function issueWriteCheck({ prefix }) {
-    const title = `Nebulaverse-X alpha.17 issue ${prefix}`;
-    const comment = `Nebulaverse-X alpha.17 comment ${prefix}`;
+    const title = `NebulaVisory alpha.17 issue ${prefix}`;
+    const comment = `NebulaVisory alpha.17 comment ${prefix}`;
     const created = await sendJson('POST', `repos/${repositoryPath}/issues`, { title, body: 'Created and closed by the alpha.17 qualification run.' }, [201]);
     const number = Number(created.data.number);
     const read = await getJson(`repos/${repositoryPath}/issues/${number}`);
@@ -1118,7 +1118,7 @@ function createGithubClient({ env, fetchImpl }) {
     let mergedIntoBase = false;
     let statusClassValue = '2xx';
     try {
-      const title = `Nebulaverse-X alpha.17 pull ${prefix}`;
+      const title = `NebulaVisory alpha.17 pull ${prefix}`;
       const created = await sendJson('POST', `repos/${repositoryPath}/pulls`, {
         title, head: headBranch, base: baseBranch, body: 'Opened and merged by the alpha.17 qualification run.', draft: false
       }, [201]);
@@ -1132,7 +1132,7 @@ function createGithubClient({ env, fetchImpl }) {
       createdReadBack = Number(read.data.number) === number && read.data.state === 'open' &&
         read.data.head.ref === headBranch && read.data.base.ref === baseBranch && reportedHead === source.sha;
       const review = await sendJson('POST', `repos/${repositoryPath}/pulls/${number}/reviews`, {
-        event: 'COMMENT', body: `Nebulaverse-X alpha.17 review ${prefix}`
+        event: 'COMMENT', body: `NebulaVisory alpha.17 review ${prefix}`
       }, [200]);
       reviewRecorded = Number(review.data.id) > 0 && review.data.state === 'COMMENTED';
       const stale = await sendJson('PUT', `repos/${repositoryPath}/pulls/${number}/merge`, {
@@ -1462,7 +1462,7 @@ function createGithubClient({ env, fetchImpl }) {
     let created;
     try {
       created = await createVerifiedRepository(admin, account, {
-        name, description: 'Disposable Nebulaverse-X qualification repository, deleted by the run that created it.', isPrivate: true, autoInit: true
+        name, description: 'Disposable NebulaVisory qualification repository, deleted by the run that created it.', isPrivate: true, autoInit: true
       });
     } catch {
       /*

@@ -1,4 +1,4 @@
-name: Nebulaverse-X CI
+name: NebulaVisory CI
 
 on:
   push:
@@ -228,7 +228,7 @@ jobs:
       - run: npm run package:release -- "${RUNNER_TEMP}/release"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Nebulaverse-X-release
+          name: NebulaVisory-release
           path: |
             ${{ runner.temp }}/release/*.zip
             ${{ runner.temp }}/release/*.sha256

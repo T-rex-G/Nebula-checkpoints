@@ -475,7 +475,7 @@ function blobEntry(entryPath, overrides = {}) {
   );
   assert.strictEqual(transport.calls[0].profile, PROFILES.PROVIDER_READ);
   assert.strictEqual(transport.calls[0].headers.accept, 'application/vnd.github.sha');
-  assert.match(transport.calls[0].headers['user-agent'], /^Nebulaverse-X/);
+  assert.match(transport.calls[0].headers['user-agent'], /^NebulaVisory-/);
   assert.strictEqual(transport.calls[0].maxResponseBytes, 1024,
     'resolving a branch must not download a commit diff');
 

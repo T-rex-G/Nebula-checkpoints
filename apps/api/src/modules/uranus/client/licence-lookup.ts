@@ -2,6 +2,7 @@ import { boundedMap } from '../../../platform/concurrency/bounded-map.ts';
 import type { GuardedFetchInput } from '../../../platform/network/guarded-fetch.ts';
 import { read } from '../../../platform/values/fields.ts';
 import { versionKey, type LicenceAnswer, type LicenceEntry } from '../domain/licences.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /*
  * The licence of each dependency version its lockfile did not state, asked of
@@ -58,7 +59,7 @@ export async function lookupLicences(inventory: Iterable<LicenceEntry>, transpor
     await boundedMap(asked, limits.concurrency, async entry => {
       const key = versionKey(entry);
       try {
-        const response = await transport({ url: depsDevUrl(entry), profile: 'licence-query', method: 'GET', headers: { accept: 'application/json', 'user-agent': 'Nebulaverse-X-Audit/1.0' }, maxResponseBytes: limits.maxResponseBytes });
+        const response = await transport({ url: depsDevUrl(entry), profile: 'licence-query', method: 'GET', headers: { accept: 'application/json', 'user-agent': `${PRODUCT_NAME}-Audit/1.0` }, maxResponseBytes: limits.maxResponseBytes });
         const status = Number(read(response, 'statusCode'));
         if (status === 404) { answers.set(key, { value: null, source: 'deps.dev', missing: true }); answered += 1; return; }
         if (status !== 200) throw new Error('unanswered');

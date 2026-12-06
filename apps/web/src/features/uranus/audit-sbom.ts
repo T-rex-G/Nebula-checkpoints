@@ -9,6 +9,7 @@
  */
 import { field, items } from '../../platform/values.ts';
 import { at, entry, finite, text } from './audit-terms.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 const SPDX_EXPRESSION = /^\(?[A-Za-z0-9][A-Za-z0-9.+-]*(\s+(AND|OR|WITH)\s+\(?[A-Za-z0-9][A-Za-z0-9.+-]*\)?)*\)?$/;
 /* A random identifier for a document; the browser's own where it has one. */
@@ -113,7 +114,7 @@ export function cyclonedx(result: unknown, meta: unknown = {}): string {
     bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${uuid()}`, version: 1,
     metadata: {
       timestamp: field(result, 'auditedAt') || new Date().toISOString(),
-      tools: { components: [{ type: 'application', name: 'Nebulaverse-X Uranus', ...(engineVersion ? { version: engineVersion } : {}) }] },
+      tools: { components: [{ type: 'application', name: `${PRODUCT_NAME} Uranus`, ...(engineVersion ? { version: engineVersion } : {}) }] },
       component: root,
       properties: [...(ref ? [property('ref', ref)] : []), ...(truncated ? [property('components-truncated', truncated)] : [])]
     },
@@ -174,7 +175,7 @@ export function spdx(result: unknown, meta: unknown = {}): string {
   return JSON.stringify({
     spdxVersion: 'SPDX-2.3', dataLicense: 'CC0-1.0', SPDXID: 'SPDXRef-DOCUMENT', name: `${text(name) || 'repository'} dependencies`,
     documentNamespace: `https://spdx.org/spdxdocs/${slug}-${uuid()}`,
-    creationInfo: { created: String(field(result, 'auditedAt') || new Date().toISOString()).replace(/\.\d{3}Z$/, 'Z'), creators: [`Tool: Nebulaverse-X-Uranus${engineVersion ? `-${engineVersion}` : ''}`] },
+    creationInfo: { created: String(field(result, 'auditedAt') || new Date().toISOString()).replace(/\.\d{3}Z$/, 'Z'), creators: [`Tool: ${PRODUCT_NAME}-Uranus${engineVersion ? `-${engineVersion}` : ''}`] },
     packages, relationships
   }, null, 2);
 }

@@ -10,6 +10,7 @@
  * and which one is selected belong to the map that shows it.
  */
 import { field, items } from '../../platform/values.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export type Severity = 'normal' | 'warning' | 'critical';
 
@@ -217,7 +218,7 @@ export function buildGraph(data: unknown, context: GraphContext): Graph {
   const login: unknown = (me && (field(me, 'login') || field(me, 'name'))) || 'Current user';
   addNode(nodeMap, 'user:current', 'user', login, {
     provider: (me && field(me, 'provider')) || 'github', role: 'Authenticated operator',
-    description: 'The identity currently controlling this Nebulaverse-X session.'
+    description: `The identity currently controlling this ${PRODUCT_NAME} session.`
   });
   addEdge(edges, 'user:current', repoId, 'authenticated access');
 
@@ -227,7 +228,7 @@ export function buildGraph(data: unknown, context: GraphContext): Graph {
     const current = truthy(field(s, 'current'));
     addNode(nodeMap, id, 'session', current ? 'Current session' : `Active session ${i + 1}`, {
       current, updated: field(s, 'updated') || '', provider: field(s, 'provider') || '',
-      description: current ? 'This browser session.' : 'Another active Nebulaverse-X session for this identity.'
+      description: current ? 'This browser session.' : `Another active ${PRODUCT_NAME} session for this identity.`
     }, current ? 'normal' : 'warning');
     addEdge(edges, 'user:current', id, 'owns session', current ? 'normal' : 'warning');
     addEdge(edges, id, repoId, 'repository access', current ? 'normal' : 'warning');
@@ -495,15 +496,15 @@ export function buildGraph(data: unknown, context: GraphContext): Graph {
   repoProtected.forEach(p => {
     const id = `protected:${text(p)}`;
     addNode(nodeMap, id, 'protected', short(p, 36), {
-      path: p, enforcement: 'Nebulaverse-X server', description: 'Writes through Nebulaverse-X are blocked until this asset is unlocked.'
+      path: p, enforcement: `${PRODUCT_NAME} server`, description: `Writes through ${PRODUCT_NAME} are blocked until this asset is unlocked.`
     });
     addEdge(edges, repoId, id, 'protected by policy');
   });
 
   if (field(safety, 'readOnly')) {
-    addNode(nodeMap, 'safety:readonly', 'safety', 'Read-only mode', { enabled: true, description: 'All mutating Nebulaverse-X API requests are blocked.' }, 'critical');
+    addNode(nodeMap, 'safety:readonly', 'safety', 'Read-only mode', { enabled: true, description: `All mutating ${PRODUCT_NAME} API requests are blocked.` }, 'critical');
     addEdge(edges, 'safety:readonly', repoId, 'write containment', 'critical');
-    addEvent(events, 'safety', 'Read-only containment active', 'Nebulaverse-X writes are blocked', context.now, 'safety:readonly', '', 'critical');
+    addEvent(events, 'safety', 'Read-only containment active', `${PRODUCT_NAME} writes are blocked`, context.now, 'safety:readonly', '', 'critical');
   }
   if (field(safety, 'freezeSync')) {
     addNode(nodeMap, 'safety:freeze', 'safety', 'Synchronization frozen', { enabled: true, description: 'Background offline queue synchronization is paused.' }, 'warning');

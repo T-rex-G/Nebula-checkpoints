@@ -2,6 +2,7 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { APP_HEADER, APP_HEADER_VALUE } from '../../../../../packages/contracts/src/api-envelope.ts';
 import type { Environment } from './environment.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export const SAFE_API_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -26,7 +27,7 @@ export function apiSameOrigin(env: Environment): RequestHandler {
       let parsedOrigin = '';
       try { parsedOrigin = new URL(origin).origin; } catch {}
       if (!parsedOrigin || !allowed.has(parsedOrigin)) {
-        res.status(403).json({ error: 'Request origin does not match Nebulaverse-X', code: 'CROSS_SITE_REQUEST' });
+        res.status(403).json({ error: `Request origin does not match ${PRODUCT_NAME}`, code: 'CROSS_SITE_REQUEST' });
         return;
       }
     }

@@ -11,6 +11,7 @@
 import type { RequestOptions } from '../../platform/transport.ts';
 import { field } from '../../platform/values.ts';
 import { ACTION_LABELS, addressFrom, callbackNotice, githubAppBody, isAction, isGithubUrl, type SignedIn } from './github-app.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export interface ActionButton {
   disabled: boolean;
@@ -59,7 +60,7 @@ export interface GithubApp {
   notice(): void;
 }
 
-const DISCONNECT_QUESTION = 'Disconnect this GitHub App installation from Nebulaverse-X? This does not uninstall it from GitHub.';
+const DISCONNECT_QUESTION = `Disconnect this GitHub App installation from ${PRODUCT_NAME}? This does not uninstall it from GitHub.`;
 const SKELETON = '<div class="skeleton" style="height:72px"></div>';
 
 export function createGithubApp(deps: GithubAppDeps): GithubApp {

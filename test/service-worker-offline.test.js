@@ -36,7 +36,7 @@ function loadWorker({ fetchImpl }) {
   const listeners = new Map();
   const self = {
     addEventListener(type, handler) { listeners.set(type, handler); },
-    location: { origin: 'https://nebulaverse.test' },
+    location: { origin: 'https://nebulavisory.test' },
     skipWaiting() {},
     clients: { claim() {} },
     registration: {}
@@ -76,7 +76,7 @@ async function main() {
 
   let answered = null;
   onFetch({
-    request: new Request('https://nebulaverse.test/api/repo/acme/demo/governance/digital-twin'),
+    request: new Request('https://nebulavisory.test/api/repo/acme/demo/governance/digital-twin'),
     respondWith(value) { answered = value; }
   });
   assert.ok(answered, 'a governance request is answered by the worker, not passed through');
@@ -96,7 +96,7 @@ async function main() {
   });
   let answered = null;
   listeners.get('fetch')({
-    request: new Request('https://nebulaverse.test/api/repo/acme/demo/governance/digital-twin'),
+    request: new Request('https://nebulavisory.test/api/repo/acme/demo/governance/digital-twin'),
     respondWith(value) { answered = value; }
   });
   const response = await answered;

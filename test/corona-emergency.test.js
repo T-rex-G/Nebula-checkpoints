@@ -127,7 +127,7 @@ function browser(options = {}) {
   assert.strictEqual(incident.branch, 'incident-branch');
   assert.strictEqual(incident.manifestId, 'incident-id');
   assert.strictEqual(incident.snapshot.owner, 'incident-owner');
-  assert(success.effects.some(([kind, filename]) => kind === 'download' && filename.startsWith('nebulaverse-emergency-incident-owner-incident-repo-')));
+  assert(success.effects.some(([kind, filename]) => kind === 'download' && filename.startsWith('nebulavisory-emergency-incident-owner-incident-repo-')));
   assert(success.effects.some(([kind, dialog]) => kind === 'modal' && dialog.title === 'Emergency containment active') && freezeDeclinesKeyboard(success.effects),
     'containment is said once done, and FREEZE, typed exactly, is asked in a field that declines what a phone keyboard would correct or capitalise');
   assert(success.effects.some(([kind]) => kind === 'reload'), 'reload reconstructs the current authorized session after the purge');

@@ -8,6 +8,7 @@
  */
 import fsp from 'node:fs/promises';
 import { PRODUCT_NAME, APP_VERSION } from '../../../platform/release/version.ts';
+import { PRODUCT_SLUG } from '../../../../../../packages/contracts/src/product.ts';
 import type { ProviderWriteTarget } from '../../../platform/mutation-gateway/mutation-gateway.ts';
 import { member, type Fields } from '../../../platform/values/fields.ts';
 import { normalizeBranchName, normalizeRepoPath } from '../../corona/index.ts';
@@ -88,9 +89,9 @@ export function createNativePush(deps: NativePushDeps): NativePush {
         throw Object.assign(new Error(`Native Git push is limited to ${deps.maxMegabytes} MB on this deployment; use Git LFS for larger GitHub files`), { status: 413 });
       }
       const fileBuf = await fsp.readFile(tmp);
-      const who = account.login || 'nebulaverse';
+      const who = account.login || PRODUCT_SLUG;
       const { objs, commitSha } = buildPushObjects(fileBuf, p, levels, oldSha, message, who, `${String(who)}@users.noreply.github.com`);
-      const body = buildReceiveBody(oldSha, commitSha, branch, packEncode(objs));
+      const body = buildReceiveBody(oldSha, commitSha, branch, packEncode(objs), `${PRODUCT_SLUG}/${APP_VERSION}`);
       const pr = await deps.fetch(`${gitBase}/git-receive-pack`, {
         method: 'POST',
         headers: {

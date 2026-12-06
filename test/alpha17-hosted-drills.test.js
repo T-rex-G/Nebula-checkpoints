@@ -30,7 +30,7 @@ const { validateOperationalRecord } = require('../ci/run-hosted-alpha17-validati
 const operator = require('../scripts/alpha17-operator-record');
 const hostedTesters = require('../ci/run-alpha17-hosted-testers');
 
-const BASE = 'https://nebulaverse-x-staging.onrender.com';
+const BASE = 'https://nebulavisory-staging.onrender.com';
 const CANDIDATE = 'c'.repeat(64);
 const PARENT_FINGERPRINT = 'p'.repeat(64).replace(/p/g, 'a');
 /* The candidate as its checkout names it: its source and the page its build makes; served natively, so no compiled tree. */

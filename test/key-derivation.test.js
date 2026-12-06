@@ -85,6 +85,22 @@ for (const purpose of purposes) {
   );
 }
 
+/*
+ * Known answers. The salt and the info labels are part of every key this
+ * server has ever derived: another value derives other keys, so every stored
+ * provider token becomes unreadable and every session ends. They keep the
+ * product's earlier name for that reason (ADR-098). These answers were
+ * recorded from the derivation unchanged since the baseline, and fail on any
+ * change to the salt, a label, the hash or the length.
+ */
+assert.strictEqual(HKDF_SALT, 'nebulaverse-x/hkdf/v1');
+assert.strictEqual(purposes.length, 13);
+assert.strictEqual(deriveKey(SECRET, KEY_PURPOSES.SESSION_CONTENT).toString('hex'),
+  '76ebbbfc5985b370520be6f3b6cf2c481c998fdccff9e949dd4a17fb7cc94384');
+const everyKey = purposes.map(purpose => `${purpose}:${deriveKey(SECRET, purpose).toString('hex')}`).join('\n');
+assert.strictEqual(crypto.createHash('sha256').update(everyKey).digest('hex'),
+  '595cf04e5904bb7667c913871fe530d33622718fd543bcaccae356f1b8088c0a', 'every purpose derives the key it always has');
+
 /* Reject inputs that would silently produce a usable but wrong key. */
 assert.throws(() => deriveKey('', KEY_PURPOSES.CSRF_TOKEN), /non-empty secret/);
 assert.throws(() => deriveKey(null, KEY_PURPOSES.CSRF_TOKEN), /non-empty secret/);

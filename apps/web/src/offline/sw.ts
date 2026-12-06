@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-/* Nebulaverse-X service worker -- versioned shell + opt-in scoped private reads. */
+/* NebulaVisory service worker -- versioned shell + opt-in scoped private reads. */
 import * as POLICY from '../../../../packages/contracts/src/offline-cache-policy.ts';
 import type { CacheDecision } from '../../../../packages/contracts/src/offline-cache-policy.ts';
 

@@ -9,6 +9,7 @@
 import { severityRank } from './graph-layout.ts';
 import { TYPE_STYLE, isNodeType, short, type GraphEdge, type GraphNode, type NodeMark, type Severity } from './graph-model.ts';
 import { timeAgo } from './graph-summary.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export const CARD_WIDTH = 312;
 
@@ -28,9 +29,9 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   commit: 'A historical repository change observed during the selected activity window.',
   workflow: 'A CI/CD execution connected to a branch or commit.',
   vulnerability: 'A known advisory affecting a dependency version found in the repository manifest.',
-  protected: 'A path guarded by the Nebulaverse-X protected-file policy.',
+  protected: `A path guarded by the ${PRODUCT_NAME} protected-file policy.`,
   snapshot: 'A retained reference manifest used for rapid repository-state recovery.',
-  session: 'An authenticated Nebulaverse-X session associated with this identity.',
+  session: `An authenticated ${PRODUCT_NAME} session associated with this identity.`,
   credential: 'A repository deploy key. Writable keys represent a direct non-human modification path.',
   leak: 'A credential an Exposure scan found in the repository or its history. The secret itself is never stored or shown.',
   integration: 'A repository webhook integration and its destination security posture.'

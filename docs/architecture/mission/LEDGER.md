@@ -4168,3 +4168,81 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - `node:os` in the semantic layer;
   - the engine loading its own store.
 - **Checks.** The verify job's gates with the seven PostgreSQL suites, the production audit, the secret scan and the staging gate. The release test and the secret scan in the landing's checkout. The replays above against the four pinned public corpora.
+
+### M2 — The product is NebulaVisory; what a reader or a receiver already holds keeps the earlier name
+
+- **One name, read from one place (ADR-098).** `packages/contracts/src/product.ts` holds `PRODUCT_NAME`, NebulaVisory, and `PRODUCT_SLUG`, nebulavisory. The server's release identity and the page re-export the name, and the build fills the page's markup through `__NV_PRODUCT_NAME__`. The name used to be written twice, once for the server and once for the page. The release identity still exports only `APP_VERSION` and `PRODUCT_NAME`.
+- **Renamed:**
+  - the interface's text, titles and notices;
+  - the web manifest's name;
+  - the package, and its two names in the lockfile, nothing else there;
+  - the release archive and qualification files;
+  - `/api/version`'s product, and the qualification record's, which the gate and the verifier both read from the contract;
+  - the user agents sent to GitHub, OSV, deps.dev, the exploit feeds, credential verification and checked sites;
+  - the native push's protocol agent, now `nebulavisory/<version>` (it said 4.6.0);
+  - the commit messages the product writes;
+  - downloaded file names;
+  - the CI display names, lint configurations, build plugins and CI keyrings;
+  - the continuity record and the present documents. The README, architecture, operations, reference, vision and release documents, and the accessibility audit template, all name the product as it is.
+- **Kept, with their reasons in `config/legacy-names.json` and the table in `docs/reference/NAMING_INVENTORY.md`.** Forty-six identifiers:
+  - hash and signature domains: the evidence and governance genesis values, HKDF, operation ids, the release tree and catalogue ids;
+  - signed and exported formats and their media types;
+  - the webhook and policy headers and the webhook's user agent;
+  - the correlation header;
+  - the `.nebulaverse/` policy paths in a customer's repository;
+  - SARIF's tool names, fingerprints and categories, by which GitHub code scanning tracks alerts;
+  - the SBOM's property names;
+  - the offline queue's database and the web manifest's id;
+  - the Render service's name;
+  - and, as history, applied migrations' messages and earlier candidates' names.
+
+  Records of earlier work keep the earlier name as written. Lines outside them that name the earlier product went from 433, in 174 files, to 159, each through a kept identifier.
+- **The compatibility paths, held.**
+  - **The site check** announces NebulaVisory-SiteCheck, and obeys robots.txt groups written for either token.
+  - **Snapshots and exports** of earlier versions are still recognized by their kinds.
+  - **The installed app** keeps its identity.
+  - **The offline queue** keeps its unsent commits. The roadmap retires the queue (section 9.1); renaming its database now would add a migration to a store that is to be removed.
+  - **Webhook receivers** keep their headers.
+  - **Repositories** keep their policy files.
+  - **GitHub code scanning** keeps its alerts.
+  - **Nothing persistent changed.** Cookies, storage keys and service-worker caches already had neutral `nv_` and `nv-` names: the 58 such literals in `apps/` and `packages/` are the same before and after. A rollback to the previous release needs no repair.
+- **The ruleset digest** moves to `ffb5f1ea...5780`. The analyzer's readers name the product from the contract in their user agents. Nothing they decide changed: the 16 replays of the 3.0 qualification produce output identical to `fb1813a`'s and to every version in the integration record.
+- **What the rename found.** Two compatibility contracts were held by nothing:
+  - the key derivation's salt: a new salt would have made every stored provider token unreadable and ended every session;
+  - the tool name of a kept audit's SARIF export: a new name would have reopened every alert as another tool's.
+
+  Both are now pinned by known answers.
+- **Tests.**
+  - `test/product-naming.test.js`:
+    - one name, read by the server, the page, the build and the records;
+    - every line naming the earlier product accounted for;
+    - a kept identifier accepted only in the files that keep, test or are recorded as quoting it;
+    - each kept identifier still where it is kept;
+    - robots.txt groups for both tokens obeyed;
+    - the build writes the name into every placeholder, and nowhere else.
+  - `test/key-derivation.test.js`: the salt, and a known key for every purpose.
+  - `test/code-audit-ui.test.js`: every SARIF export's tool name, category and fingerprint key.
+  - `test/work-continuity.test.js`: the archive and Git fixtures carry the contract the record now reads.
+  - The tests that pinned product text now expect the new name. Those that pin kept identifiers are unchanged.
+- **Mutants.** 20, every one caught:
+  - the earlier name in a server message;
+  - the HKDF salt or info prefix renamed;
+  - the manifest's name kept, or its id renamed;
+  - robots groups for either token ignored;
+  - the site check announcing the earlier product;
+  - the page or the markup writing the name itself;
+  - the build leaving the placeholder;
+  - an earlier snapshot refused;
+  - the webhook signing under a new header;
+  - code scanning shown a new tool;
+  - the offline queue opening another database;
+  - the continuity record keeping the earlier name;
+  - the release identity exporting more;
+  - the release tree hashed, or the correlation header sent, under a new name;
+  - the slug drifting from the name.
+- **Seen.** The landing, the invitation gate and the sign-in, in both themes, on desktop and phone: the name set in each place, with nothing clipped or wrapped.
+- **Checks.**
+  - The verify job's gates, with the seven PostgreSQL suites, the production audit, the secret scan and the staging gate.
+  - The release test in the landing's checkout.
+  - The browser specs that name the product.
+  - The Uranus replays against the integration.

@@ -1,4 +1,4 @@
-/* Nebulaverse-X upload planning — how a queue of files becomes commits. */
+/* NebulaVisory upload planning — how a queue of files becomes commits. */
 
 /*
  * The server commits at most this many operations in one atomic batch. The

@@ -16,6 +16,7 @@
  */
 
 import type { ModalRequest } from '../../components/modal.ts';
+import { PRODUCT_NAME, PRODUCT_SLUG } from '../../../../../packages/contracts/src/product.ts';
 
 export interface NeuralWork { readonly owner: string; readonly repo: string; readonly branch?: string }
 
@@ -182,7 +183,7 @@ export function createNeuralActions(deps: NeuralActionsDeps): NeuralActions {
     const repository = `${operation.owner}/${operation.repo}`;
     const ok = await deps.modal({
       title: 'Activate Emergency Shield', danger: true, okText: 'Contain incident',
-      bodyHTML: `<div class="neural-report-banner"><b>Activate containment for ${markup(repository)}.</b><p>Nebulaverse-X captures repository references and a file manifest, enables read-only mode, freezes synchronization, revokes other database-backed sessions and records tamper-evident evidence. These steps can complete separately; an interrupted request may leave controls active.</p></div>
+      bodyHTML: `<div class="neural-report-banner"><b>Activate containment for ${markup(repository)}.</b><p>${PRODUCT_NAME} captures repository references and a file manifest, enables read-only mode, freezes synchronization, revokes other database-backed sessions and records tamper-evident evidence. These steps can complete separately; an interrupted request may leave controls active.</p></div>
         <label class="field-label" for="neuralEmergencyConfirm">Type <span class="mono">FREEZE</span> to confirm</label><input id="neuralEmergencyConfirm" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="FREEZE">
         <p class="hint">This is a Recovery Snapshot Lite and incident manifest. It is not a complete off-platform mirror of Git and LFS objects.</p>`
     });
@@ -231,7 +232,7 @@ export function createNeuralActions(deps: NeuralActionsDeps): NeuralActions {
       }
       let downloaded = false;
       try {
-        deps.download(`nebulaverse-emergency-${operation.owner}-${operation.repo}-${deps.now()}.json`, JSON.stringify(report, null, 2), 'application/json');
+        deps.download(`${PRODUCT_SLUG}-emergency-${operation.owner}-${operation.repo}-${deps.now()}.json`, JSON.stringify(report, null, 2), 'application/json');
         downloaded = true;
       } catch { /* Evidence delivery cannot undo confirmed server controls. */ }
       const controls = manifest.controls || {};
@@ -260,7 +261,7 @@ export function createNeuralActions(deps: NeuralActionsDeps): NeuralActions {
       return undefined;
     }
     if (reading.live.connected) {
-      const ok = await deps.modal({ title: 'Disconnect verified live events?', danger: true, okText: 'Disconnect', bodyHTML: '<p class="hint">Nebulaverse-X will remove its repository webhook. Existing evidence events remain in Neon.</p>' });
+      const ok = await deps.modal({ title: 'Disconnect verified live events?', danger: true, okText: 'Disconnect', bodyHTML: `<p class="hint">${PRODUCT_NAME} will remove its repository webhook. Existing evidence events remain in Neon.</p>` });
       if (!ok) return undefined;
       await deps.api(`/api/repo/${workPath()}/live-events`, { method: 'DELETE' });
       deps.closeLiveStream();
@@ -269,7 +270,7 @@ export function createNeuralActions(deps: NeuralActionsDeps): NeuralActions {
     }
     const ok = await deps.modal({
       title: 'Connect verified live events', okText: 'Create GitHub webhook',
-      bodyHTML: '<div class="neural-report-banner"><b>Signature-verified event stream</b><p>Nebulaverse-X creates a repository webhook for pushes, pull requests, workflows, issues, releases, references and deployments. Payloads are authenticated with HMAC-SHA256 and only a minimized event record is stored.</p></div><p class="hint">Your GitHub token needs repository administration access and <b>Webhooks: write</b>. No Render database or paid AI service is added.</p>'
+      bodyHTML: `<div class="neural-report-banner"><b>Signature-verified event stream</b><p>${PRODUCT_NAME} creates a repository webhook for pushes, pull requests, workflows, issues, releases, references and deployments. Payloads are authenticated with HMAC-SHA256 and only a minimized event record is stored.</p></div><p class="hint">Your GitHub token needs repository administration access and <b>Webhooks: write</b>. No Render database or paid AI service is added.</p>`
     });
     if (!ok) return undefined;
     try {

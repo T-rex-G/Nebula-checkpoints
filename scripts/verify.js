@@ -441,4 +441,4 @@ for (const signal of [
   "getByRole('region', { name: 'Governance' })", 'openGovernance'
 ]) must(task20Browser.includes(signal), `Task 20 browser behavior missing: ${signal}`);
 
-console.log('Nebulaverse-X build verification passed.');
+console.log(`${PRODUCT_NAME} build verification passed.`);

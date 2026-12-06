@@ -217,7 +217,7 @@ export function registerGithubAppRoutes(app: Application, deps: GithubAppRouteDe
     return deps.requestSecurityContext(req);
   }
   function githubAppRedirect(res: Response, result: string, code: unknown = ''): void {
-    const target = new URL('/', 'https://nebulaverse.invalid');
+    const target = new URL('/', 'https://nebulavisory.invalid');
     target.searchParams.set('githubApp', result);
     if (code) target.searchParams.set('code', cleanText(code, 100));
     res.redirect(`${target.pathname}${target.search}`);

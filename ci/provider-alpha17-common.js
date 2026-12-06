@@ -392,7 +392,7 @@ async function runProviderQualification({ provider, client, env = process.env, n
 
   const proofPath = `${target.prefix}-proof.txt`;
   const permissionPath = `${target.prefix}-permission.txt`;
-  const proofBytes = Buffer.from('Nebulaverse-X alpha.17 UTF-8 qualification proof\n', 'utf8');
+  const proofBytes = Buffer.from('NebulaVisory alpha.17 UTF-8 qualification proof\n', 'utf8');
   let cleanupVerified = false;
   let cleanupError = null;
   let operationError = null;
@@ -456,8 +456,8 @@ async function runProviderQualification({ provider, client, env = process.env, n
      */
     const heldFileSha = readback.sha;
     const heldCommitId = readback.lastCommitId || afterWrite.sha;
-    const supersedeBytes = Buffer.from('Nebulaverse-X alpha.17 superseding write\n', 'utf8');
-    const staleProofBytes = Buffer.from('Nebulaverse-X alpha.17 rejected stale-write proof\n', 'utf8');
+    const supersedeBytes = Buffer.from('NebulaVisory alpha.17 superseding write\n', 'utf8');
+    const staleProofBytes = Buffer.from('NebulaVisory alpha.17 rejected stale-write proof\n', 'utf8');
 
     /*
      * The head as it stands going into the superseding write, read rather than

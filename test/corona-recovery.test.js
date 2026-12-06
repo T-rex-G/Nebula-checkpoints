@@ -154,7 +154,7 @@ function fixture(options = {}) {
     const target = { account: { provider: 'github' }, owner: 'alice', repo: 'demo' };
     const snapshot = kind => ({ kind, owner: 'alice', repo: 'demo', provider: 'github', refs: [] });
     for (const kind of ['nebulaverse-snapshot', 'nebulaverse-emergency-manifest']) assert.strictEqual(recovery.validateSnapshot(target, snapshot(kind)).kind, kind);
-    for (const kind of ['nebulaverse-evidence', 'nebulaverse-restore-preview', 'NEBULAVERSE-SNAPSHOT', 'nebulaverse-snapshot ', '', undefined]) {
+    for (const kind of ['nebulaverse-evidence', 'nebulaverse-restore-preview', 'nebulaverse-snapshot'.toUpperCase(), 'nebulaverse-snapshot' + ' ', '', undefined]) {
       await assert.rejects(recovery.compareWith(target, snapshot(kind)), error => error.code === 'SNAPSHOT_KIND_INVALID' && error.status === 400, String(kind));
     }
     assert.deepStrictEqual(reads, [], 'refused before the provider is read');

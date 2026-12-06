@@ -343,7 +343,7 @@ process.exitCode = 1;
         { path: 'moved.sh', mode: '100644', type: 'blob', sha: null },
         { path: 'run.sh', mode: '100755', type: 'blob', sha: B }
       ]);
-      assert.equal(commit.message, `Revert "Add things" (${A.slice(0, 7)}) via Nebulaverse-X`);
+      assert.equal(commit.message, `Revert "Add things" (${A.slice(0, 7)}) via NebulaVisory`);
     });
   }
 

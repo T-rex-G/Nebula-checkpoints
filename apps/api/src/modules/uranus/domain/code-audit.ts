@@ -1,7 +1,7 @@
 /*
  * Uranus, the repository audit: what a code-level reviewer would flag in a
  * quickly built application, beyond the leaked credentials Exposure already
- * finds. Nebulaverse-X calls repositories galaxies; Uranus is the planet that
+ * finds. NebulaVisory calls repositories galaxies; Uranus is the planet that
  * reads them -- the one that turns on its side to look at everything.
  *
  * Seven families, each a set of deterministic rules over files read through

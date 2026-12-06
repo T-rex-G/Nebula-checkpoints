@@ -98,7 +98,7 @@ function harness(settings = {}) {
     fail: (res, error) => res.status(500).json({ error: error.message }),
     gh: async (account, apiPath) => { calls.push(['gh', account.login, apiPath]); return state.rate; }
   });
-  routes.registerVersionRoute(app, { product: 'Nebulaverse-X', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: WEB_BUILD.servedAssetsSha256, serverRuntime: settings.runtime || { mode: 'native' } });
+  routes.registerVersionRoute(app, { product: 'NebulaVisory', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: WEB_BUILD.servedAssetsSha256, serverRuntime: settings.runtime || { mode: 'native' } });
   routes.registerShellFallback(app, { webBuild: WEB_BUILD });
   /* A refused body answers its status, without express printing the refusal. */
   app.use((error, _req, res, _next) => res.status(error.status || 500).end());
@@ -236,7 +236,7 @@ process.exitCode = 1;
       assert.deepEqual((await call('GET', '/api/rate')).json, { remaining: 9, limit: 60, reset: 99 });
       assert.deepEqual(calls.at(-1), ['gh', 'alice', '/rate_limit']);
       assert.deepEqual((await call('GET', '/api/version')).json, {
-        product: 'Nebulaverse-X', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: 'f'.repeat(64), serverRuntime: 'compiled', serverBuildSha256: 'b'.repeat(64)
+        product: 'NebulaVisory', releaseTreeSha256: 'a'.repeat(64), servedAssetsSha256: 'f'.repeat(64), serverRuntime: 'compiled', serverBuildSha256: 'b'.repeat(64)
       }, 'the build is named by digest, never by version');
     });
   }

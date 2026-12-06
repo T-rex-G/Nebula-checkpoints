@@ -50,7 +50,7 @@ export default defineConfig({
      * beside the page. Most libraries put their notice in a LICENSE file
      * rather than in their code, so keeping legal comments is not enough.
      */
-    name: 'nebulaverse-licences',
+    name: 'nebulavisory-licences',
     generateBundle(_options, bundle) {
       const sources = new Set([...this.getModuleIds()]);
       for (const item of Object.values(bundle)) for (const name of item.originalFileNames || []) sources.add(name);
@@ -70,14 +70,14 @@ export default defineConfig({
       this.emitFile({ type: 'asset', fileName: 'licenses.txt', source: `${PRODUCT_NAME} bundles the following packages.\n\n${body}\n` });
     }
   }, {
-    name: 'nebulaverse-stylesheet',
+    name: 'nebulavisory-stylesheet',
     generateBundle(_options, bundle) {
       for (const item of Object.values(bundle)) {
         if (item.type === 'asset' && item.fileName.endsWith('.css')) item.source = stripCssComments(String(item.source));
       }
     }
   }, {
-    name: 'nebulaverse-page',
+    name: 'nebulavisory-page',
     transformIndexHtml: {
       order: 'post',
       handler: html => stripHtmlComments(html.replaceAll('__NV_PRODUCT_NAME__', PRODUCT_NAME))

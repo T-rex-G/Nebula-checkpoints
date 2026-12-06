@@ -1,5 +1,5 @@
 /*
- * NEBULAVERSE-X: the server.
+ * NebulaVisory: the server.
  *
  * Visual Git operations and repository intelligence: one process serving the
  * page, its API and the workers behind them. The application is put together

@@ -184,7 +184,7 @@ test('a batch waits for the branch it was queued on: named there, committed only
   await page.locator('#batchCommitBtn').click();
   await expect(page.locator('.toast.ok').last()).toContainText('\u2726 1 file landed as one commit');
   expect(sent.blobs).toEqual(['one.txt']);
-  expect(sent.commits.map(body => [body.branch, body.expectedHeadSha, body.message, body.ops.map(op => op.path)])).toEqual([['main', 'a'.repeat(40), 'Sync 1 file via Nebulaverse-X', ['one.txt']]]);
+  expect(sent.commits.map(body => [body.branch, body.expectedHeadSha, body.message, body.ops.map(op => op.path)])).toEqual([['main', 'a'.repeat(40), 'Sync 1 file via NebulaVisory', ['one.txt']]]);
   /* Back on dev, the refused file retried starts that branch's own batch. */
   await page.locator('#branchSelect').selectOption('dev');
   await refused.getByRole('button', { name: 'Retry two.txt', exact: true }).click();
@@ -218,7 +218,7 @@ test('files queued while a commit is under way wait for the next one', async ({ 
   await page.locator('#batchCommitBtn').click();
   await expect(page.locator('#uploadQueue .uq-item').filter({ hasText: 'late.txt' }).locator('.uq-status')).toHaveText('\u2726 Committed in 2222222 (one atomic commit)');
   expect(sent.commits.map(body => [body.ops.map(op => op.path), body.message, body.expectedHeadSha])).toEqual([
-    [['one.txt'], 'Sync 1 file via Nebulaverse-X', 'a'.repeat(40)],
+    [['one.txt'], 'Sync 1 file via NebulaVisory', 'a'.repeat(40)],
     [['late.txt'], 'Add the late file', '1'.repeat(40)]
   ]);
   await expect(page.locator('#batchBar')).toBeHidden();
@@ -292,8 +292,8 @@ test('a queue past the most one commit carries asks first, lands in parts, and a
   await expect.poll(() => sent.trees).toBeGreaterThan(trees);
   expect(sent.rates).toBe(rates);
   expect(sent.commits.map(body => [body.branch, body.message, body.ops.length, body.expectedHeadSha])).toEqual([
-    [branch, 'Sync 101 files via Nebulaverse-X (part 1 of 2)', 100, 'a'.repeat(40)],
-    [branch, 'Sync 101 files via Nebulaverse-X (part 2 of 2)', 1, '1'.repeat(40)]
+    [branch, 'Sync 101 files via NebulaVisory (part 1 of 2)', 100, 'a'.repeat(40)],
+    [branch, 'Sync 101 files via NebulaVisory (part 2 of 2)', 1, '1'.repeat(40)]
   ]);
   refuse = false;
   await page.locator('#batchCommitBtn').click();

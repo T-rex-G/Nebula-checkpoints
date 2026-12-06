@@ -1,4 +1,4 @@
-/* Nebulaverse-X private offline cache policy — deterministic and testable. */
+/* NebulaVisory private offline cache policy — deterministic and testable. */
 
 export const OFFLINE_CACHE_CONTRACT_VERSION = 1;
 /* The cache's own schema, part of every cache name: raising it orphans every cache written under the old one. */

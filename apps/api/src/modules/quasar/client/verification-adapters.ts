@@ -1,6 +1,7 @@
 import { PROFILES } from '../../../platform/network/guarded-fetch.ts';
 import { REASONS, VERIFICATION_STATES, type VerificationReason, type VerificationState } from '../domain/verification-outcomes.ts';
 import { property, trimmedText } from '../../../platform/values/fields.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /*
  * How each provider is asked whether a discovered credential still works,
@@ -25,7 +26,7 @@ export const PROBE_MAX_RESPONSE_BYTES = 16 * 1024;
 const MIN_RETRY_AFTER_MS = 1_000;
 export const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 
-export const USER_AGENT = 'Nebulaverse-X-Exposure-Verifier/1.0';
+export const USER_AGENT = `${PRODUCT_NAME}-Exposure-Verifier/1.0`;
 
 export type Fields = Readonly<Record<string, unknown>>;
 

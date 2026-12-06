@@ -25,6 +25,7 @@ import { createNeuralGroups } from './neural-groups.ts';
 import { createNeuralView } from './neural-view.ts';
 import { bindNeuralCanvas } from './neural-input.ts';
 import type { CardHandlers, LegendHandlers } from './NeuralPanels.tsx';
+import { PRODUCT_SLUG } from '../../../../../packages/contracts/src/product.ts';
 
 export interface NeuralMap {
   activate(): void;
@@ -308,7 +309,7 @@ export function createNeuralMap(page: NeuralWorkbench): NeuralMap {
       NVN.data = { safety: { readOnly: false, freezeSync: false, protected: {} }, refs: { refs: [], tags: [] }, activity: { commits: [], pulls: [], issues: [], releases: [] }, deps: { scanned: 0, vulnerable: [], details: {}, sources: [], dependabot: { alerts: [] } }, actions: [], sessions: { sessions: [] }, scanner: { builtin: { available: true }, yara: { configured: false, required: false } }, storedSnapshot: null, errors: [] } as unknown as MapData;
       const map = new Map();
       const edges: typeof NVN.edges = [], events: typeof NVN.events = [];
-      addNode(map, 'repo:current', 'repo', state.work ? `${state.work.owner}/${state.work.repo}` : 'nebulaverse/demo', { description: 'Demonstration repository topology.' });
+      addNode(map, 'repo:current', 'repo', state.work ? `${state.work.owner}/${state.work.repo}` : `${PRODUCT_SLUG}/demo`, { description: 'Demonstration repository topology.' });
       addNode(map, 'user:current', 'user', (state.me && (state.me as { login?: string }).login) || 'Operator', { description: 'Demonstration identity.' });
       addEdge(edges, 'user:current', 'repo:current', 'authenticated access');
       NVN.nodes = [...map.values()]; NVN.edges = edges; NVN.events = events;

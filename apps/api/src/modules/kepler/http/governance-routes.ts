@@ -17,6 +17,7 @@ import { cleanText } from '../../../platform/values/text.ts';
 import { member } from '../../../platform/values/fields.ts';
 import { projectGovernanceInterfaceAccess } from '../domain/governance-interface.ts';
 import type { createGovernanceApiService } from '../application/governance-api.ts';
+import { PRODUCT_SLUG } from '../../../../../../packages/contracts/src/product.ts';
 
 /* What the governance guard attaches to a request. */
 export interface GovernanceRequest {
@@ -268,7 +269,7 @@ export function registerGovernanceRoutes(app: Application, deps: GovernanceRoute
       const evidenceExport = await governance(req).service.getEvidenceExport({
         scope: governance(req).scope, authorization: governance(req).authorization, exportId: req.params.exportId
       });
-      res.setHeader('Content-Disposition', `attachment; filename="nebulaverse-governance-${req.params.exportId}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${PRODUCT_SLUG}-governance-${req.params.exportId}.json"`);
       res.type('application/vnd.nebulaverse.governance-evidence-envelope+json').send(JSON.stringify(evidenceExport));
     } catch (error) { governanceFailure(res, error); }
   });

@@ -113,11 +113,11 @@ test('a commit is said by its count, and named only when the provider names it',
   await stageEdit(page, 'src/a.js', '// a\n');
   await stageEdit(page, 'src/b.js', '// b\n');
   const dialog = await review(page);
-  await expect(dialog).toContainText('Batch commit (2 changes) via Nebulaverse-X');
+  await expect(dialog).toContainText('Batch commit (2 changes) via NebulaVisory');
   await ui.button(dialog, 'Commit 2 changes').click();
   await expect(page.locator('.toast.ok').filter({ hasText: /2 changes committed$/ })).toBeVisible();
   await expect(page.locator('.toast').filter({ hasText: 'undefin' })).toHaveCount(0);
-  expect([...sent]).toEqual([['POST', expect.objectContaining({ branch: 'main', message: 'Batch commit (2 changes) via Nebulaverse-X', expectedHeadSha: HEAD_SHA, ops: [
+  expect([...sent]).toEqual([['POST', expect.objectContaining({ branch: 'main', message: 'Batch commit (2 changes) via NebulaVisory', expectedHeadSha: HEAD_SHA, ops: [
     { op: 'put', path: 'src/a.js', content: '// a\nconst a = 1;\n' }, { op: 'put', path: 'src/b.js', content: '// b\nconst b = 2;\n' }] })]]);
   await expect(page.locator('#stagedCount')).toBeHidden();
   await expect(page.locator('#stagePanel')).toBeHidden();

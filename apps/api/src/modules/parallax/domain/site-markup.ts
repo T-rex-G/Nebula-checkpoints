@@ -9,6 +9,7 @@ import { parse as parseHtml, type DefaultTreeAdapterMap } from 'parse5';
 import { displayPath } from './site-address.ts';
 import { CDN_NAMES, LIBRARY_BANNERS, VERSION } from './site-rules.ts';
 import type { RawFinding } from './site-headers.ts';
+import { PRODUCT_SLUG } from '../../../../../../packages/contracts/src/product.ts';
 
 type MarkupNode = DefaultTreeAdapterMap['node'];
 export interface MarkupElement {
@@ -128,6 +129,13 @@ export function pageLinks(html: unknown, base: string, origin: string, disallowe
   return [...out.entries()].sort((a, b) => a[1] - b[1] || a[0].length - b[0].length).map(([path]) => path);
 }
 
+/*
+ * The site check's product tokens in robots.txt. It announced itself as
+ * Nebulaverse-X-SiteCheck before the product took its present name, so a
+ * group a site wrote for that token is still obeyed (ADR-098).
+ */
+export const SITE_CHECK_TOKENS: readonly string[] = Object.freeze([`${PRODUCT_SLUG}-sitecheck`, 'nebulaverse-x-sitecheck']);
+
 /* The paths robots.txt asks every crawler to leave alone. The check honours them. */
 export function robotsDisallowed(text: unknown): string[] {
   const groups: { agents: string[]; paths: string[] }[] = [];
@@ -149,7 +157,7 @@ export function robotsDisallowed(text: unknown): string[] {
   groups.push(group);
   // A shared group applies to every named agent. Preserve conservative prefix
   // exclusions; Allow exceptions are intentionally not used to expand this scan.
-  const specific = groups.filter(item => item.agents.some(agent => agent !== '*' && agent && 'nebulaverse-x-sitecheck'.includes(agent)));
+  const specific = groups.filter(item => item.agents.some(agent => agent !== '*' && agent && SITE_CHECK_TOKENS.some(token => token.includes(agent))));
   const selected = specific.length ? specific : groups.filter(item => item.agents.includes('*'));
   return [...new Set(selected.flatMap(item => item.paths))].slice(0, 200);
 }

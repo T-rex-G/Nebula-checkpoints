@@ -13,6 +13,7 @@
  * leaves no file open, and nothing to commit.
  */
 import { field } from '../../platform/values.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 /* Files previewed rather than edited. */
 export const IMAGE_EXTENSIONS: readonly string[] = Object.freeze(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico']);
@@ -120,7 +121,7 @@ export function createFileOpener(deps: FileOpenerDeps): FileOpener {
       if (field(answer, 'lfs')) {
         deps.file.set({ path, sha: field(answer, 'sha'), binary: true });
         deps.ui.preview(`<span class="lfs-pill">\u2726 Git LFS object</span>
-        <p>Stored in Large File Storage \u2014 real size <b>${deps.size(bytes)}</b>.<br>Nebulaverse-X resolves the pointer automatically: download streams the actual file.</p>
+        <p>Stored in Large File Storage \u2014 real size <b>${deps.size(bytes)}</b>.<br>${PRODUCT_NAME} resolves the pointer automatically: download streams the actual file.</p>
         <a class="btn btn-primary" href="${raw}" download>Download ${deps.size(bytes)}</a>`);
         deps.ui.size(`${deps.size(bytes)} \u00b7 LFS`);
         return;

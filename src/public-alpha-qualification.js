@@ -13,7 +13,7 @@ const {
 } = require('./qualification-evidence');
 
 const QUALIFICATION_SCHEMA_VERSION = EVIDENCE_SCHEMA_VERSION;
-const PRODUCT = 'Nebulaverse-X';
+const { PRODUCT_NAME: PRODUCT } = require('../packages/contracts/src/product.ts');
 const DEPLOYMENT = 'hosted-alpha';
 const MAX_EVIDENCE_AGE_MS = 72 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;

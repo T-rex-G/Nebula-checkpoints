@@ -15,8 +15,8 @@ const { Linter } = require('eslint');
 const config = require('../eslint.config.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const typescript = config.find(block => block.name === 'nebulaverse/typescript');
-assert.ok(typescript, 'the TypeScript areas are linted by the block named nebulaverse/typescript');
+const typescript = config.find(block => block.name === 'nebulavisory/typescript');
+assert.ok(typescript, 'the TypeScript areas are linted by the block named nebulavisory/typescript');
 const linter = new Linter({ configType: 'flat', cwd: ROOT });
 const restricted = (code, file) => linter.verify(code, [typescript], { filename: path.join(ROOT, file) })
   .map(message => message.fatal ? `parse: ${message.message}` : message.ruleId === 'no-restricted-syntax' ? message.message : null)

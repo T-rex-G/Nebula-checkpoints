@@ -23,10 +23,10 @@ const root = path.resolve(__dirname, '..');
     let passed = false;
     let status = 0;
     const res = { status(code) { status = code; return this; }, json() { return this; } };
-    apiSameOrigin({})({ method: 'POST', headers: { 'x-nv': '1', ...headers }, protocol: 'https', get: () => 'nebulaverse.example' }, res, () => { passed = true; });
+    apiSameOrigin({})({ method: 'POST', headers: { 'x-nv': '1', ...headers }, protocol: 'https', get: () => 'nebulavisory.example' }, res, () => { passed = true; });
     return !passed && status === 403;
   };
-  assert(refuses({ 'sec-fetch-site': 'cross-site' }) && refuses({ origin: 'https://evil.example' }) && !refuses({ origin: 'https://nebulaverse.example' }),
+  assert(refuses({ 'sec-fetch-site': 'cross-site' }) && refuses({ origin: 'https://evil.example' }) && !refuses({ origin: 'https://nebulavisory.example' }),
     'unsafe API requests must reject cross-site browser origins');
   const sequence = currentRoutePolicy(root).sequence;
   const sameOrigin = sequence.findIndex(entry => entry.kind === 'middleware' && entry.label === 'api-same-origin' && entry.mount === '/api');

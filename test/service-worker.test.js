@@ -30,7 +30,7 @@ const POLICY = require('../packages/contracts/src/offline-cache-policy.ts');
 
 const WORKER = process.env.NV_SW || path.join(__dirname, '..', 'dist', 'web', 'sw.js');
 const source = fs.readFileSync(WORKER, 'utf8');
-const ORIGIN = 'https://nebulaverse.test';
+const ORIGIN = 'https://nebulavisory.test';
 const SCOPE = 'scope_0123456789abcdef';
 const REPO = 'github:octo/repo';
 const CACHE = POLICY.cacheNameForScope(SCOPE);

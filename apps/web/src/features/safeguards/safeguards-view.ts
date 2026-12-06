@@ -15,6 +15,7 @@
 import { escapeAttribute, escapeHtml } from '../../platform/html.ts';
 import { field, hasFields, items } from '../../platform/values.ts';
 import { protectedPatternMatch } from './protected-paths.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export interface Preset { readonly label: string; readonly patterns: readonly string[] }
 
@@ -181,7 +182,7 @@ export function screenHTML(model: ScreenModel): string {
       </section>
       <div class="sg-grid">
         <section class="sg-card" aria-labelledby="sgLocalHead">
-          <h3 class="sg-card-head" id="sgLocalHead">${icon('lock')}In Nebulaverse-X</h3>
+          <h3 class="sg-card-head" id="sgLocalHead">${icon('lock')}In ${PRODUCT_NAME}</h3>
           ${switchRow('sgReadOnly', model.readOnly, 'Read-only mode', 'Refuse every commit, upload, delete, merge and reset.')}
           ${switchRow('sgFreeze', model.freeze, 'Freeze scheduled sync', 'Pause queued and automatic syncs; manual sync still works.')}
           ${global ? '' : '<p class="sg-note">Set by the deployment in the hosted alpha; protected paths below are yours to change.</p>'}
@@ -194,7 +195,7 @@ export function screenHTML(model: ScreenModel): string {
       </div>
       <section class="sg-card sg-paths" aria-labelledby="sgPathsHead">
         <div class="sg-card-row"><h3 class="sg-card-head" id="sgPathsHead">${icon('lock')}Locked paths <span class="sg-count">${locks.length}</span></h3><span class="sg-muted" id="sgFilesNote"></span></div>
-        <p class="sg-muted sg-lede">Nebulaverse-X refuses to change these, on the server, until they are unlocked.</p>
+        <p class="sg-muted sg-lede">${PRODUCT_NAME} refuses to change these, on the server, until they are unlocked.</p>
         <div class="sg-presets" role="group" aria-label="Lock a common set">${SAFEGUARD_PRESETS.map((preset, index) => {
           const done = preset.patterns.every(pattern => locks.includes(pattern));
           return `<button type="button" class="sg-preset" data-preset="${index}" ${done ? 'disabled aria-pressed="true"' : 'aria-pressed="false"'} title="${escapeAttribute(preset.patterns.join('  '))}">

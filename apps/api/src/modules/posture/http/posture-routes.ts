@@ -186,7 +186,7 @@ export interface BranchProtectionDeps extends PostureGuards {
 }
 
 /*
- * What the provider enforces on a branch, beside Nebulaverse-X's own
+ * What the provider enforces on a branch, beside NebulaVisory's own
  * safeguards. Read-only: every path and every judgement is in the branch
  * protection reading; this binds its reader to the open repository.
  */

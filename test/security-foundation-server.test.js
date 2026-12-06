@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '..');
  * Promise: the request would go on as if the guard had said yes. Each is held
  * by what it does:
  *   - every promise in the server and the contracts is awaited, handled or let
- *     go explicitly (eslint.config.js, nebulaverse/promises, by the type
+ *     go explicitly (eslint.config.js, nebulavisory/promises, by the type
  *     checker);
  *   - a grant the guard says is spent is refused, and a guard that cannot
  *     answer refuses rather than falling back to this instance's memory; which

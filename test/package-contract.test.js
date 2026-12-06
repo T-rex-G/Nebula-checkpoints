@@ -335,7 +335,7 @@ for (const source of privacySyntaxSources) {
 }
 const privacyDocumentation = `${read('docs/release/PUBLIC_ALPHA.md')}\n${read('docs/architecture/ARCHITECTURE.md')}`;
 for (const [label, pattern] of [
-  ['local disconnect action', /Disconnect from Nebulaverse-X/],
+  ['local disconnect action', /Disconnect from NebulaVisory/],
   ['provider revocation action', /Revoke at provider/],
   ['alpha-session action', /End alpha session/],
   ['alpha deletion action', /Delete alpha data/],
@@ -358,7 +358,7 @@ if (!read('docs/architecture/ARCHITECTURE_DECISIONS.md').includes(adr58)) {
   privacyOmissions.push('architecture decisions omit the exact ADR-058 decision');
 }
 assert.deepStrictEqual(privacyOmissions, [], `Privacy lifecycle binding omissions:\n- ${privacyOmissions.join('\n- ')}`);
-assert.strictEqual(pkg.name, 'nebulaverse-x');
+assert.strictEqual(pkg.name, 'nebulavisory');
 assert.strictEqual(pkg.version, '5.3.0-alpha.17.0');
 assert.strictEqual(pkg.engines.node, '22.23.5');
 assert.strictEqual(read('.nvmrc'), '22.23.5\n');
@@ -554,7 +554,7 @@ const alpha17Workflow = read('.github/workflows/public-alpha-alpha17.yml');
 assert(alpha17Workflow.includes('node scripts/qualify-candidate-archive.js'));
 assert(alpha17Workflow.includes('${RUNNER_TEMP}/automated-evidence/public-alpha-matrix.json'));
 assert(unitGate.has('test/provider-route-inventory.test.js'), 'full unit gate must run the exhaustive provider route inventory');
-assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('Nebulaverse-X'));
+assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('NebulaVisory'));
 assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('NV_GOVERNANCE_AUDIT_SECRET'));
 const { shouldInclude } = require('../scripts/package-release');
 for (const forbidden of [
@@ -569,8 +569,8 @@ for (const forbidden of [
   'debug.log', 'release.zip', 'release.zip.sha256',
   '.DS_Store', 'assets/._server.js', '__MACOSX/x',
   'staging/evidence/runtime.json',
-  'evidence/Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json',
-  'reports/Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md',
+  'evidence/NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json',
+  'reports/NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md',
   'logs/provider-credential.log',
   'backups/db-backup-manifest.json'
 ]) assert.strictEqual(shouldInclude(forbidden), false, forbidden);

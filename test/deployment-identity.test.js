@@ -81,7 +81,7 @@ try {
   }
 
   /* ---- A deployment against it -------------------------------------------- */
-  const native = { product: 'Nebulaverse-X', releaseTreeSha256: built.releaseTreeSha256, servedAssetsSha256: built.servedAssetsSha256, serverRuntime: 'native-ts' };
+  const native = { product: 'NebulaVisory', releaseTreeSha256: built.releaseTreeSha256, servedAssetsSha256: built.servedAssetsSha256, serverRuntime: 'native-ts' };
   assert.deepStrictEqual(identityMismatches(native, built), [], 'the candidate, served natively');
   assert.deepStrictEqual(identityMismatches({ ...native, releaseTreeSha256: 'e'.repeat(64) }, built), ['releaseTreeSha256']);
   assert.deepStrictEqual(identityMismatches({ ...native, servedAssetsSha256: 'e'.repeat(64) }, built), ['servedAssetsSha256'],

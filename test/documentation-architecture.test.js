@@ -114,7 +114,7 @@ assert.deepStrictEqual(Object.keys(manifest).sort(), [
   'documents', 'historicalIntegrityBaseline', 'project', 'schemaVersion'
 ]);
 assert.strictEqual(manifest.schemaVersion, 1);
-assert.strictEqual(manifest.project, 'Nebulaverse-X');
+assert.strictEqual(manifest.project, 'NebulaVisory');
 assert.strictEqual(manifest.historicalIntegrityBaseline, HISTORY_INTEGRITY_BASELINE,
   'documentation manifest must reference the reviewed historical integrity baseline');
 assert(Array.isArray(manifest.documents), 'documentation manifest must contain a documents array');

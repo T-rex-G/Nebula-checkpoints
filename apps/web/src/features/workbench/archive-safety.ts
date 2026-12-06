@@ -1,4 +1,4 @@
-/* Nebulaverse-X ZIP intake guard — path traversal, bomb, duplicate and integrity checks. */
+/* NebulaVisory ZIP intake guard — path traversal, bomb, duplicate and integrity checks. */
 import { field } from '../../platform/values.ts';
 
 export interface ArchiveLimits {

@@ -2,6 +2,7 @@ import { PROFILES, guardedFetch, type GuardedFetchInput } from '../../../platfor
 import { MAX_ARCHIVE_BYTES, archiveKind, type ArchiveKind } from '../domain/exposure-archives.ts';
 import { isCommitSha, isSha256Hex } from '../../../../../../packages/contracts/src/ids.ts';
 import { property, trimmedText } from '../../../platform/values/fields.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /*
  * What every provider read in exposure-reader.ts stands on.
@@ -198,7 +199,7 @@ export const READERS: Readonly<Record<string, Reader>> = Object.freeze({
     origin: 'https://api.github.com',
     headers: Object.freeze({
       accept: 'application/vnd.github+json',
-      'user-agent': 'Nebulaverse-X-Exposure-Reader/1.0',
+      'user-agent': `${PRODUCT_NAME}-Exposure-Reader/1.0`,
       'x-github-api-version': '2022-11-28'
     }),
     treePath: (scope, commitSha) =>

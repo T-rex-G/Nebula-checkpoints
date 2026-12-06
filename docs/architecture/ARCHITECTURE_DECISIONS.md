@@ -1,4 +1,4 @@
-# Nebulaverse-X Architecture Decisions
+# NebulaVisory Architecture Decisions
 
 This file records durable decisions that future tasks and conversations must preserve unless an explicit, reviewed replacement decision is approved.
 
@@ -10,6 +10,8 @@ other repository integrations record superseded compatibility requirements.
 **Decision:** The official product name is **Nebulaverse-X**.
 
 **Reason:** Release metadata, package identity, UI and project communications must remain consistent.
+
+**Superseded** by ADR-098 (5 December 2026): the product is **NebulaVisory**. The decisions below keep the name they were written under.
 
 ## ADR-002 — Cost-conscious deployment
 
@@ -1256,3 +1258,36 @@ These are tests: `test/module-boundaries.test.js`, `test/code-audit-worker.test.
 - A package added to the worker is named here, with its reason, or the build fails.
 
 **Considered:** moving each index's routes into an `http.ts` that only the composition root reads. It would change every composition import. The worker would still load stores and sessions, through the indexes' application exports. `domain.ts` takes both out of the worker and the digest with four files.
+
+## ADR-098 — The product is NebulaVisory; identifiers that outlived the earlier name keep it
+
+**Status:** Accepted owner decision, 5 December 2026 (roadmap section 1.4). It supersedes ADR-001's name. This record says how the decision is applied.
+
+**Decision:**
+
+- **One name, written once.** The product's name is written once, in `packages/contracts/src/product.ts`: `PRODUCT_NAME` is `NebulaVisory`, and `PRODUCT_SLUG` is `nebulavisory`.
+  - The server's release identity, the page, the build and the tooling read it from there.
+  - The page's markup takes it through `__NV_PRODUCT_NAME__`, which the build fills.
+  - The web manifest, the package and the project records are held to it by a test.
+- **What carries the new name:** the interface, its messages and titles, the user agents the product sends, the native push's protocol agent, the commit messages it writes, the names of the files it offers to download, the release archive and qualification files, the CI display names, the package and the present documents.
+- **What keeps the earlier name.** Where a consumer outside this code depends on it, the earlier name stays, as a compatibility contract:
+  - hash and signature domains and chain genesis values;
+  - signed and exported formats, and their media types;
+  - the webhook and policy headers that receivers read, the webhook's user agent, and the correlation header;
+  - the policy paths in a customer's repository;
+  - the SARIF names by which GitHub code scanning tracks alerts;
+  - the SBOM's property names;
+  - the offline queue's browser database and the web manifest's id;
+  - the Render service's name.
+
+  Applied migrations and the records of earlier work keep it as history. `config/legacy-names.json` lists each with its consumer and its reason, and `docs/reference/NAMING_INVENTORY.md` is the table.
+- **The site check's robots tokens.** The site check announces itself as `NebulaVisory-SiteCheck/2.0`, and obeys robots.txt groups written for its new token or its earlier one.
+- **The environment.** Environment variables keep the neutral `NV_` prefix. No key is renamed and none is deprecated.
+
+**Reason:** A reader should meet one name. An identifier that a signature, a receiver, a repository, GitHub or a browser already holds is a contract rather than a word. Renaming it would break stored evidence, a customer's integrations, or a reader's unsent work. In-place migration would gain nothing a reader sees.
+
+**Consequence:**
+
+- **Unclassified mentions fail.** `test/product-naming.test.js` fails on any mention of the earlier name that the inventory does not account for, and on a kept identifier in a file the inventory does not record as keeping, testing or quoting it. It also fails when an identifier the inventory keeps moves from where the inventory says.
+- **A retired identifier takes its migration with it.** One leaves the inventory only together with its migration: a period of sending both values, or an accepted second path with precedence and refusal of a disagreeing pair.
+- **The owner's decisions.** Moving the SARIF identity, a second webhook contract, a `.nebulavisory/` policy path, and renaming the Render service, the repository or the GitHub App are the owner's to schedule.

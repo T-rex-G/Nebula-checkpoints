@@ -4,7 +4,7 @@
 /*
  * What this deployment is configured for, and what it is missing.
  *
- * The only way to discover what Nebulaverse-X needed was to start it and see
+ * The only way to discover what NebulaVisory needed was to start it and see
  * which error came first, fix that, and start it again. There are 111
  * environment variables; that loop is a poor way to meet them.
  *
@@ -31,6 +31,7 @@
  */
 
 const path = require('path');
+const { PRODUCT_NAME } = require('../packages/contracts/src/product.ts');
 const { ENTRIES, GROUPS } = require('../src/config-registry');
 const config = require('../apps/api/src/platform/config/config.ts');
 const { loadCapabilities, loadSettings } = require('../apps/api/src/composition/configuration.ts');
@@ -260,7 +261,7 @@ function render(result, options) {
       : RUNTIME_GROUPS;
   const lines = [];
   lines.push('');
-  lines.push(`Nebulaverse-X configuration  ·  profile ${result.profile}  ·  ${result.production ? 'production' : 'development'}`);
+  lines.push(`${PRODUCT_NAME} configuration  ·  profile ${result.profile}  ·  ${result.production ? 'production' : 'development'}`);
   if (!options.all && !options.group) {
     lines.push('Runtime configuration only. Use --all for operator, CI and tooling groups.');
   }

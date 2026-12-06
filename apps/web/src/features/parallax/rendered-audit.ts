@@ -5,6 +5,7 @@
  * the run's lifecycle can be checked on its own; drawn by RenderedAudit.tsx.
  */
 import { field, items } from '../../platform/values.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 /* How the page reaches the server: the workbench's own request function, which throws with the answer's status and code. */
 export type Api = (path: string, options?: { method?: string; body?: unknown }) => Promise<unknown>;
@@ -84,7 +85,7 @@ export function reportHtml(result: unknown): string {
   const findings = items(field(result, 'findings')).map(item => `<li><strong>${escape(field(item, 'severity'))} · ${escape(field(item, 'viewport'))} · ${escape(field(item, 'title'))}</strong><p>${escape(field(item, 'detail'))}</p></li>`).join('');
   const coverage = field(result, 'coverage');
   const list = (values: unknown): string => items(values).map(reason => `<li>${escape(reason)}</li>`).join('');
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>Nebulaverse rendered website audit</title><style>body{font:16px/1.6 system-ui;max-width:1100px;margin:40px auto;padding:0 24px;color:#172238;background:#f8fafc}img{max-width:100%;height:auto;border:1px solid #bac6d6}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}li{margin:16px 0}figure{margin:28px 0}</style><h1>Rendered website audit</h1><p>${escape(url)} · ${escape(field(result, 'checkedAt'))}</p><p>Coverage: ${escape(field(coverage, 'state'))}</p><ul>${list(field(coverage, 'reasons'))}</ul><h2>Findings</h2><ul>${findings || '<li>No automated issues observed within this sample.</li>'}</ul><h2>Viewport evidence</h2>${shots}<h2>Scope and limitations</h2><ul>${list(field(result, 'limitations'))}</ul></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>${PRODUCT_NAME} rendered website audit</title><style>body{font:16px/1.6 system-ui;max-width:1100px;margin:40px auto;padding:0 24px;color:#172238;background:#f8fafc}img{max-width:100%;height:auto;border:1px solid #bac6d6}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}li{margin:16px 0}figure{margin:28px 0}</style><h1>Rendered website audit</h1><p>${escape(url)} · ${escape(field(result, 'checkedAt'))}</p><p>Coverage: ${escape(field(coverage, 'state'))}</p><ul>${list(field(coverage, 'reasons'))}</ul><h2>Findings</h2><ul>${findings || '<li>No automated issues observed within this sample.</li>'}</ul><h2>Viewport evidence</h2>${shots}<h2>Scope and limitations</h2><ul>${list(field(result, 'limitations'))}</ul></html>`;
 }
 
 /* A finished report as the page shows it. */

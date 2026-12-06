@@ -484,7 +484,7 @@ const finding = Object.freeze({
     'db/migrations/026_exposure_scan_history.sql',
     'src/ExposureFindingsReportController.js',
     'cache/351a023f-2c99-42a7-8c14-3fff04c0bbfa.json',
-    'release/nebulaverse-x-v5.3.0-alpha.17.0.zip'
+    'release/nebulavisory-v5.3.0-alpha.17.0.zip'
   ]) {
     assert.strictEqual(safeDisplayPath(ordinary), ordinary, `${ordinary} is an ordinary name and is shown`);
   }

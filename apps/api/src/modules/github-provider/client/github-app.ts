@@ -3,6 +3,7 @@ import type { KeyLike } from 'node:crypto';
 import { property } from '../../../platform/values/fields.ts';
 /* Its tokens are signed over the contract's canonical JSON; what it signs is strings and numbers (test/canonical-json-forms.test.js). */
 import { stableJson } from '../../../../../../packages/contracts/src/canonical-json.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 const API_VERSION = '2022-11-28';
 const STATE_VERSION = 1;
@@ -281,7 +282,7 @@ export class GithubAppBroker {
       Authorization: `Bearer ${createGithubAppJwt(this.config, { now: this.now() })}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': API_VERSION,
-      'User-Agent': 'Nebulaverse-X',
+      'User-Agent': PRODUCT_NAME,
       ...extra
     };
   }
@@ -428,7 +429,7 @@ export class GithubAppBroker {
     try {
       response = await this.fetchImpl(`${this.config.webBase}/login/oauth/access_token`, {
         method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'Nebulaverse-X' },
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': PRODUCT_NAME },
         body: JSON.stringify({
           client_id: this.config.clientId,
           client_secret: this.config.clientSecret,
@@ -463,7 +464,7 @@ export class GithubAppBroker {
           Authorization: `Bearer ${token}`,
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': API_VERSION,
-          'User-Agent': 'Nebulaverse-X'
+          'User-Agent': PRODUCT_NAME
         },
         redirect: 'error',
         signal: this.requestSignal()

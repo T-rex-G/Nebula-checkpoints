@@ -410,7 +410,7 @@ process.exitCode = 1;
       const body = receive[4];
       const length = parseInt(body.subarray(0, 4).toString(), 16);
       const command = body.subarray(4, length).toString();
-      assert.equal(command, `${A} ${pushed.json.commit} refs/heads/main\0report-status agent=nebulaverse/4.6.0`);
+      assert.equal(command, `${A} ${pushed.json.commit} refs/heads/main\0report-status agent=nebulavisory/${require('../package.json').version}`, 'the push names the product and its version');
       assert.equal(body.subarray(length, length + 4).toString(), '0000');
       const objects = unpack(body.subarray(length + 4));
       assert.deepEqual(objects.map(object => object.type), ['blob', 'tree', 'tree', 'commit']);

@@ -59,7 +59,7 @@ function folders(options = {}) {
     toast: (message, kind) => log.push(['toast', String(message), kind]),
     remember: (work, branch, commit) => log.push(['remember', work === page.work, branch, commit]),
     reloadTree: () => log.push(['reload']),
-    productName: 'Nebulaverse-X'
+    productName: 'NebulaVisory'
   });
   const sent = () => log.filter(entry => entry[0] === 'api').map(entry => [entry[1], entry[2]]);
   const said = () => log.filter(entry => entry[0] === 'toast').map(entry => entry.slice(1));
@@ -154,9 +154,9 @@ check('a folder is deleted by the files under it alone, in commits of a hundred,
   assert.strictEqual(sent[0][0], '/api/repo/octo/demo/files?ref=main');
   const batches = sent.slice(1);
   assert.deepStrictEqual(batches.map(([path, body]) => [path, body.ops.length, body.expectedHeadSha, body.branch, body.message]), [
-    ['/api/repo/octo/demo/batch', 100, HEAD, 'main', 'Delete docs/ via Nebulaverse-X'],
-    ['/api/repo/octo/demo/batch', 100, sha(2), 'main', 'Delete docs/ via Nebulaverse-X'],
-    ['/api/repo/octo/demo/batch', 30, sha(3), 'main', 'Delete docs/ via Nebulaverse-X']
+    ['/api/repo/octo/demo/batch', 100, HEAD, 'main', 'Delete docs/ via NebulaVisory'],
+    ['/api/repo/octo/demo/batch', 100, sha(2), 'main', 'Delete docs/ via NebulaVisory'],
+    ['/api/repo/octo/demo/batch', 30, sha(3), 'main', 'Delete docs/ via NebulaVisory']
   ]);
   assert.deepStrictEqual(batches.flatMap(([, body]) => body.ops.map(op => op.path)), many);
   assert.ok(batches.every(([, body]) => body.ops.every(op => op.op === 'delete')));

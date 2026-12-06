@@ -149,7 +149,7 @@ export function createSessionSecurity(deps: SessionSecurityDeps) {
   function offlineCacheResponseBinding(req: SecurityRequest): { scope: string; repoKey: string } | null {
     if (req.method !== 'GET' || !req.gh) return null;
     let url: URL;
-    try { url = new URL((req.originalUrl || req.url) as string, 'https://nebulaverse.invalid'); }
+    try { url = new URL((req.originalUrl || req.url) as string, 'https://nebulavisory.invalid'); }
     catch { return null; }
     const decision = OFFLINE_CACHE_POLICY.classifyApiRequest(url, req.method, {
       get(name: string) { return String(req.headers[String(name).toLowerCase()] || ''); }

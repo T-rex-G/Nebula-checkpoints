@@ -183,7 +183,7 @@ test('the Emergency Shield contains the incident through step-up, hands over its
   const download = page.waitForEvent('download');
   await stepUp(page);
   const file = await download;
-  expect(file.suggestedFilename()).toMatch(/^nebulaverse-emergency-sandbox-demo-\d+\.json$/);
+  expect(file.suggestedFilename()).toMatch(/^nebulavisory-emergency-sandbox-demo-\d+\.json$/);
   const report = ui.dialog(page, 'Emergency containment active');
   await expect(report).toContainText('Read-only mode and synchronization freeze are active. 2 other session(s) were revoked.');
   await expect(report).toContainText('download requested');

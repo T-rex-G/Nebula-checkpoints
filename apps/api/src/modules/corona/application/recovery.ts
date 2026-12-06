@@ -19,6 +19,7 @@ import { referenceSha } from '../../github-provider/index.ts';
 import { normalizeBranchName, normalizeCommitSha } from '../domain/recovery-names.ts';
 import { compareSnapshots } from '../domain/snapshots.ts';
 import type { SnapshotComparison } from '../domain/snapshots.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /* How long a restore preview's grant can be spent. */
 export const RESTORE_AUTH_TTL_MS = 10 * 60 * 1000;
@@ -181,7 +182,7 @@ export function createRecovery(deps: RecoveryDeps): Recovery {
 
   const validateSnapshot: Recovery['validateSnapshot'] = (target, snapshot) => {
     if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(member(snapshot, 'refs'))) {
-      throw refusal('A valid Nebulaverse-X snapshot with refs is required', 400, 'INVALID_SNAPSHOT');
+      throw refusal(`A valid ${PRODUCT_NAME} snapshot with refs is required`, 400, 'INVALID_SNAPSHOT');
     }
     if (!SNAPSHOT_KINDS.has(String(member(snapshot, 'kind') || ''))) {
       throw refusal('Unsupported recovery snapshot kind', 400, 'SNAPSHOT_KIND_INVALID');

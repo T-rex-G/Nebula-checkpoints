@@ -8,7 +8,8 @@ then the freeze and final qualification) and Phase H (the decision) are the
 owner's to authorize. The evidence for every line below is in the
 [ledger](LEDGER.md), one entry per checkpoint, with the tests, mutants and
 checks each one ran. After Phase G the owner authorized the integration of
-Uranus 3.0. It is reported in its own section below.
+Uranus 3.0 and the product's new name, NebulaVisory. Each is reported in its
+own section below.
 
 ## What changed
 
@@ -77,6 +78,35 @@ the same output on every replay of the 3.0 qualification: the internal corpus
 and DOM-policy cohorts, the whole-repository replay and the nine compositional
 panels.
 
+## After Phase G: the product is NebulaVisory
+
+The owner named the product NebulaVisory (ADR-098). The name is now written
+once, in `packages/contracts/src/product.ts`. The server, the page, the build
+and the tooling read it from there.
+
+| | Before | Now | Held by |
+|---|---|---|---|
+| Where the name is written | twice: the server's release identity and the page | once, in the product contract; the build fills the page's markup from it | `test/product-naming.test.js`, `test/release-contract.test.js` |
+| Lines naming the earlier product, outside the records of earlier work | 433, in 174 files | 159, each through one of 46 kept identifiers | [`config/legacy-names.json`](../../../config/legacy-names.json), [the naming inventory](../../reference/NAMING_INVENTORY.md) |
+| The site check's robots token | `Nebulaverse-X-SiteCheck` | `NebulaVisory-SiteCheck`; groups written for the earlier token are still obeyed | `test/product-naming.test.js` |
+| What a reader's browser holds | storage keys and caches named `nv_` and `nv-`; the offline queue's database and the installed app's id named for the earlier product | unchanged | `test/page-offline-queue.test.js`, `test/product-naming.test.js` |
+
+The kept identifiers are read by something outside this code:
+
+- hash and signature domains;
+- signed and exported formats, and their media types;
+- the governance webhook's headers;
+- the audit and licence policy files in a customer's repository, such as
+  `.nebulaverse/audit.json`;
+- GitHub code scanning's tool names, fingerprints and categories;
+- the SBOM's property names;
+- the offline queue's database and the installed app's identity;
+- the Render service's name.
+
+The inventory gives each one's consumer and reason. A kept identifier is
+accepted only in the files that keep it, test it or are recorded as quoting
+it.
+
 ## Decided by the owner
 
 - **ADR-087's chrome: deferred, not fulfilled (5 December 2026).** React
@@ -98,3 +128,14 @@ panels.
    (ADR-061). The automated qualification runs on every push. The hosted live
    checks and drills run only on the owner's word.
 3. **Phases R, Q and H** are the owner's to authorize and decide.
+4. **What the rename leaves to the owner.** Each moves an identifier that
+   someone outside this code reads, so each needs a transition the owner
+   schedules (ADR-098):
+   - renaming the Render service, the repository and the GitHub App, and the
+     domain's DNS: provider changes;
+   - a second governance webhook contract under new header names, sent beside
+     the current one for a stated period;
+   - accepting policy files under `.nebulavisory/` beside the current ones,
+     with which one wins and the refusal of a disagreeing pair;
+   - moving GitHub code scanning to a new tool name, with guidance for
+     closing the old tool's alerts.

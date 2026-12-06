@@ -12,6 +12,7 @@ import type { EditorSettings } from '../../platform/page-state.ts';
 import { escapeHtml } from '../../platform/html.ts';
 import { DESIGNS, DESIGN_LABELS, EDITOR_FONTS, EDITOR_THEMES, FONT_SIZES } from '../shell/appearance.ts';
 import type { GithubApp } from './github-app-controller.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 /* What the panel shows, read from the page as it opens. */
 export interface SettingsView {
@@ -71,7 +72,7 @@ export function settingsBody(view: SettingsView): string {
       ${view.alphaActions}
       <div class="set-group">
         <div class="set-label">About</div>
-        <p class="hint" style="margin:4px 0 8px">Nebulaverse-X — GitHub from your pocket.</p>
+        <p class="hint" style="margin:4px 0 8px">${PRODUCT_NAME} — GitHub from your pocket.</p>
         ${view.release ? `<p class="hint mono" id="setBuild" style="margin:0 0 8px">Build ${escapeHtml(view.release)}</p>` : ''}
         <div class="about-actions">
           <a class="btn btn-ghost small" href="https://t.me/MonteCristo_X" target="_blank" rel="noopener noreferrer">

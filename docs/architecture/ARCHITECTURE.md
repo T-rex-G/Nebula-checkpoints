@@ -1,8 +1,8 @@
-# Nebulaverse-X Architecture
+# NebulaVisory Architecture
 
 ## Current implemented foundation
 
-Nebulaverse-X is one Node.js web service with browser-delivered workspaces and
+NebulaVisory is one Node.js web service with browser-delivered workspaces and
 a GitHub repository integration. PostgreSQL is optional for
 basic repository work and required for durable sessions, verified events,
 governance, and invitation access when invite mode is enabled. Durable state belongs in
@@ -106,7 +106,7 @@ resource cleanup. Disconnect fails closed when webhook absence or ownership is
 not verified; provider-side PAT, OAuth, and App revocation is always described
 as a separate provider action.
 
-The browser presents **Disconnect from Nebulaverse-X**, **Revoke at provider**,
+The browser presents **Disconnect from NebulaVisory**, **Revoke at provider**,
 **End alpha session**, and **Delete alpha data** as distinct operations. Every
 identity boundary clears offline writes, session storage, in-memory repository
 state, scoped API caches, and CSRF state. The service worker deletes only

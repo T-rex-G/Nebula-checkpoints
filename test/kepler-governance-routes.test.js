@@ -259,13 +259,13 @@ process.exitCode = 1;
   /* ---- An export is downloaded as its envelope; its creation carries its key ---- */
   {
     const state = freshState(10);
-    const envelope = { kind: 'nebulaverse-governance-evidence', exportId: 'e1', signature: { keyId: 'k1', value: 'sig' } };
+    const envelope = { kind: 'nebulaverse-governance-evidence-envelope', exportId: 'e1', signature: { keyId: 'k1', value: 'sig' } };
     state.answers.getEvidenceExport = envelope;
     await withServer(state, async call => {
       const answer = await call('GET', '/exports/e1');
       assert.equal(answer.status, 200, answer.text);
-      assert.equal(answer.headers.get('content-disposition'), 'attachment; filename="nebulaverse-governance-e1.json"');
-      assert.match(answer.headers.get('content-type'), /^application\/vnd\.nebulaverse\.governance-evidence-envelope\+json/);
+      assert.equal(answer.headers.get('content-disposition'), 'attachment; filename="nebulavisory-governance-e1.json"');
+      assert(String(answer.headers.get('content-type')).startsWith('application/vnd.nebulaverse.governance-evidence-envelope+json'), 'the envelope keeps its media type');
       assert.equal(answer.text, JSON.stringify(envelope));
       assert.equal(state.store.at(-1)[1].exportId, 'e1');
 

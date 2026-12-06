@@ -190,7 +190,7 @@ test('keyboard-only tester path exposes visible focus and status announcements',
    * machine.
    */
   await expect(ui.screen(page, 'login')).toBeVisible({ timeout: 20000 });
-  await expect(ui.status(page, 'Notifications')).toContainText('Disconnected from Nebulaverse-X');
+  await expect(ui.status(page, 'Notifications')).toContainText('Disconnected from NebulaVisory');
 });
 
 test('dialogs contain focus, restore it, and trust states do not depend on color', async ({ page }) => {

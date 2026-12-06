@@ -150,9 +150,10 @@ export function buildPushObjects(fileBuf: Buffer, filePath: string, levels: read
   return { objs, commitSha, blobSha };
 }
 
-export function buildReceiveBody(oldSha: string, newSha: string, branch: string, pack: Buffer): Buffer {
+/* `agent` is what the push names itself to the provider, as `name/version`. */
+export function buildReceiveBody(oldSha: string, newSha: string, branch: string, pack: Buffer, agent: string): Buffer {
   return Buffer.concat([
-    pktLine(`${oldSha} ${newSha} refs/heads/${branch}\0report-status agent=nebulaverse/4.6.0`),
+    pktLine(`${oldSha} ${newSha} refs/heads/${branch}\0report-status agent=${agent}`),
     Buffer.from('0000'),
     pack
   ]);

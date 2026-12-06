@@ -300,7 +300,7 @@ function createPassFixture({ latestMigration = '015_alpha_privacy' } = {}) {
 
   const record = {
     schemaVersion: '1.1.0',
-    product: 'Nebulaverse-X',
+    product: 'NebulaVisory',
     version: '5.3.0-alpha.17.0',
     subjectSha256: SUBJECT,
     sourceCommit: SOURCE,

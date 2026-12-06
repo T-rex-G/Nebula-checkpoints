@@ -15,7 +15,7 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
   const states = {
     '/healthz': { ok: true, maintenance: false },
     '/readyz': { ok: true, database: 'connected', migration },
-    '/api/version': { product: 'Nebulaverse-X', releaseTreeSha256: fingerprint, servedAssetsSha256: assets, serverRuntime: 'native-ts' },
+    '/api/version': { product: 'NebulaVisory', releaseTreeSha256: fingerprint, servedAssetsSha256: assets, serverRuntime: 'native-ts' },
     '/api/alpha/status': { mode: 'invite' },
     '/api/config': { profile: 'hosted-alpha' }
   };

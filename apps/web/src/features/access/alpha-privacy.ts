@@ -14,6 +14,7 @@ import type { ModalRequest } from '../../components/modal.ts';
 import type { RequestOptions } from '../../platform/transport.ts';
 import { escapeAttribute, escapeHtml } from '../../platform/html.ts';
 import { field, hasFields, items } from '../../platform/values.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export const DELETE_PHRASE = 'DELETE ALPHA DATA';
 
@@ -26,7 +27,7 @@ export function revocationGuidanceBody(guidance: unknown): string {
     .map(item => `<a class="btn btn-ghost small" href="${escapeAttribute(item.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.label || 'Open provider settings')}</a>`)
     .join('');
   const steps = list.filter(item => item.label && !item.url).map(item => `<li>${escapeHtml(item.label)}</li>`).join('');
-  return `<p class="hint">Nebulaverse-X removed its token-bearing provider state. Provider revocation is a separate action and is never claimed automatically.</p>
+  return `<p class="hint">${PRODUCT_NAME} removed its token-bearing provider state. Provider revocation is a separate action and is never claimed automatically.</p>
     ${steps ? `<ul class="hint revocation-steps">${steps}</ul>` : ''}
     <div class="about-actions">${links || (steps ? '' : '<span class="hint">No provider revocation link was returned.</span>')}</div>`;
 }
@@ -90,7 +91,7 @@ export function createAlphaPrivacy(deps: AlphaPrivacyDeps): AlphaPrivacy {
     if (openGuidance) {
       await deps.modal({ title: 'Revoke at provider', okText: 'Done', bodyHTML: revocationGuidanceBody(field(result, 'revocationGuidance')) });
     } else {
-      deps.toast('Disconnected from Nebulaverse-X. Provider credentials were not claimed as revoked.', 'ok');
+      deps.toast(`Disconnected from ${PRODUCT_NAME}. Provider credentials were not claimed as revoked.`, 'ok');
     }
   }
 

@@ -1,6 +1,7 @@
 import pkg from '../../../../../package.json' with { type: 'json' };
 
-export const PRODUCT_NAME = 'Nebulaverse-X';
+/* The product's name is a shared contract (ADR-098); the release identity names it from there. */
+export { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 export const APP_VERSION: string = String(pkg.version || '').trim();
 if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(APP_VERSION)) {
   throw new Error('package.json contains an invalid application version');

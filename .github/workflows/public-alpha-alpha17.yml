@@ -1,4 +1,4 @@
-name: Nebulaverse-X alpha.17 qualification
+name: NebulaVisory alpha.17 qualification
 
 on:
   pull_request:
@@ -163,8 +163,8 @@ jobs:
         run: |
           npm run package:release -- "${RUNNER_TEMP}/build-a"
           npm run package:release -- "${RUNNER_TEMP}/build-b"
-          archive_a="${RUNNER_TEMP}/build-a/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
-          archive_b="${RUNNER_TEMP}/build-b/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive_a="${RUNNER_TEMP}/build-a/NebulaVisory-v5.3.0-alpha.17.0.zip"
+          archive_b="${RUNNER_TEMP}/build-b/NebulaVisory-v5.3.0-alpha.17.0.zip"
           cmp "${archive_a}" "${archive_b}"
           subject_sha256="$(sha256sum "${archive_a}" | cut -d' ' -f1)"
           echo "${subject_sha256}  ${archive_a}" | sha256sum -c -
@@ -178,7 +178,7 @@ jobs:
             --evidence "${RUNNER_TEMP}/automated-evidence/automated.json" \
             --source-commit "$(git rev-parse HEAD)" \
             --origin-id "workflow-${GITHUB_RUN_ID}-automated"
-          cp "${archive_a}" "${RUNNER_TEMP}/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          cp "${archive_a}" "${RUNNER_TEMP}/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${subject_sha256}" > "${RUNNER_TEMP}/automated-evidence/subject.sha256"
           echo "subject_sha256=${subject_sha256}" >> "${GITHUB_OUTPUT}"
           echo "source_commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
@@ -208,7 +208,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: alpha17-candidate
-          path: ${{ runner.temp }}/Nebulaverse-X-v5.3.0-alpha.17.0.zip
+          path: ${{ runner.temp }}/NebulaVisory-v5.3.0-alpha.17.0.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -458,7 +458,7 @@ jobs:
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"
@@ -524,7 +524,7 @@ jobs:
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"
@@ -696,7 +696,7 @@ jobs:
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"

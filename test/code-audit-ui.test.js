@@ -138,6 +138,14 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
   assert.strictEqual(report.runs.length, 2, 'one run for the repository, one for the site');
   const [repoRun, siteRun] = report.runs;
   assert.strictEqual(repoRun.tool.driver.name, 'Nebulaverse-X Uranus');
+  /*
+   * GitHub code scanning keys a tool's alerts by its name, a run's by its
+   * category and an alert by its fingerprint. Each keeps the earlier product's
+   * name, or every alert would open again as another tool's (ADR-098).
+   */
+  assert.strictEqual(siteRun.tool.driver.name, 'Nebulaverse-X Uranus');
+  assert.strictEqual(repoRun.automationDetails.id, 'nebulaverse-audit/main/');
+  assert.strictEqual(siteRun.automationDetails.id, `nebulaverse-site/${site.origin}/`);
   assert.strictEqual(repoRun.properties.ruleset, result.engine.ruleset);
   const withRole = { ...result.findings[0], path: 'data/static/codefixes/example.ts' };
   const scoped = JSON.parse(reports.sarif({ ...result, analysisComplete: false, findings: [withRole] }, null)).runs[0];
@@ -245,6 +253,8 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
   assert.strictEqual(spdxDocument.spdxVersion, 'SPDX-2.3');
   assert.strictEqual(spdxDocument.packages.length, risky.components.length + 1);
   assert.match(spdxDocument.creationInfo.created, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.deepStrictEqual(bom.metadata.tools.components.map(tool => tool.name), ['NebulaVisory Uranus'], 'the bill of materials names the product that made it');
+  assert(spdxDocument.creationInfo.creators.some(creator => creator.startsWith('Tool: NebulaVisory-Uranus')), 'and so does the SPDX document');
   const root = spdxDocument.packages[0];
   assert.strictEqual(root.SPDXID, 'SPDXRef-Root');
   const devRelation = spdxDocument.relationships.find(relation => relation.relationshipType === 'DEV_DEPENDENCY_OF');
@@ -348,6 +358,9 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
     assert.strictEqual(keptRun.results[1].properties.dependencyReach, 'bundled');
     assert.strictEqual(keptRun.results[2].suppressions[0].justification, 'Triaged by the team.');
     assert.strictEqual(keptRun.versionControlProvenance[0].revisionId, audit.commitSha);
+    assert.strictEqual(keptRun.tool.driver.name, 'Nebulaverse-X Uranus', 'a kept audit is the same tool to code scanning');
+    assert.strictEqual(keptRun.automationDetails.id, `nebulaverse-audit/main/${audit.id}`);
+    assert.deepStrictEqual([...new Set(keptRun.results.map(item => Object.keys(item.partialFingerprints).join()))], ['nebulaverseFinding/v1']);
   }
 
   /* A count the server could not establish is never shown as zero. */
@@ -583,6 +596,8 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
     assert.strictEqual(run.results[1].message.text, 'AWS key in =cmd.js, only in history.');
     assert.deepStrictEqual(run.versionControlProvenance, [{ repositoryUri: 'https://github.com/sandbox/demo', revisionId: 'b'.repeat(40), branch: 'main' }]);
     assert.strictEqual(run.automationDetails.id, 'nebulaverse-exposure/main/');
+    assert.strictEqual(run.tool.driver.name, 'Nebulaverse-X Exposure');
+    assert.deepStrictEqual(run.results.map(item => item.partialFingerprints), [{ 'nebulaverseExposure/v1': 'f'.repeat(16) }, { 'nebulaverseExposure/v1': 'e'.repeat(16) }]);
     assert.strictEqual(run.tool.driver.rules[0].properties['security-severity'], '9.5');
   }
 

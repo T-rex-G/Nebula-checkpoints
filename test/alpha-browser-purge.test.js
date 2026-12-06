@@ -7,10 +7,12 @@ const { createAlphaPrivacy, DELETE_PHRASE } = require('../apps/web/src/features/
 const { createAccountBoundary } = require('../apps/web/src/features/access/account-boundary.ts');
 
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8');
+const { PRODUCT_NAME } = require('../packages/contracts/src/product.ts');
+/* The markup as the build renders it, with the product's name filled in. */
+const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8').replaceAll('__NV_PRODUCT_NAME__', PRODUCT_NAME);
 
 for (const label of [
-  'Disconnect from Nebulaverse-X',
+  'Disconnect from NebulaVisory',
   'Revoke at provider',
   'End alpha session',
   'Delete alpha data'

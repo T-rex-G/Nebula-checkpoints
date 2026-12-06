@@ -192,7 +192,7 @@ function fakeRequestImpl(behaviour) {
   {
     const requestImpl = fakeRequestImpl(({ onResponse }) => onResponse(fakeResponse({ statusCode: 204 })));
     const result = await guardedFetch({
-      url: 'https://hooks.example.com/nebulaverse',
+      url: 'https://hooks.example.com/nebulavisory',
       profile: PROFILES.WEBHOOK,
       method: 'POST',
       body: '{"a":1}',
@@ -207,7 +207,7 @@ function fakeRequestImpl(behaviour) {
     assert.strictEqual(options.servername, 'hooks.example.com', 'SNI must stay the hostname, not the pinned address');
     assert.strictEqual(options.port, 443);
     assert.strictEqual(options.method, 'POST');
-    assert.strictEqual(options.path, '/nebulaverse');
+    assert.strictEqual(options.path, '/nebulavisory');
     assert.strictEqual(options.agent, false, 'no shared agent may reuse a socket to a different address');
 
     const pinned = await new Promise(resolve =>

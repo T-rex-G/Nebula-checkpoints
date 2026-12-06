@@ -1,7 +1,7 @@
 {
-  "name": "nebulaverse-x",
+  "name": "nebulavisory",
   "version": "5.3.0-alpha.17.0",
-  "description": "Nebulaverse-X — a visual Git security, governance, recovery and large-file operations platform with verified live intelligence.",
+  "description": "NebulaVisory — a visual Git security, governance, recovery and large-file operations platform with verified live intelligence.",
   "main": "apps/api/src/main.ts",
   "type": "commonjs",
   "engines": {

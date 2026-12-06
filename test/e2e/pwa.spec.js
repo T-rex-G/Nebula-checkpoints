@@ -37,7 +37,7 @@ async function mockApi(page, overrides = {}) {
 test('PWA shell uses official release identity and installs a versioned shell cache', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');
-  await expect(page).toHaveTitle(/Nebulaverse-X/);
+  await expect(page).toHaveTitle(/NebulaVisory/);
   /*
    * Whatever screen the shell settles on, not a chosen one.
    *

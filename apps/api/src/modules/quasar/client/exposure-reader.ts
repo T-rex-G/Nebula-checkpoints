@@ -9,6 +9,7 @@ import {
   parsed, classifyTreeEntry, SKIP_REASONS, safePath, isObjectId, MAX_BLOB_BYTES, READERS, BINARY_EXTENSIONS, bodyText,
   COMMIT_PAGE_SIZE, COMMIT_FILES_PAGE_SIZE, type SkipReason, type ReadInput, type ReaderTransport, type ReaderResponse
 } from './provider-reads.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 export {
   SKIP_REASONS, MAX_BLOB_BYTES, MAX_PATH_LENGTH, COMMIT_PAGE_SIZE, COMMIT_FILES_PAGE_SIZE, BINARY_EXTENSIONS,
   extensionOf, ExposureReaderError, safePath, classifyTreeEntry, readerFor, resolveCommit
@@ -320,7 +321,7 @@ export async function readBlobTexts(input: ReadInput & { readonly commitSha?: un
       method: 'POST',
       headers: {
         accept: 'application/json', 'content-type': 'application/json',
-        'user-agent': 'Nebulaverse-X-Exposure-Reader/1.0', authorization: `Bearer ${token}`
+        'user-agent': `${PRODUCT_NAME}-Exposure-Reader/1.0`, authorization: `Bearer ${token}`
       },
       body: JSON.stringify({ query, variables }),
       maxResponseBytes: MAX_TEXTS_RESPONSE_BYTES

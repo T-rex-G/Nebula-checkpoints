@@ -63,7 +63,7 @@ function setup(options = {}) {
     toast: (message, kind) => log.push(['toast', message, kind === undefined ? null : kind]),
     reloadTree: () => log.push(['tree']),
     refreshRate: () => log.push(['rate']),
-    productName: 'Nebulaverse-X',
+    productName: 'NebulaVisory',
     closeIcon: '<svg>x</svg>',
     ui: {
       count: n => log.push(['count', n]),
@@ -241,13 +241,13 @@ check('the review names the repository, branch, expected commit and message; can
   const many = setup({ staged: [{ op: 'put', path: 'a', content: '' }, { op: 'delete', path: 'b' }], dialogs: [false] });
   await many.x.commit();
   assert.deepStrictEqual(kinds(many.log, 'modal')[0][1].okText, 'Commit 2 changes');
-  assert.ok(kinds(many.log, 'modal')[0][1].bodyHTML.includes('<dd>Batch commit (2 changes) via Nebulaverse-X</dd>'));
+  assert.ok(kinds(many.log, 'modal')[0][1].bodyHTML.includes('<dd>Batch commit (2 changes) via NebulaVisory</dd>'));
   const created = setup({ staged: [{ op: 'put', path: 'n.md', content: '', newFile: true }], answers: { 'GET /api/repo/octo/demo/file': Object.assign(new Error('nf'), { status: 404 }) }, dialogs: [false] });
   await created.x.commit();
-  assert.ok(kinds(created.log, 'modal')[0][1].bodyHTML.includes('<dd>Create n.md via Nebulaverse-X</dd>'));
+  assert.ok(kinds(created.log, 'modal')[0][1].bodyHTML.includes('<dd>Create n.md via NebulaVisory</dd>'));
   const updated = setup({ dialogs: [false] });
   await updated.x.commit();
-  assert.ok(kinds(updated.log, 'modal')[0][1].bodyHTML.includes('<dd>Batch commit (1 changes) via Nebulaverse-X</dd>'), 'the default message as it was');
+  assert.ok(kinds(updated.log, 'modal')[0][1].bodyHTML.includes('<dd>Batch commit (1 changes) via NebulaVisory</dd>'), 'the default message as it was');
 });
 
 check('the review settled with the panel open gives focus back to its button, when focus was lost and only then', async () => {
@@ -306,10 +306,10 @@ check('one file updated is written with its version; anything else is one batch'
   assert.deepStrictEqual(kinds(one.log, 'api')[1], ['api', '/api/repo/octo/demo/file', { method: 'PUT', body: { branch: 'main', message: 'Tidy', expectedHeadSha: HEAD, path: 'src/a.js', content: 'a = 2\n', sha: 'sa' } }]);
   const created = setup({ staged: [{ op: 'put', path: 'n.md', content: 'x', newFile: true }], answers: { 'GET /api/repo/octo/demo/file': Object.assign(new Error('nf'), { status: 404 }) } });
   await created.x.commit();
-  assert.deepStrictEqual(kinds(created.log, 'api')[1][2].body, { branch: 'main', message: 'Create n.md via Nebulaverse-X', expectedHeadSha: HEAD, path: 'n.md', content: 'x' }, 'no version for a file that has none');
+  assert.deepStrictEqual(kinds(created.log, 'api')[1][2].body, { branch: 'main', message: 'Create n.md via NebulaVisory', expectedHeadSha: HEAD, path: 'n.md', content: 'x' }, 'no version for a file that has none');
   const removed = setup({ staged: [{ op: 'delete', path: 'old.txt' }], answers: { 'GET /api/repo/octo/demo/file': { sha: 'so', content: b64('x') } } });
   await removed.x.commit();
-  assert.deepStrictEqual(kinds(removed.log, 'api')[1], ['api', '/api/repo/octo/demo/batch', { method: 'POST', body: { branch: 'main', message: 'Batch commit (1 changes) via Nebulaverse-X', expectedHeadSha: HEAD, ops: [{ op: 'delete', path: 'old.txt' }] } }]);
+  assert.deepStrictEqual(kinds(removed.log, 'api')[1], ['api', '/api/repo/octo/demo/batch', { method: 'POST', body: { branch: 'main', message: 'Batch commit (1 changes) via NebulaVisory', expectedHeadSha: HEAD, ops: [{ op: 'delete', path: 'old.txt' }] } }]);
   const many = setup({ staged: [{ op: 'put', path: 'a', content: 'A', newFile: true }, { op: 'delete', path: 'b' }], answers: { 'GET /api/repo/octo/demo/file a': Object.assign(new Error('nf'), { status: 404 }), 'GET /api/repo/octo/demo/file b': { sha: 'sb', content: b64('B') } } });
   await many.x.commit();
   assert.deepStrictEqual(kinds(many.log, 'api')[2][2].body.ops, [{ op: 'put', path: 'a', content: 'A' }, { op: 'delete', path: 'b' }]);
@@ -364,11 +364,11 @@ check('a refused commit is queued for the repository it was for, or said', async
   const offline = new Error('Failed to fetch');
   const queued = setup({ open: true, queued: true, answers: { 'GET /api/repo/octo/demo/file': { sha: 'sa', content: b64('a = 1\n') }, 'PUT /api/repo/octo/demo/file': offline } });
   await queued.x.commit();
-  assert.deepStrictEqual(kinds(queued.log, 'queue'), [['queue', { kind: 'put', owner: 'octo', repo: 'demo', branch: 'main', message: 'Batch commit (1 changes) via Nebulaverse-X', expectedHeadSha: HEAD, path: 'src/a.js', content: 'a = 2\n', sha: 'sa' }, 'Failed to fetch']]);
+  assert.deepStrictEqual(kinds(queued.log, 'queue'), [['queue', { kind: 'put', owner: 'octo', repo: 'demo', branch: 'main', message: 'Batch commit (1 changes) via NebulaVisory', expectedHeadSha: HEAD, path: 'src/a.js', content: 'a = 2\n', sha: 'sa' }, 'Failed to fetch']]);
   assert.deepStrictEqual([queued.page.staged, kinds(queued.log, 'error'), queued.host.innerHTML.includes('Nothing staged yet.')], [[], [], true]);
   const batch = setup({ queued: true, staged: [{ op: 'delete', path: 'a' }], answers: { 'GET /api/repo/octo/demo/file': { sha: 's', content: b64('x') }, 'POST /api/repo/octo/demo/batch': offline } });
   await batch.x.commit();
-  assert.deepStrictEqual(kinds(batch.log, 'queue')[0][1], { kind: 'batch', owner: 'octo', repo: 'demo', branch: 'main', message: 'Batch commit (1 changes) via Nebulaverse-X', expectedHeadSha: HEAD, ops: [{ op: 'delete', path: 'a' }] });
+  assert.deepStrictEqual(kinds(batch.log, 'queue')[0][1], { kind: 'batch', owner: 'octo', repo: 'demo', branch: 'main', message: 'Batch commit (1 changes) via NebulaVisory', expectedHeadSha: HEAD, ops: [{ op: 'delete', path: 'a' }] });
   const said = setup({ answers: { 'GET /api/repo/octo/demo/file': { sha: 's', content: b64('x') }, 'PUT /api/repo/octo/demo/file': new Error('refused') } });
   await said.x.commit();
   assert.deepStrictEqual([kinds(said.log, 'queue', 'error'), said.page.staged.length], [[['queue', kinds(said.log, 'queue')[0] ? kinds(said.log, 'queue')[0][1] : null, 'refused'], ['error', 'refused']], 1]);

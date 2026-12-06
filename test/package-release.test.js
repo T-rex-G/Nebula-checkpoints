@@ -172,17 +172,17 @@ const digests = [];
 const roots = [];
 try {
   for (let index = 0; index < 4; index += 1) {
-    const output = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-release-'));
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-release-'));
     roots.push(output);
     const result = runPackager(output);
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
-    const zip = path.join(output, 'Nebulaverse-X-v5.3.0-alpha.17.0.zip');
+    const zip = path.join(output, 'NebulaVisory-v5.3.0-alpha.17.0.zip');
     digests.push(crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex'));
     if (index === 0) {
       assertZipIntegrity(zip);
       const memberList = zipMembers(zip);
       const expectedMembers = discoverReleaseManifest().map(
-        file => `Nebulaverse-X-v5.3.0-alpha.17.0/${file.relative}`
+        file => `NebulaVisory-v5.3.0-alpha.17.0/${file.relative}`
       );
       assert.deepStrictEqual(
         memberList,
@@ -191,13 +191,13 @@ try {
       );
       const members = new Set(memberList);
       for (const artifact of foundationArtifacts) {
-        assert(members.has(`Nebulaverse-X-v5.3.0-alpha.17.0/${artifact}`), `release ZIP missing ${artifact}`);
+        assert(members.has(`NebulaVisory-v5.3.0-alpha.17.0/${artifact}`), `release ZIP missing ${artifact}`);
       }
     }
   }
   assert.strictEqual(new Set(digests).size, 1, `release ZIP is nondeterministic: ${digests.join(', ')}`);
 
-  const driftOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-doc-drift-'));
+  const driftOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-doc-drift-'));
   roots.push(driftOutput);
   const generatedState = fs.readFileSync(
     path.join(root, 'docs', 'current', 'PROJECT_STATE.md'),
@@ -209,7 +209,7 @@ try {
     assert.notStrictEqual(result.status, 0, 'packager must fail when generated continuity drifts');
     assert.match(result.stderr, /Generated continuity document is stale/);
     assert(!fs.existsSync(
-      path.join(driftOutput, 'Nebulaverse-X-v5.3.0-alpha.17.0.zip')
+      path.join(driftOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip')
     ), 'generated drift must fail before archive creation');
   });
   assert.strictEqual(
@@ -224,7 +224,7 @@ try {
   fs.writeFileSync(path.join(nestedOutput, 'existing-output.txt'), 'synthetic nested-output sentinel\n');
   const nestedResult = runPackager(nestedOutput);
   const nestedZipExists = fs.existsSync(
-    path.join(nestedOutput, 'Nebulaverse-X-v5.3.0-alpha.17.0.zip')
+    path.join(nestedOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip')
   );
   quarantineTestPath(nestedOutput, 'nested-output');
   assert(!fs.existsSync(nestedOutput), 'nested-output sentinel must be quarantined before later manifest checks');
@@ -232,7 +232,7 @@ try {
   assert.match(nestedResult.stderr, /release output directory must be outside the source root/i);
   assert(!nestedZipExists);
 
-  const noGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-no-git-bin-'));
+  const noGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-no-git-bin-'));
   roots.push(noGitBin);
   const noGitOutput = path.join(noGitBin, 'release');
   const noGitResult = runPackager(noGitOutput, { env: { PATH: noGitBin } });
@@ -241,11 +241,11 @@ try {
   assert(!fs.existsSync(noGitOutput), 'manifest discovery failure must not create release output');
 
   const inconsistentOutput = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-inconsistent-manifest-')),
+    fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-inconsistent-manifest-')),
     'release'
   );
   roots.push(path.dirname(inconsistentOutput));
-  const missingGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-missing-git-'));
+  const missingGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-missing-git-'));
   roots.push(missingGitBin);
   const missingMember = 'test/fixtures/synthetic-missing-release-member.js';
   const missingGit = path.join(missingGitBin, 'git');
@@ -266,11 +266,11 @@ try {
   assert(!fs.existsSync(inconsistentOutput), 'inconsistent manifest must not create release output');
 
   const untrackedOutput = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-untracked-manifest-')),
+    fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-untracked-manifest-')),
     'release'
   );
   roots.push(path.dirname(untrackedOutput));
-  const fakeGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-fake-git-'));
+  const fakeGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-fake-git-'));
   roots.push(fakeGitBin);
   const untrackedSentinel = 'synthetic-untracked-release-member.txt';
   const fakeGit = path.join(fakeGitBin, 'git');
@@ -292,16 +292,16 @@ try {
   ));
   assert(!fs.existsSync(untrackedOutput), 'untracked releasable paths must not create release output');
 
-  const ignoredOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-ignored-state-'));
+  const ignoredOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-ignored-state-'));
   roots.push(ignoredOutput);
   withIgnoredSentinels(sentinels => {
     const result = runPackager(ignoredOutput);
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
-    const zip = path.join(ignoredOutput, 'Nebulaverse-X-v5.3.0-alpha.17.0.zip');
+    const zip = path.join(ignoredOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip');
     const members = zipMembers(zip);
     for (const sentinel of sentinels) {
       assert(
-        !members.includes(`Nebulaverse-X-v5.3.0-alpha.17.0/${sentinel}`),
+        !members.includes(`NebulaVisory-v5.3.0-alpha.17.0/${sentinel}`),
         `release ZIP contains ignored sentinel ${sentinel}`
       );
     }
@@ -313,7 +313,7 @@ try {
     assert.strictEqual(digest, digests[0], 'ignored working-tree state changed release ZIP bytes');
   });
 
-  const missingOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-missing-foundation-'));
+  const missingOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-missing-foundation-'));
   roots.push(missingOutput);
   withArtifact('PUBLIC_ALPHA_PROVENANCE.json', null, () => {
     const result = runPackager(missingOutput);
@@ -321,7 +321,7 @@ try {
     assert.match(result.stderr, /Missing PUBLIC_ALPHA_PROVENANCE\.json/);
   });
 
-  const staleOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-package-stale-foundation-'));
+  const staleOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-stale-foundation-'));
   roots.push(staleOutput);
   const staleProvenance = JSON.parse(fs.readFileSync(path.join(root, 'PUBLIC_ALPHA_PROVENANCE.json'), 'utf8'));
   staleProvenance.successorVersion = '5.3.0-alpha.16.3';

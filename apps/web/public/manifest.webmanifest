@@ -1,7 +1,7 @@
 {
   "id": "nebulaverse",
-  "name": "Nebulaverse-X",
-  "short_name": "Nebulaverse-X",
+  "name": "NebulaVisory",
+  "short_name": "NebulaVisory",
   "description": "Git, from orbit — offline-capable Git client for GitHub with any-size pushes via automatic Git LFS.",
   "start_url": "/",
   "display": "standalone",

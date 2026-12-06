@@ -30,7 +30,7 @@ const delivery = {
   webhookId: '50000000-0000-4000-8000-000000000005',
   eventSeq: 7,
   scope,
-  url: 'https://hooks.example.com/nebulaverse',
+  url: 'https://hooks.example.com/nebulavisory',
   secretSalt: 'c'.repeat(64),
   secretVersion: 1,
   attemptCount: 0
@@ -132,7 +132,7 @@ const delivery = {
   let defaultSenderCalls = 0;
   const redirectResponse = await sendPinnedHttpsWebhook({
     destination: {
-      url: 'https://hooks.example.com/nebulaverse',
+      url: 'https://hooks.example.com/nebulavisory',
       addresses: [{ address: '93.184.216.34', family: 4 }]
     },
     body: '{}',
@@ -311,7 +311,7 @@ const delivery = {
     await assert.rejects(
       sendPinnedHttpsWebhook({
         destination: {
-          url: 'https://hooks.example.com/nebulaverse',
+          url: 'https://hooks.example.com/nebulavisory',
           addresses: [{ address: '140.82.121.6', family: 4 }, { address: '169.254.169.254', family: 4 }]
         },
         body: '{}',

@@ -43,6 +43,10 @@ import { dmarcState, spfState, type DmarcState, type SpfState } from '../domain/
 import { corsCredentials, cookieFindings, frameProtected, headerFindings, hstsSummary, looksLikeHtml, type HstsSummary, type RawFinding, type SiteHeaders } from '../domain/site-headers.ts';
 import { librariesInText, libraryFromAddress, markupFindings, pageLinks, robotsDisallowed, scriptSources, type Library } from '../domain/site-markup.ts';
 import { DEBUG_SIGNATURES, DIRECTORY_LISTING, PROBES, PUBLIC_BY_DESIGN, RULES, SOFTER_SECRETS, VERSION, type SiteRuleId } from '../domain/site-rules.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
+
+/* What the site check announces itself as; robots.txt groups are matched by its tokens (site-markup.ts). */
+const SITE_CHECK_AGENT = `${PRODUCT_NAME}-SiteCheck/2.0`;
 
 const PENALTY: Readonly<Record<Severity, number>> = Object.freeze({ critical: 40, serious: 20, warning: 6 });
 const SEVERITY_ORDER: Readonly<Record<Severity, number>> = Object.freeze({ critical: 0, serious: 1, warning: 2 });
@@ -266,7 +270,7 @@ export async function checkSite({ url, transport, signal, advisoryTransport = nu
     probed += 1;
     return withinBudget(budget => transport({
       url: /^https?:\/\//.test(target) ? target : `${origin}${target}`, profile: 'site-probe', method, maxResponseBytes, plainHttp: plainHttp || undefined,
-      headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': 'Nebulaverse-X-SiteCheck/2.0', ...headers },
+      headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': SITE_CHECK_AGENT, ...headers },
       ...budget
     }), Math.min(limits.requestMs, left));
   };

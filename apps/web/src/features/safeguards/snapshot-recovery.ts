@@ -19,6 +19,7 @@
 import { escapeHtml } from '../../platform/html.ts';
 import { field, items } from '../../platform/values.ts';
 import { safetyKey } from './protected-paths.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export interface SnapshotRecoveryDeps {
   readonly api: (path: string, options?: { method: string; body: unknown }) => Promise<unknown>;
@@ -111,7 +112,7 @@ export function createSnapshotRecovery(deps: SnapshotRecoveryDeps): SnapshotReco
     const stored = deps.stored(SNAPSHOT_KEY + key);
     const ok = await deps.modal({
       title: 'Verified recovery workflow', okText: 'Analyze snapshot', danger: true,
-      bodyHTML: `<p class="hint">Nebulaverse-X first compares the snapshot with the live repository and creates a non-mutating restore preview. No branch is changed during analysis.</p>
+      bodyHTML: `<p class="hint">${PRODUCT_NAME} first compares the snapshot with the live repository and creates a non-mutating restore preview. No branch is changed during analysis.</p>
       <textarea id="recJson" rows="4" placeholder="Paste a .nvsnap.json file\u2026" style="width:100%;margin-top:8px"></textarea>
       ${stored ? '<p class="hint" style="margin-top:6px">Leave empty to use the last snapshot captured on this device.</p>' : ''}`
     });
@@ -119,7 +120,7 @@ export function createSnapshotRecovery(deps: SnapshotRecoveryDeps): SnapshotReco
     const typed = (deps.value('#recJson') ?? '').trim();
     let snap: unknown;
     try { snap = JSON.parse(typed || stored || 'null'); } catch { deps.toast('That snapshot could not be read', 'err'); return; }
-    if (!recoverable(snap)) { deps.toast('Not a Nebulaverse-X snapshot or emergency manifest', 'err'); return; }
+    if (!recoverable(snap)) { deps.toast(`Not a ${PRODUCT_NAME} snapshot or emergency manifest`, 'err'); return; }
     try {
       deps.toast('Comparing recovery snapshot with the live repository\u2026', 'ok');
       const [comparison, preview] = await Promise.all([

@@ -1,8 +1,8 @@
-# ✦ Nebulaverse-X
+# ✦ NebulaVisory
 
 **Git operations, repository security, governance, and recovery from one visual workspace.**
 
-Nebulaverse-X keeps the existing repository workbench—GitHub browsing, editing, commits, pull requests, issues, releases, Actions, SmartPush, Git LFS, folder/ZIP import, Time Machine, safeguards, dependency auditing, and the Neural Command Center—then adds durable governance, evidence, and recovery foundations without requiring paid AI.
+NebulaVisory keeps the existing repository workbench—GitHub browsing, editing, commits, pull requests, issues, releases, Actions, SmartPush, Git LFS, folder/ZIP import, Time Machine, safeguards, dependency auditing, and the Neural Command Center—then adds durable governance, evidence, and recovery foundations without requiring paid AI.
 
 For current version and qualification status, see the generated
 [project state](docs/current/PROJECT_STATE.md). The feature inventory below
@@ -147,7 +147,7 @@ for what changed most recently read the [changelog](CHANGELOG.md).
 - Performs each Gitea mutation on a disposable branch created from the exact expected head, then moves the target branch through Gitea's non-forced `old_commit_id`/`new_commit_id` compare-and-swap and always attempts cleanup.
 - Rejects stale preflight heads and compare-and-swap races as `BRANCH_CHANGED`, preventing newer work from being overwritten.
 - Keeps normalized Gitea governance scopes valid across the warn-mode policy-evaluation fallback.
-- Classifies the current high-severity advisory as a dev-only Archiver traversal chain; production dependencies audit clean, and Nebulaverse does not invoke the vulnerable glob path.
+- Classifies the current high-severity advisory as a dev-only Archiver traversal chain; production dependencies audit clean, and NebulaVisory does not invoke the vulnerable glob path.
 - Candidate-bound Node 22 and fresh live-Gitea records for the immutable alpha.16.3 ZIP are indexed in the [evidence index](docs/release/EVIDENCE_INDEX.md); consult the [project state](docs/current/PROJECT_STATE.md) for current qualification status.
 
 ### End-to-End Staging Validation (Task 20 complete, alpha.16.1 blocked)
@@ -323,7 +323,7 @@ No LLM or paid AI is involved. Every score is reproducible and explains its reas
 
 ### Explain this connection
 
-Select two Neural nodes and Nebulaverse-X calculates the shortest relationship path using graph traversal. The result shows the exact nodes and edges connecting a session, actor, commit, branch, workflow, deployment, vulnerability, protected asset, or snapshot.
+Select two Neural nodes and NebulaVisory calculates the shortest relationship path using graph traversal. The result shows the exact nodes and edges connecting a session, actor, commit, branch, workflow, deployment, vulnerability, protected asset, or snapshot.
 
 ### Shadow Access Radar and incident replay
 
@@ -336,7 +336,7 @@ Select two Neural nodes and Nebulaverse-X calculates the shortest relationship p
 ### Recovery Snapshot Lite and safe restore preview
 
 - Compares a signed/local snapshot against current branches, tags, and an optional bounded file manifest.
-- Shows branch moves, branch recreation, newer objects preserved, file differences, provider protection, truncation, and Nebulaverse-X policy blockers before any mutation.
+- Shows branch moves, branch recreation, newer objects preserved, file differences, provider protection, truncation, and NebulaVisory policy blockers before any mutation.
 - Accepts signed Emergency Shield manifests as recovery inputs.
 - Requires a second typed confirmation before reference restoration, plus a short-lived server authorization bound to the previewed actions.
 - Rechecks current branch heads before recreating missing refs; provider create-if-absent also rejects a concurrent creation. Existing-ref resets are unavailable because the provider ref API has no expected-old comparison. Use commit restoration to recover contents while preserving newer work.
@@ -356,7 +356,7 @@ For GitHub repositories, the Neural Security and Governance modes inventory repo
 
 ### Verified recovery preview
 
-Before a reference restore, Nebulaverse-X captures the current repository state and compares it with the selected snapshot. The preview reports branches that would move or be recreated, newer branches that remain preserved, file-manifest differences, truncation warnings, protected-provider branches, and policy conditions that block execution. The final restore still requires a separate typed confirmation. The server issues a short-lived encrypted authorization bound to the exact repository, identity, and previewed branch actions; it rejects reused/expired authorizations and aborts if any branch head changed after preview.
+Before a reference restore, NebulaVisory captures the current repository state and compares it with the selected snapshot. The preview reports branches that would move or be recreated, newer branches that remain preserved, file-manifest differences, truncation warnings, protected-provider branches, and policy conditions that block execution. The final restore still requires a separate typed confirmation. The server issues a short-lived encrypted authorization bound to the exact repository, identity, and previewed branch actions; it rejects reused/expired authorizations and aborts if any branch head changed after preview.
 
 ### Persistent safeguards
 
@@ -398,7 +398,7 @@ A signed reference snapshot is recovery evidence, not a complete independent Git
 
 ### SmartPush and large files
 
-Nebulaverse-X automatically routes uploads according to file size and provider capability:
+NebulaVisory automatically routes uploads according to file size and provider capability:
 
 | File size | Route |
 |---|---|
@@ -440,7 +440,7 @@ See `NEURAL_COMMAND_CENTER.md` for the complete behavior.
 1. Put the project files at the root of a private GitHub repository.
 2. In Render, create or update a Blueprint from that repository.
 3. Confirm the Blueprint contains only one **Free** web service.
-4. In **Render → Nebulaverse-X → Environment**, add your existing Neon pooled URL:
+4. In **Render → `nebulaverse-x-public-alpha` → Environment** (the service keeps its Render name), add your existing Neon pooled URL:
 
 ```text
 DATABASE_URL=postgresql://...-pooler.../dbname?sslmode=require
@@ -449,7 +449,7 @@ DATABASE_URL=postgresql://...-pooler.../dbname?sslmode=require
 5. Keep the independently generated `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET`. Do not copy a real secret into GitHub.
 6. Deploy.
 
-Render automatically supplies `RENDER_EXTERNAL_URL`, which Nebulaverse-X uses for the GitHub webhook callback. On another production host, set `PUBLIC_BASE_URL` to the application's canonical HTTPS URL.
+Render automatically supplies `RENDER_EXTERNAL_URL`, which NebulaVisory uses for the GitHub webhook callback. On another production host, set `PUBLIC_BASE_URL` to the application's canonical HTTPS URL.
 
 ### Required and optional environment variables
 
@@ -497,7 +497,7 @@ Render automatically supplies `RENDER_EXTERNAL_URL`, which Nebulaverse-X uses fo
 ## Enable verified live events
 
 1. Configure `DATABASE_URL` and deploy successfully.
-2. Open a GitHub repository in Nebulaverse-X.
+2. Open a GitHub repository in NebulaVisory.
 3. Open **Neural**.
 4. Select **Connect verified live events**.
 5. Approve webhook creation.
@@ -512,7 +512,7 @@ Neither value expires on its own. Remove one only once the evidence export repor
 
 ## Important boundaries
 
-- Protected paths are enforced by Nebulaverse-X. Provider rulesets are still required to prevent bypass through Git CLI, GitHub Desktop, or another integration.
+- Protected paths are enforced by NebulaVisory. Provider rulesets are still required to prevent bypass through Git CLI, GitHub Desktop, or another integration.
 - A signed snapshot preserves references and metadata; it does not independently store every Git object, LFS object, issue, review, or release asset.
 - Webhook event retention is not an immutable compliance archive.
 - Dependency scanning uses available OSV/Dependabot information and reports an incomplete result when OSV is unavailable. Raw uploads receive a bounded signature gate. Optional YARA execution requires a trusted binary/rules file and does not replace isolated antivirus/sandbox scanning.
@@ -520,6 +520,6 @@ Neither value expires on its own. Remove one only once the evidence export repor
 
 If `DATABASE_URL` is configured but Neon is unavailable, database-backed sessions fail closed instead of silently reverting to a revocation-resistant cookie.
 
-Nebulaverse-X is designed to be useful without paid AI: its intelligence comes
+NebulaVisory is designed to be useful without paid AI: its intelligence comes
 from verified events, graph algorithms, transparent security rules, signed
 evidence, and human-approved actions.

@@ -92,7 +92,7 @@ function world(overrides = {}) {
     }),
     identityKey: account => `github:${account.login}`,
     databaseConfigured: true,
-    publicBase: () => 'https://nebulaverse.example',
+    publicBase: () => 'https://nebulavisory.example',
     seal: value => `sealed(${Object.keys(value)})`,
     scopedEvidenceKey: (provider, owner, repo, identity) => `${provider}:${owner}/${repo}:${identity}`.toLowerCase(),
     appendEvidence: async (key, kind) => { calls.push(['evidence', kind]); },
@@ -149,7 +149,7 @@ function world(overrides = {}) {
     assert.deepEqual(insert.slice(3), ['acme', 'demo', 'github:ann', 'sealed(secret)']);
     const created = calls.find(entry => entry[0] === 'gh');
     assert.deepEqual(created.slice(0, 3), ['gh', 'POST', '/repos/Acme/Demo/hooks']);
-    assert.equal(created[3], `https://nebulaverse.example/hooks/github/${insert[2]}`, 'the provider delivers to the hook id the row holds');
+    assert.equal(created[3], `https://nebulavisory.example/hooks/github/${insert[2]}`, 'the provider delivers to the hook id the row holds');
     assert(calls.some(entry => entry[0] === 'evidence' && entry[1] === 'live-events-connected'));
   }
 

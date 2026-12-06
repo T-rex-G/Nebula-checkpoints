@@ -111,7 +111,7 @@ function makeStore(client, generated = []) {
         next_attempt_at: new Date('2026-07-23T09:59:00.000Z'), lease_until: leased, last_status_code: 503,
         last_error_code: 'WEBHOOK_HTTP_503', delivered_at: null, created_at: new Date('2026-07-23T09:00:00.000Z'),
         updated_at: leased, scope_key: scopeKey, provider: 'github', authority: 'github.com', owner: 'Acme', repo: 'Demo',
-        endpoint_url: 'https://hooks.example.com/nebulaverse', secret_salt: 'c'.repeat(64), secret_version: '2',
+        endpoint_url: 'https://hooks.example.com/nebulavisory', secret_salt: 'c'.repeat(64), secret_version: '2',
         event_types: ['policy.activated'], name: 'Operations hook'
       }] }
     }]);
@@ -123,7 +123,7 @@ function makeStore(client, generated = []) {
     );
     assert.deepStrictEqual(
       [claimed.url, claimed.name, claimed.secretSalt, claimed.secretVersion, claimed.eventTypes, claimed.lastStatusCode, claimed.lastErrorCode],
-      ['https://hooks.example.com/nebulaverse', 'Operations hook', 'c'.repeat(64), 2, ['policy.activated'], 503, 'WEBHOOK_HTTP_503']
+      ['https://hooks.example.com/nebulavisory', 'Operations hook', 'c'.repeat(64), 2, ['policy.activated'], 503, 'WEBHOOK_HTTP_503']
     );
     assert.strictEqual(claimed.scope.scopeKey, scopeKey);
   }

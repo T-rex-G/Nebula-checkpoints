@@ -8,6 +8,7 @@ import { parseJson } from '../domain/audit-text.ts';
 import { advisoryKey, dedupePackages, normalizePypi, packageKey } from '../domain/dependencies.ts';
 import { describeAdvisory, type AdvisedVersion, type Advisory, type AdvisoryAnswer } from '../domain/advisories.ts';
 import type { RegistryAnswer } from '../domain/code-audit.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /*
  * The public registries and the advisory database, asked through the guarded
@@ -43,7 +44,9 @@ export interface RegistryLookup {
 const ADVISORY_ID = /^[A-Za-z][A-Za-z0-9._-]{2,63}$/;
 const OSV = 'https://api.osv.dev/v1';
 const OSV_ECOSYSTEM = ecosystems.OSV_NAMES;
-const OSV_HEADERS = Object.freeze({ 'content-type': 'application/json', accept: 'application/json', 'user-agent': 'Nebulaverse-X-Audit/1.0' });
+/* What the audit's outside lookups announce themselves as. */
+const AUDIT_AGENT = `${PRODUCT_NAME}-Audit/1.0`;
+const OSV_HEADERS = Object.freeze({ 'content-type': 'application/json', accept: 'application/json', 'user-agent': AUDIT_AGENT });
 const advisoryRank = (id: string): number => (id.startsWith('MAL-') ? 0 : id.startsWith('GHSA-') ? 1 : 2);
 
 /*
@@ -179,7 +182,7 @@ export async function lookupPackages(packages: readonly DeclaredPackage[], trans
     try {
       const response = await transport({
         url: registryUrl(entry), profile: 'provider-read', method: 'HEAD',
-        headers: { accept: 'application/json', 'user-agent': 'Nebulaverse-X-Audit/1.0' }, maxResponseBytes: 1024
+        headers: { accept: 'application/json', 'user-agent': AUDIT_AGENT }, maxResponseBytes: 1024
       });
       const status = Number(read(response, 'statusCode'));
       if (status === 404) answer = 'missing';

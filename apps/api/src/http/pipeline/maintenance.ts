@@ -19,6 +19,7 @@
  */
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Environment } from './environment.ts';
+import { PRODUCT_NAME } from '../../../../../packages/contracts/src/product.ts';
 
 export function maintenanceMode(env: Environment): boolean {
   return /^(1|true|on|yes)$/i.test(String(env.NV_MAINTENANCE_MODE || '').trim());
@@ -37,7 +38,7 @@ export function apiMaintenance(enabled: boolean): RequestHandler {
     res.setHeader('Cache-Control', 'no-store');
     res.status(503).json({
       error: 'SERVICE_IN_MAINTENANCE',
-      message: 'Nebulaverse-X is in maintenance and is not accepting requests right now.',
+      message: `${PRODUCT_NAME} is in maintenance and is not accepting requests right now.`,
       nextAction: 'Retry once maintenance has finished. No data has been changed by this request.'
     });
   };

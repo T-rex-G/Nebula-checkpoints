@@ -180,7 +180,7 @@ function neonClient(deps, apiKey, projectId, branchId) {
 }
 
 function githubClient(deps, token, repository) {
-  const headers = { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28', 'user-agent': 'nebulaverse-x-alpha17-drills' };
+  const headers = { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28', 'user-agent': 'nebulavisory-alpha17-drills' };
   const repo = suffix => `${GITHUB_API}/repos/${repository}${suffix}`;
   return Object.freeze({
     async login() {

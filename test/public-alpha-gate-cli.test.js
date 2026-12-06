@@ -142,8 +142,8 @@ try {
     'scripts/public-alpha-gate.js', 'close', evidencePath, '--output-dir', closeoutDirectory
   ], { cwd: root, env, encoding: 'utf8' }));
   assert.strictEqual(closeResult.decision, 'go');
-  const qualificationPath = path.join(closeoutDirectory, 'Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json');
-  const closeoutPath = path.join(closeoutDirectory, 'Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md');
+  const qualificationPath = path.join(closeoutDirectory, 'NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json');
+  const closeoutPath = path.join(closeoutDirectory, 'NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md');
   const qualification = JSON.parse(fs.readFileSync(qualificationPath, 'utf8'));
   const closeout = fs.readFileSync(closeoutPath, 'utf8');
   assert.strictEqual(qualification.subjectSha256, 'a'.repeat(64));

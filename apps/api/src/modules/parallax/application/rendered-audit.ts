@@ -15,6 +15,7 @@ import { chromium, type Browser, type LaunchOptions, type Response as PageRespon
 import { guardedFetch, PROFILES, type GuardedFetchInput } from '../../../platform/network/guarded-fetch.ts';
 import { lookupTable, ownEntry, read } from '../../../platform/values/fields.ts';
 import { LIMITS, VIEWPORTS, auditError, displayUrl, httpsAddress, renderedUrl, type RenderedLimits } from '../domain/rendered-address.ts';
+import { PRODUCT_NAME } from '../../../../../../packages/contracts/src/product.ts';
 
 /* What the transport answers a browser request with: the part of the guarded response the interception reads. */
 export interface RenderedResponse {
@@ -164,7 +165,7 @@ export async function auditRenderedSite({ url: requestedUrl, executablePath, sig
             const response = await transport({ url: target.href, method: request.method(), profile: PROFILES.RENDERED_SITE,
               responseType: 'buffer', maxResponseBytes: resourceBudget,
               deadlineMs: Math.max(1, Math.min(limits.resourceMs, limits.deadlineMs - (Date.now() - started))), signal: viewportController.signal,
-              headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': 'Nebulaverse-RenderedAudit/1.0' } });
+              headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': `${PRODUCT_NAME}-RenderedAudit/1.0` } });
             chargedBytes = Buffer.isBuffer(response.body) ? Math.min(resourceBudget, response.body.length) : 0;
             if (!Buffer.isBuffer(response.body) || response.bodyUnread || response.truncated) return reject('A resource exceeded its limit or could not be read');
             let body = response.body;

@@ -28,9 +28,9 @@ if [[ ! -x "${pg_bin}/pg_dump" || ! -x "${pg_bin}/pg_restore" ]]; then
   gpg --batch --homedir "${key_directory}" --dearmor \
     --output "${key_directory}/pgdg.gpg" "${key_directory}/pgdg.asc"
   sudo install -d -m 0755 /etc/apt/keyrings
-  sudo install -m 0644 "${key_directory}/pgdg.gpg" /etc/apt/keyrings/nebulaverse-pgdg.gpg
-  printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/nebulaverse-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | \
-    sudo tee /etc/apt/sources.list.d/nebulaverse-pgdg.list > /dev/null
+  sudo install -m 0644 "${key_directory}/pgdg.gpg" /etc/apt/keyrings/nebulavisory-pgdg.gpg
+  printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | \
+    sudo tee /etc/apt/sources.list.d/nebulavisory-pgdg.list > /dev/null
   sudo apt-get update -qq --error-on=any
   sudo apt-get install -y postgresql-client-17
 fi

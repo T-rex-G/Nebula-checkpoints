@@ -1,4 +1,4 @@
-/* Nebulaverse-X overlay motion — how a dialog, drawer, sheet or panel leaves. */
+/* NebulaVisory overlay motion — how a dialog, drawer, sheet or panel leaves. */
 /*
  * Every overlay in this app opened with an animation and closed with none:
  * `hidden = true`, a cut. The dismissal is the half a reader actually

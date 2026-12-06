@@ -188,7 +188,7 @@ process.exitCode = 1;
       const restored = await h.call('POST', `${repo}/restore`, { sha: C, branch: 'main', expectedHeadSha: A });
       assert.deepEqual(restored.body, { ok: true, commit: C });
       const created = h.calls.find(([kind, method, apiPath]) => kind === 'gh' && method === 'POST' && apiPath.endsWith('/git/commits'));
-      assert.deepEqual(created[3], { message: `Restore repository to ${C.slice(0, 7)} ("fix: things") via Nebulaverse-X`, tree: B, parents: [A] });
+      assert.deepEqual(created[3], { message: `Restore repository to ${C.slice(0, 7)} ("fix: things") via NebulaVisory`, tree: B, parents: [A] });
       const moved = h.calls.find(([kind, method]) => kind === 'gh' && method === 'PATCH');
       assert.deepEqual(moved[3], { sha: C, force: false });
       h.heads.set('main', A);
@@ -212,7 +212,7 @@ process.exitCode = 1;
       const restored = await h.call('POST', `${repo}/restore-paths`, { sha: C, branch: 'main', prefix: 'docs', expectedHeadSha: A });
       assert.deepEqual(restored.body, { ok: true, commit: 'commit-1', restored: 1 });
       const [, args] = h.calls.find(([kind]) => kind === 'commitTree');
-      assert.deepEqual(args.slice(2), ['main', `Restore docs from ${C.slice(0, 7)} via Nebulaverse-X`, [{ path: 'docs/x.md', mode: undefined, type: 'blob', sha: C, forceMode: true }], A]);
+      assert.deepEqual(args.slice(2), ['main', `Restore docs from ${C.slice(0, 7)} via NebulaVisory`, [{ path: 'docs/x.md', mode: undefined, type: 'blob', sha: C, forceMode: true }], A]);
     }
 
     /* A commit's listing, and a reset that checks the head it was given. */

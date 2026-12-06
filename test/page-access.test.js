@@ -130,7 +130,7 @@ const press = action => { const button = { disabled: false, dataset: { alphaPriv
 check('disconnect: the session left, the sign-in shown with its alpha panels, and nothing said revoked', async () => {
   const w = privacyWorld();
   await w.privacy.disconnectProviders(false);
-  assert.deepStrictEqual(w.log, [['api', '/api/alpha/providers/disconnect-all', '{}'], ['purge', true], ['broadcast'], ['chrome'], ['signIn'], ['toast', 'Disconnected from Nebulaverse-X. Provider credentials were not claimed as revoked.', 'ok']]);
+  assert.deepStrictEqual(w.log, [['api', '/api/alpha/providers/disconnect-all', '{}'], ['purge', true], ['broadcast'], ['chrome'], ['signIn'], ['toast', 'Disconnected from NebulaVisory. Provider credentials were not claimed as revoked.', 'ok']]);
   const r = privacyWorld();
   await r.privacy.disconnectProviders(true);
   assert.deepStrictEqual(r.log.at(-1), ['modal', 'Revoke at provider', false], 'revoke: what to revoke by hand');

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### The product is NebulaVisory
+
+- **One name, read from one place.** The interface, its messages, the release
+  archive, the package, the user agents the product sends, the commit messages
+  it writes and the present documents say NebulaVisory. The name is written once,
+  in `packages/contracts/src/product.ts` (ADR-098).
+- **What a reader already holds keeps working.** The earlier name stays on
+  what something outside the product depends on:
+  - snapshots and exports, and the signatures and chains that verify them;
+  - webhook headers and policy paths in a repository;
+  - GitHub code scanning's alert identity;
+  - the offline commit queue;
+  - the installed app's identity.
+
+  `docs/reference/NAMING_INVENTORY.md` lists each one, and why.
+- **The site check.** It now announces itself as NebulaVisory-SiteCheck, and
+  still obeys a robots.txt group written for its earlier name.
+
 ### Without a database, what is kept offline stays kept
 
 - **A session kept in its cookie alone never kept anything offline.** The

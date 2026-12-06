@@ -18,10 +18,10 @@
  * rather than "the element carrying the active class".
  */
 
-const PRODUCT_NAME = 'Nebulaverse-X';
+const PRODUCT_NAME = 'NebulaVisory';
 
 const SCREENS = Object.freeze({
-  access: 'Enter the Nebulaverse-X test orbit',
+  access: 'Enter the NebulaVisory test orbit',
   login: PRODUCT_NAME,
   /*
    * The overview greets the reader by name, so its heading is not a stable
@@ -35,7 +35,7 @@ const SCREENS = Object.freeze({
 /*
  * Exact, for the reason secretField below is: a role query matches names by
  * substring unless told otherwise, and the sign-in screen is named for the
- * product while the gate is named "Enter the Nebulaverse-X test orbit". So
+ * product while the gate is named "Enter the NebulaVisory test orbit". So
  * "the sign-in screen is visible" was already true at the gate, before the
  * invitation had been redeemed -- and a check that was meant to run behind
  * the gate ran in front of it, against a scene that was still moving.
@@ -120,7 +120,8 @@ async function focusAndConfirm(expect, locator) {
  */
 async function actionEntryPoints(page, name) {
   const direct = page.getByRole('button', { name, exact: true });
-  const dock = page.getByRole('button', { name: /actions$/i });
+  /* The dock is named for the screen it serves ("Workspace actions"); the workbench's own "Actions" tab is not it. */
+  const dock = page.getByRole('button', { name: /^\S+ actions$/i });
   /* showPage activates the screen before painting the dock two frames later.
    * An immediate isVisible() check during that gap mistakes "not ready yet"
    * for "desktop layout" and returns an action that stays hidden on mobile.
@@ -252,6 +253,70 @@ async function enterRepositories(page) {
   return repos;
 }
 
+/*
+ * A repository section, opened the way a reader opens it: from the tab bar
+ * where the screen has one, and on a phone from the bottom navigation, or
+ * from its More sheet for the sections the navigation has no room for. A
+ * section the deployment does not offer is not reached by any of them, so a
+ * journey that asks for one fails rather than reaching past the interface.
+ */
+async function openTab(page, name) {
+  const tab = page.locator(`#deskTabs .tab[data-tab="${name}"]`);
+  if (await tab.isVisible()) return tab.click();
+  const nav = page.locator(`#bottomNav [data-nav="${name}"]`);
+  if (await nav.isVisible()) return nav.click();
+  await page.locator('#bottomNav [data-nav="more"]').click();
+  await page.locator(`#sheet .sheet-item[data-act="${name}"]`).click();
+}
+
+/*
+ * A screen reached from the rail: standing chrome on a desk, a drawer on a
+ * phone opened from the bar of the screen that is showing.
+ */
+async function rail(page, name) {
+  const item = page.locator(`#navRail [data-rail="${name}"]`);
+  if (!(await item.isVisible())) await page.locator('.page.active .nav-menu-btn').click();
+  await item.click();
+}
+
+/* A file of the open repository, opened the way a reader opens one by name: from the command palette. */
+async function openFileByName(page, file) {
+  await (await action(page, 'Command palette')).click();
+  await page.locator('#paletteInput').fill(file);
+  await page.locator('#paletteList .pal-item')
+    .filter({ has: page.locator('span.mono').getByText(file, { exact: true }) })
+    .first().click();
+}
+
+/*
+ * What the read-only probe shows of one source of the interface's state
+ * (ADR-092): a frozen copy, or null before that source exists. The probe is
+ * there only when the page was opened under the harness marker, which
+ * `underHarness` sets before the page's first script.
+ */
+async function underHarness(page) {
+  await page.addInitScript(() => { window.__NV_HARNESS__ = true; });
+}
+function probe(page, source) {
+  return page.evaluate(name => window.__NV_PROBE__.read(name), source);
+}
+
+/*
+ * On a phone the overview's sections arrive on a scroll-driven timeline
+ * (style.css, nv-arrive): a section entering the screen is drawn lower and
+ * rises as the page scrolls. The browser moves it on its next frame, not as
+ * the scroll happens, so a pointer aimed at a section the moment an action has
+ * scrolled it into view is aimed where the section is about to leave -- a
+ * press on the trust card's "Show the numbers" came down on the card's own
+ * padding, 18px below it. The target is scrolled into view and the frame let
+ * pass before it is aimed at; anywhere else this costs two frames.
+ */
+async function settle(target) {
+  await target.scrollIntoViewIfNeeded();
+  await target.page().evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return target;
+}
+
 module.exports = Object.freeze({
   PRODUCT_NAME,
   SCREENS,
@@ -272,5 +337,11 @@ module.exports = Object.freeze({
   status,
   trust,
   trustArticle,
-  openTrustDetail
+  openTrustDetail,
+  openTab,
+  openFileByName,
+  rail,
+  underHarness,
+  probe,
+  settle
 });

@@ -19,9 +19,11 @@ const LIFECYCLES = new Set([
   'historical',
   'development-record'
 ]);
+/* dist/ holds builds derived from the tree (the compiled server copies the documents), never documents of its own. */
 const IGNORED_DIRECTORIES = new Set([
   '.git',
   '.cache',
+  'dist',
   'node_modules',
   'playwright-report',
   'test-results',
@@ -112,7 +114,7 @@ assert.deepStrictEqual(Object.keys(manifest).sort(), [
   'documents', 'historicalIntegrityBaseline', 'project', 'schemaVersion'
 ]);
 assert.strictEqual(manifest.schemaVersion, 1);
-assert.strictEqual(manifest.project, 'Nebulaverse-X');
+assert.strictEqual(manifest.project, 'NebulaVisory');
 assert.strictEqual(manifest.historicalIntegrityBaseline, HISTORY_INTEGRITY_BASELINE,
   'documentation manifest must reference the reviewed historical integrity baseline');
 assert(Array.isArray(manifest.documents), 'documentation manifest must contain a documents array');
@@ -169,6 +171,13 @@ for (const documentPath of markdown) {
 assert.deepStrictEqual(linkFailures, [], `documentation link failures:\n- ${linkFailures.join('\n- ')}`);
 
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+/* A fresh checkout runs as the README says: the page is built before the server that refuses to start without it. */
+{
+  const run = /## Run it[\s\S]*?```bash\n([\s\S]*?)```/.exec(readme)?.[1] || '';
+  const steps = run.split('\n').map(line => line.trim());
+  assert(steps.indexOf('npm run build') > steps.indexOf('npm ci') && steps.indexOf('npm ci') >= 0, 'the README builds the page after installing');
+  assert(steps.findIndex(line => line.endsWith('npm start')) > steps.indexOf('npm run build'), 'and before it starts the server');
+}
 for (const canonicalPath of [
   'docs/README.md',
   'docs/current/PROJECT_STATE.md',

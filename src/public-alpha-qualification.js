@@ -8,11 +8,12 @@ const {
   artifactTypeForLabel,
   validateEvidenceEnvelope,
   verifyHostedOperatorSignature,
-  verifyRestoreWitness
+  verifyRestoreWitness,
+  stableJson
 } = require('./qualification-evidence');
 
 const QUALIFICATION_SCHEMA_VERSION = EVIDENCE_SCHEMA_VERSION;
-const PRODUCT = 'Nebulaverse-X';
+const { PRODUCT_NAME: PRODUCT } = require('../packages/contracts/src/product.ts');
 const DEPLOYMENT = 'hosted-alpha';
 const MAX_EVIDENCE_AGE_MS = 72 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -150,13 +151,6 @@ function assertNoSecretMaterial(value, path = 'record') {
   }
 }
 
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
@@ -352,8 +346,8 @@ function verifyQualification(input, options = {}) {
     fail('qualification source commit does not match', 'PUBLIC_ALPHA_SOURCE_COMMIT_MISMATCH');
   }
   if (record.latestMigration !== options.expectedLatestMigration) fail('latest migration does not match', 'PUBLIC_ALPHA_MIGRATION_MISMATCH');
-  if (record.nodeVersion !== '22.23.1') {
-    fail('qualification must use Node 22.23.1', 'PUBLIC_ALPHA_NODE_VERSION_INVALID');
+  if (record.nodeVersion !== '22.23.5') {
+    fail('qualification must use Node 22.23.5', 'PUBLIC_ALPHA_NODE_VERSION_INVALID');
   }
   parseFreshTimestamp(record.generatedAt, now, 'qualification record');
 

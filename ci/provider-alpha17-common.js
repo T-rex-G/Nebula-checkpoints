@@ -6,10 +6,12 @@ const registry = require('../config/public-alpha-capabilities.json');
 const {
   EVIDENCE_SCHEMA_VERSION,
   PROVIDER_CAPABILITY_REQUIREMENTS,
+  providerCheckContract,
   providerProbeKeys,
   validateEvidenceEnvelope
 } = require('../src/qualification-evidence');
 const { verifyLiveTargetBinding } = require('./verify-alpha17-authorization');
+const { stableJson } = require('./alpha17-json');
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 function fail(message, code) {
@@ -24,13 +26,6 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function sha256(value) {
   const input = Buffer.isBuffer(value) ? value : Buffer.from(String(value), 'utf8');
@@ -320,6 +315,7 @@ async function cleanupDisposableBranch(client, target, paths) {
 async function runProviderProbes({ provider, client, target, proofPath, readback }) {
   const expected = providerProbeKeys(provider);
   if (!expected.length) return [];
+  const contract = providerCheckContract(provider);
   if (typeof client.probeChecks !== 'function') {
     fail('provider client does not implement the probes its contract requires', 'ALPHA17_PROVIDER_INVALID');
   }
@@ -344,10 +340,13 @@ async function runProviderProbes({ provider, client, target, proofPath, readback
        * sent me back to the source to work out that it could mean a missing
        * path, a truncated listing, or a blob identity mismatch; the run that
        * emitted it had already thrown the answer away. Every boolean the probe
-       * carries is a named condition, so the false ones are the diagnosis.
+       * carries is a named condition, and the proof contract says which value
+       * meets it -- `pointerCommitted` is met by false -- so the conditions
+       * whose value is not that one are the diagnosis.
        */
-      const unmet = Object.entries(probe)
-        .filter(([, value]) => value === false)
+      const required = (contract.find(check => check.key === probe.key) || { fields: {} }).fields;
+      const unmet = Object.entries(required)
+        .filter(([name, value]) => typeof value === 'boolean' && probe[name] !== value)
         .map(([name]) => name);
       fail(
         `provider probe ${probe.key} did not pass${unmet.length ? ` (unmet: ${unmet.join(', ')})` : ''}`,
@@ -393,7 +392,7 @@ async function runProviderQualification({ provider, client, env = process.env, n
 
   const proofPath = `${target.prefix}-proof.txt`;
   const permissionPath = `${target.prefix}-permission.txt`;
-  const proofBytes = Buffer.from('Nebulaverse-X alpha.17 UTF-8 qualification proof\n', 'utf8');
+  const proofBytes = Buffer.from('NebulaVisory alpha.17 UTF-8 qualification proof\n', 'utf8');
   let cleanupVerified = false;
   let cleanupError = null;
   let operationError = null;
@@ -457,8 +456,8 @@ async function runProviderQualification({ provider, client, env = process.env, n
      */
     const heldFileSha = readback.sha;
     const heldCommitId = readback.lastCommitId || afterWrite.sha;
-    const supersedeBytes = Buffer.from('Nebulaverse-X alpha.17 superseding write\n', 'utf8');
-    const staleProofBytes = Buffer.from('Nebulaverse-X alpha.17 rejected stale-write proof\n', 'utf8');
+    const supersedeBytes = Buffer.from('NebulaVisory alpha.17 superseding write\n', 'utf8');
+    const staleProofBytes = Buffer.from('NebulaVisory alpha.17 rejected stale-write proof\n', 'utf8');
 
     /*
      * The head as it stands going into the superseding write, read rather than

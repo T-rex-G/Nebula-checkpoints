@@ -10,14 +10,14 @@ const {
   statusClass,
   runProviderQualification
 } = require('./provider-alpha17-common');
-const exposureReader = require('../src/exposure-reader');
+const { exposureReader } = require('../apps/api/src/modules/quasar/index.ts');
 const {
   createVerifiedRepository,
   verifyRepositoryDeletion,
   listAccessibleNotifications,
   githubTokenKind,
   connectionRestriction
-} = require('../src/github-account-operations');
+} = require('../apps/api/src/modules/github-provider/index.ts');
 const { requireGithubOrigin } = require('./verify-alpha17-authorization');
 
 /*
@@ -86,7 +86,7 @@ function createGithubClient({ env, fetchImpl }) {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${credential}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'Nebulaverse-X-alpha17-qualification'
+      'User-Agent': 'NebulaVisory-alpha17-qualification'
     };
   }
 
@@ -517,10 +517,11 @@ function createGithubClient({ env, fetchImpl }) {
   /*
    * Git LFS speaks to a different host from the REST API -- github.com rather
    * than api.github.com -- and authenticates with Basic rather than Bearer.
-   * These mirror uploadViaLFS in server.js request for request, because a
+   * These mirror the workbench's LFS upload (apps/api/src/modules/workbench/
+   * application/lfs.ts) request for request, because a
    * probe that reached the provider by some other route would prove the
-   * provider works and leave the product's own path unproven. The guard in
-   * test/lfs-probe-contract.test.js holds the two together.
+   * provider works and leave the product's own path unproven.
+   * test/lfs-probe-contract.test.js holds the two together by what each sends.
    */
   const lfsBase = new URL(requireGithubOrigin(env.NV_ALPHA17_GITHUB_LFS_URL || 'https://github.com', 'lfs'));
   const lfsBatchUrl = () => new URL(`${repository}.git/info/lfs/objects/batch`,
@@ -532,9 +533,23 @@ function createGithubClient({ env, fetchImpl }) {
       Accept: 'application/vnd.git-lfs+json',
       'Content-Type': 'application/vnd.git-lfs+json',
       Authorization: `Basic ${Buffer.from(`${login}:${token}`).toString('base64')}`,
-      'User-Agent': 'Nebulaverse-X-alpha17-qualification'
+      'User-Agent': 'NebulaVisory-alpha17-qualification'
     };
   }
+
+  /*
+   * Request headers, each set's over the one before, a name replacing the
+   * same name in any case: a header the store hands back is sent once, as it
+   * said, the way the LFS upload merges them.
+   */
+  function headersOf(...sets) {
+    const merged = new Map();
+    for (const set of sets) {
+      for (const [name, value] of Object.entries({ ...Object(set) })) merged.set(name.toLowerCase(), [name, String(value)]);
+    }
+    return Object.fromEntries(merged.values());
+  }
+  const hostOf = href => { try { return new URL(String(href)).hostname; } catch { return ''; } };
 
   /*
    * The product signs LFS Basic auth with the session's login, so the probe
@@ -551,7 +566,7 @@ function createGithubClient({ env, fetchImpl }) {
   }
 
   /* Written out rather than parameterised, so the body is visibly the one
-   * uploadViaLFS sends and the contract guard can hold them together. */
+   * the LFS upload sends. */
   async function lfsBatch({ login, branch, objects }) {
     return requestJson(fetchImpl, lfsBatchUrl(), {
       method: 'POST',
@@ -574,11 +589,7 @@ function createGithubClient({ env, fetchImpl }) {
     }
     const response = await fetchImpl(parsed, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(bytes.length),
-        ...(action.header || {})
-      },
+      headers: headersOf({ 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length) }, action.header),
       body: bytes,
       redirect: 'error'
     });
@@ -607,14 +618,14 @@ function createGithubClient({ env, fetchImpl }) {
    * The proof that the provider really took the bytes is the second batch
    * call. An LFS server omits the upload action for an object it already
    * holds, so asking again for the same oid and being offered nothing is the
-   * provider stating it has them. That is also the branch of uploadViaLFS that
+   * provider stating it has them. That is also the branch of the LFS upload that
    * has never been observed -- `if (uploadAction)` falling through -- and it
    * is the deduplication the upload page depends on to avoid resending.
    */
   async function lfsChecks({ branch, prefix }) {
     const headBefore = await getBranch(branch, 'mutation');
     const objectBytes = Buffer.concat([
-      Buffer.from(`Nebulaverse-X alpha.17 lfs object ${prefix}\n`, 'utf8'),
+      Buffer.from(`NebulaVisory alpha.17 lfs object ${prefix}\n`, 'utf8'),
       crypto.randomBytes(64)
     ]);
     const oid = crypto.createHash('sha256').update(objectBytes).digest('hex');
@@ -664,7 +675,17 @@ function createGithubClient({ env, fetchImpl }) {
     let verifyRefused = false;
     const verifyAction = firstObject.actions && firstObject.actions.verify;
     if (objectStored && verifyAction && verifyAction.href) {
-      const verifyHeaders = { ...lfsHeaders(login), ...(verifyAction.header || {}) };
+      /*
+       * Signed as the product signs it: the account's credentials go to
+       * GitHub's own host alone, and only when the verification brings none
+       * of its own. A store elsewhere is not handed the mutation credential.
+       */
+      const { Authorization: accountCredentials, ...lfsMedia } = lfsHeaders(login);
+      const verifyHeaders = headersOf(lfsMedia, verifyAction.header);
+      if (hostOf(verifyAction.href) === lfsBase.hostname
+        && !Object.keys(verifyHeaders).some(name => name.toLowerCase() === 'authorization')) {
+        verifyHeaders.Authorization = accountCredentials;
+      }
       /*
        * A refusal here is data, not a transport fault. Demanding 200 made a
        * store that had silently dropped the object fail the run with
@@ -712,8 +733,8 @@ function createGithubClient({ env, fetchImpl }) {
   }
 
   async function pushChecks({ branch, prefix }) {
-    const blobBytes = Buffer.from('Nebulaverse-X alpha.17 native push object\n', 'utf8');
-    const inlineBytes = Buffer.from('Nebulaverse-X alpha.17 batch inline entry\n', 'utf8');
+    const blobBytes = Buffer.from('NebulaVisory alpha.17 native push object\n', 'utf8');
+    const inlineBytes = Buffer.from('NebulaVisory alpha.17 batch inline entry\n', 'utf8');
     const blobPath = `${prefix}-push-object.txt`;
     const inlinePath = `${prefix}-batch-inline.txt`;
 
@@ -863,7 +884,7 @@ function createGithubClient({ env, fetchImpl }) {
     });
   }
 
-  /* gitTreeEntryByPath in server.js: one level of the tree at a time. */
+  /* gitTreeEntryByPath in the workbench's commit writer: one level of the tree at a time. */
   async function treeEntryByPath(rootTreeSha, entryPath) {
     const parts = entryPath.split('/');
     let treeSha = rootTreeSha;
@@ -892,7 +913,7 @@ function createGithubClient({ env, fetchImpl }) {
   }
 
   /*
-   * commitTree in server.js, request for request: the ref, its commit, the
+   * commitTree in the workbench's commit writer, request for request: the ref, its commit, the
    * recursive base tree, one tree carrying every entry, one commit on the
    * observed head, and a ref move without force.
    */
@@ -982,7 +1003,7 @@ function createGithubClient({ env, fetchImpl }) {
       branch,
       message: 'test(alpha): folder move fixture',
       expectedHead: (await getBranch(branch, 'mutation')).sha,
-      entries: [{ path: `${folder}/second.txt`, content: 'Nebulaverse-X alpha.17 folder move entry\n' }]
+      entries: [{ path: `${folder}/second.txt`, content: 'NebulaVisory alpha.17 folder move entry\n' }]
     });
     await observe(() => getBranch(branch, 'mutation'), current => Boolean(current) && current.sha === seeded.commitSha);
 
@@ -1037,8 +1058,8 @@ function createGithubClient({ env, fetchImpl }) {
    * one the issue must be refused as well.
    */
   async function issueWriteCheck({ prefix }) {
-    const title = `Nebulaverse-X alpha.17 issue ${prefix}`;
-    const comment = `Nebulaverse-X alpha.17 comment ${prefix}`;
+    const title = `NebulaVisory alpha.17 issue ${prefix}`;
+    const comment = `NebulaVisory alpha.17 comment ${prefix}`;
     const created = await sendJson('POST', `repos/${repositoryPath}/issues`, { title, body: 'Created and closed by the alpha.17 qualification run.' }, [201]);
     const number = Number(created.data.number);
     const read = await getJson(`repos/${repositoryPath}/issues/${number}`);
@@ -1097,7 +1118,7 @@ function createGithubClient({ env, fetchImpl }) {
     let mergedIntoBase = false;
     let statusClassValue = '2xx';
     try {
-      const title = `Nebulaverse-X alpha.17 pull ${prefix}`;
+      const title = `NebulaVisory alpha.17 pull ${prefix}`;
       const created = await sendJson('POST', `repos/${repositoryPath}/pulls`, {
         title, head: headBranch, base: baseBranch, body: 'Opened and merged by the alpha.17 qualification run.', draft: false
       }, [201]);
@@ -1111,7 +1132,7 @@ function createGithubClient({ env, fetchImpl }) {
       createdReadBack = Number(read.data.number) === number && read.data.state === 'open' &&
         read.data.head.ref === headBranch && read.data.base.ref === baseBranch && reportedHead === source.sha;
       const review = await sendJson('POST', `repos/${repositoryPath}/pulls/${number}/reviews`, {
-        event: 'COMMENT', body: `Nebulaverse-X alpha.17 review ${prefix}`
+        event: 'COMMENT', body: `NebulaVisory alpha.17 review ${prefix}`
       }, [200]);
       reviewRecorded = Number(review.data.id) > 0 && review.data.state === 'COMMENTED';
       const stale = await sendJson('PUT', `repos/${repositoryPath}/pulls/${number}/merge`, {
@@ -1441,7 +1462,7 @@ function createGithubClient({ env, fetchImpl }) {
     let created;
     try {
       created = await createVerifiedRepository(admin, account, {
-        name, description: 'Disposable Nebulaverse-X qualification repository, deleted by the run that created it.', isPrivate: true, autoInit: true
+        name, description: 'Disposable NebulaVisory qualification repository, deleted by the run that created it.', isPrivate: true, autoInit: true
       });
     } catch {
       /*

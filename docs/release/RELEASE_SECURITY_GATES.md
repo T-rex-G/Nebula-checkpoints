@@ -40,7 +40,9 @@ execution time, and cleanup result.
 ## Automated gates
 
 - Node.js 22 exact-lockfile clean install, full unit/contract suite, syntax, and
-  secret scan.
+  the release scan: no credential, no character a reviewer cannot see (control,
+  bidirectional, zero-width or tag characters, line separators), and no file
+  that should be text and does not read as UTF-8.
 - Deterministic double package build, safe fresh extraction, clean-install
   verification, and production audit with zero critical/high findings.
 - Full development-audit classification.
@@ -49,6 +51,45 @@ execution time, and cleanup result.
   credential removal, browser purge, retention, and abuse tests.
 - Webhook/temporary-branch cleanup, cold-start/degraded states, and
   backup/restore script validation.
+
+### One verdict for each workflow
+
+Each workflow ends with a gate job. It runs whatever happened before it, and
+passes only when every other job of its run ended as owed
+(`ci/aggregate-gate.js`):
+
+- **`ci-gate`**, in the CI workflow. `verify`, `browser`, `release`,
+  `integration` and `server-compiled` must each have succeeded. `browser`
+  counts as a success only when every slice did.
+- **`alpha17-gate`**, in the qualification workflow. `automated` and
+  `browser-matrix` must each have succeeded. Each live job must have
+  succeeded when the dispatch asked for it, and must have been skipped
+  otherwise. On a pull request all four live jobs are owed as skipped.
+
+A gate is red when a job:
+
+- failed, was cancelled or timed out;
+- was skipped because the job before it failed;
+- ran where it was owed as skipped;
+- or is not named by the gate at all.
+
+`test/aggregate-gate.test.js` holds each gate to its workflow: its jobs, their
+conditions and its triggers.
+
+On a pull request the gates report as `ci-gate` and `alpha17-gate`. On any
+other event the name says which, as in `ci-gate (push)`. A required check is
+therefore only ever the one that ran on the pull request.
+
+### The branch rule
+
+The ruleset on `main` requires 29 checks by name: 16 of the CI workflow's and
+13 of the qualification's. Those names are still reported, unchanged.
+
+A list of names is only as complete as the list. A browser slice added later
+would be on it nowhere, and its failure would block nothing. A rule that
+requires `ci-gate` and `alpha17-gate` instead has no such gap. Any pull
+request whose branch has the gate jobs reports them. Moving the rule from the
+29 names to the two gates is the owner's.
 
 ## Dependency and security evidence
 

@@ -8,9 +8,9 @@ const {
   processWebhookDeliveryBatch,
   sendPinnedHttpsWebhook,
   startWebhookWorker
-} = require('../src/governance-webhook-worker');
-const { CODES: GUARDED_FETCH_CODES } = require('../src/guarded-fetch');
-const { verifyWebhookSignature } = require('../src/governance-delivery');
+} = require('../apps/api/src/modules/kepler/index.ts');
+const { CODES: GUARDED_FETCH_CODES } = require('../apps/api/src/platform/network/guarded-fetch.ts');
+const { verifyWebhookSignature } = require('../apps/api/src/modules/kepler/index.ts');
 
 const scope = { provider: 'github', baseUrl: 'https://github.com', authority: 'github.com', owner: 'Acme', repo: 'Demo', scopeKey: 'github:github.com:acme/demo' };
 const event = {
@@ -30,7 +30,7 @@ const delivery = {
   webhookId: '50000000-0000-4000-8000-000000000005',
   eventSeq: 7,
   scope,
-  url: 'https://hooks.example.com/nebulaverse',
+  url: 'https://hooks.example.com/nebulavisory',
   secretSalt: 'c'.repeat(64),
   secretVersion: 1,
   attemptCount: 0
@@ -132,7 +132,7 @@ const delivery = {
   let defaultSenderCalls = 0;
   const redirectResponse = await sendPinnedHttpsWebhook({
     destination: {
-      url: 'https://hooks.example.com/nebulaverse',
+      url: 'https://hooks.example.com/nebulavisory',
       addresses: [{ address: '93.184.216.34', family: 4 }]
     },
     body: '{}',
@@ -311,7 +311,7 @@ const delivery = {
     await assert.rejects(
       sendPinnedHttpsWebhook({
         destination: {
-          url: 'https://hooks.example.com/nebulaverse',
+          url: 'https://hooks.example.com/nebulavisory',
           addresses: [{ address: '140.82.121.6', family: 4 }, { address: '169.254.169.254', family: 4 }]
         },
         body: '{}',
@@ -322,6 +322,21 @@ const delivery = {
       'a private answer must be refused in this file\'s vocabulary, which the batch reads as terminal'
     );
     assert.strictEqual(opened, 0, 'and refused before any connection is attempted');
+  }
+
+  /* A store missing any method the worker calls is refused before anything is claimed. */
+  {
+    const methods = ['claimWebhookDeliveries', 'getGovernanceEvent', 'recordWebhookDeliveryAttempt'];
+    for (const missing of [null, ...methods]) {
+      let claimed = 0;
+      const store = missing === null ? null : Object.fromEntries(methods.filter(name => name !== missing).map(name => [name, async () => { claimed += 1; return []; }]));
+      await assert.rejects(
+        processWebhookDeliveryBatch({ store, masterSecret: 'm'.repeat(48) }),
+        error => error instanceof TypeError && error.message === 'Webhook worker requires a complete governance delivery store',
+        `a store without ${missing || 'anything'} is refused`
+      );
+      assert.strictEqual(claimed, 0, 'and nothing is claimed from it');
+    }
   }
 
   console.log('governance webhook worker tests passed');

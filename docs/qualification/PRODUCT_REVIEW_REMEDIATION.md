@@ -64,7 +64,8 @@ remain in place; passing these added checks does not complete all release gates.
 5. Off Render, set verified `NV_TRUSTED_PROXIES` ingress ranges before hosted
    traffic tests; on Render exactly one ingress hop is trusted by default.
    Run `npm run check:deployment` from the frozen candidate with
-   `NV_ALPHA_BASE_URL` and `NV_EXPECTED_RELEASE_TREE_SHA256` from that archive.
+   `NV_ALPHA_BASE_URL`, `NV_EXPECTED_RELEASE_TREE_SHA256` from that archive and
+   `NV_EXPECTED_SERVED_ASSETS_SHA256` from the page it builds.
    The default cohort purpose requires invitation mode. Operator verification
    may inspect a gate-off service but does not authorize cohort admission.
 6. Complete manual keyboard/screen-reader testing and an independent restore

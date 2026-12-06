@@ -60,7 +60,7 @@ assert(roadmap.includes('independent-review remediation successor'));
 
 const productVision = read('docs/vision/PRODUCT_VISION.md');
 assert(productVision.includes(
-  'Nebulaverse-X is a GitHub repository security-governance and recovery platform with a capable Git workbench.'
+  'NebulaVisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.'
 ));
 
 const founderVision = read('docs/vision/FOUNDER_VISION.md');
@@ -281,8 +281,9 @@ assert(evidence.includes('4ae300c4-410c-4ae7-89cc-b7e15767d22e'));
 assert(evidence.includes('4d47a6a5-e9d9-4a92-8a59-3883615069e8'));
 
 const deploy = read('docs/operations/DEPLOY_RENDER_NEON.md');
-assert(deploy.startsWith('# Deploy Nebulaverse-X 5.3.0-alpha.17.0 Controlled Alpha'));
-assert(deploy.includes('{ "version": "5.3.0-alpha.17.0", "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>" }'));
+assert(deploy.startsWith('# Deploy NebulaVisory 5.3.0-alpha.17.0 Controlled Alpha'));
+assert(deploy.includes('{ "product": "NebulaVisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }'));
+assert(deploy.includes('`npm run check:deployment` and the hosted qualification gates\nhold a deployment to all of these.'));
 for (const limit of [
   'NV_LIVE_CLIENTS_PER_REPO=2',
   'NV_LIVE_CLIENTS_TOTAL=10',
@@ -294,7 +295,7 @@ for (const limit of [
 ]) assert(deploy.includes(limit), `deployment guide missing controlled-alpha limit ${limit}`);
 
 const security = read('docs/operations/SECURITY_DEPLOYMENT.md');
-assert(security.includes('Nebulaverse-X 5.3.0-alpha.17.0 controlled alpha'));
+assert(security.includes('NebulaVisory 5.3.0-alpha.17.0 controlled alpha'));
 assert(security.includes('verifies the expected migration set'));
 assert(!security.includes('Task 4 does not yet evaluate governance policy'));
 assert(!security.includes('GitHub-only in v5.2'));
@@ -353,7 +354,7 @@ for (const [label, pattern] of [
   ['unlimited push claim', /push(?:es)? of any size/i],
   ['hosted-qualified claim', /Hosted public-alpha qualification:\s*\*\*(?:Qualified|Complete|Passed)\*\*/i],
   ['provider-parity claim', /(?:full|complete) provider (?:feature )?parity (?:is|has been) (?:available|achieved|complete)/i],
-  ['production-readiness claim', /Nebulaverse-X (?:is|has been) (?:a )?production[- ]ready/i],
+  ['production-readiness claim', /NebulaVisory (?:is|has been) (?:a )?production[- ]ready/i],
   ['unfinished marker', /\b(?:TODO|TBD|FIXME|PLACEHOLDER)\b/i]
 ]) {
   for (const file of canonicalFiles) {

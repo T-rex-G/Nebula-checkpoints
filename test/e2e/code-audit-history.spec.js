@@ -38,7 +38,7 @@ test('the last kept audit stands in until the next, and the watch says what was 
   const pane = page.locator('#tab-audit');
 
   /* The kept grade, said to be kept, with the way to the full report. */
-  await expect(pane.locator('.audit-grade')).toHaveAttribute('aria-label', 'Grade C, 72 out of 100, from the last audit', { timeout: 15000 });
+  await expect(pane.locator('.audit-grade')).toHaveAttribute('aria-label', 'Observed grade C, 72 out of 100, from the last audit', { timeout: 15000 });
   await expect(pane.locator('.audit-verdict')).toHaveText(/^Last audited /);
   await expect(pane.locator('.audit-stored-note')).toContainText('Audit again for the full report');
   await expect(pane.locator('.audit-stored-note')).toContainText('3333333');
@@ -106,11 +106,41 @@ test('the last kept audit stands in until the next, and the watch says what was 
   await page.getByRole('menuitem', { name: 'Export SARIF' }).click();
   const run = JSON.parse(require('fs').readFileSync(await (await sarif).path(), 'utf8')).runs[0];
   expect(run.properties.kept).toBe(true);
+  expect(run.properties.analysisComplete).toBe(false);
   expect(run.results.length).toBeGreaterThan(0);
+
+  /* A kept audit opened by its own row is read too, and shut again by it. */
+  const middle = kept.nth(1).locator('details');
+  await expect(middle).not.toHaveAttribute('open', /.*/);
+  await middle.locator('summary').click();
+  await expect(middle).toHaveAttribute('open', '');
+  await expect(middle.locator('.audit-hist-finding').first()).toBeVisible();
+  await middle.locator('summary').click();
+  await expect(middle).not.toHaveAttribute('open', /.*/);
 
   /* Folding the watch is remembered like every other section. */
   await watch.getByRole('button', { name: 'Collapse Since the last audit' }).click();
   await expect(watch).toHaveAttribute('data-folded', 'true');
+});
+
+/* A point far above its audit in the list brings the audit into view as it opens it. */
+test('a point opens its audit where the reader can see it, however far down the list it is kept', async ({ page }) => {
+  const full = riskyResult();
+  const now = Date.now();
+  const kept = Array.from({ length: 12 }, (_, k) => ({
+    ...full, commitSha: (k + 1).toString(16).padStart(40, 'a'), ref: 'main', score: 40 + k * 4, grade: 'D', capped: false, capReason: null,
+    auditedAt: new Date(now - (12 - k) * DAY).toISOString(), findings: full.findings.slice(0, 1)
+  }));
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', auditHistorySeed: kept });
+  await page.goto('/#/sandbox/demo@main/audit');
+  const history = page.locator('#tab-audit .audit-history');
+  const dot = history.locator('.audit-trend-dot').first();
+  await expect(dot).toBeVisible({ timeout: 15000 });
+  await dot.scrollIntoViewIfNeeded();
+  await dot.click();
+  const opened = history.locator('details[open]');
+  await expect(opened).toHaveCount(1);
+  await expect(opened.locator('summary')).toBeInViewport();
 });
 
 test('an audit is kept and compared by the server, and a second press clears every kept audit', async ({ page }) => {

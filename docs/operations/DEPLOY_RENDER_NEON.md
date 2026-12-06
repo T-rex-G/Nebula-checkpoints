@@ -1,4 +1,4 @@
-# Deploy Nebulaverse-X 5.3.0-alpha.17.0 Controlled Alpha
+# Deploy NebulaVisory 5.3.0-alpha.17.0 Controlled Alpha
 
 Public alpha: **NO-GO** until the exact documentation successor completes the
 automated, live-provider, hosted, manual-accessibility, and final release gates.
@@ -8,8 +8,11 @@ the cohort; do not reuse a production environment.
 This package intentionally deploys only one Render resource:
 
 ```text
-Nebulaverse-X — Web Service — Free
+nebulaverse-x-public-alpha — Web Service — Free
 ```
+
+The service keeps its Render name, `nebulaverse-x-public-alpha`: renaming it is a
+provider change, outside this release (ADR-098).
 
 It does not create a Render PostgreSQL database.
 
@@ -26,10 +29,16 @@ Create or update the Blueprint from that repository. Confirm the review screen s
 The Blueprint runs:
 
 ```text
-Build: npm ci --omit=dev
+Build: npm ci && npm run build && npm prune --omit=dev
 Start: npm start
 Health check: /healthz
 ```
+
+The build installs every dependency, builds the page into `dist/web` and then
+prunes the build tools, so the running service carries only its runtime
+dependencies and the built page. The server refuses to start without that
+build. A service created before the page was built, whose build command is
+still `npm ci --omit=dev`, must take this command before it runs this release.
 
 ## 3. Environment
 
@@ -37,7 +46,7 @@ Open:
 
 ```text
 Render Dashboard
-→ Nebulaverse-X
+→ nebulaverse-x-public-alpha
 → Environment
 ```
 
@@ -81,7 +90,7 @@ safe to run on the server and paste into an issue.
 
 It exits non-zero when something required for the selected profile is missing.
 
-The Neon URL carries SSL parameters. Nebulaverse-X normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
+The Neon URL carries SSL parameters. NebulaVisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
 Check whether pooling is actually enabled on the endpoint before using a pooled
 host. The Neon console offers the pooled string by default, and its host carries
@@ -117,11 +126,39 @@ Expected:
 ```json
 { "ok": true }
 { "ok": true, "database": "connected" }
-{ "version": "5.3.0-alpha.17.0", "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>" }
+{ "product": "NebulaVisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
 The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
-for the frozen candidate; a version string alone is not deployment identity.
+for the frozen candidate, and `servedAssetsSha256` the digest of the page that
+candidate builds: `npm run build:web`, run in the reviewed release archive,
+prints it. A version string alone is not deployment identity, and
+`/api/version` deliberately carries none. A server run from its compiled tree
+reports `"serverRuntime": "compiled"` and that tree's digest as
+`serverBuildSha256`, which must equal what `npm run build:server` prints in the
+same archive. `npm run check:deployment` and the hosted qualification gates
+hold a deployment to all of these.
+
+### When the release carries a migration the database does not have
+
+A hosted deployment verifies and never migrates. Deployed against a database
+one migration behind, the service stays up, `/healthz` stays green, and
+`/readyz` answers 503 with `"database": "migration-mismatch"` until the
+migration is applied and the service restarts. A running service does not look
+again on its own. So the order is:
+
+1. Take an encrypted backup and a database branch
+   ([runbook 07](runbooks/07-database-backup-restore.md)).
+2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
+   host.
+3. Deploy the release at once, or restart it if it is already deployed.
+4. Read `/readyz`: 200, `connected`, and the new migration's name.
+
+The release that was running before step 2 is refused by the migrated
+database in the same way, as soon as it reconnects. An application therefore
+cannot be rolled back across a migration
+([runbook 06](runbooks/06-failed-deploy-rollback.md)).
+`test/migrations-postgres.test.js` holds all of this on a real server.
 
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 
@@ -135,7 +172,7 @@ server refuses to start while it is set, and the cohort readiness check
 (`scripts/check-deployment-readiness.js`) fails any deployment that reports a
 capability served that way in `/api/config` (`qualification.capabilities`).
 
-1. Sign in to Nebulaverse-X.
+1. Sign in to NebulaVisory.
 2. Open a GitHub repository.
 3. Open **Neural**.
 4. Select **Connect verified live events**.
@@ -197,7 +234,7 @@ The defaults are intentionally conservative for one Render Free Node process. Na
 
 ## Optional GitHub App configuration
 
-The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, Nebulaverse-X starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
+The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, NebulaVisory starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
 
 Create a GitHub App with these callback URLs:
 
@@ -229,7 +266,7 @@ YARA is optional and is not installed by the Render Free native Node environment
 
 Governance policy and draft APIs require a reachable `DATABASE_URL`. When PostgreSQL/Neon is absent or unavailable, governance operations fail with `503 GOVERNANCE_DATABASE_REQUIRED`; existing non-governance features keep their prior behavior.
 
-Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, Nebulaverse-X derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
+Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, NebulaVisory derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
 
 Governance write clients may send an `Idempotency-Key` of 8–200 printable characters. Exact retries are replayed for 24 hours; the server stores only a SHA-256 hash of the key.
 

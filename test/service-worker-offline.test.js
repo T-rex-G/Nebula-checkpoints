@@ -28,14 +28,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const policySource = fs.readFileSync(path.join(root, 'public', 'offline-cache-policy.js'), 'utf8');
-const workerSource = fs.readFileSync(path.join(root, 'public', 'sw.js'), 'utf8');
+/* The worker as served: built, with the cache policy bundled into it. */
+const workerSource = fs.readFileSync(path.join(root, 'dist', 'web', 'sw.js'), 'utf8');
+assert.ok(!/importScripts\(/.test(workerSource), 'the built worker carries its policy; it loads no script at run time');
 
 function loadWorker({ fetchImpl }) {
   const listeners = new Map();
   const self = {
     addEventListener(type, handler) { listeners.set(type, handler); },
-    location: { origin: 'https://nebulaverse.test' },
+    location: { origin: 'https://nebulavisory.test' },
     skipWaiting() {},
     clients: { claim() {} },
     registration: {}
@@ -57,7 +58,6 @@ function loadWorker({ fetchImpl }) {
     Headers: globalThis.Headers,
     URL: globalThis.URL,
     console,
-    importScripts() { vm.runInContext(policySource, contextObject); }
   };
   const contextObject = vm.createContext(context);
   vm.runInContext(workerSource, contextObject);
@@ -76,7 +76,7 @@ async function main() {
 
   let answered = null;
   onFetch({
-    request: new Request('https://nebulaverse.test/api/repo/acme/demo/governance/digital-twin'),
+    request: new Request('https://nebulavisory.test/api/repo/acme/demo/governance/digital-twin'),
     respondWith(value) { answered = value; }
   });
   assert.ok(answered, 'a governance request is answered by the worker, not passed through');
@@ -96,7 +96,7 @@ async function main() {
   });
   let answered = null;
   listeners.get('fetch')({
-    request: new Request('https://nebulaverse.test/api/repo/acme/demo/governance/digital-twin'),
+    request: new Request('https://nebulavisory.test/api/repo/acme/demo/governance/digital-twin'),
     respondWith(value) { answered = value; }
   });
   const response = await answered;

@@ -47,8 +47,13 @@ assert.throws(() => yamlEnvironmentEntry(boundedEntryFixture, 'MISSING_SECRET'),
 assert.strictEqual((render.match(/^\s*- type:\s*web\s*$/gm) || []).length, 1);
 assert.match(render, /name:\s*nebulaverse-x-public-alpha/);
 assert.match(render, /plan:\s*free/);
-assert.match(render, /buildCommand:\s*npm ci --omit=dev\s*$/m);
+assert.match(render, /buildCommand:\s*npm ci && npm run build && npm prune --omit=dev\s*$/m,
+  'the service builds the browser application, then drops the build tools from what it runs');
 assert.match(render, /startCommand:\s*npm start/);
+/* The guide names the Blueprint's own commands: a service built as it once said would start with no page and refuse to run. */
+assert.strictEqual(/^Build: (.+)$/m.exec(deploymentGuide)?.[1], /buildCommand:\s*(.+?)\s*$/m.exec(render)?.[1],
+  'the deployment guide names the build command the Blueprint runs');
+assert.strictEqual(/^Start: (.+)$/m.exec(deploymentGuide)?.[1], /startCommand:\s*(.+?)\s*$/m.exec(render)?.[1]);
 assert.match(render, /healthCheckPath:\s*\/healthz/);
 assert(!/^databases:/m.test(render));
 assert(!/^\s+disk:/m.test(render));

@@ -12,7 +12,7 @@ const {
   KEY_PURPOSES,
   deriveKey,
   deriveSecret
-} = require('../src/key-derivation');
+} = require('../apps/api/src/platform/crypto/key-derivation.ts');
 
 const SECRET = 'derivation-test-secret-0123456789abcdef0123456789';
 const purposes = Object.values(KEY_PURPOSES);
@@ -85,6 +85,22 @@ for (const purpose of purposes) {
   );
 }
 
+/*
+ * Known answers. The salt and the info labels are part of every key this
+ * server has ever derived: another value derives other keys, so every stored
+ * provider token becomes unreadable and every session ends. They keep the
+ * product's earlier name for that reason (ADR-098). These answers were
+ * recorded from the derivation unchanged since the baseline, and fail on any
+ * change to the salt, a label, the hash or the length.
+ */
+assert.strictEqual(HKDF_SALT, 'nebulaverse-x/hkdf/v1');
+assert.strictEqual(purposes.length, 13);
+assert.strictEqual(deriveKey(SECRET, KEY_PURPOSES.SESSION_CONTENT).toString('hex'),
+  '76ebbbfc5985b370520be6f3b6cf2c481c998fdccff9e949dd4a17fb7cc94384');
+const everyKey = purposes.map(purpose => `${purpose}:${deriveKey(SECRET, purpose).toString('hex')}`).join('\n');
+assert.strictEqual(crypto.createHash('sha256').update(everyKey).digest('hex'),
+  '595cf04e5904bb7667c913871fe530d33622718fd543bcaccae356f1b8088c0a', 'every purpose derives the key it always has');
+
 /* Reject inputs that would silently produce a usable but wrong key. */
 assert.throws(() => deriveKey('', KEY_PURPOSES.CSRF_TOKEN), /non-empty secret/);
 assert.throws(() => deriveKey(null, KEY_PURPOSES.CSRF_TOKEN), /non-empty secret/);
@@ -96,22 +112,16 @@ assert.throws(() => deriveKey(SECRET, KEY_PURPOSES.CSRF_TOKEN, 65), /between 16 
 assert.throws(() => deriveKey(SECRET, KEY_PURPOSES.CSRF_TOKEN, 32.5), /between 16 and 64 bytes/);
 
 /*
- * The server must not reintroduce a shared key. These assert the wiring, not
- * the source text: each construction names a purpose-specific constant, and no
- * keyed construction still reaches for the old shared KEY.
- */
-const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-assert.doesNotMatch(serverSource, /crypto\.create(?:Hmac|Cipheriv|Decipheriv)\(\s*'[^']+',\s*KEY\b/,
-  'no keyed construction may use the former shared KEY');
-assert.doesNotMatch(serverSource, /const KEY = crypto\.createHash/,
-  'the shared sha256(SECRET) key must not be reintroduced');
-
-/*
+ * The server must not reintroduce a shared key: that the composition root
+ * makes no keyed construction of its own -- every key is one of these,
+ * derived for its purpose -- is test/composition-root.test.js's, over the
+ * root's syntax tree.
+ *
  * SESSION_SECRET reaches the snapshot signing config unchanged on purpose: that
  * value is compared against the operator's snapshot secret to reject reuse, so
- * deriving it there would defeat the check it exists to perform.
+ * deriving it there would defeat the check it exists to perform. That the
+ * composed production server refuses a snapshot secret that is its session
+ * secret is test/composition.test.js's.
  */
-assert.match(serverSource, /sessionSecret: SECRET/,
-  'the snapshot reuse check must keep comparing against the raw session secret');
 
 console.log('key derivation tests passed');

@@ -51,11 +51,17 @@ const ENTRIES = Object.freeze([
     format: 'comma-separated proxy IP addresses or CIDR ranges; hop counts and universal ranges are rejected',
     summary: 'Only these immediate proxy addresses may supply forwarding headers, and an explicit list always wins. Leave unset for a directly reachable Node server. Hosted operators must verify proxy source ranges and block bypass paths before enabling trust.' },
   { name: 'NODE_ENV', group: 'server', requirement: 'production', fallback: null,
-    format: "'production' enables the production posture",
+    format: "'production', exactly, enables the production posture; a value that differs only in case or spacing is refused",
     summary: 'Turns on HSTS, Secure cookies, TLS enforcement on the database URL, and every production-only requirement in this table.' },
   { name: 'SESSION_SECRET', group: 'server', requirement: 'production', fallback: "'dev-secret-change-me'",
     format: 'at least 32 bytes in production',
     summary: 'Signs session cookies. Production refuses to start on the development default or on anything shorter than 32 bytes.' },
+  { name: 'NV_EVIDENCE_LEGACY_SESSION_KEY', group: 'server', requirement: 'optional', fallback: 'false in production, true elsewhere',
+    format: "exactly 'true' to enable",
+    summary: 'Lets the raw SESSION_SECRET still verify evidence records written before the ledger key was derived from it. Leave unset unless the ledger predates the derived key.' },
+  { name: 'NV_EVIDENCE_RETIRED_SESSION_SECRETS_JSON', group: 'server', requirement: 'optional', fallback: "'' (none)",
+    format: 'JSON array of at most 8 prior SESSION_SECRET values, 32 to 4096 bytes each',
+    summary: 'Previous SESSION_SECRET values, so evidence records written before a rotation still verify. Malformed input stops startup.' },
   { name: 'NV_DEPLOYMENT_PROFILE', group: 'server', requirement: 'optional', fallback: "'local'",
     format: "'local' or 'hosted-alpha'",
     summary: 'Selects the deployment posture. hosted-alpha applies the hosted limit ceilings and requires migrations to be verified rather than applied.' },
@@ -79,6 +85,12 @@ const ENTRIES = Object.freeze([
   { name: 'NV_EXPECTED_RELEASE_TREE_SHA256', group: 'operator', requirement: 'optional', fallback: null,
     format: '64 lowercase hexadecimal characters',
     summary: 'Frozen candidate fingerprint required by check-deployment-readiness. Obtain it from the reviewed release archive, never by copying the deployed value.' },
+  { name: 'NV_EXPECTED_SERVED_ASSETS_SHA256', group: 'operator', requirement: 'optional', fallback: null,
+    format: '64 lowercase hexadecimal characters',
+    summary: 'The served-assets digest the frozen candidate builds, required by check-deployment-readiness beside its fingerprint. npm run build:web prints it when run in the reviewed release archive; never copy the deployed value.' },
+  { name: 'NV_EXPECTED_SERVER_BUILD_SHA256', group: 'operator', requirement: 'optional', fallback: null,
+    format: '64 lowercase hexadecimal characters',
+    summary: 'The compiled server digest the frozen candidate builds (npm run build:server prints it). check-deployment-readiness requires it of a deployment that runs the compiled server, and refuses a compiled deployment when it is unset.' },
   { name: 'NV_QUALIFICATION_CAPABILITIES', group: 'operator', requirement: 'optional', fallback: "'' (serve Supported capabilities only)",
     format: "comma-separated features awaiting hosted proof; today only 'live-events'",
     summary: 'Staging only. Lets a deployment GitHub can reach serve a capability that awaits the hosted proof only it can give, so the hosted run can prove it. /api/config reports it, and the cohort readiness gate refuses any deployment that sets it. Startup fails for any other feature, or for one the registry no longer calls Experimental.' },
@@ -190,11 +202,11 @@ const ENTRIES = Object.freeze([
     summary: 'Signs the governance audit chain. Falls back to SESSION_SECRET, so set it only to rotate the two independently.' },
 
   /* ---------------- Snapshot signing ---------------- */
-  { name: 'NV_SNAPSHOT_SIGNING_KEY_ID', group: 'snapshots', requirement: 'group', fallback: null,
+  { name: 'NV_SNAPSHOT_SIGNING_KEY_ID', group: 'snapshots', requirement: 'production', fallback: "'local-development' outside production; none in production",
     format: 'key identifier',
     summary: 'Names the key that signs snapshots, so a verifier knows which secret to expect.' },
-  { name: 'NV_SNAPSHOT_SIGNING_SECRET', group: 'snapshots', requirement: 'group', fallback: null,
-    format: 'signing secret',
+  { name: 'NV_SNAPSHOT_SIGNING_SECRET', group: 'snapshots', requirement: 'production', fallback: 'SESSION_SECRET outside production; none in production',
+    format: 'signing secret of 32 to 4096 UTF-8 bytes in production (16 elsewhere), not SESSION_SECRET',
     summary: 'The active snapshot signing secret.' },
   { name: 'NV_SNAPSHOT_RETIRED_KEYS_JSON', group: 'snapshots', requirement: 'optional', fallback: "'' (none)",
     format: 'JSON array of retired keys',
@@ -384,6 +396,21 @@ const ENTRIES = Object.freeze([
     format: 'Neon branch id', summary: 'Restore branch for the standalone restore validation.' },
   { name: 'NV_RESTORE_TARGET_KIND', group: 'ci', requirement: 'group', fallback: null,
     format: 'target kind', summary: 'Kind of restore target for the standalone restore validation.' },
+
+  /* ----------- A workflow run's verdict -----------
+   *
+   * What the last job of each workflow gives ci/aggregate-gate.js. The
+   * workflow sets them from the run itself; nobody sets them by hand, and the
+   * gate fails without the first two.
+   */
+  { name: 'NV_GATE_NEEDS', group: 'ci', requirement: 'group', fallback: null,
+    format: 'JSON object', summary: "Each job's result, as the workflow's needs context has it. The gate passes only when each ended as owed." },
+  { name: 'NV_GATE_EVENT', group: 'ci', requirement: 'group', fallback: null,
+    format: 'workflow event', summary: 'The event that started the run. An event the gate does not know fails it.' },
+  { name: 'NV_GATE_INPUTS', group: 'ci', requirement: 'optional', fallback: null,
+    format: 'JSON object', summary: "A dispatch's inputs, which decide the live jobs the gate owes. Read only on a dispatch, and required there." },
+  { name: 'GITHUB_STEP_SUMMARY', group: 'ci', requirement: 'optional', fallback: null,
+    format: 'file path', summary: "Set by the runner: the file the gate's verdict is appended to. Without it the verdict is only printed." },
 
   /* ---------------- Local tooling ---------------- */
   { name: 'NV_REVIEW_URL', group: 'tooling', requirement: 'optional', fallback: "'http://127.0.0.1:21999'",

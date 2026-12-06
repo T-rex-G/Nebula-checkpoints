@@ -59,7 +59,7 @@ const serialized = JSON.stringify(state);
 const sourceControlExpected = fs.existsSync(path.join(root, '.git'));
 
 assert.strictEqual(state.schemaVersion, 5);
-assert.strictEqual(state.project, 'Nebulaverse-X');
+assert.strictEqual(state.project, 'NebulaVisory');
 assert.strictEqual(state.version, '5.3.0-alpha.17.0');
 assert.strictEqual(state.acceptedTree, 'b0945a403beaa4c4242a1d6526aa7c3d80d48f08');
 assert.strictEqual(Object.hasOwn(state, 'acceptedThrough'), false);
@@ -141,17 +141,29 @@ const unknownArgument = spawnSync(process.execPath, [scriptPath, '--unknown'], {
 assert.notStrictEqual(unknownArgument.status, 0);
 assert.match(unknownArgument.stderr, /unknown argument/i);
 
-const archiveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-continuity-archive-'));
+/*
+ * What resume-work.js loads, copied into a fixture: the script, the record's
+ * module, and the shared contract that names the product, with the package
+ * boundary that makes the contracts ES modules.
+ */
+const CONTINUITY_KIT = Object.freeze([
+  'package.json',
+  'src/work-continuity.js',
+  'scripts/resume-work.js',
+  'packages/package.json',
+  'packages/contracts/src/product.ts'
+]);
+function copyContinuityKit(target) {
+  for (const file of CONTINUITY_KIT) {
+    fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+    fs.copyFileSync(path.join(root, file), path.join(target, file));
+  }
+}
+
+const archiveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-continuity-archive-'));
 try {
-  fs.mkdirSync(path.join(archiveRoot, 'src'));
-  fs.mkdirSync(path.join(archiveRoot, 'scripts'));
-  fs.copyFileSync(path.join(root, 'package.json'), path.join(archiveRoot, 'package.json'));
+  copyContinuityKit(archiveRoot);
   fs.copyFileSync(path.join(root, 'WORK_CONTINUITY.json'), path.join(archiveRoot, 'WORK_CONTINUITY.json'));
-  fs.copyFileSync(
-    path.join(root, 'src', 'work-continuity.js'),
-    path.join(archiveRoot, 'src', 'work-continuity.js')
-  );
-  fs.copyFileSync(scriptPath, path.join(archiveRoot, 'scripts', 'resume-work.js'));
   const archiveState = JSON.parse(execFileSync(
     process.execPath,
     [path.join(archiveRoot, 'scripts', 'resume-work.js'), '--json'],
@@ -168,7 +180,7 @@ try {
   fs.rmSync(archiveRoot, { recursive: true, force: true });
 }
 
-const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulaverse-continuity-git-'));
+const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-continuity-git-'));
 try {
   fs.mkdirSync(path.join(fixtureRoot, 'src'));
   fs.mkdirSync(path.join(fixtureRoot, 'scripts'));
@@ -180,7 +192,7 @@ try {
    * assertion runs -- a fixture detail deciding whether the tests run at all.
    */
   const FIXTURE_COMMIT_CONFIG = Object.freeze([
-    '-c', 'user.name=Nebulaverse Test',
+    '-c', 'user.name=NebulaVisory Test',
     '-c', 'user.email=test@localhost',
     '-c', 'commit.gpgsign=false',
     '-c', 'tag.gpgsign=false'
@@ -214,23 +226,12 @@ try {
     }
   };
   delete fixtureState.acceptedThrough;
-  fs.copyFileSync(path.join(root, 'package.json'), path.join(fixtureRoot, 'package.json'));
-  fs.copyFileSync(
-    path.join(root, 'src', 'work-continuity.js'),
-    path.join(fixtureRoot, 'src', 'work-continuity.js')
-  );
-  fs.copyFileSync(scriptPath, path.join(fixtureRoot, 'scripts', 'resume-work.js'));
+  copyContinuityKit(fixtureRoot);
   fs.writeFileSync(
     path.join(fixtureRoot, 'WORK_CONTINUITY.json'),
     `${JSON.stringify(fixtureState, null, 2)}\n`
   );
-  execFileSync('git', [
-    'add',
-    'package.json',
-    'WORK_CONTINUITY.json',
-    'src/work-continuity.js',
-    'scripts/resume-work.js'
-  ], {
+  execFileSync('git', ['add', 'WORK_CONTINUITY.json', ...CONTINUITY_KIT], {
     cwd: fixtureRoot,
     stdio: 'ignore'
   });
@@ -273,9 +274,9 @@ try {
 
   const gitIdentity = {
     ...process.env,
-    GIT_AUTHOR_NAME: 'Nebulaverse Test',
+    GIT_AUTHOR_NAME: 'NebulaVisory Test',
     GIT_AUTHOR_EMAIL: 'test@localhost',
-    GIT_COMMITTER_NAME: 'Nebulaverse Test',
+    GIT_COMMITTER_NAME: 'NebulaVisory Test',
     GIT_COMMITTER_EMAIL: 'test@localhost'
   };
   const unrelatedBoundaryCommit = execFileSync(

@@ -7,9 +7,9 @@
  */
 
 const assert = require('assert');
-const { watchComponents } = require('../src/code-audit-watch');
-const { KEV_URL, EPSS_URL, createIntelCache } = require('../src/exploit-intel');
-const { compactAudit, compactAlert } = require('../src/code-audit-history');
+const { watchComponents } = require('../apps/api/src/modules/uranus/index.ts').auditWatch;
+const { KEV_URL, EPSS_URL, createIntelCache } = require('../apps/api/src/modules/uranus/index.ts');
+const { compactAudit, compactAlert } = require('../apps/api/src/modules/uranus/index.ts').auditHistory;
 
 const kevEntry = (cveID, dateAdded, dueDate, ransomware = 'Unknown') => ({ cveID, dateAdded, dueDate, knownRansomwareCampaignUse: ransomware, vendorProject: 'x', product: 'y' });
 const record = (id, aliases, { name = 'jquery', ecosystem = 'npm', fixed = '3.5.0', rated = 'HIGH' } = {}) => ({
@@ -50,6 +50,8 @@ const stored = [
   { ecosystem: 'pypi', name: 'Django', version: '3.2.0', direct: false, dev: false, advisoryIds: [], cves: [], exploitedCves: [] }
 ];
 
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
   /* ---- New advisories and newly exploited CVEs, and only those -------------------- */
   {
@@ -109,7 +111,7 @@ const stored = [
   }
   {
     const { transport } = services({ failNames: ['Django'], kevDown: true });
-    const outcome = await watchComponents({ components: stored, advisoryTransport: transport, intelTransport: transport, intelCache: createIntelCache(), limits: { ...require('../src/code-audit-watch').LIMITS, advisoryBatch: 2 } });
+    const outcome = await watchComponents({ components: stored, advisoryTransport: transport, intelTransport: transport, intelCache: createIntelCache(), limits: { ...require('../apps/api/src/modules/uranus/index.ts').auditWatch.LIMITS, advisoryBatch: 2 } });
     assert.strictEqual(outcome.state, 'partial', 'one failed batch of two');
     assert.deepStrictEqual([outcome.checked, outcome.total], [2, 3]);
     assert.strictEqual(outcome.kev, 'unavailable');
@@ -145,6 +147,7 @@ const stored = [
   }
 
   console.log('code audit watch tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error && error.stack || error);
   process.exit(1);

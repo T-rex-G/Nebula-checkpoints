@@ -12,7 +12,7 @@
 const { test, expect } = require('@playwright/test');
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
 const { mockMediumRepo } = require('./medium-repo-fixtures');
-const { evaluateMergeGate } = require('../../src/code-audit-triage');
+const { evaluateMergeGate } = require('../../apps/api/src/modules/uranus/index.ts').auditTriage;
 const ui = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
@@ -46,10 +46,14 @@ test('a reviewer marks a finding a false positive, reads back who decided, and r
   await dialog.getByRole('radio', { name: /False positive/ }).check();
   await dialog.getByLabel('Reason').selectOption('validated');
   await expect(dialog.locator('#triageDaysWrap')).toBeHidden();
+  const clocks = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/repo/sandbox/demo/code-audit/metrics') clocks.push(request.url()); });
   await dialog.getByRole('button', { name: 'Record decision' }).click();
 
   await expect(ui.status(page, 'Notifications')).toContainText('Recorded as a false positive');
   await expect(openItem(pane, SQL)).toHaveCount(0);
+  /* The clocks are read again: the decision changed what counts against them. */
+  await expect.poll(() => clocks.length).toBe(1);
   const triaged = pane.locator('.audit-waived', { hasText: 'Triaged by the team' });
   await expect(triaged).toContainText('1');
   await triaged.locator('summary').first().click();
@@ -138,9 +142,9 @@ test('fresh findings run on track, and a fix shows up as time to fix on the next
  * after the team's decisions, worked out by the same function the server
  * uses, with an active policy's answer beside it.
  */
-async function openPull(page, gate) {
+async function openPull(page, gate, scenario = {}) {
   await page.addInitScript(() => { localStorage.setItem('nv_settings', JSON.stringify({ fontSize: 14, wrap: false, motion: false })); });
-  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', ...scenario });
   await mockMediumRepo(page);
   await page.route('**/api/repo/sandbox/demo/code-audit/gate**', route => route.fulfill({ json: gate }));
   await page.goto('/#/sandbox/demo@main/pulls');
@@ -169,6 +173,11 @@ test('a pull request whose audited head holds a confirmed critical says why, and
     'An open confirmed critical finding', 'Open confirmed serious findings', 'A credential in the code', '2 serious or critical findings not on the base branch'
   ]);
   await expect(box.locator('.pr-gate-policy')).toHaveText('Policy audit-merge-gate (block) refuses this merge: Hold merges whose audit finds a confirmed critical');
+  /* When it was audited, as long ago as it was, with the moment itself kept on the time. */
+  const when = box.locator('.pr-gate-line time');
+  await expect(when).toHaveText(/^\d+h ago$/);
+  await expect(when).toHaveAttribute('datetime', gate.auditedAt);
+  await expect(when).toHaveAttribute('title', /\d{4}/);
 });
 
 test('a pull request whose head nobody audited offers to audit it, and a cleared one passes', async ({ page }) => {
@@ -178,6 +187,8 @@ test('a pull request whose head nobody audited offers to audit it, and a cleared
   await expect(box).toHaveAttribute('data-state', 'missing');
   await expect(box.locator('.pr-gate-chip')).toHaveText('Not audited');
   await expect(box).toContainText('You have not audited feature/long');
+  /* A head that is no branch this repository lists cannot be audited here, so it is not offered. */
+  await expect(box.getByRole('button', { name: 'Audit this head' })).toHaveCount(0);
   await expect(box).toContainText('The Audit merge gate template in Governance does.');
 
   /* A decision in force clears the gate: the same finding, decided a false positive, no longer holds the merge. */
@@ -239,4 +250,88 @@ test('a pull request whose audit is incomplete says why, and what clears it', as
   await page.locator('#prList .list-item').first().click();
   await expect(page.locator('#prGate')).toHaveAttribute('data-state', 'hold');
   await expect(page.locator('#prGate')).toContainText('Part of this audit could not be completed, so there may be more than this.');
+});
+
+/* Auditing the head again, from the gate: the audit opens on the pull request's branch and audits it, not the branch that was open. */
+test('Audit this head audits the pull request\u2019s head on the Audit tab', async ({ page }) => {
+  const legacy = kept([]);
+  legacy.audit = { ...legacy.audit, analysisComplete: null };
+  const unrecorded = evaluateMergeGate({ headSha: HEAD, head: legacy, base: null, decisions: new Map(), now });
+  const asked = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/repo/sandbox/demo/code-audit' && !url.searchParams.get('run')) asked.push(url.searchParams.get('ref'));
+  });
+  await openPull(page, { available: true, pull: { number: 90, head: 'feature/long', base: 'main', headSha: HEAD, fork: false, open: true },
+    gate: unrecorded, enforcement: { available: true, policies: [] } });
+  await page.evaluate(() => { document.querySelector('#branchSelect').add(new Option('feature/long', 'feature/long')); });
+  await page.locator('#prList .list-item').first().click();
+  await page.locator('#prGate').getByRole('button', { name: 'Audit this head' }).click();
+  await expect(page.locator('#tab-audit')).toHaveClass(/active/);
+  await expect.poll(() => asked).toEqual(['feature/long']);
+  await expect(page.locator('#branchSelect')).toHaveValue('feature/long');
+});
+
+/* Where this deployment does not offer the code audit, the gate is neither read nor shown. */
+test('no audit gate where the code audit is not offered', async ({ page }) => {
+  const gate = evaluateMergeGate({ headSha: HEAD, head: kept([]), base: kept([]), decisions: new Map(), now });
+  const asked = [];
+  page.on('request', request => { if (request.url().includes('/code-audit/gate')) asked.push(request.url()); });
+  await openPull(page, { available: true, pull: { number: 90, head: 'feature/long', base: 'main', headSha: HEAD, fork: false, open: true }, gate,
+    enforcement: { available: true, policies: [] } }, { demote: ['code-audit'] });
+  await expect(page.locator('#prDetail')).toContainText('Pull request 90');
+  await expect(page.locator('#prGate')).toBeHidden();
+  expect(asked).toEqual([]);
+});
+
+/* A pull request no longer open has no gate: nothing is read for it, and the gate's place stays hidden. */
+test('a closed pull request has no audit gate', async ({ page }) => {
+  const gate = evaluateMergeGate({ headSha: HEAD, head: kept([]), base: kept([]), decisions: new Map(), now });
+  const asked = [];
+  page.on('request', request => { if (request.url().includes('/code-audit/gate')) asked.push(new URL(request.url()).searchParams.get('pull')); });
+  const box = await openPull(page, { available: true, pull: { number: 90, head: 'feature/long', base: 'main', headSha: HEAD, fork: false, open: true }, gate,
+    enforcement: { available: true, policies: [] } });
+  await expect(box).toHaveAttribute('data-state', 'pass');
+  /* Routed after the repository's own answers, so this one is the answer for #88. */
+  await page.route('**/api/repo/sandbox/demo/pulls/88', route => route.fulfill({ json: { number: 88, title: 'Merged pull request 88', body: '', state: 'closed', draft: false, merged: true,
+    head: 'feature/long', base: 'main', user: 'maya', additions: 1, deletions: 1, changed_files: 1 } }));
+  await page.locator('#prList .list-item').nth(2).click();
+  await expect(page.locator('#prDetail')).toContainText('Merged pull request 88');
+  await expect(page.locator('#prGate')).toBeHidden();
+  expect(asked).toEqual(['90']);
+});
+
+/*
+ * Back on the pull requests after auditing the head from the gate, the gate
+ * says what that audit found: it is read again, not left saying the head was
+ * never audited.
+ */
+test('the gate is read again when the pull requests are shown again after auditing the head', async ({ page }) => {
+  const missing = evaluateMergeGate({ headSha: HEAD, head: null, base: null, decisions: new Map(), now });
+  const passing = evaluateMergeGate({ headSha: HEAD, head: kept([]), base: kept([]), decisions: new Map(), now });
+  expect([missing.state, passing.state, passing.blocking]).toEqual(['missing', 'current', []]);
+  let audited = false;
+  const pull = { number: 90, head: 'feature/long', base: 'main', headSha: HEAD, fork: false, open: true };
+  const asked = [];
+  page.on('request', request => { if (request.url().includes('/code-audit/gate')) asked.push(audited); });
+  await openPull(page, { available: true, pull, gate: missing, enforcement: { available: true, policies: [] } });
+  await page.unroute('**/api/repo/sandbox/demo/code-audit/gate**');
+  await page.route('**/api/repo/sandbox/demo/code-audit/gate**', route => route.fulfill({ json: { available: true, pull, gate: audited ? passing : missing, enforcement: { available: true, policies: [] } } }));
+  await page.evaluate(() => { document.querySelector('#branchSelect').add(new Option('feature/long', 'feature/long')); });
+  await page.locator('#prList .list-item').first().click();
+  await expect(page.locator('#prGate')).toHaveAttribute('data-state', 'missing');
+  await page.locator('#prGate').getByRole('button', { name: 'Audit this head' }).click();
+  await expect(page.locator('#tab-audit')).toHaveClass(/active/);
+  audited = true;
+  const tab = page.locator('.tab[data-tab="pulls"]');
+  if (await tab.isVisible()) await tab.click();
+  else {
+    await page.locator('#bottomNav button[data-nav="more"]').click();
+    await page.locator('.sheet-item[data-act="pulls"]').click();
+  }
+  await expect(page.locator('#tab-pulls')).toHaveClass(/active/);
+  await expect(page.locator('#prGate')).toHaveAttribute('data-state', 'pass');
+  await expect(page.locator('#prGate .pr-gate-chip')).toHaveText('Passes');
+  await expect(page.locator('#prGate').getByRole('button', { name: 'Audit this head' })).toHaveCount(0);
+  expect(asked.filter(Boolean)).toHaveLength(1);
 });

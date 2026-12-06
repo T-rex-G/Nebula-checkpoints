@@ -3,15 +3,19 @@ const assert = require('assert/strict');
 const http = require('http');
 const path = require('path');
 const { checkDeployment } = require('../scripts/check-deployment-readiness');
-const { loadMigrations } = require('../src/migrations');
+const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 (async () => {
   const migration = loadMigrations(path.join(__dirname, '../db/migrations')).at(-1).id;
   const fingerprint = 'a'.repeat(64);
+  const assets = 'c'.repeat(64);
+  const compiledTree = 'd'.repeat(64);
+  /* The candidate whole: its source, the page it builds and, for a compiled deployment, its server. */
+  const expected = { releaseTreeSha256: fingerprint, servedAssetsSha256: assets, serverBuildSha256: null };
   const states = {
     '/healthz': { ok: true, maintenance: false },
     '/readyz': { ok: true, database: 'connected', migration },
-    '/api/version': { releaseTreeSha256: fingerprint },
+    '/api/version': { product: 'NebulaVisory', releaseTreeSha256: fingerprint, servedAssetsSha256: assets, serverRuntime: 'native-ts' },
     '/api/alpha/status': { mode: 'invite' },
     '/api/config': { profile: 'hosted-alpha' }
   };
@@ -26,7 +30,7 @@ const { loadMigrations } = require('../src/migrations');
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   // Positive HTTP cases need scheduling headroom under parallel browser load.
   // The stalled-body case below keeps its strict, short deadline.
-  const options = { baseUrl: `http://127.0.0.1:${server.address().port}`, expectedFingerprint: fingerprint, timeoutMs: 2000 };
+  const options = { baseUrl: `http://127.0.0.1:${server.address().port}`, expected, timeoutMs: 2000 };
   try {
     assert.equal((await checkDeployment(options)).ok, true);
     states['/api/alpha/status'].mode = 'off';
@@ -35,7 +39,28 @@ const { loadMigrations } = require('../src/migrations');
     assert.equal(operator.ok, true);
     assert.equal(operator.cohortAdmissionChecked, false);
     states['/api/alpha/status'].mode = 'invite';
-    assert.equal((await checkDeployment({ ...options, expectedFingerprint: 'b'.repeat(64) })).ok, false);
+    assert.equal((await checkDeployment({ ...options, expected: { ...expected, releaseTreeSha256: 'b'.repeat(64) } })).ok, false);
+    /*
+     * The candidate's source, serving bytes its build does not make: a build
+     * step that ran otherwise, or not at all. The fingerprint alone passed it.
+     */
+    const otherBuild = await checkDeployment({ ...options, expected: { ...expected, servedAssetsSha256: 'e'.repeat(64) } });
+    assert.equal(otherBuild.ok, false, 'another page than the candidate\'s');
+    assert.deepStrictEqual(otherBuild.checks.find(check => check.route === '/api/version'),
+      { route: '/api/version', ok: false, reason: 'deployment does not match the required state' });
+    /* A compiled deployment is the candidate only with the candidate's compiled tree; a native one names none. */
+    states['/api/version'] = { ...states['/api/version'], serverRuntime: 'compiled', serverBuildSha256: compiledTree };
+    assert.equal((await checkDeployment(options)).ok, false, 'a compiled deployment against a candidate named without its compiled tree');
+    assert.equal((await checkDeployment({ ...options, expected: { ...expected, serverBuildSha256: compiledTree } })).ok, true);
+    assert.equal((await checkDeployment({ ...options, expected: { ...expected, serverBuildSha256: 'e'.repeat(64) } })).ok, false);
+    states['/api/version'] = { ...states['/api/version'], serverRuntime: 'native-ts' };
+    assert.equal((await checkDeployment({ ...options, expected: { ...expected, serverBuildSha256: compiledTree } })).ok, false,
+      'a native server that names a compiled tree');
+    const { serverBuildSha256: _tree, serverRuntime: _runtime, ...unnamed } = states['/api/version'];
+    states['/api/version'] = unnamed;
+    assert.equal((await checkDeployment(options)).ok, false, 'a deployment that does not say how its server runs');
+    states['/api/version'] = { ...unnamed, serverRuntime: 'native-ts' };
+    assert.equal((await checkDeployment(options)).ok, true);
     states['/readyz'].migration = '015_alpha_privacy';
     assert.equal((await checkDeployment(options)).ok, false);
     states['/readyz'].migration = migration;
@@ -67,7 +92,11 @@ const { loadMigrations } = require('../src/migrations');
     states['/api/config'] = { profile: 'hosted-alpha' };
     assert.equal((await checkDeployment(options)).ok, true);
     await assert.rejects(checkDeployment({ ...options, purpose: 'public' }), /purpose/);
-    await assert.rejects(checkDeployment({ ...options, expectedFingerprint: '' }), /fingerprint/);
+    await assert.rejects(checkDeployment({ ...options, expected: { ...expected, releaseTreeSha256: '' } }), /fingerprint/);
+    await assert.rejects(checkDeployment({ ...options, expected: { ...expected, servedAssetsSha256: undefined } }), /served-assets digest/);
+    await assert.rejects(checkDeployment({ ...options, expected: { releaseTreeSha256: fingerprint, servedAssetsSha256: assets } }), /served-assets digest/,
+      'an expectation names the compiled tree, or says null');
+    await assert.rejects(checkDeployment({ ...options, expected: undefined }), /fingerprint/);
     console.log('deployment readiness gate tests passed');
   } finally {
     server.closeAllConnections();

@@ -4249,3 +4249,34 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Found by Alpha.17's candidate matrix, on `6400a4c`.**
   - **The failure.** The matrix runs every program from the extracted release archive, where there is no Git. The naming test listed its files with `git ls-files`, so it failed there before it judged a line.
   - **The fix.** It now lists them as the packager and the release fingerprint do, with `discoverReleaseFiles`. It sees the same 159 lines in a checkout and in an extracted archive, and the 20 mutants are caught as before.
+
+### M3 — Nothing left only in a worktree; Phases R and Q planned for the owner
+
+- **The worktrees.** All 133 worktrees of this checkout were examined: their heads, their uncommitted files and the commits only they reach.
+  - **Uncommitted files.** 128 worktrees hold some. One is the rename's own tree, landed in M2. Of the other 127:
+    - **112** hold only byte-exact copies of blobs this repository already has: 1,905 files.
+    - **15** also hold 41 drafts, each superseded by what landed:
+      - working copies of `apps/web/src/legacy/app.js` and `apps/web/src/visualizations/neural.js`, both retired in Phase E;
+      - tests that were renamed or extended when they landed. All but one of the drafts' test titles are at the head.
+      - a `test:unit` chain that the unit gate's discovery replaced (G2);
+      - a base64 step that the forgiving `atob` decode already performs;
+      - a page-reads count since brought to zero.
+    - **The one test title missing from the head** is in the draft of `test/e2e/detail-capabilities.spec.js`: a pull request's detail opened while the capabilities cannot be read. That state no longer occurs. The pull requests and issues sections are themselves refused until the capabilities are read, and the refusal is said: "Unavailable: Capability status could not be loaded." Run on this tree, the draft stops at the list it cannot open.
+  - **Clean worktrees.** Five: three at the commits the Uranus replays ran on, one at an earlier head, and one holding the two commits below. The first four were removed, without force; their commits are on this branch. The fifth is kept.
+  - **Commits only a worktree reaches.** Two: `8efae23` and `e146ec2`, local trials of the Uranus merge. The landed merge, `fc63150`, holds everything they hold, and more documentation.
+  - **Nothing was force-deleted.** A worktree with uncommitted files cannot be removed without force, so every such worktree is kept.
+- **Phases R and Q, planned** in `docs/architecture/mission/PHASE_R_Q_PLAN.md`. The plan covers:
+  - the candidate's identities;
+  - staging's prerequisites;
+  - migration safety and historical compatibility;
+  - the security invariants the hosted gate proves;
+  - backup, restore, rollback and forward repair;
+  - the exceptions;
+  - the acceptance criteria for R, Q, H and G0.
+
+  It is reconciled with the Enterprise Roadmap v1.0, and each discrepancy has a stated treatment.
+- **Found in the plan's preparation.**
+  - **Production auto-deploys from `main` with `npm ci --omit=dev`.** Merging PR #82 would deploy a release that refuses to start without its built page, and would run migration 033 on production. Changing production's build command, or turning off auto-deploy, is a prerequisite of any merge. It is the owner's.
+  - **`main` has no branch protection and no ruleset.**
+  - **The repository is public** while the project is proprietary.
+- **Checks.** Documentation and inventory checks; the CI and Alpha.17 runs of the head that carries the plan.

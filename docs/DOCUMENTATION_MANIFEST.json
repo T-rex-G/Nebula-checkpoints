@@ -88,6 +88,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/PHASE_R_Q_PLAN.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/architecture/mission/RESIDUE_REGISTER.md",
       "lifecycle": "architecture",
       "authority": "architecture-mission-record",

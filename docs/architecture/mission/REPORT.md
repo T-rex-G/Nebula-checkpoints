@@ -5,7 +5,8 @@ Plan, Revision 2* on 18 October 2026, starting from baseline `3bf017a`
 ([BASELINE.md](BASELINE.md)). This report closes the plan's Phase G. Phases A
 to G are complete on the mission's branch. Phases R and Q (the dress rehearsal,
 then the freeze and final qualification) and Phase H (the decision) are the
-owner's to authorize. The evidence for every line below is in the
+owner's to authorize, and [PHASE_R_Q_PLAN.md](PHASE_R_Q_PLAN.md) plans them.
+The evidence for every line below is in the
 [ledger](LEDGER.md), one entry per checkpoint, with the tests, mutants and
 checks each one ran. After Phase G the owner authorized the integration of
 Uranus 3.0 and the product's new name, NebulaVisory. Each is reported in its
@@ -120,14 +121,24 @@ it.
 
 ## For the owner
 
-1. **Deploying this release needs the Blueprint's build command.** The
-   command is `npm ci && npm run build && npm prune --omit=dev`. The server
-   refuses to start without the built page. At the baseline the production
-   service built with `npm ci --omit=dev`, which builds no page.
+1. **Deploying this release needs the Blueprint's build command.**
+   - The command is `npm ci && npm run build && npm prune --omit=dev`. The
+     server refuses to start without the built page.
+   - At the baseline, the production service built with `npm ci --omit=dev`,
+     which builds no page.
+   - The production service also deploys every commit to `main` on its own.
+     A merge of this branch would therefore deploy it with that build, and
+     run migration 033 on production.
+   - Changing production's build command, or turning off its auto-deploy,
+     comes before any merge.
 2. **Hosted qualification at the final head is the owner's to authorize**
    (ADR-061). The automated qualification runs on every push. The hosted live
    checks and drills run only on the owner's word.
-3. **Phases R, Q and H** are the owner's to authorize and decide.
+3. **Phases R, Q and H** are the owner's to authorize and decide. The plan
+   gives:
+   - each step's prerequisites;
+   - the acceptance criteria for R, Q, H and G0;
+   - the plan's reconciliation with the Enterprise Roadmap v1.0.
 4. **What the rename leaves to the owner.** Each moves an identifier that
    someone outside this code reads, so each needs a transition the owner
    schedules (ADR-098):

@@ -262,11 +262,19 @@ login. It is served only behind the maintenance switch.
 5. The operator's decisions about what is held, and the removal of what was
    retired (below), where they are to stand before anybody signs in.
 6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
-   with `034_identity_directory`, and `/api/version` the candidate's digests.
+   with `035_owner_only_decisions`, and `/api/version` the candidate's digests.
 
 Going back is the database of step 2. The earlier keys come back with it, so
 the switch of step 1 is on from before the restore until this release, or a
 repaired one, serves again. The earlier release honours the same switch.
+
+A service that was suspended instead comes back on its last deploy, and a
+variable saved while it was suspended applies only to a deploy started
+afterwards. Resumed first and switched second, it would serve the earlier
+release in between. So for a suspended service the order is: steps 2 and 3
+while it is still suspended, then the build command and the switch saved,
+then the resume, then step 4. What comes back at the resume is the earlier
+release against a database it does not know, which serves nobody.
 
 #### Removing what a retired scope kept
 
@@ -282,6 +290,44 @@ backup's name. Only that backup brings them back. A decision about a finding
 is kept under the key of whoever made it, so it goes too, and the findings it
 covered read as open again. A record that belongs to a
 repository and only names the key stays: `scope --key` lists those as `named`.
+
+### The role the service runs as
+
+The service may run as a role that owns nothing (ADR-101). The owner role
+keeps the tables, the migrations and an operator's decisions; the runtime
+role reads and changes rows. Migration 035 holds the difference in the
+schema, so it does not rest on the grants alone.
+
+1. As the owner, on the direct host, create the role. Its password is
+   generated and kept by the operator and is written nowhere else:
+
+   ```
+   CREATE ROLE <runtime role> LOGIN PASSWORD '<generated, 32 or more random characters>';
+   ```
+
+2. `node scripts/db-role-grants.js statements <runtime role> <owner role> <database>`
+   writes out the statements. Read them, and run them as the owner. Run
+   again, they leave the same privileges.
+3. Give the service the runtime role's address as `DATABASE_URL`, and deploy.
+4. `DATABASE_URL=<the service's own> node scripts/db-role-grants.js check`
+   exits 0 when the credential may do nothing the runtime role must not and
+   lacks nothing the service needs. It names each difference otherwise.
+
+Migrations, backups and `scripts/identity-directory.js` keep the owner's
+credential, on the operator's machine. With the service's credential a
+decision is refused, and the tool says whose it is. Going back is the
+service's `DATABASE_URL` pointed at the owner again.
+
+A backup carries no privileges. A restore recreates the tables and the
+functions, and the runtime role then holds on each of them what it holds on a
+new table. The rules of migration 035 are restored with the schema and hold
+meanwhile. After a restore, run the statements of step 2 again, and the check
+of step 4.
+
+The runtime role cannot: make an operator's identity decision; write the
+record of migrations; rewrite the evidence chain or the identity record;
+define, alter, drop or empty anything; create a temporary table; switch
+triggers off; or give itself more.
 
 ### The settings of the role the service runs as
 

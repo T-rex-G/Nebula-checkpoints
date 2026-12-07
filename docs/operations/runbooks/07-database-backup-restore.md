@@ -63,6 +63,11 @@ node scripts/alpha-smoke.js
 unset NEON_API_KEY
 ```
 
+Where the service runs as a role that owns nothing, a restore leaves that
+role the privileges of a new table on every table, because a backup carries
+none. Run the role's statements and its check again on the restored database
+([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
+
 ## Recovery
 
 Keep the encrypted backup outside source control. Promote no restored data automatically; record schema/count/smoke proof and use a separately approved recovery decision if cohort replacement is necessary.

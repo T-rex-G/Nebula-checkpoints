@@ -4495,3 +4495,23 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - **No kept row removed on a live database.** The removal of a retired scope's rows is built and has run on test databases only.
   - **The service's role.** It still owns its tables. A role that only reads and changes rows runs this release (`test/data-architecture/least-privilege.js`); moving to one is Step 2 of the data architecture.
 - **Checks.** The unit gate (400 programs), lint and the type check; `test:migrations`, `test:database-resilience`, `test:exposure-store`, `test:composition-postgres`, `test:multi-instance`, `test:code-audit-history` and `test:governance-lifecycle` on PostgreSQL 16; the compiled server, the release package, and an encrypted backup restored by `pg_restore` at migration 034; 134 mutants over the rules, the session read and write in both access modes, sign-in, what a refused person is told, held history's restriction, the directory, the removal and the migration's own SQL, all caught; the whole browser suite on desktop and phone. The transition from 032 through 033 to 034 was rehearsed on a local database written by the release it replaces: the migration interrupted twice, the backup restored, and that release run against the migrated database in both migration modes and against the restored one with its maintenance switch.
+
+### M10 — The service as a role that owns nothing
+
+- **Authorised by the owner (7 December):** the owner and runtime roles brought forward, with the grants refined and verified, not assumed.
+- **Found, reading what rows-only would leave open.**
+  - **A decision is an update.** With every privilege a service needs, it could release held history to a principal, undo an operator's hold, suspend or close a principal and sign anybody out.
+  - **A temporary table goes in front of a real one.** A function that reads `nv_identity_scopes` reads a session's temporary table of that name first, so a role that may create one could show the session rule a directory of its own.
+  - **A role that is not a superuser cannot say `NOSUPERUSER` of another.** The role's attributes are read back and held to account, not set.
+  - **A restore gives back what a migration took.** Measured with the release's own dump and restore: a backup carries no privileges, so the restored database let every role call the removal of a retired scope's rows, and the statements did not take the call away again. The function now refuses anybody but the owner itself, and the statements revoke the call.
+  - **No migration might name the record of migrations.** The rule was a search for the table's name. It now allows the two rules that keep the record to its owner, word for word, and nothing else.
+- **Decided: ADR-101.**
+- **Built.**
+  1. **Migration 035.** Decisions about a scope or a principal, an operator's line in the identity record, the record of migrations and the evidence chain are the owner's by rule. The service may issue a scope and take a held key its account's own provider id derives; the database derives that key itself. A scope's connection is its own subject's, whoever writes the row. The removal of a retired scope's rows is the owner's to run. Every function of the schema has its search path pinned.
+  2. **`scripts/db-role-grants.js`:** the statements that make a role the runtime role, and a check that reads what a credential holds and fails for anything in excess or missing.
+  3. **The operator's tool** says whose credential a decision needs when it is given the service's.
+- **What it did not do.**
+  - **No hosted role was made.** Staging first, in Phase R. Production's is part of the cutover decision.
+  - **It does not stop a compromised service signing in as somebody.** The service is what asks the provider who they are.
+  - **The alpha's own deletion path** is the service's still.
+- **Checks.** `test/runtime-role-postgres.test.js` and `test/role-grants.test.js`; 42 mutants over the rules, the derivation, the grants and the check, all caught; the gates of M8 again.

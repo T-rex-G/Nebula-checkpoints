@@ -472,6 +472,13 @@ transaction (D8). Then: the index the event feed needs, the index for
 and history lose `UPDATE` and `DELETE` for it (ISO-4). This is configuration and grants, and
 is undone by pointing the server back at the old credential.
 
+Step 2 is built (M10 in the [ledger](LEDGER.md), ADR-101), on the owner's word of 7 December,
+and goes further than grants in one respect: an operator's decision is an update of a row, so
+the schema itself keeps decisions, the record of migrations and the evidence chain to the
+owner. It stops short in another: the evidence chain and the identity record lose `UPDATE` and
+`DELETE` for the runtime role, and the other history tables keep the rules they already have
+for every role.
+
 **Step 3. Principals and aliases.** The principal and external-identity tables, and the alias
 table of D2, filled at each sign-in from what the provider answers. Reads resolve a principal
 to its keys. No data row changes. **Check:** every identity key that owns a row resolves to

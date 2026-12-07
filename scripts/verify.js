@@ -404,7 +404,13 @@ must(migrationSql.includes('nv_governance_reject_history_mutation') && migration
 /* Activation refused without its approvals or over a changed revision, and the audit chain kept under lock: test/governance-store.test.js's. */
 
 /* That a protection holds in every session of the identity is test/composition-postgres.test.js's, as is the runner applying every migration. */
-must(migrationSql.includes('nv_schema_migrations') === false, 'The numbered migration runner keeps the migration record; no migration may');
+/* What a migration says of the record is who may change it (035, ADR-101): these two rules, once each, word for word, and nothing else. */
+const migrationRecordRules = [
+  'CREATE TRIGGER nv_schema_migrations_owner_only BEFORE INSERT OR UPDATE OR DELETE ON nv_schema_migrations\n  FOR EACH ROW EXECUTE FUNCTION nv_owner_only();\n',
+  'CREATE TRIGGER nv_schema_migrations_owner_only_truncate BEFORE TRUNCATE ON nv_schema_migrations\n  FOR EACH STATEMENT EXECUTE FUNCTION nv_owner_only();\n'
+];
+must(migrationRecordRules.every(rule => migrationSql.split(rule).length === 2), 'The migration record is changed by the role that owns it: both of its rules, once each');
+must(migrationRecordRules.reduce((sql, rule) => sql.replace(rule, ''), migrationSql).includes('nv_schema_migrations') === false, 'The numbered migration runner keeps the migration record; no migration may');
 /* The activity export's CSV defuses a cell a spreadsheet would run: test/e2e/activity-export.spec.js reads the file. */
 /* Wildcard locks -- a pattern read as the server reads it, and the field that locks one -- are test/page-safety.test.js's and test/page-safeguards.test.js's; test/e2e/safeguards.spec.js locks one by pattern. */
 /* "Explain this connection": the shortest chain of relations (features/neural/graph-path.ts) is test/neural-graph-interaction.test.js's, and the dialog it opens test/e2e/neural-safety.spec.js's. */

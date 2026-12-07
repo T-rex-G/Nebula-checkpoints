@@ -126,7 +126,7 @@ async function main() {
     assert.deepEqual(await column(`SELECT migration_id FROM nv_schema_migrations WHERE migration_id LIKE '034%'`), [], 'and is not recorded as applied');
 
     /* 3. The migration itself. */
-    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, ['034_identity_directory']);
+    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, ['034_identity_directory', '035_owner_only_decisions']);
     assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, [], 'applied once');
     setup.release();
     migrating = null;
@@ -315,7 +315,8 @@ async function main() {
     await assert.rejects(pool.query(`DELETE FROM nv_external_identities WHERE ${identity}`), raises(/NV_IDENTITY_IMMUTABLE/));
     await assert.rejects(pool.query(`UPDATE nv_identity_scopes SET principal_id=$1,subject='4202',connection='account:4202' WHERE scope_key=$2`, [taken.principalId, HELD_ID]), raises(/NV_IDENTITY_SCOPE_STATE/), 'a scope does not pass straight from one owner to another');
     await assert.rejects(pool.query(`UPDATE nv_identity_scopes SET state='held',basis='operator' WHERE scope_key=$1`, [HELD_NAME]), raises(/NV_IDENTITY_SCOPE_STATE/), 'a retired scope stays retired');
-    await assert.rejects(pool.query(`INSERT INTO nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) VALUES ($1,'owned','issued','provider-id',$2,'github','github.com','5101','account:other')`, ['9'.repeat(64), taken.principalId]), raises(/foreign key/), 'a scope is owned only by the principal its provider subject is bound to');
+    await assert.rejects(pool.query(`INSERT INTO nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) VALUES ($1,'owned','issued','provider-id',$2,'github','github.com','5101','account:5101')`, ['9'.repeat(64), taken.principalId]), raises(/foreign key/), 'a scope is owned only by the principal its provider subject is bound to');
+    await assert.rejects(pool.query(`INSERT INTO nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) SELECT $1,'owned','issued','provider-id',principal_id,provider,authority,subject,'account:other' FROM nv_external_identities WHERE principal_id=$2 LIMIT 1`, ['8'.repeat(64), taken.principalId]), raises(/NV_IDENTITY_CONNECTION/), 'and its connection is its own subject\'s, whoever writes the row');
     await assert.rejects(pool.query(`INSERT INTO nv_identity_scopes(scope_key,state,origin,basis,principal_id,provider,authority,subject,connection) VALUES ($1,'owned','issued','provider-id',$2,'github','github.com','5101','account:5101')`, ['8'.repeat(64), earlierById.principalId]), raises(/duplicate key/), 'a principal owns one scope for a connection');
     await assert.rejects(pool.query('DELETE FROM nv_identity_scopes'), raises(/NV_IDENTITY_IMMUTABLE/));
     await assert.rejects(pool.query('DELETE FROM nv_identity_principals'), raises(/NV_IDENTITY_IMMUTABLE/));

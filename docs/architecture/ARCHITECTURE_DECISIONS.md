@@ -1378,4 +1378,39 @@ No id, role, accessible name or data attribute of any control changed. The walk 
 - **The way back is the database from before the migration, and it is served only in maintenance.** That database is the one the defect applies to. `NV_MAINTENANCE_MODE=1` closes every `/api` route in the earlier release as in this one.
 - **A retired scope's rows are removed by a decision of their own.** It takes only a retired scope, names the backup that holds what it removes, and records the count by table, taken before anything is removed and including what hangs from a kept row by reference. A record that belongs to a repository and only names the key stays.
 - **One digest of a name is still read:** an account of a retired provider in an old session, so that it can be listed and removed. Nobody can sign in with those providers, and no request acts through such an account.
-- **What it leaves.** Workspaces, memberships and roles (D1), which attach to a scope; and a second sign-in provider and the linking of its subjects, which the table allows. The service still runs as the role that owns its tables; a role that only reads and changes rows is Step 2 of the data architecture.
+- **What it leaves.** Workspaces, memberships and roles (D1), which attach to a scope; and a second sign-in provider and the linking of its subjects, which the table allows. The role the service runs as is ADR-101.
+
+## ADR-101 — The service runs as a role that owns nothing, and the database knows a decision from a sign-in
+
+**Status:** Accepted owner decision, 7 December 2026. It is Step 2 of the data architecture ([DATA_ARCHITECTURE.md](mission/DATA_ARCHITECTURE.md)), brought forward, and narrower than that step proposed: what it does not take from the service is listed below.
+
+**Context:** One role owned the tables, applied migrations, served requests and made an operator's decisions. A fault that let somebody run statements as the service could drop a table, disable the trigger a rule stands on, or release held history to an account of its choosing. Giving the service a role with rows only is not enough by itself: releasing held history is an update of a row, and so is suspending a principal.
+
+**Decision:**
+
+- **Two roles.** The owner defines the schema, migrates and decides. The runtime role is the service's: it reads and changes rows and owns nothing.
+- **Privileges say what may be done to a table at all.** The runtime role defines, alters, drops and empties nothing. It reads the record of migrations and never writes it. It appends to the evidence chain and to the identity record and rewrites neither. It creates no temporary table.
+- **Rules in the schema say what privileges cannot** (migration 035). They hold whatever was granted:
+  - a principal is suspended, restored, closed or signed out by the owner;
+  - a scope is held, retired or released by the owner. The service issues a scope to the account that signs in, and takes a held key only where the account's own provider id derives it. The database works that key out for itself;
+  - the service writes the identity record as itself, so it cannot write an operator's decision into it;
+  - the removal of a retired scope's rows is run by the owner alone, and the function says so itself: a restore gives the call back to every role;
+  - the record of migrations and the evidence chain are changed by the owner alone.
+- **The rules cannot be taken away by the role they bind.** It owns no table and no function, may not switch triggers off for its session, and every function of the schema reads the schema's own tables whatever a session's search path says.
+- **Where one role does both, nothing changes.** The owner passes every rule.
+- **The statements and the check** are `scripts/db-role-grants.js`. The check connects with the service's own credential and fails for anything it may do that the runtime role must not.
+
+**Reason:** The identity rules are worth what the least trusted writer can do to them. A privilege cannot tell a sign-in's update from a decision's; a rule that asks who owns the table can.
+
+**Instead of:** functions that run with their owner's privileges for every decision, which moves the rule into who may call a function and widens what a mistake in one of them gives away; or a separate decisions table the service cannot write, which is a redesign of the directory.
+
+**Consequence:**
+
+- **Held by tests.** `test/runtime-role-postgres.test.js`: both roles on a real PostgreSQL, the directory and the real server as the runtime role, every decision refused to it and made by the owner, the rules refusing also when the privilege is granted on purpose, a temporary table in front of the directory's own, and the database's derivation of a key held equal to the service's. `test/role-grants.test.js`: the statements and the account given of a credential.
+- **The two derivations of a key must change together.** `providerIdentityKey` and `nv_identity_derived_key` compute the same digest. The test holds them equal.
+- **A function a later migration adds pins its search path**, or the check reports it.
+- **After a restore the statements are run again.** A backup carries no privileges, so the runtime role comes back holding a new table's on every table. The rules come back with the schema and hold meanwhile; the check names what is to be taken away.
+- **What it leaves.**
+  - A service that is compromised can still sign in as anyone, because it is what asks the provider who somebody is. What it cannot do is decide: history that no provider id derives stays out of its reach.
+  - In invitation mode the service itself carries out a tester's deletion, including the governance records that deletion authorises inside its own transaction. That path is the alpha's and goes with it.
+  - Rows the service keeps for a person it may still change or delete: they are the service's work. Evidence that is append-only by rule stays so for every role.

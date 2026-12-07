@@ -124,6 +124,15 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
   })();
   try {
     return { command: parsed.command, ok: true, ...(await run(parsed, createIdentityDirectory({ pool: () => pool }))) };
+  } catch (error) {
+    /*
+     * A decision is made as the role that owns the directory (ADR-101). With the service's own credential the
+     * database refuses it, and what it says is about a privilege; this says what to do.
+     */
+    if (error && error.code === '42501') {
+      throw Object.assign(new Error('This is the owner role\'s to do. Connect with the credential of the role that owns the tables, not the service\'s.'), { code: 'IDENTITY_OWNER_REQUIRED' });
+    }
+    throw error;
   } finally {
     if (!dependencies.pool) await pool.end();
   }

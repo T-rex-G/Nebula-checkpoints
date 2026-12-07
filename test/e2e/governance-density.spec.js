@@ -164,8 +164,9 @@ test('the populated governance pane fits a 320px screen', async ({ page }) => {
  * At 320 pixels the two tabs ran 33 pixels past it: the second was cut off at
  * the strip's edge, and the guard above passed because that edge was one
  * pixel short of the screen's -- until a browser set the same words a little
- * wider. The tabs fit the strip they are in, each with all of its words, and
- * still do when the type runs wider than the page's own.
+ * wider. The tabs fit the strip they are in, each with all of its words, on
+ * one line or one under the other, however wide the type runs: it is read in
+ * the page's own, and spaced out by a tenth and by a fifth of its size.
  */
 test('the evidence tabs fit their strip on a 320px screen, in wider type too', async ({ page }) => {
   await openGovernance(page);
@@ -182,14 +183,20 @@ test('the evidence tabs fit their strip on a 320px screen, in wider type too', a
     };
   });
   await expect.poll(async () => (await read()).tabs.length).toBe(2);
-  for (const type of ['the page\'s own', 'wider']) {
-    if (type === 'wider') {
-      await page.addStyleTag({ content: '#tab-governance .gov-ledger-tab{letter-spacing:.07em}' });
-      await expect.poll(() => page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => getComputedStyle(node).letterSpacing)).not.toBe('normal');
+  const size = await page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+  const spaced = [];
+  for (const [type, spacing] of [['the page\'s own', 0], ['wider', 0.1], ['much wider', 0.2]]) {
+    if (spacing) {
+      spaced.push(await page.addStyleTag({ content: `#tab-governance .gov-ledger-tab{letter-spacing:${spacing}em}` }));
+      await expect.poll(() => page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => parseFloat(getComputedStyle(node).letterSpacing))).toBeCloseTo(size * spacing, 1);
     }
     const strip = await read();
     expect(strip.spare, `in ${type} type the strip holds its tabs with nothing to scroll to`).toBeGreaterThanOrEqual(0);
     expect(strip.tabs.filter(tab => !tab.inside || tab.cut > 0), `in ${type} type every tab is inside the strip with all of its words`).toEqual([]);
     expect(new Set(strip.tabs.map(tab => tab.height)).size, `in ${type} type the tabs are one height`).toBe(1);
   }
+  /* And in the page's own type, where the strip has room for both, they share a line. */
+  for (const style of spaced) await style.evaluate(node => node.remove());
+  await page.setViewportSize({ width: 390, height: 640 });
+  await expect.poll(() => page.evaluate(() => new Set([...document.querySelectorAll('#tab-governance .gov-ledger-tab')].map(tab => Math.round(tab.getBoundingClientRect().top))).size)).toBe(1);
 });

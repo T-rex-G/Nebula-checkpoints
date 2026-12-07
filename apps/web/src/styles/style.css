@@ -2644,13 +2644,14 @@ body.neural-stage-expanded .toast-stack{right:calc(64px + env(safe-area-inset-ri
   .gov-ledger-row:not(.gov-export-row){grid-template-areas:"mark what when" "mark what state"}
   .gov-ledger-row:not(.gov-export-row)>.gov-ledger-state{justify-self:end}
   /*
-   * The strip is the card's width, and its tabs are as wide as their words
-   * while it holds them. Where it cannot -- the narrowest phones -- the longer
-   * name takes a second line: at 320 pixels the tabs ran 33 pixels past the
-   * strip, which scrolls with no bar to say so, and the second was cut off.
+   * The strip is the card's width, and its tabs share a line while it holds
+   * their words. Where it cannot -- the narrowest phones, or type set wider
+   * than this page's -- a tab goes under the one before it, each the strip's
+   * width: at 320 pixels the tabs ran 33 pixels past the strip, which scrolls
+   * with no bar to say so, and the second was cut off.
    */
-  .gov-ledger-tabs{width:100%}
-  .gov-ledger-tab{flex:1 1 auto;justify-content:center;padding:4px 8px;white-space:normal;text-align:center;line-height:1.2}
+  .gov-ledger-tabs{width:100%;flex-wrap:wrap}
+  .gov-ledger-tab{flex:1 1 auto;justify-content:center;padding:0 8px}
 }
 @media (prefers-reduced-motion:reduce){ .gov-ledger-row,.gov-inbox-row{animation:none} }
 [data-motion="off"] :is(.gov-ledger-row,.gov-inbox-row){animation:none}

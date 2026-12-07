@@ -2465,12 +2465,15 @@ body.neural-emergency-active .neural-live-dot,body.neural-emergency-active #neur
  * top is the stage's own -- its status and search, and its tools down the
  * right -- and a message lay across the tools for as long as it showed. It
  * comes down under the status instead, beside the tools, over the graph,
- * which is not a control. On a wider screen messages keep to the bottom right
- * and step left of the tools, which in a short window run down to meet them.
+ * which is not a control. Where the status ends depends on its words -- it
+ * takes another line when the stream has more to say -- so the stage measures
+ * the end of its top row (--neural-top-end) and a message starts under that.
+ * On a wider screen messages keep to the bottom right and step left of the
+ * tools, which in a short window run down to meet them.
  */
 body.neural-stage-expanded .toast-stack{right:calc(64px + env(safe-area-inset-right,0px))}
 @media(max-width:900px){
-  body.neural-stage-expanded .toast-stack{top:calc(64px + env(safe-area-inset-top,0px));
+  body.neural-stage-expanded .toast-stack{top:max(calc(64px + env(safe-area-inset-top,0px)),calc(var(--neural-top-end,0px) + 6px));
     left:calc(16px + env(safe-area-inset-left,0px))}
 }
 
@@ -2640,8 +2643,14 @@ body.neural-stage-expanded .toast-stack{right:calc(64px + env(safe-area-inset-ri
   .gov-ledger-row>.gov-ledger-state:empty{display:none}
   .gov-ledger-row:not(.gov-export-row){grid-template-areas:"mark what when" "mark what state"}
   .gov-ledger-row:not(.gov-export-row)>.gov-ledger-state{justify-self:end}
+  /*
+   * The strip is the card's width, and its tabs are as wide as their words
+   * while it holds them. Where it cannot -- the narrowest phones -- the longer
+   * name takes a second line: at 320 pixels the tabs ran 33 pixels past the
+   * strip, which scrolls with no bar to say so, and the second was cut off.
+   */
   .gov-ledger-tabs{width:100%}
-  .gov-ledger-tab{flex:1 1 0;justify-content:center;padding:0 8px}
+  .gov-ledger-tab{flex:1 1 auto;justify-content:center;padding:4px 8px;white-space:normal;text-align:center;line-height:1.2}
 }
 @media (prefers-reduced-motion:reduce){ .gov-ledger-row,.gov-inbox-row{animation:none} }
 [data-motion="off"] :is(.gov-ledger-row,.gov-inbox-row){animation:none}

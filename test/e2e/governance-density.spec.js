@@ -158,3 +158,38 @@ test('the populated governance pane fits a 320px screen', async ({ page }) => {
   expect(reading.escaping, 'nothing in the populated governance pane may hang off a 320px screen').toEqual([]);
   expect(reading.documentOverflow, 'the page must not scroll sideways at 320px').toBeLessThanOrEqual(2);
 });
+
+/*
+ * The evidence tabs are a strip that scrolls sideways with no bar to say so.
+ * At 320 pixels the two tabs ran 33 pixels past it: the second was cut off at
+ * the strip's edge, and the guard above passed because that edge was one
+ * pixel short of the screen's -- until a browser set the same words a little
+ * wider. The tabs fit the strip they are in, each with all of its words, and
+ * still do when the type runs wider than the page's own.
+ */
+test('the evidence tabs fit their strip on a 320px screen, in wider type too', async ({ page }) => {
+  await openGovernance(page);
+  await page.setViewportSize({ width: 320, height: 560 });
+  const read = () => page.evaluate(() => {
+    const strip = document.querySelector('#tab-governance .gov-ledger-tabs');
+    const edge = strip.getBoundingClientRect();
+    return {
+      spare: strip.clientWidth - strip.scrollWidth,
+      tabs: [...strip.querySelectorAll('[role="tab"]')].map(tab => {
+        const box = tab.getBoundingClientRect();
+        return { name: tab.textContent.trim(), inside: box.left >= edge.left - 1 && box.right <= edge.right + 1, cut: tab.scrollWidth - tab.clientWidth, height: Math.round(box.height) };
+      })
+    };
+  });
+  await expect.poll(async () => (await read()).tabs.length).toBe(2);
+  for (const type of ['the page\'s own', 'wider']) {
+    if (type === 'wider') {
+      await page.addStyleTag({ content: '#tab-governance .gov-ledger-tab{letter-spacing:.07em}' });
+      await expect.poll(() => page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => getComputedStyle(node).letterSpacing)).not.toBe('normal');
+    }
+    const strip = await read();
+    expect(strip.spare, `in ${type} type the strip holds its tabs with nothing to scroll to`).toBeGreaterThanOrEqual(0);
+    expect(strip.tabs.filter(tab => !tab.inside || tab.cut > 0), `in ${type} type every tab is inside the strip with all of its words`).toEqual([]);
+    expect(new Set(strip.tabs.map(tab => tab.height)).size, `in ${type} type the tabs are one height`).toBe(1);
+  }
+});

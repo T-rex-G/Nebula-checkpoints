@@ -762,15 +762,31 @@ test('in the full view a fit frames the graph clear of the docked modes panel', 
  * screen messages keep to the bottom right, where in a short window the tools
  * run down to meet them. Whatever the shape, a message keeps clear of the
  * stage's controls.
+ *
+ * The status is as tall as its words need: on a short, wide phone it stood
+ * three pixels above where a message starts, and a browser that set the same
+ * words a few pixels wider put its second line under the message. So each
+ * phone shape is read twice, the second time with the status's type spaced
+ * out until it must take another line, and the message is under it both
+ * times.
  */
 test('in the full view a message keeps clear of the stage\'s status, tools and panel', async ({ page }) => {
   const phone = (page.viewportSize() || {}).width <= 900;
-  const sizes = phone ? [null, { width: 360, height: 640 }, { width: 844, height: 390 }, { width: 568, height: 320 }]
+  const shapes = phone ? [null, { width: 360, height: 640 }, { width: 844, height: 390 }, { width: 568, height: 320 }]
     : [null, { width: 1440, height: 420 }, { width: 960, height: 540 }];
+  const sizes = phone ? [...shapes, ...shapes.slice(1).map(shape => ({ ...shape, spaced: true }))] : shapes;
+  /* A message stays for some seconds, and each shape waits for the last one's to go. */
+  test.setTimeout(30000 + sizes.length * 8000);
+  let spacing = null;
   for (const size of sizes) {
-    if (size) await page.setViewportSize(size);
+    if (size) await page.setViewportSize({ width: size.width, height: size.height });
     if (!size) await openGraph(page);
     else await page.locator('#neuralStage').scrollIntoViewIfNeeded();
+    if (size && size.spaced && !spacing) {
+      const before = await page.locator('.neural-stream-state').evaluate(node => node.getBoundingClientRect().height);
+      spacing = await page.addStyleTag({ content: '.neural-stream-state b,.neural-stream-state small{letter-spacing:.42em}' });
+      await expect.poll(() => page.locator('.neural-stream-state').evaluate(node => node.getBoundingClientRect().height), 'spaced out, the status takes another line').toBeGreaterThan(before + 8);
+    }
     if (!(await page.locator('body').evaluate(body => body.classList.contains('neural-stage-expanded')))) await expand(page);
     /* One message at a time: the last size's has gone. */
     await expect(page.locator('#toasts .toast')).toHaveCount(0, { timeout: 10000 });
@@ -791,10 +807,18 @@ test('in the full view a message keeps clear of the stage\'s status, tools and p
         if (t.left < r.right && t.right > r.left && t.top < r.bottom && t.bottom > r.top) hits.push(f.name);
       }
       const inside = toasts.every(t => t.left >= 0 && t.right <= innerWidth && t.top >= 0 && t.bottom <= innerHeight);
-      return { hits, inside, count: toasts.length };
+      /* How far under the status a message starts, where it starts under it at all. */
+      const status = document.querySelector('#neuralStage .neural-stream-state').getBoundingClientRect();
+      const under = toasts.filter(t => t.left < status.right && t.right > status.left && t.top >= status.top).map(t => t.top - status.bottom);
+      return { hits, inside, count: toasts.length, under };
     });
     expect(overlap.count).toBeGreaterThan(0);
     expect(overlap.hits, `${JSON.stringify(size || page.viewportSize())}: a message lies across the stage's controls`).toEqual([]);
     expect(overlap.inside, `${JSON.stringify(size || page.viewportSize())}: the message is on screen`).toBe(true);
+    /* Clear by a margin and not by luck: three pixels was what one browser's type used up. */
+    if (phone) {
+      expect(overlap.under.length, `${JSON.stringify(size || page.viewportSize())}: on a phone the message comes down under the status`).toBeGreaterThan(0);
+      expect(Math.min(...overlap.under), `${JSON.stringify(size || page.viewportSize())}: the message starts this far under the status`).toBeGreaterThanOrEqual(5);
+    }
   }
 });

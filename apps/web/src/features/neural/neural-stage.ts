@@ -53,6 +53,9 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     NVN.resizeObserver = new ResizeObserver(() => resize());
     const stage = element('neuralStage');
     if (stage) NVN.resizeObserver.observe(stage);
+    /* The top row is watched too: its status taking another line moves where a message may start. */
+    const top = stageTop();
+    if (top) NVN.resizeObserver.observe(top);
     /* Scrolled out of view, the graph stops drawing until it comes back. */
     if (stage && typeof IntersectionObserver === 'function') {
       NVN.viewObserver = new IntersectionObserver(entries => {
@@ -113,9 +116,26 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     if (workspace.style.getPropertyValue('--neural-stage-h') !== `${height}px`) workspace.style.setProperty('--neural-stage-h', `${height}px`);
   }
 
+  /*
+   * In the full view on a phone a message comes down under the stage's top
+   * row (the stylesheet's .toast-stack rule). Where that row ends depends on
+   * what its status says and on the type it is set in, so the row's end is
+   * measured and given to the page; back on the page nothing is given.
+   */
+  function stageTop(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('#neuralStage .neural-stage-top');
+  }
+  function placeMessages(): void {
+    const top = stageExpanded() ? stageTop() : null;
+    const end = top ? Math.ceil(top.getBoundingClientRect().bottom) : 0;
+    if (end > 0) document.body.style.setProperty('--neural-top-end', `${end}px`);
+    else document.body.style.removeProperty('--neural-top-end');
+  }
+
   function resize(): void {
     if (!NVN.canvas) return;
     fitStageHeight();
+    placeMessages();
     const rect = NVN.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     NVN.dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -415,6 +435,7 @@ export function createNeuralStage(ctx: NeuralContext, hooks: StageHooks): Neural
     document.body.classList.toggle('neural-stage-expanded', expanded);
     stage.classList.toggle('is-expanded', expanded);
     dockRail(expanded);
+    placeMessages();
     /* Room decides the default: a wide screen can hold the panel and the graph
      * at once, a phone cannot, and the point of enlarging there was the room. */
     setPanelOpen(expanded && window.matchMedia('(min-width: 900px)').matches);

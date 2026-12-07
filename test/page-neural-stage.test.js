@@ -5,7 +5,8 @@
  * a stand-in browser: the stage as tall as the pane it scrolls in shows,
  * within its bounds; the canvases drawn at the screen's density; the page the
  * layout keeps a group on kept by the map, and the rows a folded group hides
- * marked; and a zoom by the wheel or a pinch holding the camera.
+ * marked; a zoom by the wheel or a pinch holding the camera; and, in the full
+ * view, the page told where the stage's top row ends.
  */
 
 const assert = require('assert');
@@ -23,17 +24,22 @@ const canvas = (width, height) => ({ width: 0, height: 0, getBoundingClientRect:
 /*
  * The stage over a stand-in page: a pane of the given height that scrolls or
  * not, the workspace whose stage height the stage sets, a body that is
- * enlarged or not, and a screen of the given density.
+ * enlarged or not and takes what the stage tells the page, the stage's top
+ * row ending where it is said to, and a screen of the given density.
  */
-function stage({ pane = 700, scrolls = true, expanded = false, dpr = 1, size = [400, 300] } = {}) {
+function stage({ pane = 700, scrolls = true, expanded = false, dpr = 1, size = [400, 300], topEnd = 61 } = {}) {
   const props = new Map();
-  const workspace = { style: { setProperty: (name, value) => props.set(name, value), removeProperty: name => props.delete(name), getPropertyValue: name => props.get(name) || '' } };
+  const told = new Map();
+  const style = held => ({ setProperty: (name, value) => held.set(name, value), removeProperty: name => held.delete(name), getPropertyValue: name => held.get(name) || '' });
+  const workspace = { style: style(props) };
   const paneElement = { clientHeight: pane };
+  const row = { end: topEnd, getBoundingClientRect() { return { top: 13, bottom: this.end }; } };
+  const body = { expanded, classList: { contains: name => body.expanded && name === 'neural-stage-expanded' }, style: style(told) };
   globalThis.document = {
     visibilityState: 'visible',
     getElementById: id => (id === 'tab-neural' ? paneElement : null),
-    querySelector: selector => (selector === '.neural-workspace' ? workspace : null),
-    body: { classList: { contains: name => expanded && name === 'neural-stage-expanded' } }
+    querySelector: selector => (selector === '.neural-workspace' ? workspace : selector === '#neuralStage .neural-stage-top' ? row : null),
+    body
   };
   globalThis.window = { devicePixelRatio: dpr, innerWidth: 1280, innerHeight: 800, matchMedia: () => ({ matches: true }) };
   globalThis.getComputedStyle = () => ({ overflowY: scrolls ? 'auto' : 'visible' });
@@ -50,7 +56,7 @@ function stage({ pane = 700, scrolls = true, expanded = false, dpr = 1, size = [
   };
   const api = createNeuralStage(ctx, { bindControls() {} });
   ctx.stage = api;
-  return { api, map, props };
+  return { api, map, props, told, row, body };
 }
 
 /* A hub and a group of branches, every one of them in the graph. */
@@ -110,6 +116,23 @@ check('a zoom by the wheel or a pinch holds the camera, as a zoom control does',
   zoomed.api.zoomBy(1.25);
   assert.strictEqual(zoomed.map.userCamera, true);
   assert(zoomed.map.camTarget && zoomed.map.camTarget.zoom > zoomed.map.zoom, 'a zoom control sends the camera in');
+});
+
+check('in the full view the page is told where the stage\'s top row ends, to the pixel below; on the page it is told nothing', () => {
+  const s = stage({ expanded: true, topEnd: 60.4 });
+  s.api.resize();
+  assert.strictEqual(s.told.get('--neural-top-end'), '61px', 'a message that starts under the row starts under all of it');
+  /* The status takes another line: the next reading says so. */
+  s.row.end = 72;
+  s.api.resize();
+  assert.strictEqual(s.told.get('--neural-top-end'), '72px');
+  /* Back on the page a message is the page's again. */
+  s.body.expanded = false;
+  s.api.resize();
+  assert.strictEqual(s.told.has('--neural-top-end'), false);
+  const page = stage({ expanded: false });
+  page.api.resize();
+  assert.strictEqual(page.told.size, 0, 'a stage on the page says nothing of its top row');
 });
 
 /* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */

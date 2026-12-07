@@ -170,16 +170,134 @@ export async function renewClaim(store: ExposureStoreContext, input: Fields = {}
   return rowsOf(renewed).length > 0;
 }
 
+/* Findings a statement writes at most. A scan is held to five hundred, so a recording is three rounds of statements at most. */
+export const OBSERVATION_BATCH = 200;
+
 /*
- * Writing what a scan saw. One transaction, because a finding row and its
- * observation are one fact: a finding with no observation is a claim with no
- * evidence, and an observation with no finding has nothing to be about.
- *
+ * A recording's findings, arranged for writing several to a statement. The
+ * first time a credential is named goes in the first round, the second time
+ * in the second: so no statement meets one credential twice -- which an
+ * upsert refuses -- and what the sightings of one credential do to each
+ * other happens in the order they were given. Sightings of different
+ * credentials touch different rows, and their order among themselves changes
+ * nothing.
+ */
+function inRounds<T extends { readonly fingerprint: string }>(findings: readonly T[]): T[][] {
+  const rounds: T[][] = [];
+  const named = new Map<string, number>();
+  for (const finding of findings) {
+    const round = named.get(finding.fingerprint) || 0;
+    named.set(finding.fingerprint, round + 1);
+    const members = rounds[round] || (rounds[round] = []);
+    members.push(finding);
+  }
+  return rounds;
+}
+
+function inBatches<T>(list: readonly T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let at = 0; at < list.length; at += size) batches.push(list.slice(at, at + size));
+  return batches;
+}
+
+/*
  * The finding upsert is careful about what it does not overwrite. A
  * disposition is a decision somebody made or a provider gave, and seeing the
  * credential again does not undo it -- except for `removed-from-tree`, which
  * is a statement that the credential is no longer in the tree and is simply
  * false once it is seen again.
+ *
+ * A sighting in the tree moves the read-back commit to the newest tree; a
+ * sighting in history only fills one in when there is none, so it never
+ * pulls a finding that is in the tree back to the commit that first added
+ * it. Which of the two a sighting is belongs to no column of the finding, so
+ * a statement carries sightings of one kind and is told which ($8).
+ */
+const UPSERT_FINDINGS = `INSERT INTO nv_exposure_findings (
+     provider, authority, owner_login, repo_name, fingerprint, identity_key,
+     fingerprint_key_version, rules_version, engine_version, rule, file_path, placeholder,
+     first_observed_at, last_observed_at, commit_sha
+   )
+   SELECT $1::text, $2::text, $3::text, $4::text, seen.fingerprint, $5::text,
+          seen.fingerprint_key_version, seen.rules_version, seen.engine_version, seen.rule, seen.file_path, seen.placeholder,
+          $6::timestamptz, $6::timestamptz, seen.commit_sha
+     FROM jsonb_to_recordset($7::jsonb) AS seen(
+       fingerprint text, fingerprint_key_version integer, rules_version integer, engine_version integer,
+       rule text, file_path text, placeholder text, commit_sha text)
+   ON CONFLICT (provider, authority, owner_login, repo_name, fingerprint, identity_key) DO UPDATE
+      SET last_observed_at=GREATEST(nv_exposure_findings.last_observed_at, $6::timestamptz),
+          commit_sha=CASE
+            WHEN $8::boolean AND $6::timestamptz >= nv_exposure_findings.last_observed_at THEN EXCLUDED.commit_sha
+            WHEN nv_exposure_findings.commit_sha IS NULL THEN EXCLUDED.commit_sha
+            ELSE nv_exposure_findings.commit_sha END,
+          disposition=CASE
+            WHEN nv_exposure_findings.disposition='removed-from-tree' THEN 'open'
+            ELSE nv_exposure_findings.disposition END,
+          disposition_at=CASE
+            WHEN nv_exposure_findings.disposition='removed-from-tree' THEN NULL
+            ELSE nv_exposure_findings.disposition_at END`;
+
+/*
+ * One observation per credential per scan, however many places the scan saw
+ * it. A scan that reads history can see one credential in the tree and in
+ * the commit that added it, and the two are merged: in the tree if either
+ * says so, with the tree's lines when there are any -- that is where a
+ * reader can go and look today -- and the earliest introduction, because
+ * history is read oldest first and the first one recorded is kept.
+ */
+const UPSERT_OBSERVATIONS = `INSERT INTO nv_exposure_observations (
+     scan_id, fingerprint, occurrence_count, occurrence_lines, occurrence_columns, truncated,
+     verification_state, verification_reason, verification_adapter, verification_subject_digest,
+     verification_observed_at, verification_freshness_deadline, verification_retry_after_ms,
+     observed_at, in_tree, introduced_commit, introduced_at, history_commits, decoded_from, history_count_exact
+   )
+   SELECT $1::uuid, seen.fingerprint, seen.occurrence_count, seen.occurrence_lines, seen.occurrence_columns, seen.truncated,
+          seen.verification_state, seen.verification_reason, seen.verification_adapter, seen.verification_subject_digest,
+          seen.verification_observed_at, seen.verification_freshness_deadline, seen.verification_retry_after_ms,
+          $2::timestamptz, seen.in_tree, seen.introduced_commit, seen.introduced_at,
+          CASE WHEN seen.introduced_commit IS NULL THEN NULL ELSE 1 END, seen.decoded_from, true
+     FROM jsonb_to_recordset($3::jsonb) AS seen(
+       fingerprint text, occurrence_count integer, occurrence_lines integer[], occurrence_columns integer[], truncated boolean,
+       verification_state text, verification_reason text, verification_adapter text, verification_subject_digest text,
+       verification_observed_at timestamptz, verification_freshness_deadline timestamptz, verification_retry_after_ms integer,
+       in_tree boolean, introduced_commit text, introduced_at timestamptz, decoded_from text)
+   ON CONFLICT (scan_id, fingerprint) DO UPDATE SET
+     occurrence_count=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
+       THEN EXCLUDED.occurrence_count ELSE nv_exposure_observations.occurrence_count END,
+     occurrence_lines=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
+       THEN EXCLUDED.occurrence_lines ELSE nv_exposure_observations.occurrence_lines END,
+     occurrence_columns=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
+       THEN EXCLUDED.occurrence_columns ELSE nv_exposure_observations.occurrence_columns END,
+     truncated=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
+       THEN EXCLUDED.truncated ELSE nv_exposure_observations.truncated END,
+     in_tree=(nv_exposure_observations.in_tree IS NOT FALSE) OR EXCLUDED.in_tree,
+     introduced_commit=COALESCE(nv_exposure_observations.introduced_commit, EXCLUDED.introduced_commit),
+     introduced_at=CASE WHEN nv_exposure_observations.introduced_commit IS NULL
+       THEN EXCLUDED.introduced_at ELSE nv_exposure_observations.introduced_at END,
+     history_commits=COALESCE(nv_exposure_observations.history_commits, EXCLUDED.history_commits),
+     decoded_from=COALESCE(nv_exposure_observations.decoded_from, EXCLUDED.decoded_from)
+   RETURNING (xmax = 0) AS inserted`;
+
+/* The commits a credential was seen in, each once; what is answered is the credentials that gained one. */
+const RECORD_SIGHTINGS = `INSERT INTO nv_exposure_history_sightings (scan_id, fingerprint, commit_sha)
+   SELECT $1::uuid, seen.fingerprint, seen.introduced_commit
+     FROM jsonb_to_recordset($2::jsonb) AS seen(fingerprint text, introduced_commit text)
+   ON CONFLICT DO NOTHING RETURNING fingerprint`;
+
+const COUNT_SIGHTINGS = `UPDATE nv_exposure_observations AS observed SET history_commits=(
+     SELECT count(*)::integer FROM nv_exposure_history_sightings AS sighting
+      WHERE sighting.scan_id=observed.scan_id AND sighting.fingerprint=observed.fingerprint)
+   WHERE observed.scan_id=$1::uuid AND observed.fingerprint = ANY($2::text[])`;
+
+/*
+ * Writing what a scan saw. One transaction, because a finding row and its
+ * observation are one fact: a finding with no observation is a claim with no
+ * evidence, and an observation with no finding has nothing to be about.
+ *
+ * Several findings to a statement. A statement for each row was three round
+ * trips a finding, with a connection, the scan's row and its lock held for
+ * all of them: a scan of four hundred credentials sent twelve hundred
+ * statements, and took seconds once the database was a network away.
  */
 export async function recordObservations(store: ExposureStoreContext, input: Fields = {}) {
   const scanId = requireText(input.scanId, 'Scan id', 64);
@@ -210,14 +328,13 @@ export async function recordObservations(store: ExposureStoreContext, input: Fie
     if (fingerprints.size > MAX_FINDINGS_PER_SCAN) {
       fail('A scan may not exceed its finding ceiling', 'EXPOSURE_FINDING_LIMIT', 409);
     }
-
-    let written = 0;
+    /*
+     * The versions on a finding have to be the versions the scan ran under.
+     * A finding written with someone else's rule version would be compared
+     * against scans it was never produced by. Checked for every finding
+     * before any is written.
+     */
     for (const finding of normalized) {
-      /*
-       * The versions on a finding have to be the versions the scan ran
-       * under. A finding written with someone else's rule version would be
-       * compared against scans it was never produced by.
-       */
       if (finding.fingerprintKeyVersion !== scan.fingerprint_key_version
         || finding.rulesVersion !== scan.rules_version
         || finding.engineVersion !== scan.engine_version) {
@@ -227,108 +344,53 @@ export async function recordObservations(store: ExposureStoreContext, input: Fie
           409
         );
       }
+    }
 
-      await client.query(
-        `INSERT INTO nv_exposure_findings (
-           provider, authority, owner_login, repo_name, fingerprint, identity_key,
-           fingerprint_key_version, rules_version, engine_version, rule, file_path, placeholder,
-           first_observed_at, last_observed_at, commit_sha
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13,$14)
-         ON CONFLICT (provider, authority, owner_login, repo_name, fingerprint, identity_key) DO UPDATE
-            SET last_observed_at=GREATEST(nv_exposure_findings.last_observed_at, $13),
-                /* A sighting in the tree moves the read-back commit to the
-                   newest tree; a sighting in history only fills one in when
-                   there is none, so it never pulls a finding that is in the
-                   tree back to the commit that first added it. */
-                commit_sha=CASE
-                  WHEN $15::boolean AND $13 >= nv_exposure_findings.last_observed_at THEN EXCLUDED.commit_sha
-                  WHEN nv_exposure_findings.commit_sha IS NULL THEN EXCLUDED.commit_sha
-                  ELSE nv_exposure_findings.commit_sha END,
-                disposition=CASE
-                  WHEN nv_exposure_findings.disposition='removed-from-tree' THEN 'open'
-                  ELSE nv_exposure_findings.disposition END,
-                disposition_at=CASE
-                  WHEN nv_exposure_findings.disposition='removed-from-tree' THEN NULL
-                  ELSE nv_exposure_findings.disposition_at END`,
-        [
-          scan.provider, scan.authority, scan.owner_login, scan.repo_name, finding.fingerprint,
-          scan.identity_key, finding.fingerprintKeyVersion, finding.rulesVersion, finding.engineVersion,
-          finding.rule, finding.path, finding.placeholder, now,
-          /* The commit it can be read back at: the scan's own when it is in
-             the tree, the one that introduced it when it is only in history. */
-          finding.inTree ? scan.commit_sha : finding.introducedCommit,
-          finding.inTree
-        ]
-      );
-
-      /*
-       * One observation per credential per scan, however many places the
-       * scan saw it. A scan that reads history can see one credential in the
-       * tree and in the commit that added it, and the two are merged: in the
-       * tree if either says so, with the tree's lines when there are any --
-       * that is where a reader can go and look today -- and the earliest
-       * introduction, because history is read oldest first and the first
-       * one recorded is kept.
-       */
-      const observation = await client.query(
-        `INSERT INTO nv_exposure_observations (
-           scan_id, fingerprint, occurrence_count, occurrence_lines, occurrence_columns, truncated,
-           verification_state, verification_reason, verification_adapter, verification_subject_digest,
-           verification_observed_at, verification_freshness_deadline, verification_retry_after_ms,
-           observed_at, in_tree, introduced_commit, introduced_at, history_commits, decoded_from, history_count_exact
-         ) VALUES ($1,$2,$3,$4::integer[],$5::integer[],$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-           CASE WHEN $16::text IS NULL THEN NULL ELSE 1 END, $18, true)
-         ON CONFLICT (scan_id, fingerprint) DO UPDATE SET
-           occurrence_count=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
-             THEN EXCLUDED.occurrence_count ELSE nv_exposure_observations.occurrence_count END,
-           occurrence_lines=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
-             THEN EXCLUDED.occurrence_lines ELSE nv_exposure_observations.occurrence_lines END,
-           occurrence_columns=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
-             THEN EXCLUDED.occurrence_columns ELSE nv_exposure_observations.occurrence_columns END,
-           truncated=CASE WHEN EXCLUDED.in_tree AND nv_exposure_observations.in_tree IS FALSE
-             THEN EXCLUDED.truncated ELSE nv_exposure_observations.truncated END,
-           in_tree=(nv_exposure_observations.in_tree IS NOT FALSE) OR EXCLUDED.in_tree,
-           introduced_commit=COALESCE(nv_exposure_observations.introduced_commit, EXCLUDED.introduced_commit),
-           introduced_at=CASE WHEN nv_exposure_observations.introduced_commit IS NULL
-             THEN EXCLUDED.introduced_at ELSE nv_exposure_observations.introduced_at END,
-           history_commits=COALESCE(nv_exposure_observations.history_commits, EXCLUDED.history_commits),
-           decoded_from=COALESCE(nv_exposure_observations.decoded_from, EXCLUDED.decoded_from)
-         RETURNING (xmax = 0) AS inserted`,
-        [
-          scanId, finding.fingerprint, finding.occurrenceCount, finding.lines, finding.columns,
-          finding.truncated,
-          finding.verification && finding.verification.state,
-          finding.verification && finding.verification.reason,
-          finding.verification && finding.verification.adapter,
-          finding.verification && finding.verification.subjectDigest,
-          finding.verification && finding.verification.observedAt,
-          finding.verification && finding.verification.freshnessDeadline,
-          finding.verification && finding.verification.retryAfterMs,
-          now,
-          finding.inTree,
-          finding.introducedCommit,
-          finding.introducedAt,
-          finding.decodedFrom
-        ]
-      );
-      if (finding.introducedCommit) {
-        const sighting = await client.query(
-          `INSERT INTO nv_exposure_history_sightings (scan_id, fingerprint, commit_sha)
-           VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING commit_sha`,
-          [scanId, finding.fingerprint, finding.introducedCommit]
-        );
-        if (rowsOf(sighting).length) {
-          await client.query(
-            `UPDATE nv_exposure_observations SET history_commits=(
-               SELECT count(*)::integer FROM nv_exposure_history_sightings
-                WHERE scan_id=$1 AND fingerprint=$2)
-             WHERE scan_id=$1 AND fingerprint=$2`,
-            [scanId, finding.fingerprint]
-          );
+    let written = 0;
+    for (const round of inRounds(normalized)) {
+      for (const batch of inBatches(round, OBSERVATION_BATCH)) {
+        for (const inTree of [true, false]) {
+          const sightings = batch.filter(finding => finding.inTree === inTree);
+          if (!sightings.length) continue;
+          await client.query(UPSERT_FINDINGS, [
+            scan.provider, scan.authority, scan.owner_login, scan.repo_name, scan.identity_key, now,
+            JSON.stringify(sightings.map(finding => ({
+              fingerprint: finding.fingerprint, fingerprint_key_version: finding.fingerprintKeyVersion,
+              rules_version: finding.rulesVersion, engine_version: finding.engineVersion,
+              rule: finding.rule, file_path: finding.path, placeholder: finding.placeholder,
+              /* The commit it can be read back at: the scan's own when it is in
+                 the tree, the one that introduced it when it is only in history. */
+              commit_sha: inTree ? scan.commit_sha : finding.introducedCommit
+            }))),
+            inTree
+          ]);
+        }
+        const observed = await client.query(UPSERT_OBSERVATIONS, [
+          scanId, now,
+          JSON.stringify(batch.map(finding => ({
+            fingerprint: finding.fingerprint, occurrence_count: finding.occurrenceCount,
+            occurrence_lines: finding.lines, occurrence_columns: finding.columns, truncated: finding.truncated,
+            verification_state: finding.verification ? finding.verification.state : null,
+            verification_reason: finding.verification ? finding.verification.reason : null,
+            verification_adapter: finding.verification ? finding.verification.adapter : null,
+            verification_subject_digest: finding.verification ? finding.verification.subjectDigest : null,
+            verification_observed_at: finding.verification ? finding.verification.observedAt : null,
+            verification_freshness_deadline: finding.verification ? finding.verification.freshnessDeadline : null,
+            verification_retry_after_ms: finding.verification ? finding.verification.retryAfterMs : null,
+            in_tree: finding.inTree, introduced_commit: finding.introducedCommit,
+            introduced_at: finding.introducedAt, decoded_from: finding.decodedFrom
+          })))
+        ]);
+        written += rowsOf(observed).filter(row => row.inserted).length;
+        const introduced = batch.filter(finding => finding.introducedCommit);
+        if (introduced.length) {
+          const gained = await client.query(RECORD_SIGHTINGS, [
+            scanId, JSON.stringify(introduced.map(finding => ({ fingerprint: finding.fingerprint, introduced_commit: finding.introducedCommit })))
+          ]);
+          const counted = rowsOf(gained).map(row => row.fingerprint);
+          if (counted.length) await client.query(COUNT_SIGHTINGS, [scanId, counted]);
         }
       }
-      const outcome = rowsOf(observation)[0];
-      if (outcome && outcome.inserted) written += 1;
     }
     return Object.freeze({ recorded: written, submitted: normalized.length });
   }, 'record observations');

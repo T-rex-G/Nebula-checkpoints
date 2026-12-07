@@ -305,8 +305,9 @@ assert(!workerLoads.has(path.join(QUASAR, 'client', 'credential-verification.ts'
 assert.deepEqual(resolving, [], 'nor resolve a ref: it is resolved once, on the request path');
 assert(statements.length >= 12, `the store's statements are found (${statements.length})`);
 assert.equal(observationUpdates.length, 1, 'an observation changes only to reconcile its deduplicated count');
-assert.match(observationUpdates[0], /^UPDATE nv_exposure_observations SET history_commits=\( ?SELECT count\(\*\)::integer FROM nv_exposure_history_sightings/);
-assert.match(observationUpdates[0], /WHERE scan_id=\$1 AND fingerprint=\$2$/);
+/* The count is of the sightings of the same scan and fingerprint, and it is set for the fingerprints named, of the scan named. */
+assert.match(observationUpdates[0], /^UPDATE nv_exposure_observations AS observed SET history_commits=\( ?SELECT count\(\*\)::integer FROM nv_exposure_history_sightings AS sighting WHERE sighting\.scan_id=observed\.scan_id AND sighting\.fingerprint=observed\.fingerprint\)/);
+assert.match(observationUpdates[0], /WHERE observed\.scan_id=\$1::uuid AND observed\.fingerprint = ANY\(\$2::text\[\]\)$/);
 assert.deepEqual(rewritten, [], 'a verification or a probe is evidence: never edited');
 assert.deepEqual(evidenceDeleted, [], 'observations, verifications and probes leave with their scan or finding, by cascade, and not otherwise');
 assert.deepEqual(unscoped, [], 'a statement on a scan or a finding carries its identity, the worker\'s claim, or a stated exception');

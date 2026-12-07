@@ -40,6 +40,7 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/corona-safety-persistence-server.test.js': 'test:multi-instance',
   'test/database-upkeep-postgres.test.js': 'test:database-resilience',
   'test/event-feed-postgres.test.js': 'test:database-resilience',
+  'test/exposure-recording-postgres.test.js': 'test:exposure-store',
   'test/exposure-store.test.js': 'test:exposure-store',
   'test/governance-activation-postgres.test.js': 'test:governance-lifecycle',
   'test/governance-lifecycle-postgres.test.js': 'test:governance-lifecycle',

@@ -207,3 +207,10 @@ it.
      the index is a migration.
 
    Nothing of Steps 1 to 7 is built.
+7. **The hosting Blueprint.** It follows a branch that no longer exists in
+   the repository, with automatic syncing on. So the Blueprint file on
+   `main` is not what it applies, and a branch pushed under the old name
+   would be applied to the production service without passing `main`'s
+   ruleset. The recommended correction is in
+   [PHASE_R_Q_PLAN.md](PHASE_R_Q_PLAN.md), section 6. It was read only;
+   nothing has been changed.

@@ -2,8 +2,9 @@
 
 **Status:** proposed on 5 December 2026. Revised on 6 December with the
 owner's decisions of that day, the hosted configuration as it was read, and
-the migration behaviour as it was measured. Nothing below runs without the
-owner's word.
+the migration behaviour as it was measured. Revised on 7 December after the
+design system (M7) and the database's Step 0 (M9), with the hosting Blueprint
+as it was read that day. Nothing below runs without the owner's word.
 
 Phase R is the dress rehearsal on isolated staging. Phase Q is the freeze and
 the final qualification. Phase H is the owner's decision. G0, the roadmap's
@@ -21,6 +22,8 @@ step.
 | Architecture mission, Phases A to G | Complete on PR #82; every head qualified by CI and Alpha.17's automated jobs |
 | Uranus 3.0 (PR #84) | Merged with both histories kept, improved (ADR-097) and qualified: [integration record](../../qualification/URANUS_3_0_INTEGRATION.md). PR #84 and its branch are untouched. |
 | The product's name | NebulaVisory (ADR-098). Identifiers that receivers, signatures, repositories or browsers already hold keep the earlier name. |
+| The design system | One system in black and white, with a light and a dark appearance and the device's own as the default (ADR-099, M7) |
+| The database | Step 0 of [DATA_ARCHITECTURE.md](DATA_ARCHITECTURE.md) is built, with no schema change (M9). The statements that set the runtime role are written out and have been run on no hosted database. |
 | Owner decisions recorded | ADR-087's React chrome deferred, not fulfilled; ADR-093's DOM deviations reviewed |
 | Owner decisions of 6 December | Production's auto-deploy is off. A ruleset protects `main`. The repository stays public for now. Renaming the repository or a branch, and an independent repository backup, are deferred. PR #84 and its history are kept. The product version stays as it is until the Beta transition is decided. |
 | Not yet done | Hosted (live) qualification, the manual assistive-technology check, Phase H |
@@ -65,6 +68,7 @@ reads them from repository variables.
 | Staging databases | PostgreSQL 17.12. The cohort branch and the restore branch are both at migration 032. Both are archived and their computes idle since October; they wake on a connection. Pooling is off on both endpoints. Six hours of history are kept. | Migration 033 on the cohort branch, by the operator, after a backup (section 3). |
 | Staging configuration | `4cb63c5` refuses to start with `NV_QUALIFICATION_CAPABILITIES` set, and it ran there, so the variable is already gone. This release requires no variable that `4cb63c5` did not. | Nothing new. The values themselves were not read. |
 | Production service | Auto-deploy is off. It runs `5326d2b` from `main` under the hosted profile, so in verify mode, against a database at 032. It builds with `npm ci --omit=dev`. | Nothing in Phase R. Before any deploy of this release: the build command (section 6). |
+| Hosting Blueprint | Read on 7 December. One Blueprint manages the production service and nothing else. Automatic syncing is on, and the branch it follows no longer exists in the repository. It last synced on 1 September. | Nothing in Phase R. Before any deploy of this release: the correction of section 6. |
 | `main` | A ruleset requires a pull request, resolved conversations, an up-to-date branch and 29 named checks, and forbids deletion and force-push. | Nothing. The two aggregate gates can replace the 29 names when the owner moves the rule ([RELEASE_SECURITY_GATES.md](../../release/RELEASE_SECURITY_GATES.md)). |
 
 ### What the owner does, in order
@@ -89,7 +93,11 @@ reads them from repository variables.
      `ALPHA17_RESTORE_TARGET_FINGERPRINT`.
 
    They are set in GitHub, never pasted into a conversation.
-4. **Back up, then migrate the staging cohort database** (section 3).
+4. **Back up, then migrate the staging cohort database** (section 3). The
+   runtime role's settings can be rehearsed in the same sitting: the
+   statements `scripts/db-role-settings.js` writes out, run on the staging
+   role and read back
+   ([DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md)).
 5. **Deploy the candidate** to both staging services, and record the restore
    service's new deploy id in `ALPHA17_RESTORE_APP_DEPLOY_ID`. Every
    candidate is a new deploy.
@@ -120,7 +128,7 @@ by `test/migrations-postgres.test.js`:
 | Release and database | What happens |
 |---|---|
 | The release is one migration ahead of the database | The process stays up and `/healthz` answers 200. `/readyz` answers 503 with `migration-mismatch`. The database is not changed. |
-| The operator then applies the migration | The running server does not look again: the mismatch stands until the process restarts. Restarted, `/readyz` answers 200. |
+| The operator then applies the migration | The running server looks again at its first readiness check or request fifteen seconds after the mismatch, and `/readyz` answers 200 with no restart. Before M9 the mismatch stood until the process restarted, and production's release, `5326d2b`, still behaves so. |
 | The release is one migration behind the database | The same refusal, for a migration it does not know. Production's release, `5326d2b`, has the same rule: its verifier, run with its own 32 migrations against a database at 033, refuses it. |
 | A server without the hosted profile (a local checkout, or a hand-built service) | It applies pending migrations itself on its first use of the database. |
 
@@ -130,7 +138,7 @@ verifies and does not apply.
 **Correction.** This plan said on 5 December that a merge into `main` would
 run migration 033 on production. It would not. A deploy of this release
 against a database at 032 would stay up and not be ready until the operator
-had applied 033 and the service had restarted.
+had applied 033. Since M9 it then becomes ready by itself.
 
 ### The order, wherever a migration is pending
 
@@ -141,7 +149,8 @@ had applied 033 and the service had restarted.
    (`scripts/alpha-db.js migrate --backup-manifest ...`), on the direct host:
    the migrator takes a session lock, which a pooled connection does not
    keep.
-3. **Deploy the release at once**, or restart it if it is already deployed.
+3. **Deploy the release at once**, if it is not deployed already; one
+   deployed before its migration becomes ready by itself.
    The release still running is now behind its database. It goes on
    answering until it next opens a connection, which it does after any idle
    disconnection, and then it reports the mismatch.
@@ -236,6 +245,10 @@ These hold by tests rather than by hosted observation:
 | ADR-093: DOM deviations | Reviewed by the owner; each is held by a spec |
 | Production builds with `npm ci --omit=dev` | **Before any deploy of this release.** That build makes no page, and the server refuses to start without one. Auto-deploy is off since 6 December, so a merge no longer deploys; the build command is changed before the owner deploys. |
 | Production's database is at 032 | Migration 033 is the operator's act, in the order of section 3, immediately before the deploy. Nothing applies it on its own. |
+| The Blueprint follows a branch that no longer exists, with automatic syncing on | Two effects. The Blueprint file on `main` is not what the Blueprint applies, so merging this release changes no build command. And a branch pushed under the old name would have its Blueprint file applied to the production service without passing `main`'s ruleset. **Recommended, for the owner:** turn automatic syncing off and point the Blueprint at `main`; that makes a plan, which should show the build command and nothing else; review it, and approve it as the first step of the production deploy. Setting the build command on the service by hand does the first without the second. Nothing has been changed. |
+| The staging services are not in any Blueprint | Their build command and health check path are set by hand (section 2). |
+| The runtime role's settings are set on no hosted database | The service asks for its limits as it connects and logs what a session lacks. Setting them is four statements on a live role: the operator's act, on the owner's word, rehearsed on staging first. |
+| Each instance holds up to five database connections, where it held three | Two pools since M9: three for requests and two for background work. One instance of each hosted service runs. |
 | No rollback across a migration | A release is refused by a database one migration ahead of it (section 3). The way back is a repair forward, or the database from before the migration. |
 | The ruleset names 29 checks one by one | A thirteenth browser slice would be required by nothing. The aggregate gates close that; moving the rule to them is the owner's. |
 | The repository is public; the project is proprietary, with no licence by decision | The owner keeps it public for now. The source is visible though not licensed. Infrastructure identifiers and the roadmap stay out of the repository. |
@@ -291,8 +304,10 @@ steps.
 H is GO or NO-GO on the frozen candidate. It covers:
 
 - merging PR #82 into `main`;
-- deploying it to production: the build command first, then the backup, the
-  migration and the deploy, in the order of section 3;
+- deploying it to production: the build command first, by the Blueprint's
+  corrected plan or by hand (section 6), then the backup, the migration and
+  the deploy, in the order of section 3;
+- setting the runtime role's settings on the production database;
 - what happens to PR #84, whose work PR #82 now carries;
 - the version identity.
 

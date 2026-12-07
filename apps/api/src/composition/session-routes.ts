@@ -99,9 +99,14 @@ export function registerSessionSurface(app: Application, release: Release, setti
   registerProviderRateRoute(app, { auth: guards.auth, capabilityAccess, account: accountOf, fail: sendFailure, gh: github.gh });
   registerWorkspacePostureRoutes(app, {
     providerSessionAccess: guards.providerSessionAccess, capabilityAccess, auth: guards.auth, account: accountOf, fail: sendFailure,
-    gh: github.gh, dbReady: core.ready, pool: core.pool, identityKey, normalizePolicyScope,
+    /*
+     * The reads across a whole workspace -- the recovery points, the audit history and exposure -- go through the
+     * background pool, so the slow one among them takes no connection a request is waiting for. The count of the
+     * reader's own merges this week is a request's read, and stays one.
+     */
+    gh: github.gh, dbReady: core.ready, pool: core.background, identityKey, normalizePolicyScope,
     databaseConfigured, maintenance, hostedAlpha: secrets.hostingProfile === 'hosted-alpha',
-    auditHistory: () => core.codeAudit.history(), exposureService: core.exposure.exposureService, governanceStore: core.governance.ensureGovernanceStore,
+    auditHistory: () => core.codeAudit.workspaceHistory(), exposureService: core.exposure.workspaceService, governanceStore: core.governance.ensureGovernanceStore,
     severityOf: exposureSeverityOf, displayPath: safeDisplayPath, triageVocabulary: auditTriage.VOCABULARY
   });
 }

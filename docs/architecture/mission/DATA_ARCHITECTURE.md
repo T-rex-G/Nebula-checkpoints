@@ -457,6 +457,10 @@ check that can fail.
 | `jit = off` and the limits on the runtime role | VOL-3 | the role's settings, read back |
 | A second pool for background work | JOB-3 | ordinary requests' wait under a slow read |
 
+Step 0 is built (M9 in the [ledger](LEDGER.md), which names the check that holds each row).
+The sixth row is built as far as the application reaches: the statements that set the role are
+written out by `scripts/db-role-settings.js` and run by an operator, on the owner's word.
+
 **Step 1. Indexes, without blocking.** The migrator learns to run a marked migration outside a
 transaction (D8). Then: the index the event feed needs, the index for
 `nv_exposure_scans.parent_scan_id`, and one led by the identity for recovery points.

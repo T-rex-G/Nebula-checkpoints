@@ -74,6 +74,8 @@ export const CODE_AUDIT_STORES: CodeAuditStores = Object.freeze({
 export interface CodeAuditDeps {
   readonly databaseConfigured: boolean;
   pool(): TransactionalPool;
+  /* The pool background work uses: the reads across a whole workspace go through it. */
+  backgroundPool(): TransactionalPool;
   identityKey(account: unknown): string;
   /* The provider transport, for the pull request a gate is read for. */
   gh(account: unknown, apiPath: string): Promise<unknown>;
@@ -130,6 +132,8 @@ export interface RunAuditInput extends RepositoryTarget {
 export interface CodeAuditService {
   readonly jobs: AuditJobs<unknown>;
   history(): CodeAuditHistory | null;
+  /* The same history for a read across a whole workspace, through the background pool. */
+  workspaceHistory(): CodeAuditHistory | null;
   watch(): ReturnType<typeof createAuditWatch> | null;
   triage(): CodeAuditTriage | null;
   runAudit(input: RunAuditInput): Promise<Record<string, unknown>>;
@@ -205,6 +209,7 @@ export function createCodeAuditService(deps: CodeAuditDeps): CodeAuditService {
   const stores = deps.stores || CODE_AUDIT_STORES;
   const jobs = createAuditJobs<unknown>();
   let history: CodeAuditHistory | null = null;
+  let acrossWorkspace: CodeAuditHistory | null = null;
   let watch: ReturnType<typeof createAuditWatch> | null = null;
   let triage: CodeAuditTriage | null = null;
 
@@ -212,6 +217,12 @@ export function createCodeAuditService(deps: CodeAuditDeps): CodeAuditService {
     if (!deps.databaseConfigured) return null;
     if (!history) history = stores.history(deps.pool());
     return history;
+  };
+  /* The kept history over the background pool: the Overview's and the inbox's reads of every repository at once. */
+  const workspaceHistory = (): CodeAuditHistory | null => {
+    if (!deps.databaseConfigured) return null;
+    if (!acrossWorkspace) acrossWorkspace = stores.history(deps.backgroundPool());
+    return acrossWorkspace;
   };
   const auditWatch = (): ReturnType<typeof createAuditWatch> | null => {
     const kept = auditHistory();
@@ -374,7 +385,7 @@ export function createCodeAuditService(deps: CodeAuditDeps): CodeAuditService {
   };
 
   return {
-    jobs, history: auditHistory, watch: auditWatch, triage: auditTriage,
+    jobs, history: auditHistory, workspaceHistory, watch: auditWatch, triage: auditTriage,
     runAudit, recordAudit, triageForAccount, readPullFacts, mergeGateFor, gatePolicies
   };
 }

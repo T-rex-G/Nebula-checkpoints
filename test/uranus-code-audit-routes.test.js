@@ -322,6 +322,30 @@ process.exitCode = 1;
   } finally {
     await h.close();
   }
+  /*
+   * The reads across a whole workspace have a history of their own, over the
+   * background pool and built once; a repository's reads keep theirs, over
+   * the request pool; and with no database there is neither.
+   */
+  {
+    const built = [];
+    const pools = { requests: { name: 'requests' }, background: { name: 'background' } };
+    const make = databaseConfigured => createCodeAuditService({
+      databaseConfigured, pool: () => pools.requests, backgroundPool: () => pools.background,
+      identityKey: () => 'key', gh: async () => null, dbReady: async () => true, governanceStore: () => ({}), resolveAuthorization: async () => null, reader: {},
+      stores: { history: pool => { built.push(pool); return { over: pool }; }, triage: () => ({}) }
+    });
+    const service = make(true);
+    assert.strictEqual(service.workspaceHistory().over, pools.background);
+    assert.strictEqual(service.workspaceHistory(), service.workspaceHistory(), 'one history for the reads across a workspace');
+    assert.strictEqual(service.history().over, pools.requests);
+    assert.notStrictEqual(service.history(), service.workspaceHistory());
+    assert.deepStrictEqual(built, [pools.background, pools.requests], 'each built once, over its own pool');
+    const without = make(false);
+    assert.deepStrictEqual([without.workspaceHistory(), without.history()], [null, null]);
+    assert.deepStrictEqual(built.length, 2, 'and with no database no pool is asked for');
+  }
+
   console.log('uranus code-audit routes tests passed');
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exit(1); });

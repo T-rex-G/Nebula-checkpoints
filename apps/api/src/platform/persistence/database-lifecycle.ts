@@ -1,6 +1,10 @@
 /*
- * The database's lifecycle: the server's one pool, whether the store behind it
- * is ready, and the upkeep a ready store is given.
+ * The database's lifecycle: the server's two pools, whether the store behind
+ * them is ready, and the upkeep a ready store is given.
+ *
+ * Requests have one pool. Background work -- the upkeep here, a scan's
+ * worker, the reads across a whole workspace -- has another, opened when it
+ * is first used, so neither waits on the other (database-pool.ts).
  *
  * Readiness is one promise, shared by every caller while it is pending, so a
  * burst of requests on a cold start migrates the store once. A failure clears
@@ -38,8 +42,8 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   readonly productName: string;
   readonly eventRetentionDays: number;
   readonly sessionRetentionDays: number;
-  /* Opens the pool (database-pool.ts); its callback reports a connection lost while idle. */
-  readonly openPool: (connectionString: string, onIdleError: (error: unknown) => void) => P;
+  /* Opens a pool for its purpose (database-pool.ts); its callback reports a connection lost while idle. */
+  readonly openPool: (connectionString: string, onIdleError: (error: unknown) => void, purpose: 'requests' | 'background') => P;
   readonly migrations: {
     readonly load: (directory: string) => readonly Migration[];
     readonly run: (client: PoolClient, options: MigrationOptions) => Promise<{ readonly applied: readonly string[]; readonly total: number }>;
@@ -55,8 +59,10 @@ export type DatabaseReadiness = ReturnType<typeof databaseReadiness>;
 export type ReadinessLoss = 'unavailable' | 'waking' | 'migration-mismatch';
 
 export interface DatabaseLifecycle<P extends LifecyclePool> {
-  /* The pool, opened on first use. */
+  /* The pool requests use, opened on first use. */
   pool(): P;
+  /* The pool background work uses, opened on first use. */
+  background(): P;
   /* Whether the store is ready, initializing it when it is not and the backoff has passed. */
   ready(): Promise<boolean>;
   /* The store has been lost: forget that it was ready, and say why. */
@@ -65,7 +71,7 @@ export interface DatabaseLifecycle<P extends LifecyclePool> {
   readiness(): DatabaseReadiness;
   /* The latest migration this release carries, or, once verified, the one it expects. */
   migration(): string;
-  /* Closes the pool, if one was ever opened. */
+  /* Closes each pool that was ever opened. */
   close(): Promise<void>;
 }
 
@@ -76,6 +82,7 @@ const SQLSTATE = /^[A-Z0-9]{5}$/;
 export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseLifecycleDeps<P>): DatabaseLifecycle<P> {
   const { databaseUrl, migrationMode, migrationsDirectory, productName } = deps;
   let opened: P | null = null;
+  let openedBackground: P | null = null;
   let pending: Promise<boolean> | null = null;
   let retryAfter = 0;
   let generation = 0;
@@ -93,16 +100,22 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   });
   let migration = deps.migrations.load(migrationsDirectory).at(-1)?.id || '';
 
+  /* A connection of either pool lost while idle: the store is behind both, so it is forgotten for both. */
+  function idleLoss(error: unknown): void {
+    invalidate('unavailable');
+    const code = error && (error as { readonly code?: unknown }).code;
+    console.error(JSON.stringify({ t: new Date().toISOString(), event: 'database-idle-disconnect',
+      code: SQLSTATE.test(String(code || '')) ? code : 'DB_CONNECTION_FAILED' }));
+  }
+
   function pool(): P {
-    if (!opened) {
-      opened = deps.openPool(databaseUrl, error => {
-        invalidate('unavailable');
-        const code = error && (error as { readonly code?: unknown }).code;
-        console.error(JSON.stringify({ t: new Date().toISOString(), event: 'database-idle-disconnect',
-          code: SQLSTATE.test(String(code || '')) ? code : 'DB_CONNECTION_FAILED' }));
-      });
-    }
+    if (!opened) opened = deps.openPool(databaseUrl, idleLoss, 'requests');
     return opened;
+  }
+
+  function background(): P {
+    if (!openedBackground) openedBackground = deps.openPool(databaseUrl, idleLoss, 'background');
+    return openedBackground;
   }
 
   /*
@@ -171,7 +184,8 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   /*
    * Events and sessions past their retention, and idempotency keys past their
    * day (retention.ts): one table after another, each in batches, on one
-   * connection at a time. A table that fails is reported and the next is
+   * connection of the background pool at a time, so a sweep never takes a
+   * connection a request is waiting for. A table that fails is reported and the next is
    * still swept. A round that finds the last one still running leaves it to
    * finish. A table that took more than one statement had a backlog, and the
    * log says how much of it went.
@@ -182,7 +196,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     try {
       for (const rule of rules) {
         try {
-          const outcome = await sweep(pool(), rule);
+          const outcome = await sweep(background(), rule);
           if (outcome.statements > 1) {
             console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-retention-backlog',
               table: outcome.table, removed: outcome.removed, statements: outcome.statements }));
@@ -257,10 +271,11 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
 
   return {
     pool,
+    background,
     ready,
     invalidate,
     readiness: () => readiness,
     migration: () => migration,
-    async close() { if (opened) await opened.end(); }
+    async close() { await Promise.all([opened, openedBackground].flatMap(each => (each ? [each.end()] : []))); }
   };
 }

@@ -26,8 +26,12 @@
  * -- so a nudge can never overlap two scans; it only stops a reader waiting up
  * to a poll interval for work that was ready.
  *
- * The routes read the scans through the store the worker writes; without the
- * configured database there is none, and each route says so with 503
+ * Two stores over one database. The worker writes through a store over the
+ * background pool, where a scan's session is resolved and the reads across a
+ * whole workspace go too; a repository's routes read and write through a
+ * store over the request pool. A scan's long recording and a slow read then
+ * take no connection a request is waiting for. Without the configured
+ * database there is neither, and each route says so with 503
  * EXPOSURE_DATABASE_REQUIRED. Stopping hands back the scan in flight: it has
  * sent nothing irreversible, and an abandoned scan is recovered when its lease
  * expires, but finishing the one in hand is cheaper than reading the
@@ -48,6 +52,8 @@ type ResolvedAccount = Readonly<Record<string, unknown>>;
 export interface ExposureHostDeps {
   readonly databaseConfigured: boolean;
   readonly pool: () => NonNullable<ExposureStoreOptions['pool']>;
+  /* The pool background work uses: a scan's worker and its session, and the reads across a workspace. */
+  readonly backgroundPool: () => NonNullable<ExposureStoreOptions['pool']>;
   /* The deployment's capability document, and which of its deployments this is. */
   readonly capabilityDocument: unknown;
   readonly deployment: string;
@@ -60,6 +66,8 @@ export interface ExposureHostDeps {
 export function createExposureHost(deps: ExposureHostDeps) {
   let worker: ExposureWorker | null = null;
   let store: ExposureStore | null = null;
+  /* The store over the background pool: the worker's, and the one a read across a workspace goes through. */
+  let backgroundStore: ExposureStore | null = null;
 
   function exposureScanningAvailable(): boolean {
     const document = deps.capabilityDocument as { readonly providers?: Readonly<Record<string, unknown>> } | null | undefined;
@@ -74,14 +82,13 @@ export function createExposureHost(deps: ExposureHostDeps) {
 
   async function resolveExposureSession(input: ExposureSessionInput) {
     if (!deps.databaseConfigured) return null;
-    return resolveStoredExposureSession(input, { ...deps.session, pool: deps.pool() });
+    return resolveStoredExposureSession(input, { ...deps.session, pool: deps.backgroundPool() });
   }
 
   function ensureExposureWorker(): ExposureWorker | null {
     if (worker || !deps.databaseConfigured || deps.shuttingDown() || !exposureScanningAvailable()) return worker;
-    store = new ExposureStore({ pool: deps.pool(), cursorKey: deps.fingerprintKey });
     worker = startExposureWorker({
-      store,
+      store: background(),
       reader: exposureReader,
       fingerprintKey: deps.fingerprintKey,
       sessionResolver: resolveExposureSession,
@@ -100,14 +107,30 @@ export function createExposureHost(deps: ExposureHostDeps) {
     }
   }
 
-  function exposureService(): ExposureStore {
+  function background(): ExposureStore {
+    if (!backgroundStore) backgroundStore = new ExposureStore({ pool: deps.backgroundPool(), cursorKey: deps.fingerprintKey });
+    return backgroundStore;
+  }
+
+  function required(): void {
     if (!deps.databaseConfigured) {
       throw Object.assign(new Error('Exposure scanning requires the configured PostgreSQL DATABASE_URL'), {
         status: 503, code: 'EXPOSURE_DATABASE_REQUIRED'
       });
     }
+  }
+
+  /* The store a repository's routes read and write through, on the request pool. */
+  function exposureService(): ExposureStore {
+    required();
     if (!store) store = new ExposureStore({ pool: deps.pool(), cursorKey: deps.fingerprintKey });
     return store;
+  }
+
+  /* The store the reads across a whole workspace go through, on the background pool. */
+  function workspaceService(): ExposureStore {
+    required();
+    return background();
   }
 
   /* The scan in flight, for shutdown to wait on; nothing when no worker started. */
@@ -115,7 +138,7 @@ export function createExposureHost(deps: ExposureHostDeps) {
     return worker ? worker.stop() : null;
   }
 
-  return { exposureScanningAvailable, resolveExposureSession, ensureExposureWorker, nudgeExposureWorker, exposureService, stop };
+  return { exposureScanningAvailable, resolveExposureSession, ensureExposureWorker, nudgeExposureWorker, exposureService, workspaceService, stop };
 }
 
 export type ExposureHost = ReturnType<typeof createExposureHost>;

@@ -52,7 +52,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   const alphaConfig = env.alphaAccess;
   const localSessionPolicy = createLocalSessionPolicy();
 
-  /* The one pool, the store's readiness and its upkeep; once the store is ready, the alpha's privacy retention starts. */
+  /* The request pool and the background pool, the store's readiness and its upkeep; once the store is ready, the alpha's privacy retention starts. */
   const database = createDatabaseLifecycle({
     databaseUrl: env.databaseUrl, migrationMode: secrets.databaseMigrationMode, migrationsDirectory: path.join(release.root, 'db', 'migrations'),
     productName: PRODUCT_NAME, eventRetentionDays: env.eventRetentionDays, sessionRetentionDays: env.sessionRetentionDays,
@@ -60,7 +60,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
     onReady: () => alphaPrivacyRetention.start(),
     sessionDifferences: async client => settingDifferences(await readSessionSettings(client))
   });
-  const { pool, ready } = database;
+  const { pool, background, ready } = database;
   const { apiRateLimitStore, durableSingleUseStore } = createDurableStores({ databaseConfigured, pool });
   const githubAppRecords = createGithubAppRecords({ alphaEnabled: alphaConfig.enabled, ready, pool });
   const { seal, unseal } = createSessionSeal(secrets.keys.sessionContent);
@@ -75,6 +75,14 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   }) : null;
   const alphaPrivacyStore = alphaConfig.enabled ? new AlphaPrivacyStore({
     pool: storePool, sessionCodec: { encode: seal, decode: unseal, identityKey }
+  }) : null;
+  /* The same store over the background pool, for the retention sweep: it is upkeep, and takes no connection a request is waiting for. */
+  const alphaPrivacySweeps = alphaConfig.enabled ? new AlphaPrivacyStore({
+    pool: {
+      connect: () => background().connect(),
+      query: (...args: [text: string, values?: unknown[]]) => background().query(...args)
+    },
+    sessionCodec: { encode: seal, decode: unseal, identityKey }
   }) : null;
   const writeCookie = createSessionCookieWriter(() => process.env.NODE_ENV === 'production');
   /* Ends the live streams the sessions named hold open. */
@@ -135,10 +143,10 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   });
   const authorizationResolver = createAuthorizationResolver({ request: async ({ account, apiPath }) => github.gh(account, apiPath) });
   /* The alpha's privacy retention, started once the store is ready. */
-  const alphaPrivacyRetention = createAlphaPrivacyRetention({ config: alphaConfig, store: alphaPrivacyStore });
+  const alphaPrivacyRetention = createAlphaPrivacyRetention({ config: alphaConfig, store: alphaPrivacySweeps });
   /* Exposure scanning's life in this process: the worker, a scan's session, and the store the routes read. */
   const exposure = createExposureHost({
-    databaseConfigured, pool, capabilityDocument: release.capabilityDocument, deployment: DEPLOYMENT_PROFILE,
+    databaseConfigured, pool, backgroundPool: background, capabilityDocument: release.capabilityDocument, deployment: DEPLOYMENT_PROFILE,
     fingerprintKey: secrets.keys.exposureFingerprint, shuttingDown,
     session: {
       unseal, identityKey, providerAuthority, resolveAccount, alphaEnabled: alphaConfig.enabled,
@@ -162,12 +170,12 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   });
   /* Uranus's repository audit, its kept history and watch, the team's decisions and the merge gate; the governed merge, sign-out and shutdown reach it as well as its routes. */
   const codeAudit = createCodeAuditService({
-    databaseConfigured, pool, identityKey, gh: github.gh, dbReady: ready, governanceStore: governance.ensureGovernanceStore,
+    databaseConfigured, pool, backgroundPool: background, identityKey, gh: github.gh, dbReady: ready, governanceStore: governance.ensureGovernanceStore,
     resolveAuthorization: input => authorizationResolver.resolve(input), reader: exposureReader
   });
 
   return {
-    database, pool, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore,
+    database, pool, background, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore,
     writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
     shutdown, governance, mutationGateway, github, authorizationResolver, exposure, capabilities, recovery, codeAudit
   };

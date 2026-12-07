@@ -6,9 +6,10 @@
  * What a fake pool cannot say: whether the statements a sweep sends remove
  * what is past its keeping and nothing else, whether a backlog larger than
  * one statement can clear is cleared, what two instances sweeping at once do
- * to each other, and whether a role set as the runtime role's settings say
- * gives its sessions those settings. Each part states what it holds, and
- * builds what it needs in a database of its own, dropped when it ends.
+ * to each other, whether a role set as the runtime role's settings say
+ * gives its sessions those settings, and whether slow background work leaves
+ * requests their connections. Each part states what it holds, and builds
+ * what it needs in a database of its own, dropped when it ends.
  */
 
 const assert = require('assert');
@@ -17,7 +18,7 @@ const path = require('path');
 const { Client, Pool } = require('pg');
 const { runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
-const { createDatabasePool, DATABASE_BUDGETS } = require('../apps/api/src/platform/persistence/database-pool.ts');
+const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
 const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const roleSettingsTool = require('../scripts/db-role-settings.js');
@@ -297,13 +298,109 @@ async function aRoleSetGivesItsSessionsTheSettings() {
   }
 }
 
+/*
+ * Two pools, and what each keeps from the other.
+ *
+ * One pool of three connections served everything: with each of them held by
+ * a slow read across a workspace, an ordinary request waited for one to come
+ * back. Here the server's own lifecycle opens its pools on a real database.
+ * Slow reads -- more of them than the background pool has connections -- are
+ * given to the background pool, and ordinary requests through the request
+ * pool are answered meanwhile without a wait. The same slow reads given to
+ * the request pool make the same request wait as long as a read takes, which
+ * is what the first measure is a measure of. And with both pools as busy as
+ * they can be, the instance holds the connections its budget says, and at no
+ * moment more.
+ */
+async function slowBackgroundWorkLeavesRequestsTheirConnections() {
+  const scratch = await scratchDatabase();
+  const saved = { log: console.log, error: console.error };
+  const errors = [];
+  console.log = () => {};
+  console.error = (...args) => errors.push(args.join(' '));
+  const lifecycle = createDatabaseLifecycle({
+    databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'NebulaVisory',
+    eventRetentionDays: 90, sessionRetentionDays: 35, openPool: createDatabasePool,
+    migrations: { load: require('../apps/api/src/platform/persistence/migrations.ts').loadMigrations, run: runMigrations, verify: verifyMigrations }
+  });
+  const admin = new Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  /* What this instance holds on the server, and how much of it is a slow read in flight. */
+  const held = async () => (await admin.query(`SELECT count(*)::int AS connections, count(*) FILTER (WHERE state = 'active' AND query LIKE 'SELECT pg_sleep%')::int AS slow
+    FROM pg_stat_activity WHERE datname = $1`, [scratch.name])).rows[0];
+  const until = async (label, reached) => {
+    for (const end = Date.now() + 5000; Date.now() < end;) {
+      if (await reached()) return;
+      await sleep(10);
+    }
+    assert.fail(`never reached: ${label}`);
+  };
+  const SLOW = 1.2;
+  const slowReads = (pool, count, seconds = SLOW) => Array.from({ length: count }, () => pool.query('SELECT pg_sleep($1)', [seconds]));
+  const ordinary = async pool => {
+    const started = process.hrtime.bigint();
+    await pool.query('SELECT count(*) FROM nv_sessions');
+    return Number(process.hrtime.bigint() - started) / 1e6;
+  };
+  try {
+    assert.strictEqual(await lifecycle.ready(), true);
+    const requests = lifecycle.pool();
+    const background = lifecycle.background();
+    assert.notStrictEqual(requests, background);
+    assert.deepStrictEqual([requests.options.max, background.options.max], [DATABASE_BUDGETS.max, BACKGROUND_BUDGETS.max]);
+    /* The first sweep is over, and each of the request pool's connections has been opened. */
+    await until('the first upkeep is done', async () => (await held()).slow === 0 && background.waitingCount === 0 && background.idleCount === background.totalCount);
+    await Promise.all(Array.from({ length: DATABASE_BUDGETS.max }, () => ordinary(requests)));
+    const unloaded = [];
+    for (let round = 0; round < 20; round += 1) unloaded.push(await ordinary(requests));
+
+    /* Three times as many slow reads as the background pool has connections: two run, four wait their turn in the pool. */
+    const reads = slowReads(background, BACKGROUND_BUDGETS.max * 3);
+    await until('the background pool is full of slow reads', async () => (await held()).slow === BACKGROUND_BUDGETS.max);
+    const loaded = [];
+    for (let round = 0; round < 20; round += 1) loaded.push(...await Promise.all(Array.from({ length: DATABASE_BUDGETS.max }, () => ordinary(requests))));
+    assert.strictEqual((await held()).slow, BACKGROUND_BUDGETS.max, 'the slow reads ended before the requests were measured, so nothing was measured');
+    assert(background.waitingCount >= BACKGROUND_BUDGETS.max, 'no slow read was waiting for the background pool');
+    const worst = Math.max(...loaded);
+    assert(worst < SLOW * 1000 / 4, `an ordinary request waited ${worst.toFixed(0)} ms while slow reads held the background pool (unloaded: ${Math.max(...unloaded).toFixed(0)} ms at worst)`);
+
+    /* Both pools as busy as they can be: the budget's five connections, and at no sample more. */
+    const busy = slowReads(requests, DATABASE_BUDGETS.max * 2, 0.4);
+    const seen = [];
+    await until('both pools are full', async () => {
+      const now = await held();
+      seen.push(now);
+      return now.slow === CONNECTIONS_AN_INSTANCE;
+    });
+    for (let sample = 0; sample < 20; sample += 1) { seen.push(await held()); await sleep(15); }
+    assert.strictEqual(Math.max(...seen.map(now => now.connections)), CONNECTIONS_AN_INSTANCE, 'the instance held other than the connections its budget says');
+    assert.strictEqual(CONNECTIONS_AN_INSTANCE, DATABASE_BUDGETS.max + BACKGROUND_BUDGETS.max);
+    await Promise.all([...reads, ...busy]);
+
+    /* What the measure is of: the same slow reads through the request pool, and the same request waits for one to end. */
+    const through = slowReads(requests, DATABASE_BUDGETS.max);
+    await until('the request pool is full of slow reads', async () => (await held()).slow === DATABASE_BUDGETS.max);
+    const waited = await ordinary(requests);
+    await Promise.all(through);
+    assert(waited > SLOW * 1000 / 2, `with the slow reads in the request pool a request waited only ${waited.toFixed(0)} ms, so the measure above shows nothing`);
+    assert.deepStrictEqual(errors, []);
+  } finally {
+    console.log = saved.log;
+    console.error = saved.error;
+    await admin.end();
+    await lifecycle.close();
+    await scratch.drop();
+  }
+}
+
 async function main() {
   await removesWhatIsPastItsKeepingAndNothingElse();
   await clearsABacklogOneStatementCannot();
   await twoInstancesSweepWithoutMeeting();
   await theLifecycleSweepsItsBacklog();
   await aRoleSetGivesItsSessionsTheSettings();
-  console.log('database upkeep tests passed (retention removes what is past its keeping and nothing else, clears a backlog one statement cannot, and is shared by two instances; a role set gives its sessions the settings)');
+  await slowBackgroundWorkLeavesRequestsTheirConnections();
+  console.log('database upkeep tests passed (retention removes what is past its keeping and nothing else, clears a backlog one statement cannot, and is shared by two instances; a role set gives its sessions the settings; slow background work leaves requests their connections, inside the instance\'s budget of connections)');
 }
 
 main().catch(error => {

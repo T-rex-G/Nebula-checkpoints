@@ -193,8 +193,17 @@ it.
    investigated: the migration history, the schema, every statement, and
    measurements on synthetic workspaces
    ([DATA_ARCHITECTURE.md](DATA_ARCHITECTURE.md)). It gives the findings, a
-   target in ten decisions, and the way there in steps. Nothing in it is
-   built. Its Step 0 is seven corrections with no schema change, two of them
-   limits the product will meet on its own: the event feed reads every event
-   of a tenant for each page, and retention stops for good once it falls
-   behind.
+   target in ten decisions, and the way there in steps. Its Step 0, seven
+   corrections with no schema change, is built (M9 in the
+   [ledger](LEDGER.md)): among them retention that clears a backlog, an
+   event feed an index can serve, and a second pool so background work
+   takes no connection a request waits for. Two things of Step 0 remain
+   the owner's:
+   - **The runtime role's settings.** Four `ALTER ROLE` statements, run by
+     an operator on the live database
+     ([DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md)).
+     Until then the server logs which of them a session lacks.
+   - **Step 1's index for the event feed.** The statement is ready for it;
+     the index is a migration.
+
+   Nothing of Steps 1 to 7 is built.

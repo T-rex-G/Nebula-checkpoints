@@ -11,7 +11,7 @@
 const assert = require('assert');
 const path = require('path');
 const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
-const { createDatabasePool, DATABASE_BUDGETS } = require('../apps/api/src/platform/persistence/database-pool.ts');
+const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
 const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
 
@@ -23,6 +23,7 @@ function harness(options = {}) {
   const pending = [];
   const deferred = label => new Promise((resolve, reject) => pending.push({ label, resolve, reject }));
   let idle = null;
+  let backgroundIdle = null;
   let clients = 0;
   const pool = {
     connect() {
@@ -32,8 +33,14 @@ function harness(options = {}) {
         return { id, release() { calls.push(['release', id]); } };
       });
     },
-    query(text, values) { calls.push(['query', text, values]); return deferred('query'); },
+    query(text, values) { calls.push(['request-query', text, values]); return deferred('request-query'); },
     end() { calls.push(['end']); return Promise.resolve(); }
+  };
+  /* The pool background work uses: what the upkeep sends goes through here, recorded as it always was. */
+  const background = {
+    connect() { calls.push(['background-connect']); return deferred('background-connect'); },
+    query(text, values) { calls.push(['query', text, values]); return deferred('query'); },
+    end() { calls.push(['end-background']); return Promise.resolve(); }
   };
   const migrations = {
     load(directory) { calls.push(['load', directory]); return options.migrations || [{ id: '001_sessions' }, { id: '023_exposure_verifications' }]; },
@@ -51,7 +58,11 @@ function harness(options = {}) {
     productName: 'NebulaVisory',
     eventRetentionDays: 90,
     sessionRetentionDays: 35,
-    openPool(url, onIdleError) { calls.push(['open', url]); idle = onIdleError; return pool; },
+    openPool(url, onIdleError, purpose) {
+      if (purpose === 'background') { calls.push(['open-background', url]); backgroundIdle = onIdleError; return background; }
+      assert.strictEqual(purpose, 'requests');
+      calls.push(['open', url]); idle = onIdleError; return pool;
+    },
     migrations,
     onReady: () => { readyCalls += 1; },
     ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {})
@@ -63,7 +74,7 @@ function harness(options = {}) {
     if (fail) item.reject(answer); else item.resolve(answer);
     for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
   };
-  return { lifecycle, calls, pending, settle, idle: error => idle(error), readyCalls: () => readyCalls };
+  return { lifecycle, calls, pending, settle, idle: error => idle(error), backgroundIdle: error => backgroundIdle(error), pool, background, readyCalls: () => readyCalls };
 }
 
 const world = { now: 1_700_000_000_000, timers: [], logs: [] };
@@ -124,7 +135,8 @@ async function main() {
       assert.deepStrictEqual(logged.map(entry => entry.db), ['Applied database migration 023_exposure_verifications', 'NebulaVisory intelligence store ready']);
       assert.deepStrictEqual([logged[1].migrationsApplied, logged[1].migrationsTotal], [2, 23]);
       assert(logged.every(entry => /^\d{4}-\d{2}-\d{2}T/.test(entry.t)));
-      /* The upkeep: one table after another, a batch a statement, each with its own retention. */
+      /* The upkeep: one table after another, a batch a statement, each with its own retention -- through the background pool, opened for it, and never the pool requests use. */
+      assert.deepStrictEqual(calls.slice(5, 6), [['open-background', URL]], 'the background pool is opened when the upkeep first needs it');
       const swept = () => calls.slice(5).filter(call => call[0] === 'query').map(call => [/FROM (nv_\w+) WHERE/.exec(call[1])[1], call[2]]);
       const nothing = { rows: [{ found: 0, removed: 0 }] };
       assert.deepStrictEqual(swept(), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'one statement at a time');
@@ -154,6 +166,8 @@ async function main() {
       await h.settle('query', nothing);
       world.timers[0].callback();
       assert.strictEqual(swept().length, 8, 'and the round after a finished one runs');
+      assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');
+      assert.strictEqual(calls.filter(call => call[0] === 'open-background').length, 1, 'one background pool, however many rounds');
     }
 
     /* A table whose sweep fails is reported by its name and the failure's message, and the tables after it are still swept. */
@@ -409,9 +423,44 @@ async function main() {
       assert.strictEqual(h.calls.filter(call => call[0] === 'query').length, 1, 'one sweep, on its first statement');
       assert.strictEqual(h.readyCalls(), 2, 'the ready hook is told each time; what it starts, it starts once');
       assert.strictEqual(h.lifecycle.pool(), h.lifecycle.pool());
-      assert.strictEqual(h.calls.filter(call => call[0] === 'open').length, 1, 'one pool for the life of the process');
+      assert.strictEqual(h.calls.filter(call => call[0] === 'open').length, 1, 'one pool for requests for the life of the process');
+      assert.strictEqual(h.lifecycle.background(), h.lifecycle.background());
+      assert.strictEqual(h.lifecycle.background(), h.background);
+      assert.notStrictEqual(h.lifecycle.background(), h.lifecycle.pool(), 'background work has a pool of its own');
+      assert.strictEqual(h.calls.filter(call => call[0] === 'open-background').length, 1, 'and one for background work');
       await h.lifecycle.close();
-      assert.strictEqual(h.calls.at(-1)[0], 'end');
+      assert.deepStrictEqual(h.calls.slice(-2).map(call => call[0]).sort(), ['end', 'end-background'], 'closing ends both');
+    }
+
+    /* The background pool is opened by its first use and not before: a server that does no background work holds no connection for it. */
+    {
+      reset();
+      const h = harness({ mode: 'verify' });
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', { ok: false, expectedLatest: '023_exposure_verifications', missing: ['023_exposure_verifications'], changed: [], unknown: [] });
+      assert.strictEqual(await ready, false);
+      assert(!h.calls.some(call => call[0] === 'open-background'), 'a store that is not ready is given no upkeep, so no second pool');
+      await h.lifecycle.close();
+      assert.deepStrictEqual(h.calls.filter(call => /^end/.test(call[0])), [['end']], 'closing ends only what was opened');
+      const used = harness();
+      assert.strictEqual(used.lifecycle.background(), used.background);
+      assert.deepStrictEqual(used.calls.slice(1), [['open-background', URL]], 'asked for first, the background pool does not open the other');
+    }
+
+    /* A connection of the background pool lost while idle is the store lost: forgotten for both pools, and logged the same way. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await ready, true);
+      world.logs = [];
+      h.backgroundIdle(Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' }));
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.notStrictEqual(h.lifecycle.ready(), ready);
+      assert.deepStrictEqual(world.logs.map(json).map(entry => [entry.event, entry.code]), [['database-idle-disconnect', '57P01']]);
     }
   } finally {
     restore();
@@ -491,6 +540,21 @@ async function main() {
     for (const [name, value] of Object.entries(DATABASE_BUDGETS)) assert.equal(pool.options[name], value, name);
     assert.deepEqual([DATABASE_BUDGETS.max, DATABASE_BUDGETS.connectionTimeoutMillis, DATABASE_BUDGETS.statement_timeout, DATABASE_BUDGETS.lock_timeout], [3, 5000, 10000, 3000]);
     await pool.end();
+    /*
+     * The background pool: the same limits on every wait and every statement,
+     * and fewer connections. What an instance may hold open is the two
+     * together, and twenty instances of it fit inside PostgreSQL's default
+     * of a hundred with room for the operator.
+     */
+    const background = createDatabasePool('postgres://tester:secret@db.example/nebula?sslmode=require', () => {}, 'background');
+    assert.equal(background.options.enableChannelBinding, true);
+    for (const [name, value] of Object.entries(BACKGROUND_BUDGETS)) assert.equal(background.options[name], value, name);
+    assert.deepEqual({ ...BACKGROUND_BUDGETS, max: DATABASE_BUDGETS.max }, { ...DATABASE_BUDGETS }, 'the background pool differs from the request pool in something other than its size');
+    assert.deepEqual([BACKGROUND_BUDGETS.max, CONNECTIONS_AN_INSTANCE], [2, 5]);
+    assert(Object.isFrozen(BACKGROUND_BUDGETS));
+    assert(CONNECTIONS_AN_INSTANCE * 20 <= 100);
+    assert.equal(createDatabasePool('postgres://tester:secret@db.example/nebula?sslmode=require', () => {}, 'requests').options.max, 3);
+    await background.end();
   }
   console.log('database lifecycle tests passed');
 }

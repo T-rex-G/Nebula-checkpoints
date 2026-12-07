@@ -4,7 +4,9 @@
  * the capability document lets scanning start; the worker, started once and
  * never without a database or once shutdown has begun, with its store, reader,
  * fingerprint key, a scan's session and its transport; a nudge; the store the
- * routes read; a scan's session; and stopping. What the host builds -- the
+ * routes read; a scan's session; and stopping. The worker, a scan's session
+ * and the reads across a workspace go through the background pool, and a
+ * repository's routes through the request pool. What the host builds -- the
  * store, the worker, the session resolver and the guarded transport -- is a
  * recording stand-in it is handed through a module hook.
  */
@@ -45,9 +47,11 @@ function host({ databaseConfigured = true, capabilityDocument = document('Suppor
   const state = { calls: [], drained: Promise.resolve('scanned') };
   globalThis.__exposureHost = state;
   let pools = 0;
+  let backgrounds = 0;
   const life = createExposureHost({
     databaseConfigured, capabilityDocument, deployment: 'hosted-alpha', fingerprintKey: 'fingerprint-key',
     pool: () => { pools += 1; return { pool: pools }; },
+    backgroundPool: () => { backgrounds += 1; return { background: backgrounds }; },
     shuttingDown: () => shuttingDown,
     session: SESSION
   });
@@ -88,7 +92,7 @@ process.on('exit', code => { if (!finished && code === 0) { console.error('the e
     const worker = life.ensureExposureWorker();
     assert(worker, 'a worker where scanning is available');
     assert.strictEqual(life.ensureExposureWorker(), worker, 'and only one');
-    assert.deepStrictEqual(built('store'), [{ pool: { pool: 1 }, cursorKey: 'fingerprint-key' }], 'its store over the pool, its cursor keyed');
+    assert.deepStrictEqual(built('store'), [{ pool: { background: 1 }, cursorKey: 'fingerprint-key' }], 'its store over the background pool, its cursor keyed');
     const [options] = built('worker');
     assert.deepStrictEqual(Object.keys(options), ['store', 'reader', 'fingerprintKey', 'sessionResolver', 'createTransport']);
     assert.strictEqual(options.store.id, 1);
@@ -97,8 +101,13 @@ process.on('exit', code => { if (!finished && code === 0) { console.error('the e
     assert.strictEqual(options.sessionResolver, life.resolveExposureSession, 'a scan finds its session as the host does');
     assert.deepStrictEqual(options.createTransport(), { transport: true });
     assert.deepStrictEqual(built('transport'), [{ profile: 'provider-read', maxSockets: 3 }], 'over a provider-read session sized by the read budget');
-    assert.strictEqual(life.exposureService().id, 1, 'the routes read the store the worker writes');
-    assert.strictEqual(state.calls.filter(call => call[0] === 'store').length, 1);
+    /* A repository's routes have a store of their own, over the request pool; a read across a workspace goes through the worker's. */
+    const routes = life.exposureService();
+    assert.notStrictEqual(routes.id, options.store.id, 'the routes do not take the worker\'s connections');
+    assert.deepStrictEqual(built('store')[1], { pool: { pool: 1 }, cursorKey: 'fingerprint-key' });
+    assert.strictEqual(life.workspaceService(), options.store, 'a read across a workspace goes where the worker goes');
+    assert.strictEqual(life.exposureService(), routes);
+    assert.strictEqual(state.calls.filter(call => call[0] === 'store').length, 2, 'one store for each pool, however often they are asked for');
   }
 
   /* ---- A nudge ------------------------------------------------------------------------------------ */
@@ -126,16 +135,20 @@ process.on('exit', code => { if (!finished && code === 0) { console.error('the e
       assert.deepStrictEqual([error.message, error.status, error.code], ['Exposure scanning requires the configured PostgreSQL DATABASE_URL', 503, 'EXPOSURE_DATABASE_REQUIRED']);
       return true;
     }, 'without a database the routes say so');
+    assert.throws(() => offline.life.workspaceService(), error => error.status === 503 && error.code === 'EXPOSURE_DATABASE_REQUIRED', 'and so does a read across a workspace');
     assert.strictEqual(await offline.life.resolveExposureSession({ scanId: 's' }), null, 'and a scan has no session');
     assert.deepStrictEqual(offline.state.calls, []);
     const { life, state, built } = host({ capabilityDocument: document('Unavailable') });
     const store = life.exposureService();
     assert.strictEqual(life.exposureService(), store, 'one store for the routes');
-    assert.strictEqual(built('store').length, 1);
+    assert.deepStrictEqual(built('store'), [{ pool: { pool: 1 }, cursorKey: 'fingerprint-key' }], 'over the request pool');
+    const across = life.workspaceService();
+    assert.strictEqual(life.workspaceService(), across, 'and one for the reads across a workspace');
+    assert.deepStrictEqual(built('store')[1], { pool: { background: 1 }, cursorKey: 'fingerprint-key' }, 'over the background pool, with no worker started');
     assert.deepStrictEqual(await life.resolveExposureSession({ scanId: 's', requestedBy: 'k', scope: {} }), { token: 't' });
     const [[, input, deps]] = state.calls.filter(call => call[0] === 'session');
     assert.deepStrictEqual(input, { scanId: 's', requestedBy: 'k', scope: {} });
-    assert.deepStrictEqual(deps, { ...SESSION, pool: { pool: 2 } }, 'resolved from a session still signed in, through the pool as it is now');
+    assert.deepStrictEqual(deps, { ...SESSION, pool: { background: 2 } }, 'resolved from a session still signed in, through the background pool as it is now');
   }
 
   /* ---- Stopping ----------------------------------------------------------------------------------------- */

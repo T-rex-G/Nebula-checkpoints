@@ -36,9 +36,53 @@ export interface WavesEnv {
   cancelAnimationFrame(handle: number): void;
   readonly MutationObserver: typeof MutationObserver;
   readonly ResizeObserver?: typeof ResizeObserver;
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
+  readonly performance?: { now(): number };
+  addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;
+  removeEventListener(type: string, listener: () => void, options?: EventListenerOptions): void;
 }
+
+/*
+ * How often the ribbon is redrawn, and how long it holds still after the
+ * reader moves the page.
+ *
+ * The ribbon drifts ten pixels a second at its fastest, so at fifteen draws a
+ * second no strand moves a whole pixel between two of them: thirty looked the
+ * same and cost twice as much. A draw is thirty long strokes across the whole
+ * viewport, on the thread that also scrolls the page and answers a key. On a
+ * slow phone that draws its canvas in software, scrolling ran at a third of
+ * its frames while the ribbon moved. So the ribbon holds still while the page
+ * is scrolled, wheeled, touched or typed in, and goes on a moment after.
+ */
+export const DRAWS_A_SECOND = 15;
+export const HOLD_MS = 240;
+/* A screen's frames do not arrive to the microsecond: one a few milliseconds early is still the frame the draw was due on. */
+const DUE_MS = 1000 / DRAWS_A_SECOND - 4;
+/*
+ * A screen the ribbon is too much for.
+ *
+ * Where the page is composed without a graphics processor, a change behind
+ * everything repaints everything in front of it: each draw of the ribbon then
+ * costs a whole repaint, and on a slow device the frame after it comes late
+ * every time, with nothing else happening. The waves watch for that. Over
+ * thirty draws, where two frames in three that follow a draw come late while
+ * the frames between draws come on time, the ribbon is what the device cannot
+ * afford: it stops and stands as a still, until the page is next shown or
+ * the reader changes the appearance or a motion setting. A page that is late
+ * on every frame is busy with something else, or shows thirty frames a
+ * second by choice, and the ribbon is not blamed for it.
+ *
+ * So that there is always a frame between draws to compare with, the ribbon
+ * is never drawn in two frames running: where a draw takes longer than the
+ * time between two draws, every frame would otherwise be a draw, and nothing
+ * would say whose the lateness was.
+ *
+ * On time is within twenty-five milliseconds: a frame of a sixty-frame screen
+ * with room to spare, and less than two.
+ */
+export const WATCHED_DRAWS = 30;
+const ON_TIME_MS = 25;
+const middle = (values: readonly number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+const MOVES = ['scroll', 'wheel', 'touchmove', 'keydown'] as const;
 
 /* What a test may ask of the waves. */
 export interface WavesState {
@@ -48,6 +92,10 @@ export interface WavesState {
   readonly width?: number;
   readonly height?: number;
   readonly portrait?: boolean;
+  /* How many times the ribbon has been drawn. */
+  readonly draws?: number;
+  /* Whether drawing it made this screen's frames late, so that it stands still. */
+  readonly tooMuch?: boolean;
 }
 
 export interface LightWaves {
@@ -99,9 +147,20 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
   let destroyed = false;
   let portrait = false;
   let needsPaint = true;
+  /* Until when the ribbon holds still, by the clock the frames are timed on. */
+  let heldUntil = 0;
+  let draws = 0;
+  /* The frame before this one, whether the ribbon was drawn in it, and how long the frames after a draw and between draws took. */
+  let lastFrame: number | null = null;
+  let drewLast = false;
+  let afterDraw: number[] = [];
+  let between: number[] = [];
+  let tooMuch = false;
+  const clock = (): number => (env.performance ? env.performance.now() : 0);
+  const hold = (): void => { heldUntil = clock() + HOLD_MS; };
 
   const light = (): boolean => doc.documentElement.dataset.theme === 'light';
-  const suppressed = (): boolean => doc.documentElement.dataset.motion === 'off' || reduced.matches || Boolean(connection?.saveData);
+  const suppressed = (): boolean => tooMuch || doc.documentElement.dataset.motion === 'off' || reduced.matches || Boolean(connection?.saveData);
   const active = (): boolean => !destroyed && !doc.hidden && width > 0 && height > 0;
 
   function draw(): void {
@@ -145,25 +204,62 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
       pen.stroke();
     }
     needsPaint = false;
+    draws += 1;
   }
 
   function stop(): void {
     if (frame !== null) env.cancelAnimationFrame(frame);
     frame = null;
     previous = null;
+    forget();
+  }
+  function forget(): void {
+    lastFrame = null;
+    drewLast = false;
+    afterDraw = [];
+    between = [];
+  }
+  /* What the last frame cost, kept by whether the ribbon was drawn in it; after enough draws, the verdict. */
+  function watch(now: number): void {
+    if (lastFrame !== null) (drewLast ? afterDraw : between).push(now - lastFrame);
+    lastFrame = now;
+    drewLast = false;
+    if (afterDraw.length < WATCHED_DRAWS) return;
+    const late = afterDraw.filter(interval => interval > ON_TIME_MS).length;
+    tooMuch = late * 3 >= WATCHED_DRAWS * 2 && between.length >= WATCHED_DRAWS && middle(between) <= ON_TIME_MS;
+    afterDraw = [];
+    between = [];
   }
   function tick(now: number): void {
     frame = null;
+    const rested = !drewLast;
+    if (now < heldUntil) forget();
+    else watch(now);
     if (!active() || suppressed()) { sync(); return; }
     // A background needs gentle movement, not 120 full redraws per second.
     if (previous === null) previous = now;
     const elapsed = now - previous;
-    if (elapsed >= 1000 / 30) {
+    /* Held, the picture stands as it is and the loop waits a frame at no cost; the drift goes on from where it stood. */
+    if (now >= heldUntil && elapsed >= DUE_MS && rested) {
       phase += Math.min(elapsed, 100) * 0.00024;
       previous = now;
       draw();
+      drewLast = true;
     }
     frame = env.requestAnimationFrame(tick);
+  }
+  /* Shown again -- a tab returned to, a page restored -- or asked for again by a setting, the ribbon is given another go. */
+  function shown(): void {
+    if (!doc.hidden) tooMuch = false;
+    sync();
+  }
+  function restored(): void {
+    tooMuch = false;
+    resize();
+  }
+  function asked(): void {
+    tooMuch = false;
+    sync();
   }
   function sync(): void {
     if (destroyed) return;
@@ -200,16 +296,18 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
     sync();
   }
   /* A change of appearance repaints even a still ribbon: its colours are the appearance's. */
-  const observer = new env.MutationObserver(() => { needsPaint = true; resize(); });
+  const observer = new env.MutationObserver(() => { tooMuch = false; needsPaint = true; resize(); });
   observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-motion'] });
   const sizeObserver = env.ResizeObserver ? new env.ResizeObserver(resize) : null;
   if (sizeObserver) sizeObserver.observe(surface);
   env.addEventListener('resize', resize);
-  doc.addEventListener('visibilitychange', sync);
-  reduced.addEventListener('change', sync);
-  connection?.listen(sync);
+  doc.addEventListener('visibilitychange', shown);
+  reduced.addEventListener('change', asked);
+  connection?.listen(asked);
   env.addEventListener('pagehide', stop);
-  env.addEventListener('pageshow', resize);
+  env.addEventListener('pageshow', restored);
+  /* Captured, because a scroll inside a pane does not bubble; passive, because nothing here stops it. */
+  for (const move of MOVES) env.addEventListener(move, hold, { capture: true, passive: true });
   resize();
 
   function destroy(): void {
@@ -219,13 +317,14 @@ export function createLightWaves(canvas: HTMLCanvasElement | null, env: WavesEnv
     observer.disconnect();
     if (sizeObserver) sizeObserver.disconnect();
     env.removeEventListener('resize', resize);
-    doc.removeEventListener('visibilitychange', sync);
-    reduced.removeEventListener('change', sync);
-    connection?.unlisten(sync);
+    doc.removeEventListener('visibilitychange', shown);
+    reduced.removeEventListener('change', asked);
+    connection?.unlisten(asked);
     env.removeEventListener('pagehide', stop);
-    env.removeEventListener('pageshow', resize);
+    env.removeEventListener('pageshow', restored);
+    for (const move of MOVES) env.removeEventListener(move, hold, { capture: true });
   }
-  return { destroy, state: () => ({ available: true, phase, running: frame !== null, width, height, portrait }) };
+  return { destroy, state: () => ({ available: true, phase, running: frame !== null, width, height, portrait, draws, tooMuch }) };
 }
 
 /* The page's own waves, behind the light theme. */

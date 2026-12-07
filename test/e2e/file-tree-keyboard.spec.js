@@ -150,6 +150,8 @@ test('the tree, a folder open in it, and a row focused have no accessibility vio
   });
   expect(ring.drawn).toBe(true);
   expect(ring.reach).toBeLessThanOrEqual(0);
+  /* A folder's rows fade in as it opens. They are read once they have arrived: part way there, their text is fainter than it will be. */
+  await expect.poll(() => page.locator('#side').evaluate(side => side.getAnimations({ subtree: true }).filter(animation => animation.playState === 'running').length)).toBe(0);
   const results = await new AxeBuilder({ page }).include('#side').analyze();
   expect(results.violations.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
 });

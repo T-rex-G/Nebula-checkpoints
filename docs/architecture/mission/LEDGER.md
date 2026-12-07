@@ -4434,3 +4434,21 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - **Nothing on a live database.** The role's statements have been run on no server but the test's. Running them is an operator's act and waits for the owner ([DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md)).
   - **The count of a reader's merges on the Overview** stays on the request pool: it is one bounded read.
 - **Checks.** The unit gate, lint and the type check; `test:migrations`, `test:database-resilience`, `test:exposure-store`, `test:composition-postgres`, `test:multi-instance`, `test:code-audit-history` and `test:governance-lifecycle` on PostgreSQL 16; 87 mutants, all caught (9 on the verifier, 13 on retention, 14 on the feed, 14 on the recording, 11 on the role's settings, 26 on the pools).
+
+### M7, measured — the ground's ribbon held to what a screen can afford
+
+- **Measured**, because the owner's decision of 6 December asks M7 for its performance: the build before M7 (`b39ec0a`) against the head, on a phone profile with the processor slowed four times and the page composed without a graphics processor. Medians of five runs.
+  - **What the page carries.** Stylesheet 98.0 to 87.2 kB compressed; the interface's two faces 116.9 to 52.5 kB; images 292 to 123 kB; scripts unchanged at 615 kB compressed.
+  - **First paint.** The editor 964 to 500 ms and the Neural page 1,052 to 484 ms. Largest paint and layout shift did not move: 1,824 and 1,928 ms, and 0.015 and 0.016, on the editor.
+  - **Found: scrolling.** The editor and the Neural page fell from 60 frames a second to about 20. With nothing touched, the Neural page spent 2.8 seconds of 3 in long tasks, where it had spent none.
+- **Cause.** The ground's ribbon, alone: with it hidden, both pages scrolled at 60 again. Before M7 it was the light appearance's; M7 made it the ground of both, so every reader has it. It was redrawn thirty times a second on the page's own thread, and where a page is composed without a graphics processor each draw repaints everything in front of it.
+- **Corrected.**
+  - **It holds still while the page is moved**: scrolled, wheeled, touched or typed in, and for 240 ms after.
+  - **Fifteen draws a second.** At its fastest the ribbon moves ten pixels a second, so no strand moves a pixel between two draws.
+  - **Not drawn under the Neural full view**, which covers it.
+  - **It stops where it is too much.** Over thirty draws, where the frame after a draw comes late two times in three while the frames between draws come on time, the ribbon stands as a still until the page is next shown, or the reader changes the appearance or a motion setting. It is never drawn in two frames running, so there is always a frame to compare with. A page late on every frame is busy with something else, and the ribbon is not stopped for it.
+- **After**, on the same profile: both pages scroll at 60 frames a second, and idle there is no long task, as before M7. The ribbon stands still there. On a screen that keeps its frames it runs.
+- **Limits.** One machine, and a browser without a graphics processor: a draw's cost there is the worst case. No timing is asserted in CI, where it would fail by the machine and not by the code; what is held is the mechanism. The signed-out page's largest paint is not compared, because its largest element is not the same one in the two builds.
+- **Also seen, in both builds:** one run in five of the editor's first load shifted its layout by 0.84. It is not M7's and is not corrected here.
+- **A test that raced.** The file tree's accessibility check read a folder's rows while they were still fading in, and failed on their contrast part way there: nine times in ten once the ribbon no longer slowed the page. It reads them once they have arrived (20 of 20).
+- **Checks.** `test/light-waves.test.js` (the cadence, each kind of move, the hold and what follows it, the verdict and each way it is asked again); 23 mutants, all caught; the whole browser suite on desktop and phone (1,923 passed, 88 skipped by their own conditions, that one failed and is corrected).

@@ -15,6 +15,14 @@ async function openOverview(page, motion = true) {
   await expect(ui.screen(page, 'overview')).toBeVisible();
 }
 
+/*
+ * The ribbon stops for the rest of a showing of the page where drawing it
+ * makes frames late, and a machine that runs these tests can be such a
+ * screen. Shown again, it is given another go: said here before a check that
+ * the waves run, so that the check does not depend on how fast the machine is.
+ */
+const shownAgain = page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
 /* The ink of the ribbon: the colour of its strongest pixel, which is the ribbon's own where its lines cross. */
 const inkOf = canvas => canvas.evaluate(el => {
   const data = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
@@ -32,6 +40,7 @@ test('the waves follow the real motion setting in either appearance and keep the
   await expect(canvas).toHaveAttribute('aria-hidden', 'true');
   await expect(canvas).toHaveCSS('pointer-events', 'none');
   await expect(canvas).toHaveAttribute('data-orientation', info.project.name === 'mobile' ? 'vertical' : 'horizontal');
+  await shownAgain(page);
   await expect(canvas).toHaveAttribute('data-wave-state', 'running');
   const moving = await canvas.evaluate(el => el.toDataURL());
   await expect.poll(() => canvas.evaluate(el => el.toDataURL())).not.toBe(moving);

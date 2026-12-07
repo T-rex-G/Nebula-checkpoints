@@ -117,6 +117,8 @@ em{color:var(--ink);font-style:normal}
  */
 body:has(#page-repos.active) #lightWaves{display:none}
 body:has(#page-alpha-access.active) #lightWaves{display:none}
+/* The Neural full view covers the whole viewport with its own black plate: nothing of the ground shows, so none is drawn. */
+body.neural-stage-expanded #lightWaves{display:none}
 @media(min-width:1140px){
   body:has(#page-overview.active, #page-repos.active, #page-work.active, #page-site.active, #page-findings.active) #lightWaves{
     inset:0;width:100%;height:100%;border-radius:0}

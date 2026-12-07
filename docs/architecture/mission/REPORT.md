@@ -147,6 +147,22 @@ it.
     it renamed nothing: the engines' names are the owner's to reconsider
     with the navigation.
 
+- **Identity (7 December 2026, ADR-100).** The owner asked for the identity
+  architecture resolved rather than patched.
+  - **What it is.** An account is a principal's, known by the provider's
+    immutable id. Kept state belongs to a scope that principal owns. Nothing
+    is decided by a login.
+  - **History kept before it is held**, and is released to a principal only
+    where the provider's id proves it or an operator records the decision.
+  - **The database holds the rules**, including which scopes a session may
+    carry, so they hold against any release that runs on it.
+  - **Held history restricts the account that claims it:** read-only, until
+    the operator decides.
+  - **The alpha keeps its own bindings**, and the directory's decisions bind
+    its sessions too.
+  - **What it did not do.** It built no workspace, membership or role, and
+    brought no sign-in provider forward.
+
 ## For the owner
 
 1. **Deploying this release needs two things done first, by hand.**
@@ -158,6 +174,10 @@ it.
      migrations and never applies one. The operator applies 033, after a
      backup, immediately before the deploy
      ([PHASE_R_Q_PLAN.md](PHASE_R_Q_PLAN.md), section 3).
+   - **Migration 034, which ends every standard session.** It is applied
+     the same way. Everybody signs in again once. History kept before it is
+     held until the operator releases each part to the account it belongs to
+     ([DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md)).
    - Auto-deploy is off since 6 December, so a merge no longer deploys.
    - This report said on 5 December that a merge would run migration 033 on
      production. That was wrong; the plan's section 3 has what was measured.

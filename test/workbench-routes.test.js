@@ -18,6 +18,7 @@ const { withLifetime } = require('./fixtures/local-session');
  */
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -33,8 +34,8 @@ const csrfSecret = deriveSecret(secret, KEY_PURPOSES.CSRF_TOKEN);
 const stepUpSecret = deriveSecret(secret, KEY_PURPOSES.STEP_UP_GRANT);
 const sessionNonce = 'c'.repeat(48);
 const TOKEN = 'github-model-mutation-credential';
-const account = { provider: 'github', authMethod: 'token', login: 'fixture-user', token: TOKEN };
-const identity = hashJson({ provider: 'github', baseUrl: '', login: account.login });
+const account = signedIn({ provider: 'github', authMethod: 'token', login: 'fixture-user', token: TOKEN });
+const identity = account.identityKey;
 const csrf = createCsrfToken(csrfSecret, { sessionBinding: sessionNonce, identityKey: identity });
 
 function seal(value) {

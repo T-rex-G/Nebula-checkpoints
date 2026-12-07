@@ -4,7 +4,12 @@
  *
  * Signing in keeps one entry per identity -- a token account by its login and
  * provider, an App installation by the installation and who authorized it --
- * up to the deployment's account cap, and selects the new one. In the alpha the
+ * up to the deployment's account cap, and selects the new one. Who the account
+ * is comes from the identity directory where a database keeps one: the
+ * provider's immutable id is resolved to a principal, and the account carries
+ * the scope that principal owns, the principal and its session epoch. A
+ * directory that refuses or cannot answer signs nobody in. Without a database,
+ * and in the alpha, the account carries the key its provider ids derive. In the alpha the
  * account is connected to the tester's own provider session, a new one when the
  * cookie names a session that ended. Elsewhere a sign-in that replaces a row
  * holding only retired accounts removes that row and its credentials.
@@ -25,7 +30,10 @@
 import { randomBytes } from 'node:crypto';
 import { member } from '../../../platform/values/fields.ts';
 import { cleanText } from '../../../platform/values/text.ts';
-import { identityKey, isGithubAccount, providerAuthority, stableProviderIdentityKey, type AccountLike } from '../domain/account-identity.ts';
+import {
+  carriesIdentity, identityKey, isGithubAccount, legacyNameKeys, providerAuthority, providerIdentityKey, providerSubject, sameProviderAccount,
+  type AccountLike, type ProviderSubject
+} from '../domain/account-identity.ts';
 import { providerRevocationGuidance } from '../domain/alpha-privacy.ts';
 import { hostedAccountKey } from '../domain/hosted-session-merge.ts';
 import { disconnectProviderAccount, type DisconnectResult } from '../domain/provider-disconnect.ts';
@@ -37,7 +45,7 @@ type Fields = Record<string, unknown>;
 type Rows = { readonly rows: readonly Fields[] };
 
 /* An account as a session holds it; an old cookie may hold one of a retired provider. */
-interface Account extends Omit<AccountLike, 'identityKey'> { identityKey?: unknown; [field: string]: unknown }
+interface Account extends Omit<AccountLike, 'identityKey' | 'principalId' | 'sessionEpoch'> { identityKey?: unknown; principalId?: unknown; sessionEpoch?: unknown; [field: string]: unknown }
 interface Session { accounts: Account[]; active?: unknown; retiredSelection?: unknown; [field: string]: unknown }
 /* The tester's access the alpha boundary attached: its session's view, or a deletion's recovery, each naming the tester. */
 interface Alpha { readonly testerId?: string; [field: string]: unknown }
@@ -109,6 +117,10 @@ export interface AccountLifecycleDeps {
   readonly closeLiveSessions: (sessionIds: readonly string[], reason: string) => unknown;
   /* The alpha's privacy store; none outside the alpha, where nothing here reaches it. */
   readonly privacyStore: LifecyclePrivacyStore | null;
+  /* The identity directory (persistence/identity-directory.ts); none without a database, and none in the alpha. */
+  readonly identityDirectory: {
+    admit(request: { readonly subject: ProviderSubject; readonly issuedKey: string; readonly legacyKeys: readonly string[] }): Promise<{ readonly principalId: string; readonly sessionEpoch: number; readonly scopeKey: string }>;
+  } | null;
 }
 
 export function createAccountLifecycle(deps: AccountLifecycleDeps) {
@@ -356,13 +368,37 @@ export function createAccountLifecycle(deps: AccountLifecycleDeps) {
     } else {
       account.token = String(token || '');
       if (!account.token) throw Object.assign(new Error('Provider credential is unavailable'), { status: 401 });
+      /* The account this sign-in replaces: the one of this login, and the same provider account under a login it has since left. */
       s.accounts = s.accounts.filter(a => !(
-        a.authMethod !== 'github-app' && a.login === account.login && (a.provider || 'github') === provider
+        a.authMethod !== 'github-app' && (a.provider || 'github') === provider
+        && (a.login === account.login || sameProviderAccount(a, account))
       ));
     }
-    account.identityKey = deps.alphaEnabled
-      ? stableProviderIdentityKey(account)
-      : identityKey(account);
+    /*
+     * Who this is, from the provider's own id and never from the login: a
+     * login is renamed, and another account may then take it. An answer
+     * without an id is not a person this server can name, so it signs nobody in.
+     */
+    const incomplete = () => Object.assign(new Error('Provider identity is incomplete'), { status: 502, code: 'PROVIDER_IDENTITY_INCOMPLETE' });
+    const immutable = providerIdentityKey(account, { perAuthorizer: !deps.alphaEnabled });
+    if (!immutable) throw incomplete();
+    /*
+     * In the alpha an account is its tester's, through the alpha's own bindings, which keep no login and no provider id.
+     * Everywhere else a database is kept, it is a principal's.
+     */
+    if (deps.databaseConfigured && !deps.alphaEnabled) {
+      const subject = providerSubject(account);
+      if (!subject || !subject.login) throw incomplete();
+      if (!deps.identityDirectory || !(await deps.ready())) {
+        throw Object.assign(new Error('Sign-in is temporarily unavailable'), { status: 503, code: 'IDENTITY_DIRECTORY_UNAVAILABLE' });
+      }
+      const admission = await deps.identityDirectory.admit({ subject, issuedKey: immutable, legacyKeys: legacyNameKeys(account) });
+      account.identityKey = admission.scopeKey;
+      account.principalId = admission.principalId;
+      account.sessionEpoch = admission.sessionEpoch;
+    } else {
+      account.identityKey = immutable;
+    }
     s.accounts.push(account);
     if (deps.alphaEnabled) {
       const current = deps.unseal(deps.readCookie(req, 'nv_session') || '');
@@ -434,16 +470,12 @@ export function createAccountLifecycle(deps: AccountLifecycleDeps) {
       );
       candidates = owned.rows || [];
     } else {
-      const [indexed, legacy] = await Promise.all([
-        deps.pool().query(
-          'SELECT sid, data, updated FROM nv_sessions WHERE identity_keys @> ARRAY[$1]::text[] ORDER BY updated DESC LIMIT 1000',
-          [targetIdentity]
-        ),
-        deps.pool().query(
-          "SELECT sid, data, updated FROM nv_sessions WHERE cardinality(identity_keys)=0 ORDER BY updated DESC LIMIT 500"
-        )
-      ]);
-      candidates = [...(indexed.rows || []), ...(legacy.rows || [])];
+      /* Every session that acts through a scope lists it; one that lists none acts through none. */
+      const indexed = await deps.pool().query(
+        'SELECT sid, data, updated FROM nv_sessions WHERE identity_keys @> ARRAY[$1]::text[] ORDER BY updated DESC LIMIT 1000',
+        [targetIdentity]
+      );
+      candidates = indexed.rows || [];
     }
     const rows: Fields[] = [];
     const seen = new Set();
@@ -453,7 +485,7 @@ export function createAccountLifecycle(deps: AccountLifecycleDeps) {
       const decoded = deps.unseal(row.data as string);
       const accounts = decoded ? member(decoded, 'accounts') : undefined;
       if (!decoded || !Array.isArray(accounts)) continue;
-      const matches = (accounts as Account[]).some(a => identityKey(a) === targetIdentity);
+      const matches = (accounts as Account[]).some(a => carriesIdentity(a) && identityKey(a) === targetIdentity);
       if (matches) rows.push({ sid: row.sid, updated: row.updated, current: row.sid === currentSid, provider });
     }
     return { available: true, currentSid, login, provider, rows };

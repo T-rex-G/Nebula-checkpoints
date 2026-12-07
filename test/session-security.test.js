@@ -6,6 +6,7 @@
  * binding. Tokens are minted with the platform's own functions.
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const {
   createSessionSecurity, CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey
@@ -18,7 +19,7 @@ const CSRF_SECRET = 'c'.repeat(43);
 const STEP_UP_SECRET = 's'.repeat(43);
 const OFFLINE_KEY = Buffer.alloc(32, 7);
 const { seal, unseal } = createSessionSeal(Buffer.alloc(32, 9));
-const alice = { login: 'alice' };
+const alice = signedIn({ login: 'alice' });
 
 function harness({ database = false, guard = [] } = {}) {
   const writes = [];
@@ -162,7 +163,7 @@ async function main() {
     const sidCookie = `nv_session=${seal({ sid })}`;
     const expected = scopeOf(sid);
     assert.strictEqual(security.offlineCacheScope(withCookie(sidCookie)), expected, 'a session the database keeps is named by its id');
-    assert.notStrictEqual(security.offlineCacheScope(withCookie(sidCookie, { login: 'bob' })), expected, 'another identity, another scope');
+    assert.notStrictEqual(security.offlineCacheScope(withCookie(sidCookie, signedIn({ login: 'bob' }))), expected, 'another identity, another scope');
     /* A session its cookie alone keeps is named by its nonce, however often the cookie is sealed again. */
     const nonce = 'a'.repeat(48);
     const kept = { accounts: [alice], security: { sessionNonce: nonce } };

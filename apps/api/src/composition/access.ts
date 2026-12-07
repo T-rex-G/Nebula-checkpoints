@@ -70,7 +70,8 @@ export function composeAccess(settings: Settings, core: Core, later: Later) {
     },
     sessionOf: sessions.sessionOf, setSession: sessions.setSession, sessionIdFromRequest: sessions.sessionIdFromRequest,
     clearStepUpAuthorization: security.clearStepUpAuthorization, readCookie, writeCookie: core.writeCookie,
-    seal: core.seal, unseal: core.unseal, closeLiveSessions: core.closeLiveSessions, privacyStore: core.alphaPrivacyStore
+    seal: core.seal, unseal: core.unseal, closeLiveSessions: core.closeLiveSessions, privacyStore: core.alphaPrivacyStore,
+    identityDirectory: core.identityDirectory
   });
   const githubAppConnectionView = createGithubAppConnectionView({ config: alphaConfig, identityKey });
   /* A repository's evidence chain, for the identity the request acts as; asked only of a request naming a repository. */

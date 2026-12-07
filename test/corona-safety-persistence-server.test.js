@@ -9,6 +9,7 @@ const path = require('path');
 const net = require('net');
 const { spawn } = require('child_process');
 const { Client, Pool } = require('pg');
+const { namedOwners, ownedScope } = require('./helpers/bound-account');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { createSafetyState } = require('../apps/api/src/modules/corona/index.ts');
@@ -42,7 +43,13 @@ function seal(value) {
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
-async function seedSession(client, { stepUp = false, accounts = [account], active = 0 } = {}) {
+/*
+ * A session as a sign-in leaves it: the GitHub account carries its scope, the principal that owns it and that
+ * principal's session epoch, and the row lists the scope. A retired account acts through none.
+ */
+async function seedSession(client, { stepUp = false, accounts: named = [account], active = 0 } = {}) {
+  const owner = await ownedScope(client, identityKey);
+  const accounts = named.map(item => (item.provider === 'github' ? { ...item, identityKey, principalId: owner.principalId, sessionEpoch: owner.sessionEpoch } : item));
   const sid = crypto.randomBytes(24).toString('hex');
   const sessionNonce = crypto.randomBytes(24).toString('hex');
   const security = { sessionNonce, stepUp: null };
@@ -59,8 +66,8 @@ async function seedSession(client, { stepUp = false, accounts = [account], activ
     }, { jti });
   }
   const data = { accounts, active, security, safety: { readOnly: false, freezeSync: false, protected: {} } };
-  const keys = accounts.map(item => hashJson({ provider: item.provider, login: item.login, baseUrl: item.baseUrl || '' }));
-  await client.query('INSERT INTO nv_sessions(sid,data,identity_keys,updated) VALUES($1,$2,$3,now())', [sid, seal(data), keys]);
+  const keys = accounts.filter(item => item.provider === 'github').map(item => item.identityKey);
+  await client.query(`INSERT INTO nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES($1,$2,$3,${namedOwners(3)},now())`, [sid, seal(data), keys]);
   return { sid, headers };
 }
 

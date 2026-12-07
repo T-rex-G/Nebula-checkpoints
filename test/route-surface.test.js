@@ -23,6 +23,7 @@ const { withLifetime } = require('./fixtures/local-session');
  */
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -44,10 +45,10 @@ function seal(value) {
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
-const account = {
+const account = signedIn({
   provider: 'github', authMethod: 'token', login: 'surface-user',
   token: 'fixture-token'
-};
+});
 const sessionCookie = () => `nv_session=${seal({
   accounts: [account], active: 0,
   security: { sessionNonce: 'a'.repeat(48), stepUp: null }

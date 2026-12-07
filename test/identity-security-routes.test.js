@@ -145,7 +145,10 @@ async function start({ alpha = false, database = false, app = true, brokered = a
     getCookie: (req, name) => (String(req.headers.cookie || '').match(new RegExp(`${name}=([^;]+)`)) || [])[1] || null,
     fetch: async (url, init) => { calls.push(['fetch', url, init.redirect, JSON.parse(init.body)]); return state.fetch(); },
     gh: async (token, apiPath) => { calls.push(['gh', token, apiPath]); return { login: 'alice' }; },
-    addAccount: async (req, res, token, user, providerName, baseUrl, options) => { calls.push(['addAccount', token, options]); }
+    addAccount: async (req, res, token, user, providerName, baseUrl, options) => {
+      calls.push(['addAccount', token, options]);
+      if (state.signInRefusal) throw state.signInRefusal;
+    }
   });
   identity.registerSessionContainmentRoutes(expressApp, {
     auth: common.auth, fail: common.fail, sessionsForIdentity: async () => structuredClone(state.inventory),
@@ -399,6 +402,23 @@ process.exitCode = 1;
       ['gh', 'gho_user', '/user'],
       ['addAccount', 'gho_user', { authMethod: 'oauth' }]
     ], 'the exchange refuses redirects, and the account is added as OAuth');
+
+    /* What the identity directory refuses is named for the page to word; a fault is not, and its own words never reach the address. */
+    for (const [code, marker] of [
+      ['ACCOUNT_SUSPENDED', 'account_suspended'], ['ACCOUNT_CLOSED', 'account_closed'], ['IDENTITY_SCOPE_HELD', 'records_held'],
+      ['PROVIDER_IDENTITY_INCOMPLETE', 'identity_incomplete'],
+      ['IDENTITY_DIRECTORY_UNAVAILABLE', 'sign_in_unavailable']
+    ]) {
+      t.state.signInRefusal = Object.assign(new Error(`refused: ${code}`), { status: 403, code });
+      const refused = await back('code=c9&state=s-1');
+      assert.equal(refused.location, `/?oauth=${marker}`, code);
+      assert.match(refused.cookies.at(-1), /^nv_oauth=; HttpOnly; SameSite=Lax; Path=\/; Max-Age=0$/);
+    }
+    for (const fault of [new Error('connection reset by 10.0.0.7'), Object.assign(new Error('other'), { code: 'SOMETHING_ELSE' }), Object.assign(new Error('odd'), { code: 'constructor' }), null]) {
+      t.state.signInRefusal = fault || Object.assign(new Error('x'), { code: undefined });
+      assert.equal((await back('code=c9&state=s-1')).location, '/?oauth=unexpected', String(fault && fault.code));
+    }
+    t.state.signInRefusal = null;
   }
   await t.close();
 

@@ -4,6 +4,7 @@ const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,7 +22,7 @@ const key = deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT);
 const csrfKey = deriveSecret(secret, KEY_PURPOSES.CSRF_TOKEN);
 const stepUpKey = deriveSecret(secret, KEY_PURPOSES.STEP_UP_GRANT);
 const port = freePort();
-const account = { provider: 'github', authMethod: 'token', login: 'alice', providerAccountId: 7, token: 'fixture-admin' };
+const account = signedIn({ provider: 'github', authMethod: 'token', login: 'alice', providerAccountId: 7, token: 'fixture-admin' });
 let logs = '';
 const child = spawn(process.execPath, ['-r', path.join(__dirname, 'fixtures/github-account-operations-fetch.js'), serverEntry()], {
   cwd: root, env: { ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: secret,
@@ -34,7 +35,7 @@ child.stderr.on('data', chunk => { logs += chunk; });
 
 function session(selected = account, repository = null, safety = {}) {
   const sessionNonce = crypto.randomBytes(24).toString('hex');
-  const identityKey = hashJson({ provider: selected.provider, baseUrl: '', login: selected.login });
+  const { identityKey } = selected;
   const security = { sessionNonce, stepUp: null };
   let grant;
   if (repository) {

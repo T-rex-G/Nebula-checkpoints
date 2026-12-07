@@ -15,6 +15,8 @@ export interface SafetyControls {
   readOnly: boolean;
   freezeSync: boolean;
   protected: Record<string, string[]>;
+  /* Present and true only on controls as they are enforced: records kept earlier are held, so read-only and the freeze are on whatever was chosen. Never stored. */
+  recordsHeld?: true;
 }
 
 export interface SafetyPatch {
@@ -32,6 +34,11 @@ export function defaultSafety(value: unknown): SafetyControls {
     freezeSync: !!sf.freezeSync,
     protected: (sf.protected && typeof sf.protected === 'object' ? sf.protected : {}) as Record<string, string[]>
   };
+}
+
+/* The controls as enforced while earlier records are held: everything the person chose, with read-only and the freeze on. */
+export function withRecordsHeld(controls: SafetyControls): SafetyControls {
+  return { ...controls, readOnly: true, freezeSync: true, recordsHeld: true };
 }
 
 export function applySafetyPatch(state: unknown, patch: SafetyPatch | null | undefined): SafetyControls {

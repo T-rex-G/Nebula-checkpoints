@@ -10,7 +10,7 @@
  */
 import crypto from 'node:crypto';
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { member } from '../../../platform/values/fields.ts';
+import { member, read } from '../../../platform/values/fields.ts';
 import type { SafetyState } from './recovery-routes.ts';
 
 export interface SafeguardDeps {
@@ -38,8 +38,10 @@ export function registerSafeguardRoutes(app: Application, deps: SafeguardDeps): 
   app.post('/api/safety', providerSessionAccess, alphaSafetyMutationAccess, accountAuth, async (req: Request, res: Response) => {
     try {
       const patch: unknown = req.body || {};
+      /* While earlier records are held, what was chosen is kept and what is enforced does not change: the answer says both. */
+      const held = read(read(req, 'effectiveSafety'), 'recordsHeld') === true;
       const cur = await deps.savePersistentSafety(req, patch);
-      Object.assign(req, { effectiveSafety: cur });
+      Object.assign(req, { effectiveSafety: held ? { ...cur, readOnly: true, freezeSync: true, recordsHeld: true } : cur });
       /* The change has committed: its evidence is written before anything else can fail. */
       const protect = member(patch, 'protect');
       const relatedRepo = protect && member(protect, 'repo') ? member(protect, 'repo') : 'identity';

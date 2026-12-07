@@ -153,11 +153,29 @@ const UPSERT = 'INSERT INTO nv_security_state(identity_key,state,updated) VALUES
     assert.deepStrictEqual([local.readiness, local.db.calls], [[], []], 'without a database the session holds the controls');
 
     await assert.rejects(store({ ready: false }).loadPersistentSafety(request({ readOnly: true })), unavailable, 'a database that is not ready is unavailable, never "all off"');
-    const stored = store({ db: database({ read: async () => ({ rows: [{ state: { freezeSync: 'yes', protected: 'x' } }] }) }) });
+    const answering = row => store({ db: database({ read: async () => ({ rows: [row] }) }) });
+    const stored = answering({ state: { freezeSync: 'yes', protected: 'x' }, records_held: false });
     assert.deepStrictEqual(await stored.loadPersistentSafety(request({ readOnly: true })), { readOnly: false, freezeSync: true, protected: {} }, 'the identity\'s row wins over the session');
-    assert.deepStrictEqual(stored.db.calls, [['pool', 'SELECT state FROM nv_security_state WHERE identity_key=$1', ['github:alice']]]);
-    const absent = store();
-    assert.deepStrictEqual(await absent.loadPersistentSafety(request({ readOnly: true, protected: { 'a/b': ['x'] } })), { readOnly: true, freezeSync: false, protected: { 'a/b': ['x'] } }, 'no row yet: the session\'s copy');
+    assert.deepStrictEqual(stored.db.calls, [['pool', 'SELECT (SELECT state FROM nv_security_state WHERE identity_key=$1) AS state, nv_identity_records_held($1) AS records_held', ['github:alice']]],
+      'the controls and the directory\'s answer about held records are one statement');
+    for (const absent of [store(), answering({ state: null, records_held: false })]) {
+      assert.deepStrictEqual(await absent.loadPersistentSafety(request({ readOnly: true, protected: { 'a/b': ['x'] } })), { readOnly: true, freezeSync: false, protected: { 'a/b': ['x'] } }, 'no row yet: the session\'s copy');
+    }
+    /*
+     * Records kept earlier under the person's name are held: read-only and the freeze are on whatever was chosen,
+     * in the row or in the session's copy, and what was chosen is otherwise as it was.
+     */
+    assert.deepStrictEqual(await answering({ state: { readOnly: false, freezeSync: false, protected: { 'a/b': ['x'] } }, records_held: true }).loadPersistentSafety(request({})),
+      { readOnly: true, freezeSync: true, protected: { 'a/b': ['x'] }, recordsHeld: true });
+    assert.deepStrictEqual(await answering({ state: null, records_held: true }).loadPersistentSafety(request({ protected: { 'a/b': ['y'] } })),
+      { readOnly: true, freezeSync: true, protected: { 'a/b': ['y'] }, recordsHeld: true }, 'held with no row yet');
+    for (const answer of ['true', 1, null, undefined]) {
+      assert.deepStrictEqual(await answering({ state: { readOnly: false }, records_held: answer }).loadPersistentSafety(request({})), { readOnly: false, freezeSync: false, protected: {} }, `only the directory's yes holds: ${String(answer)}`);
+    }
+    /* A choice made while records are held is stored as chosen: what is enforced is never written as the person's choice. */
+    const choosing = store({ db: database({ row: { readOnly: false, freezeSync: false, protected: {} } }) });
+    assert.deepStrictEqual(await choosing.savePersistentSafety({ ...request({}), effectiveSafety: { readOnly: true, freezeSync: true, protected: {}, recordsHeld: true } }, { protect: { repo: 'a/b', path: 'z' } }),
+      { readOnly: false, freezeSync: false, protected: { 'a/b': ['z'] } });
     await assert.rejects(store({ db: database({ read: async () => { throw new Error('gone'); } }) }).loadPersistentSafety(request({})), unavailable);
   }
 

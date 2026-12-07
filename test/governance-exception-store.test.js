@@ -34,6 +34,12 @@ const scope = { provider: 'github', owner: 'Acme', repo: 'Demo' };
 const scopeKey = 'github:github.com:acme/demo';
 const requester = { identityKey: 'a'.repeat(64), login: 'author' };
 const administrator = { identityKey: 'b'.repeat(64), login: 'admin' };
+/* The identity directory asked whether the one deciding may be the requester under another key. */
+const directoryAsked = (acting, named, same) => ({
+  match: /^SELECT nv_identity_same_actor\(\$1,\$2\) AS same$/,
+  check(params) { assert.deepStrictEqual(params, [acting, named]); },
+  result: { rows: [{ same }] }
+});
 const document = { schemaVersion: 1, rules: [{ id: 'deny-write', action: 'file.write', effect: 'deny' }] };
 const documentHash = policyDocumentHash(document);
 const target = { path: 'README.md' };
@@ -97,6 +103,7 @@ function store(client, generated, now = () => new Date('2026-07-22T19:05:00.000Z
       { match: /FROM nv_governance_exception_requests r JOIN nv_governance_policies p/, result: { rows: [requestRow] } },
       { match: /pg_advisory_xact_lock/, check(params) { assert.deepStrictEqual(params, [`nv-governance-active-exceptions:${scopeKey}:file.write`]); } },
       { match: /FROM nv_governance_exception_events/, result: { rows: [] } },
+      directoryAsked(administrator.identityKey, requester.identityKey, false),
       { match: /count\(\*\)::int AS active_count/, result: { rows: [{ active_count: 0 }] } },
       { match: /INSERT INTO nv_governance_exception_events/, result: { rows: [approvalRow], rowCount: 1 } },
       ...auditSteps(),
@@ -122,6 +129,25 @@ function store(client, generated, now = () => new Date('2026-07-22T19:05:00.000Z
       exceptionId: ids.exception, scope, actor: requester,
       authorizationEvidence: { ...adminEvidence, accessLevel: 50 }, decision: 'approve', reason: 'self approval'
     }), error => error.code === 'GOVERNANCE_EXCEPTION_SELF_APPROVAL_FORBIDDEN');
+    assert(!client.calls.some(call => /nv_identity_same_actor/.test(call.text)), 'the same key needs no asking');
+  }
+
+  /* The requester, under a key the identity directory gave them since, still cannot decide their own exception. */
+  {
+    const rekeyed = { identityKey: 'c'.repeat(64), login: 'author' };
+    const client = new ScriptedClient([
+      { match: /^BEGIN$/ }, { match: /pg_advisory_xact_lock_shared/ }, { match: /pg_advisory_xact_lock/ },
+      { match: /FROM nv_governance_exception_requests r JOIN nv_governance_policies p/, result: { rows: [requestRow] } },
+      { match: /pg_advisory_xact_lock/, check(params) { assert.deepStrictEqual(params, [`nv-governance-active-exceptions:${scopeKey}:file.write`]); } },
+      { match: /FROM nv_governance_exception_events/, result: { rows: [] } },
+      directoryAsked(rekeyed.identityKey, requester.identityKey, true),
+      { match: /^ROLLBACK$/ }
+    ]);
+    await assert.rejects(() => store(client, [ids.event]).decideException({
+      exceptionId: ids.exception, scope, actor: rekeyed,
+      authorizationEvidence: { ...adminEvidence, accessLevel: 50 }, decision: 'approve', reason: 'self approval under a new key'
+    }), error => error.code === 'GOVERNANCE_EXCEPTION_SELF_APPROVAL_FORBIDDEN');
+    assert.strictEqual(client.steps.length, 0);
   }
 
   {

@@ -1674,11 +1674,13 @@ async function claim(store, now = T0) {
       const requested = await store.requestScan(scanRequest({ idempotencyKey: 'session-resolve-01' }));
       const scanId = requested.scan.scanId;
       const sessionOf = accounts => JSON.stringify({ accounts: accounts.map(login => ({ login, provider: 'github', token: `token-of-${login}`, identityKey: IDENTITY })) });
+      /* A session row carries only a scope a principal owns: the scan's identity is one. */
+      await require('./helpers/bound-account').ownedScope(pool, IDENTITY);
       await pool.query(
-        `INSERT INTO nv_sessions (sid, data, identity_keys, updated) VALUES
-           ('resolve-alice', $1, ARRAY[$3]::text[], now() - interval '1 minute'),
-           ('resolve-bob', $2, ARRAY[$3]::text[], now())`,
-        [sessionOf(['alice']), sessionOf(['bob']), IDENTITY]
+        `INSERT INTO nv_sessions (sid, data, identity_keys, principal_ids, updated) VALUES
+           ('resolve-alice', $1, ARRAY[$3]::text[], ${require('./helpers/bound-account').namedOwners(4)}, now() - interval '1 minute'),
+           ('resolve-bob', $2, ARRAY[$3]::text[], ${require('./helpers/bound-account').namedOwners(4)}, now())`,
+        [sessionOf(['alice']), sessionOf(['bob']), IDENTITY, [IDENTITY]]
       );
       const statements = [];
       const recorded = { query: (text, values) => { statements.push(String(text).trim().split(/\s+/)[0].toUpperCase()); return pool.query(text, values); } };

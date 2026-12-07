@@ -109,4 +109,20 @@ assert.strictEqual(scopedEvidenceKey('github', 'a', 'b', ''), 'github:a/b:anonym
 assert.strictEqual(scopedEvidenceKey('github', 'a', 'b', 0), 'github:a/b:anonymous');
 assert.strictEqual(scopedEvidenceKey('github', 'a', 'b', 'x'.repeat(100)), `github:a/b:${'x'.repeat(80)}`);
 
+/* ---- Records kept earlier are held --------------------------------------------------- */
+{
+  const { RECORDS_HELD_REFUSAL } = require('../apps/api/src/modules/corona/index.ts');
+  const held = { readOnly: false, freezeSync: false, protected: {}, recordsHeld: true };
+  assert.deepStrictEqual(safetyOf({ effectiveSafety: held }), { readOnly: true, freezeSync: true, protected: {}, recordsHeld: true }, 'what the guard loaded says records are held: read-only and the freeze are on whatever was chosen');
+  assert.deepStrictEqual(safetyOf({ session: { safety: held } }), { readOnly: false, freezeSync: false, protected: {} }, 'the session\'s copy never says so');
+  assert.deepStrictEqual(safetyOf({ effectiveSafety: { ...held, recordsHeld: 'true' } }), { readOnly: false, freezeSync: false, protected: {} }, 'and only the directory\'s yes does');
+  for (const [method, path] of [['POST', `${repoPath}/commit`], ['PUT', `${repoPath}/file`], ['DELETE', repoPath], ['PATCH', '/api/repos'], ['POST', '/api/repos']]) {
+    assert.strictEqual(guardSafety(request(method, path, { effectiveSafety: held })), RECORDS_HELD_REFUSAL, `${method} ${path}`);
+  }
+  assert.match(RECORDS_HELD_REFUSAL, /held for review, so changes are off until an operator decides/);
+  assert.strictEqual(guardSafety(request('GET', `${repoPath}/tree`, { effectiveSafety: held })), null, 'reading is never refused');
+  for (const path of SAFETY_EXEMPT) assert.strictEqual(guardSafety(request('POST', path, { effectiveSafety: held })), null, `${path} stays reachable: the controls, the session and the accounts`);
+  assert.strictEqual(guardSafety(request('POST', `${repoPath}/commit`, { effectiveSafety: { readOnly: true, protected: {} } })), READ_ONLY, 'a read-only mode the person chose is told as theirs to turn off');
+}
+
 console.log('Corona safety guard tests passed');

@@ -1,4 +1,5 @@
 'use strict';
+const { signedIn } = require('../helpers/signed-in-account');
 /*
  * The negative-request matrix: every route, asked by callers who should be
  * refused -- or who should get exactly as far as they got before -- and the
@@ -47,7 +48,7 @@ function seal(value) {
 
 function sessionCookie(token, login) {
   return `nv_session=${seal({
-    accounts: [{ token, login, avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' }],
+    accounts: [signedIn({ token, login, avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' })],
     active: 0
   })}`;
 }

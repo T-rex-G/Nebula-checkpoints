@@ -7,11 +7,14 @@
  * client secret is only ever sent to GitHub. Every failure returns to the
  * application with a reason it can show, and clears the state cookie, because
  * an authorization code is single-use and a second attempt must start a fresh
- * exchange.
+ * exchange. What the identity directory refuses is named, so a person whose
+ * account is suspended or whose records are held is told that, and does not
+ * try again as if something had broken; a fault's own words are never put in
+ * an address.
  */
 import { randomBytes } from 'node:crypto';
 import type { Application, Request, Response } from 'express';
-import { member } from '../../../platform/values/fields.ts';
+import { member, read } from '../../../platform/values/fields.ts';
 
 export interface OAuthRouteDeps {
   /* The deployment's OAuth client; an empty id means OAuth is not configured. */
@@ -24,6 +27,15 @@ export interface OAuthRouteDeps {
   gh(account: unknown, path: string): Promise<unknown>;
   addAccount(req: Request, res: Response, token: string, user: unknown, provider: string, baseUrl: string, options: { authMethod: string }): Promise<unknown>;
 }
+
+/* A refusal of the sign-in itself, by its code, as the marker the page words (features/access/alpha-ui.ts). */
+const SIGN_IN_REFUSALS: Readonly<Record<string, string>> = Object.freeze({
+  ACCOUNT_SUSPENDED: 'account_suspended',
+  ACCOUNT_CLOSED: 'account_closed',
+  IDENTITY_SCOPE_HELD: 'records_held',
+  PROVIDER_IDENTITY_INCOMPLETE: 'identity_incomplete',
+  IDENTITY_DIRECTORY_UNAVAILABLE: 'sign_in_unavailable'
+});
 
 export function registerOAuthRoutes(app: Application, deps: OAuthRouteDeps): void {
   const secure = (): string => (deps.production() ? '; Secure' : '');
@@ -88,6 +100,9 @@ export function registerOAuthRoutes(app: Application, deps: OAuthRouteDeps): voi
        * own: the session cookie is what admits anyone.
        */
       return res.redirect('/?entered=1');
-    } catch { return abandon('unexpected'); }
+    } catch (error) {
+      const code = String(read(error, 'code') || '');
+      return abandon(Object.hasOwn(SIGN_IN_REFUSALS, code) ? SIGN_IN_REFUSALS[code] : 'unexpected');
+    }
   });
 }

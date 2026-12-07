@@ -1,5 +1,5 @@
 {
- "total": 460,
+ "total": 458,
  "files": {
   "apps/api/src/composition/access.ts": 3,
   "apps/api/src/composition/core.ts": 2,
@@ -8,7 +8,7 @@
   "apps/api/src/composition/session-routes.ts": 1,
   "apps/api/src/http/errors.ts": 2,
   "apps/api/src/modules/corona/application/evidence-chain.ts": 1,
-  "apps/api/src/modules/corona/application/safety-state.ts": 11,
+  "apps/api/src/modules/corona/application/safety-state.ts": 10,
   "apps/api/src/modules/corona/domain/safety-controls.ts": 2,
   "apps/api/src/modules/corona/domain/safety-guard.ts": 3,
   "apps/api/src/modules/github-provider/client/github-app.ts": 10,
@@ -18,7 +18,7 @@
   "apps/api/src/modules/identity-access/application/account-lifecycle.ts": 19,
   "apps/api/src/modules/identity-access/application/alpha-privacy-retention.ts": 1,
   "apps/api/src/modules/identity-access/application/github-app-records.ts": 1,
-  "apps/api/src/modules/identity-access/application/provider-sessions.ts": 17,
+  "apps/api/src/modules/identity-access/application/provider-sessions.ts": 16,
   "apps/api/src/modules/identity-access/application/repository-access.ts": 10,
   "apps/api/src/modules/identity-access/application/request-guards.ts": 5,
   "apps/api/src/modules/identity-access/application/session-security.ts": 10,

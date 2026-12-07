@@ -115,10 +115,17 @@ async function generate(client) {
     [copies, REPOS, day, Math.min(89, day + 9)])).rowCount;
   }
   console.log(`nv_intelligence_events: ${events.toLocaleString('en')} rows generated`);
+  /* Each tenant is a principal that owns its scope, as a sign-in leaves it: a session row carries no other key. */
+  const tenants = `SELECT g, encode(sha256(('${SEED_IDENTITY}:' || g)::bytea), 'hex') AS scope_key, md5('principal' || g)::uuid AS principal_id FROM generate_series(0, $1::int) AS g`;
+  await client.query(`INSERT INTO nv_identity_principals(principal_id) SELECT principal_id FROM (${tenants}) tenant`, [copies]);
+  await client.query(`INSERT INTO nv_external_identities(provider, authority, subject, principal_id, login)
+    SELECT 'github', 'github.com', (g + 1)::text, principal_id, 'tenant-' || g FROM (${tenants}) tenant`, [copies]);
+  await client.query(`INSERT INTO nv_identity_scopes(scope_key, state, origin, basis, principal_id, provider, authority, subject, connection)
+    SELECT scope_key, 'owned', 'issued', 'provider-id', principal_id, 'github', 'github.com', (g + 1)::text, 'account:' || (g + 1) FROM (${tenants}) tenant`, [copies]);
   /* Sessions: twenty a tenant, each about two kilobytes sealed. */
   await client.query(`
-    INSERT INTO nv_sessions(sid, data, identity_keys, updated, revision)
-    SELECT md5('sid' || g || '-' || n), repeat(md5(g || '.' || n), 64), ARRAY[encode(sha256(('${SEED_IDENTITY}:' || g)::bytea), 'hex')], now() - ((n % 7) || ' days')::interval, n
+    INSERT INTO nv_sessions(sid, data, identity_keys, principal_ids, updated, revision)
+    SELECT md5('sid' || g || '-' || n), repeat(md5(g || '.' || n), 64), ARRAY[encode(sha256(('${SEED_IDENTITY}:' || g)::bytea), 'hex')], ARRAY[md5('principal' || g)::uuid], now() - ((n % 7) || ' days')::interval, n
     FROM generate_series(0, $1::int) AS g CROSS JOIN generate_series(1, 20) AS n`, [copies]);
   /* Recovery snapshots: three a repository, each a manifest of two hundred paths. */
   await client.query(`

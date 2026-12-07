@@ -196,6 +196,8 @@ const GUARDED = { ...SNAP, safety: { protected: { 'acme/widget': ['a'] } } };
   assert.deepEqual(['readOnlyLabel', 'readOnlyManaged', 'readOnlyTitle'].map(key => sum({ safety: { readOnly: true, globalControls: false } })[key]),
     ['Disable read-only', true, 'Set by the deployment in the hosted alpha']);
   assert.deepEqual(['readOnlyManaged', 'readOnlyTitle'].map(key => sum({ safety: { globalControls: true } })[key]), [false, '']);
+  assert.deepEqual(['readOnlyManaged', 'readOnlyTitle'].map(key => sum({ safety: { readOnly: true, globalControls: false, recordsHeld: true } })[key]),
+    [true, 'Earlier records are held for review; an operator decides'], 'held records are said as held, not as the deployment\'s setting');
 
   /* The live control. */
   assert.deepEqual(sum({ live: { available: true, connected: false } }).live, { disabled: false, label: 'Connect verified live events', short: 'Live events', title: '' });

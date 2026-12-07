@@ -89,6 +89,9 @@ Each finding gives what is, how it was seen, and what follows.
 - A deployment that changes the setting changes every account's key. Rows written under the
   other derivation are no longer read by their owner, and nothing removes them.
 - Where the key is the login's, a renamed login loses its history.
+- **Corrected (M8, ADR-100).** It was worse than a lost history: another account that took the
+  login read it. An account is now a principal's, known by the provider's id in either setting,
+  and the key is a scope the database issues.
 
 **ID-3. Kept assessments belong to whoever ran them.**
 
@@ -474,6 +477,12 @@ table of D2, filled at each sign-in from what the provider answers. Reads resolv
 to its keys. No data row changes. **Check:** every identity key that owns a row resolves to
 exactly one principal.
 
+Step 3 is built (M8 in the [ledger](LEDGER.md), ADR-100), ahead of Steps 1 and 2, on the
+owner's word of 7 December. Its check is stricter than the one above: every identity key that
+owns a row is a scope, and a scope is owned by exactly one principal or held by nobody. A key
+of the login's derivation is held until an operator establishes whose it is, because a login
+can change hands (ID-2).
+
 **Step 4. Assets.** A repository row for each one a table names, by the provider's id, filled
 as repositories are opened. Data tables gain a nullable `asset_id`, backfilled in batches.
 **Check:** no row of a data table lacks one; then the reference is validated.
@@ -504,8 +513,10 @@ time.
 1. **Step 0.** Seven corrections with no schema change. Each is small, each is held by a
    test, and two of them (the feed and retention) are limits the product will meet on its
    own.
-2. **The identity key** (ID-2). Until Step 3, a deployment must not change whether
-   invitations are on.
+2. **The identity key** (ID-2). Step 3 is built. Outside the alpha a deployment no longer
+   depends on the setting. History released to a principal is reached with invitations off;
+   with invitations on an account reads the scope its provider id derives, as it always did
+   there.
 3. **The target, D1 to D10.** In particular D1's names, D4, and the recovery objectives of D9
    by stage.
 4. **The order of Steps 1 to 7**, and which belong before the product is sold.

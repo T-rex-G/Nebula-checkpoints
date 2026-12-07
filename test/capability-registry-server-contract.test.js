@@ -4,6 +4,7 @@ const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -60,7 +61,9 @@ const account = {
   authMethod: 'token',
   login: 'fixture-user',
   token: 'fixture-provider-token',
-  baseUrl: 'https://gitea.example'
+  baseUrl: 'https://gitea.example',
+  /* The key it was written under, as an account of a retired provider still carries it. */
+  identityKey: hashJson({ provider: 'gitea', baseUrl: 'https://gitea.example', login: 'fixture-user' })
 };
 
 /* A route's guard chain, read from the route policy wherever the route is registered. */
@@ -152,11 +155,7 @@ assert(
   governanceMutationRoutes.every(entry => !entry.guards.some(guard => experimentalGovernanceAccess.test(guard))),
   'governance mutations must remain blocked for providers with view-only experimental coverage'
 );
-const activeIdentityKey = hashJson({
-  provider: account.provider,
-  baseUrl: account.baseUrl,
-  login: account.login
-});
+const activeIdentityKey = account.identityKey;
 const csrf = createCsrfToken(csrfSecret, {
   sessionBinding: sessionNonce,
   identityKey: activeIdentityKey
@@ -356,13 +355,13 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
       assert.strictEqual(rawBody.code, 'AUTH_REQUIRED');
       assert.deepStrictEqual(fixtureRequests(), before, 'retired credentials must not reach any provider, including GitHub LFS');
 
-      const githubAccount = {
+      const githubAccount = signedIn({
         provider: 'github',
         authMethod: 'token',
         login: 'fixture-user',
         token: 'fixture-github-token',
         baseUrl: ''
-      };
+      });
       const githubRaw = await request('/api/repo/Acme/Demo/raw?path=large.bin&ref=main', {
         headers: { cookie: sessionCookie(null, githubAccount) }
       });
@@ -372,13 +371,13 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
 
     if (focus === 'all' || focus === 'redirects') {
       const before = fixtureRequests();
-      const githubAccount = {
+      const githubAccount = signedIn({
         provider: 'github',
         authMethod: 'token',
         login: 'fixture-user',
         token: 'fixture-github-token',
         baseUrl: ''
-      };
+      });
       const archive = await request('/api/repo/Acme/Demo/zip?ref=main', {
         headers: { cookie: sessionCookie(null, githubAccount) }
       });

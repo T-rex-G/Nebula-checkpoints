@@ -13,10 +13,24 @@
  * A store that cannot answer is unavailable, never empty: read as "no
  * session", a fault let a sign-in delete the row it could not read. A session
  * that has ended reads as none, and a write to one is refused.
+ *
+ * A database's own session is read with what the identity directory says of
+ * the scopes its accounts carry. An account is served only while its scope is
+ * owned by the principal it was issued to, in that principal's current session
+ * epoch; one that is not is left out of the session as read, and if it was the
+ * selected account the session reads as none, so the person signs in again.
+ * The read that cannot be answered fails. The database refuses such a row that
+ * carries a scope no active principal owns, and that refusal is answered as an
+ * ended session. Without a database there is no directory, and an account is
+ * served only if its key is the one its provider ids derive. The alpha's
+ * session is its tester's, through the alpha's own tables.
  */
 import { randomBytes } from 'node:crypto';
-import type { Fields } from '../../../platform/values/fields.ts';
-import { githubSession, holdsAccounts, identityKey, persistedSession, type AccountLike, type SessionAccounts } from '../domain/account-identity.ts';
+import { read, type Fields } from '../../../platform/values/fields.ts';
+import {
+  carriesIdentity, currentBinding, githubSession, holdsAccounts, identityKey, isGithubAccount, persistedSession, providerIdentityKey,
+  PRINCIPAL_ID, type AccountLike, type ScopeStanding, type SessionAccounts
+} from '../domain/account-identity.ts';
 import { recomputeHostedSessionMutation, type HostedSession } from '../domain/hosted-session-merge.ts';
 
 /* The session the request read in the hosted alpha, and the store's revision of it, kept on the request for its write. */
@@ -72,6 +86,19 @@ export interface ProviderSessionDeps {
 const failure = (message: string, fields: Record<string, unknown>) => Object.assign(new Error(message), fields);
 
 /*
+ * A standard session and, in the same read, what the directory says of the
+ * scopes it carries: for each scope an active principal owns, the principal
+ * and its session epoch. A scope that is held, retired or another state of
+ * affairs is simply not answered.
+ */
+const SESSION_WITH_STANDING = `SELECT session.data,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('k', scope.scope_key, 'p', scope.principal_id, 'e', principal.session_epoch))
+                FROM nv_identity_scopes scope
+                JOIN nv_identity_principals principal ON principal.principal_id=scope.principal_id
+               WHERE scope.scope_key=ANY(session.identity_keys) AND scope.state='owned' AND principal.status='active'), '[]'::jsonb) AS standing
+  FROM nv_sessions session WHERE session.sid=$1`;
+
+/*
  * The store's refusals of an owned provider session, as answers rather than
  * server faults. An ended session is handled by the caller (it is no session);
  * these are the rest: a session another tester holds, and a tester whose
@@ -87,6 +114,10 @@ export function ownedSessionRefusal(error: unknown): unknown {
   }
   if (code === 'ALPHA_TESTER_DELETING') {
     return failure('Alpha data deletion is in progress', { status: 409, code });
+  }
+  /* The directory's decision about a scope or its principal stands in the alpha too: the database refused the session. */
+  if (/NV_SESSION_SCOPE_UNOWNED/.test(String(read(error, 'message')))) {
+    return failure('This account\'s records are held for review. Contact the operator.', { status: 409, code: 'IDENTITY_SCOPE_HELD' });
   }
   return error;
 }
@@ -152,15 +183,25 @@ export function createProviderSessions(deps: ProviderSessionDeps) {
         writeCookie(res, seal({ sid }));
         return;
       }
-      const identityKeys = [...new Set((Array.isArray(data.accounts) ? data.accounts as AccountLike[] : []).map(identityKey))];
+      /* The scopes the session acts through: its GitHub accounts'. A retired account acts through none. */
+      const acting = (Array.isArray(data.accounts) ? data.accounts as AccountLike[] : []).filter(isGithubAccount);
+      const identityKeys = [...new Set(acting.map(identityKey))];
+      /* The principals those scopes were issued to. The database refuses a session that does not name the owner of each scope it carries. */
+      const principalIds = [...new Set(acting.map(account => account.principalId).filter((id): id is string => typeof id === 'string' && PRINCIPAL_ID.test(id)))];
+      const ended = () => failure('This session ended. Sign in again.', { status: 401, code: 'SESSION_REVOKED' });
+      /* The database's refusal of a scope no active principal owns: the identity ended while the request ran. */
+      const unowned = (error: unknown): never => {
+        if (/NV_SESSION_SCOPE_UNOWNED/.test(String(read(error, 'message')))) throw ended();
+        throw error;
+      };
       if (existingSid) {
         const saved = await deps.pool().query(
-          `UPDATE nv_sessions SET data=$2,identity_keys=$3::text[],revision=revision+1,updated=now() WHERE sid=$1`,
-          [sid, seal(data), identityKeys]
-        );
-        if (!saved.rowCount) throw failure('This session ended. Sign in again.', { status: 401, code: 'SESSION_REVOKED' });
+          `UPDATE nv_sessions SET data=$2,identity_keys=$3::text[],principal_ids=$4::uuid[],revision=revision+1,updated=now() WHERE sid=$1`,
+          [sid, seal(data), identityKeys, principalIds]
+        ).catch(unowned);
+        if (!saved.rowCount) throw ended();
       } else {
-        await deps.pool().query('INSERT INTO nv_sessions (sid,data,identity_keys,updated) VALUES ($1,$2,$3::text[],now())', [sid, seal(data), identityKeys]);
+        await deps.pool().query('INSERT INTO nv_sessions (sid,data,identity_keys,principal_ids,updated) VALUES ($1,$2,$3::text[],$4::uuid[],now())', [sid, seal(data), identityKeys, principalIds]).catch(unowned);
       }
       /*
        * The request carries what was written, as on the other two paths: a
@@ -194,6 +235,27 @@ export function createProviderSessions(deps: ProviderSessionDeps) {
     writeCookie(res, '', 0);
   }
 
+  /*
+   * The session without the GitHub accounts that are no longer who the
+   * directory says -- or, where there is no directory, whose key their own
+   * provider ids do not derive -- or null when the selected account is one of them.
+   */
+  function current(session: Session | null, standing: ReadonlyMap<string, ScopeStanding> | null): Session | null {
+    if (!session || !holdsAccounts(session)) return session;
+    const held: AccountLike[] = session.accounts;
+    const served = (account: AccountLike): boolean => {
+      if (!isGithubAccount(account)) return true;
+      if (!carriesIdentity(account)) return false;
+      if (!standing) return identityKey(account) === providerIdentityKey(account, { perAuthorizer: true });
+      return currentBinding(account, standing.get(identityKey(account)));
+    };
+    const accounts = held.filter(served);
+    if (accounts.length === held.length) return session;
+    const selected = held[Math.min(Math.max(Number(session.active) || 0, 0), held.length - 1)];
+    const index = selected ? accounts.indexOf(selected) : -1;
+    if (index < 0) return null;
+    return { ...session, accounts, active: index };
+  }
   async function sessionOf(req: SessionRequest, { retainRetiredAccounts = false } = {}): Promise<SignedInSession | null> {
     const supported = (session: Session | null) => (retainRetiredAccounts && session && holdsAccounts(session) && session.accounts.length
       ? session
@@ -221,15 +283,22 @@ export function createProviderSessions(deps: ProviderSessionDeps) {
         req[HOSTED_SESSION_REVISION] = owned.revision;
         return supported(owned.session);
       }
-      const r = await deps.pool().query('SELECT data FROM nv_sessions WHERE sid=$1', [s.sid]).catch(() => {
+      const r = await deps.pool().query(SESSION_WITH_STANDING, [s.sid]).catch(() => {
         throw failure('Session database is temporarily unavailable', { status: 503 });
       });
-      if (!r.rows.length) return null;
-      const d = unseal(r.rows[0]!.data as string) as Session | null;
-      return (d && Array.isArray(d.accounts) && d.accounts.length) ? supported(d) : null;
+      const row = r.rows[0];
+      if (!row) return null;
+      const d = unseal(row.data as string) as Session | null;
+      if (!d || !Array.isArray(d.accounts) || !d.accounts.length) return null;
+      const standing = new Map<string, ScopeStanding>();
+      const answered = row.standing;
+      for (const entry of Array.isArray(answered) ? answered : []) {
+        standing.set(String(read(entry, 'k')), { principalId: String(read(entry, 'p')), sessionEpoch: Number(read(entry, 'e')) });
+      }
+      return supported(current(d, standing));
     }
     if (!localSessionPolicy.valid(s)) return null;
-    if (Array.isArray(s.accounts) && s.accounts.length) return supported(s as Session);
+    if (Array.isArray(s.accounts) && s.accounts.length) return supported(current(s as Session, null));
     return null;
   }
 

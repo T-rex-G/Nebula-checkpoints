@@ -8,7 +8,7 @@ import { computeExceptionState } from '../domain/governance-exceptions.ts';
 import type { simulatePolicyImpact } from '../domain/governance-simulation.ts';
 import { buildGovernanceEvent } from '../delivery/governance-delivery.ts';
 import { isSha256Hex } from '../../../../../../packages/contracts/src/ids.ts';
-import type { PoolClient, QueryOutcome, Row } from '../../../platform/persistence/queryable.ts';
+import type { PoolClient, Queryable, QueryOutcome, Row } from '../../../platform/persistence/queryable.ts';
 import type { RepositoryScope } from '../../../../../../packages/contracts/src/scope.ts';
 import { property } from '../../../platform/values/fields.ts';
 
@@ -603,3 +603,19 @@ export function translateDatabaseError(error: unknown): unknown {
   if (error && code === '23503') return new GovernanceError('Referenced governance record does not exist', 'GOVERNANCE_REFERENCE_INVALID', 409);
   return error;
 }
+
+/*
+ * Whether the one acting may be the one a record names by key. A person's key
+ * can change: the identity directory gives an account another when its earlier
+ * records are held, released or retired. A rule that keeps a person from
+ * deciding what they asked for, or from reviewing what they wrote, must still
+ * know them, so the directory is asked. Where it has seen neither key, two
+ * keys are one person only when they are the same key. This is only ever used
+ * to refuse: nothing is granted because two keys may be one person's.
+ */
+export async function sameActor(client: Queryable, acting: string, named: string): Promise<boolean> {
+  if (acting === named) return true;
+  const answered = await client.query('SELECT nv_identity_same_actor($1,$2) AS same', [acting, named]);
+  return rowsOf(answered).some(row => row.same === true);
+}
+

@@ -21,6 +21,7 @@ const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
+const { namedOwners, ownedScope } = require('./helpers/bound-account');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
@@ -55,11 +56,21 @@ function unseal(value) {
   decipher.setAuthTag(raw.subarray(12, 28));
   return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
 }
-async function seedSession(client, accounts, active) {
+/*
+ * A session as a sign-in leaves it: each GitHub account carries its scope, the principal that owns it and that
+ * principal's session epoch, and the row lists the scopes it acts through. A retired account acts through none.
+ */
+async function seedSession(client, named, active) {
   const sid = crypto.randomBytes(24).toString('hex');
   const sessionNonce = crypto.randomBytes(24).toString('hex');
+  const accounts = [];
+  for (const account of named) {
+    if (account.provider !== 'github') { accounts.push(account); continue; }
+    const bound = await ownedScope(client, keyOf(account));
+    accounts.push({ ...account, identityKey: bound.scopeKey, principalId: bound.principalId, sessionEpoch: bound.sessionEpoch });
+  }
   const data = { accounts, active, security: { sessionNonce, stepUp: null }, safety: { readOnly: false, freezeSync: false, protected: {} } };
-  await client.query('INSERT INTO nv_sessions(sid,data,identity_keys,updated) VALUES($1,$2,$3,now())', [sid, seal(data), accounts.map(keyOf)]);
+  await client.query(`INSERT INTO nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES($1,$2,$3,${namedOwners(3)},now())`, [sid, seal(data), accounts.filter(account => account.provider === 'github').map(keyOf)]);
   return {
     sid,
     headers: {

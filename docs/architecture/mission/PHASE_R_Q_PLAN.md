@@ -160,9 +160,12 @@ This is the order used for migrations 031 and 032 on 18 October.
 
 ### This release
 
-- **Migrations.** 001 to 033 run forward only. 032 and 033 each add one
-  nullable column to `nv_code_audits`. 033 has run only on isolated test
-  databases. Both staging databases and production are at 032.
+- **Migrations.** 001 to 034 run forward only. 032 and 033 each add one
+  nullable column to `nv_code_audits`. 034 adds the identity directory
+  (ADR-100): five tables with their rules, every identity key in use
+  registered as a held scope, and the standard sessions ended. 033 and 034
+  have run only on isolated test databases. Both staging databases and
+  production are at 032.
 - **The rename.** It changes no persistent identifier, so it needs no data
   migration (ADR-098):
   - cookies, storage keys and service-worker caches keep their `nv_` and
@@ -172,7 +175,9 @@ This is the order used for migrations 031 and 032 on 18 October.
     survive the deploy.
 - **Compatibility checks in Phase R**, against what staging holds from
   `4cb63c5`:
-  - a session opened before the deploy stays valid after it;
+  - a session opened before the deploy stays valid after it, on staging,
+    which runs invitations. A standard session does not: 034 ends it, and
+    its account signs in again;
   - a snapshot taken before the deploy still previews and restores;
   - the evidence and governance chains still verify from their genesis
     values;
@@ -230,7 +235,9 @@ These hold by tests rather than by hosted observation:
   - a repair forward, in a new release;
   - or the database as it was before the migration, from the branch or the
     backup, which loses what was written since. Runbooks 06 and 07 govern
-    that decision.
+    that decision. Across 034 that database is the one an earlier release
+    keyed by login, so it is served only with `NV_MAINTENANCE_MODE=1`, which
+    that release honours too.
 - **A failed migration** is repaired by a new migration. An applied
   migration is never edited.
 - **For production, later.** Restore and rollback are proven for staging
@@ -244,8 +251,10 @@ These hold by tests rather than by hosted observation:
 | ADR-087: React does not own the chrome | Deferred by the owner to the enterprise interface redesign; recorded as deferred, not fulfilled |
 | ADR-093: DOM deviations | Reviewed by the owner; each is held by a spec |
 | Production builds with `npm ci --omit=dev` | **Before any deploy of this release.** That build makes no page, and the server refuses to start without one. Auto-deploy is off since 6 December, so a merge no longer deploys; the build command is changed before the owner deploys. |
-| Production's database is at 032 | Migration 033 is the operator's act, in the order of section 3, immediately before the deploy. Nothing applies it on its own. |
-| The Blueprint follows a branch that no longer exists, with automatic syncing on | Two effects. The Blueprint file on `main` is not what the Blueprint applies, so merging this release changes no build command. And a branch pushed under the old name would have its Blueprint file applied to the production service without passing `main`'s ruleset. **Recommended, for the owner:** turn automatic syncing off and point the Blueprint at `main`; that makes a plan, which should show the build command and nothing else; review it, and approve it as the first step of the production deploy. Setting the build command on the service by hand does the first without the second. Nothing has been changed. |
+| Production's database is at 032 | Migrations 033 and 034 are the operator's act, immediately before the deploy and behind the maintenance switch, in the order of [DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md). Nothing applies them on its own. |
+| History kept before migration 034 is held | An account that claims it is read-only until the operator releases or retires the held scope. The decision, and the removal of what is retired, are the operator's, on the owner's word. |
+| The service's role owns its tables | It could drop a trigger the directory's rules stand on. A role that only reads and changes rows runs this release (`test/data-architecture/least-privilege.js`). Moving the service to one is Step 2 of the data architecture: grants and a credential, the owner's to schedule. |
+| The Blueprint follows a branch that no longer exists, with automatic syncing on | Two effects. The Blueprint file on `main` is not what the Blueprint applies, so merging this release changes no build command. And a branch pushed under the old name would have its Blueprint file applied to the production service without passing `main`'s ruleset. **Recommended, for the owner:** turn automatic syncing off now, and set the build command on the service by hand. Point the Blueprint at `main` only once its file says what production is meant to run: a sync writes every value the file gives over what was set on the service by hand, so its plan is read before it is approved. The maintenance switch is marked `sync: false`, and no sync opens or ends a window. Nothing has been changed. |
 | The staging services are not in any Blueprint | Their build command and health check path are set by hand (section 2). |
 | The runtime role's settings are set on no hosted database | The service asks for its limits as it connects and logs what a session lacks. Setting them is four statements on a live role: the operator's act, on the owner's word, rehearsed on staging first. |
 | Each instance holds up to five database connections, where it held three | Two pools since M9: three for requests and two for background work. One instance of each hosted service runs. |
@@ -265,10 +274,10 @@ These hold by tests rather than by hosted observation:
 
 R passes when all of the following hold for one candidate:
 
-1. Migration 033 is applied to the staging cohort branch by the operator,
-   after the encrypted backup and the database branch.
+1. Migrations 033 and 034 are applied to the staging cohort branch by the
+   operator, after the encrypted backup and the database branch.
 2. The candidate is then deployed to the staging service. `/api/version`
-   reports its tree, page and server digests, and `/readyz` reports 033.
+   reports its tree, page and server digests, and `/readyz` reports 034.
 3. Alpha.17 with `run_github` passes on the candidate.
 4. Alpha.17 with `run_drills` reports `"ok": true` with its cleanup readback,
    and the owner signs the report.
@@ -279,7 +288,21 @@ R passes when all of the following hold for one candidate:
    - one bounded mutation;
    - cleanup.
 6. The compatibility checks of section 3 pass.
-7. The manual assistive-technology check is recorded on
+7. The transition from 032 through 033 to 034 is rehearsed whole, on
+   staging's own data. No copy of production is served by a staging service.
+   - The backup verifies, and restores into the isolated restore database.
+   - A migration interrupted part-way leaves the database as it was, and
+     applies when run again.
+   - The count of every kept table is the same before and after. The keys in
+     use are held, and the standard sessions are ended.
+   - A standard session from before is refused, and its account signs in
+     again.
+   - An account that claims held history is read-only until an operator
+     decides, and the decision lifts it.
+   - Both access modes are qualified: the staging service runs invitations,
+     and the restore service runs the same steps with invitations off. A
+     session of one mode is refused in the other.
+8. The manual assistive-technology check is recorded on
    [the template](../../qualification/accessibility/PUBLIC_ALPHA_MANUAL_AUDIT.md).
 
 A failure stops R. The fix makes a new candidate, which repeats the affected
@@ -304,9 +327,11 @@ steps.
 H is GO or NO-GO on the frozen candidate. It covers:
 
 - merging PR #82 into `main`;
-- deploying it to production: the build command first, by the Blueprint's
-  corrected plan or by hand (section 6), then the backup, the migration and
-  the deploy, in the order of section 3;
+- deploying it to production: the maintenance switch and the build command
+  first (section 6), then the backup, the migrations and the deploy, and the
+  switch lifted last;
+- what becomes of the history held from before migration 034: released to
+  its accounts, or retired and removed;
 - setting the runtime role's settings on the production database;
 - what happens to PR #84, whose work PR #82 now carries;
 - the version identity.

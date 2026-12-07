@@ -25,7 +25,7 @@ export interface NeuralWorkbench { readonly work: NeuralWork | null; readonly ui
 
 /* What the map read, as far as its actions need it. */
 export interface NeuralReading {
-  readonly safety?: { readonly readOnly?: boolean; readonly globalControls?: boolean } | null;
+  readonly safety?: { readonly readOnly?: boolean; readonly globalControls?: boolean; readonly recordsHeld?: boolean } | null;
   readonly live?: { readonly available?: boolean; readonly connected?: boolean; readonly reason?: string } | null;
   readonly signedSnapshots?: { readonly snapshots?: readonly { readonly snapshot?: unknown }[] } | null;
   readonly storedSnapshot?: unknown;
@@ -172,6 +172,10 @@ export function createNeuralActions(deps: NeuralActionsDeps): NeuralActions {
   async function emergencyShield(): Promise<void> {
     const work = state.work;
     if (!work) return;
+    if (deps.reading()?.safety?.recordsHeld === true) {
+      deps.toast('Changes are already off: records kept earlier under this account\u2019s name are held for review.', 'err');
+      return;
+    }
     if (deps.reading()?.safety?.globalControls === false) {
       deps.toast('Identity-wide Emergency Shield is unavailable in hosted alpha. Use repository Safeguards and session revocation.', 'err');
       return;

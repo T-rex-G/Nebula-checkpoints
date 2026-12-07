@@ -3,7 +3,7 @@ import { normalizeExceptionRequest, computeExceptionState } from '../domain/gove
 import type { Queryable, Row } from '../../../platform/persistence/queryable.ts';
 import {
   requiredText, rowsOf, actorOf, onlyRow, boundedListLimit, REVIEW_SENSITIVE_TEXT_RX, activePolicySetLockKey,
-  exceptionAuthorizationEvidenceOf, mapExceptionRequest, exceptionDecisionOf, mapExceptionEvent, dateOf, type Fields
+  exceptionAuthorizationEvidenceOf, mapExceptionRequest, exceptionDecisionOf, mapExceptionEvent, dateOf, sameActor, type Fields
 } from './governance-records.ts';
 import type { GovernanceStoreContext } from './governance-store.ts';
 
@@ -146,7 +146,7 @@ export async function decideException(store: GovernanceStoreContext, input: Fiel
     const authorization = exceptionAuthorizationEvidenceOf(initialAuthorization, 50, operationTime);
     const state = computeExceptionState({ request: { versionId: row.version_id, headRevision: Number(row.head_revision), expiresAt: row.expires_at }, events: events.map(mapExceptionEvent), now: operationTime, activeVersionId: row.active_version_id, activeHeadRevision: Number(row.current_head_revision) });
     if (state.status !== 'pending') throw new GovernanceError(`Exception request is ${state.status}`, 'GOVERNANCE_EXCEPTION_NOT_PENDING', 409);
-    if (actor.identityKey === row.requested_by_identity_key) throw new GovernanceError('The requester cannot decide their own exception', 'GOVERNANCE_EXCEPTION_SELF_APPROVAL_FORBIDDEN', 403);
+    if (await sameActor(client, actor.identityKey, String(row.requested_by_identity_key))) throw new GovernanceError('The requester cannot decide their own exception', 'GOVERNANCE_EXCEPTION_SELF_APPROVAL_FORBIDDEN', 403);
     if (decision === 'approve') {
       const countResult = await client.query(
         `SELECT count(*)::int AS active_count

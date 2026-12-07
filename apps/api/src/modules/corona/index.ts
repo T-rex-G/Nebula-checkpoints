@@ -25,7 +25,7 @@ export type { EvidenceKeyrings, Keyring, Verification } from './domain/evidence-
 export { protectedPatternsForRepository } from './domain/safeguards.ts';
 export { applySafetyPatch, defaultSafety } from './domain/safety-controls.ts';
 export {
-  SAFETY_EXEMPT, candidatePaths, enforceProtectedPaths, guardSafety, isCurrentGovernanceControlPlaneRequest,
+  RECORDS_HELD_REFUSAL, SAFETY_EXEMPT, candidatePaths, enforceProtectedPaths, guardSafety, isCurrentGovernanceControlPlaneRequest,
   protectedPathError, protectedPathHit, protectedPatternsForReq, safetyOf
 } from './domain/safety-guard.ts';
 export type { GuardedRequest } from './domain/safety-guard.ts';

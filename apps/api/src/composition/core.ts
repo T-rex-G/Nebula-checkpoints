@@ -17,7 +17,7 @@ import { CapabilityError, assertCapabilityAvailable, legacyCapsFor, resolveCapab
 import { createEvidenceChain, createRecovery, createSafetyState } from '../modules/corona/index.ts';
 import { GithubAppBroker, createGithubRestClient, githubTokenKind, resolveProviderAccount } from '../modules/github-provider/index.ts';
 import {
-  AlphaAccessStore, AlphaPrivacyStore, createAlphaPrivacyRetention, createGithubAppRecords, createProviderSessions,
+  AlphaAccessStore, AlphaPrivacyStore, createAlphaPrivacyRetention, createGithubAppRecords, createIdentityDirectory, createProviderSessions,
   createSessionSecurity, identityKey, inviteUnbound, providerAuthority, repositoryAllowed
 } from '../modules/identity-access/index.ts';
 import { createGovernanceHost } from '../modules/kepler/index.ts';
@@ -84,6 +84,11 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
     },
     sessionCodec: { encode: seal, decode: unseal, identityKey }
   }) : null;
+  /*
+   * Who a provider's subject is here and which scope is theirs. It is kept by the database, so there is none without one;
+   * and none in the alpha, whose accounts are their testers' and whose tables keep no login and no provider id.
+   */
+  const identityDirectory = databaseConfigured && !alphaConfig.enabled ? createIdentityDirectory({ pool: () => storePool }) : null;
   const writeCookie = createSessionCookieWriter(() => process.env.NODE_ENV === 'production');
   /* Ends the live streams the sessions named hold open. */
   const closeLiveSessions = (sessionIds: readonly unknown[], reason = 'session-revoked') => liveHub.closeSessions(sessionIds, reason);
@@ -175,7 +180,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   });
 
   return {
-    database, pool, background, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore,
+    database, pool, background, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore, identityDirectory,
     writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
     shutdown, governance, mutationGateway, github, authorizationResolver, exposure, capabilities, recovery, codeAudit
   };

@@ -289,6 +289,12 @@ const OAUTH_FAILURES: Readonly<Record<string, string>> = Object.freeze({
   provider_unreadable: 'GitHub did not answer in a form we could read. It may be rate-limiting; try again shortly.',
   bad_verification_code: 'that sign-in link had already been used. Start a fresh one.',
   exchange_failed: 'GitHub declined the sign-in.',
+  /* What the server's identity directory refused (identity-access/http/oauth-routes.ts). */
+  account_suspended: 'this account is suspended. Contact the operator.',
+  account_closed: 'this account is closed.',
+  records_held: 'this account\'s records are held for review. Contact the operator.',
+  identity_incomplete: 'GitHub did not say which account this is. Try again.',
+  sign_in_unavailable: 'sign-in is temporarily unavailable. Try again shortly.',
   unexpected: 'something failed part-way through.'
 });
 

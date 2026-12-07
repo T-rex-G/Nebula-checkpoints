@@ -10,13 +10,13 @@
  * request's value.
  *
  * Fields merge key by key, objects within objects. Accounts merge by who they
- * are (provider and identity key): an account the request removed is removed,
+ * are (provider and the scope key they carry): an account the request removed is removed,
  * one it added or changed is written, and one the other request added is kept,
  * after the request's own, which keep the request's order. The selected
  * account is the one the request selected, wherever it now sits, or the first.
  */
 import { stableJson } from '../../../platform/values/stable-hash.ts';
-import { identityKey, type AccountLike } from './account-identity.ts';
+import { carriesIdentity, identityKey, type AccountLike } from './account-identity.ts';
 
 type Value = unknown;
 type Fields = Record<string, unknown>;
@@ -39,9 +39,15 @@ export function mergeHostedSessionValue(base: Value, desired: Value, current: Va
   return structuredClone(desired);
 }
 
-/* An account's place in a hosted session: its provider and who it is. */
+/*
+ * An account's place in a session: its provider and who it is. An account
+ * that carries no key is placed by its name. That is a place in a list, so
+ * the account can still be told apart and removed; it is not an identity, and
+ * nothing is read or kept under it.
+ */
 export function hostedAccountKey(account: AccountLike | null | undefined): string {
-  return `${String(account && account.provider || 'github')}\0${identityKey(account)}`;
+  const provider = String(account && account.provider || 'github');
+  return carriesIdentity(account) ? `${provider}\0${identityKey(account)}` : `${provider}\0name:${String(account && account.login || '')}`;
 }
 
 export interface HostedSession {

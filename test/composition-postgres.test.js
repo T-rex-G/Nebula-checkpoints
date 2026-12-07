@@ -22,14 +22,15 @@ const { composedApplication, browser, standInForOutbound, bodyOf } = require('./
 const { disposableDatabase, watchOverlappingQueries } = require('./helpers/disposable-database');
 const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
-const { identityKey } = require('../apps/api/src/modules/identity-access/index.ts');
+const { providerIdentityKey } = require('../apps/api/src/modules/identity-access/index.ts');
 const OFFLINE_CACHE = require('../packages/contracts/src/offline-cache-policy.ts');
 
 const BASE = Object.freeze({ NODE_ENV: 'test', SESSION_SECRET: 's'.repeat(48), NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn' });
 /* Two people: the token says who signs in. */
 const OCTO = `ghp_o${'z'.repeat(35)}`;
 const OTHER = `ghp_t${'z'.repeat(35)}`;
-const octoKey = identityKey({ provider: 'github', login: 'octo', baseUrl: '' });
+/* Who octo is: the provider's own id for the account, which the stand-in below answers as 7. */
+const octoKey = providerIdentityKey({ provider: 'github', providerAccountId: 7 }, { perAuthorizer: true });
 /* The GitHub App's secrets, and the credentials it is given: none may appear in anything the server answers. */
 const APP_SECRETS = Object.freeze({ clientSecret: 'c'.repeat(40), webhookSecret: 'w'.repeat(32), userToken: `ghu_${'u'.repeat(36)}` });
 const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;

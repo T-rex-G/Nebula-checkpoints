@@ -152,18 +152,24 @@ export interface ScreenModel {
   readonly freeze: boolean;
   /* Whether the switches are this reader's to change; in the hosted alpha they are the deployment's. */
   readonly global: boolean;
+  /* Whether records kept earlier under the account's name are held: both switches are on, and an operator lifts them. */
+  readonly held: boolean;
   readonly locks: readonly string[];
   readonly snapshotAt: string | null;
   readonly ago: (iso: string) => string;
 }
 
 export function screenHTML(model: ScreenModel): string {
-  const { global, locks, snapshotAt } = model;
+  const { locks, snapshotAt } = model;
+  const global = model.global && !model.held;
   const providerName = 'GitHub';
   const switchRow = (id: string, on: boolean, title: string, sub: string): string => `<label class="sg-switch-row${global ? '' : ' is-managed'}">
       <span class="sg-switch-text"><span class="sg-switch-title">${title}</span><span class="sg-switch-sub">${sub}</span></span>
       <input type="checkbox" role="switch" class="sg-switch" id="${id}" ${on ? 'checked' : ''} ${global ? '' : 'disabled'}>
     </label>`;
+  const managedNote = model.held
+    ? '<p class="sg-note" id="sgHeldNote">Records kept earlier under this account\u2019s name are held for review. Changes are off until an operator decides; contact the operator.</p>'
+    : '<p class="sg-note">Set by the deployment in the hosted alpha; protected paths below are yours to change.</p>';
   const tiles = TILES.map(tile => {
     const sub = tile.id === 'sgSnap' ? (snapshotAt ? `Last ${model.ago(snapshotAt)}` : 'None taken yet') : ('sub' in tile ? tile.sub : '');
     return `<button type="button" class="sg-tile" id="${tile.id}" data-feature="${tile.feature}">
@@ -185,7 +191,7 @@ export function screenHTML(model: ScreenModel): string {
           <h3 class="sg-card-head" id="sgLocalHead">${icon('lock')}In ${PRODUCT_NAME}</h3>
           ${switchRow('sgReadOnly', model.readOnly, 'Read-only mode', 'Refuse every commit, upload, delete, merge and reset.')}
           ${switchRow('sgFreeze', model.freeze, 'Freeze scheduled sync', 'Pause queued and automatic syncs; manual sync still works.')}
-          ${global ? '' : '<p class="sg-note">Set by the deployment in the hosted alpha; protected paths below are yours to change.</p>'}
+          ${global ? '' : managedNote}
         </section>
         <section class="sg-card" aria-labelledby="sgProviderHead" id="sgProvider">
           <div class="sg-card-row"><h3 class="sg-card-head" id="sgProviderHead">${icon('branch')}On ${escapeHtml(providerName)} \u00b7 <span class="mono">${escapeHtml(model.branch)}</span></h3>

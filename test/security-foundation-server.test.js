@@ -4,6 +4,7 @@ const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -94,8 +95,8 @@ async function waitForServer() {
     await waitForServer();
     let cookie = `nv_session=${seal({
       accounts: [
-        { token: 'test-token-a', login: 'alice', avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' },
-        { token: 'test-token-b', login: 'bob', avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' }
+        signedIn({ token: 'test-token-a', login: 'alice', avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' }),
+        signedIn({ token: 'test-token-b', login: 'bob', avatar: '', provider: 'github', baseUrl: '', authMethod: 'token' })
       ],
       active: 0
     })}`;

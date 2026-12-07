@@ -3,6 +3,8 @@
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
+const { providerIdentityKey } = require('../apps/api/src/modules/identity-access/index.ts');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -46,8 +48,14 @@ function seal(value) {
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
+/*
+ * Accounts as a session holds them. The GitHub account is the one the fixture
+ * provider answers for (id 7), keyed by that id; an account of a retired
+ * provider carries the key it was written under; an App connection in the
+ * alpha is keyed by its installation. Each is its tester's.
+ */
 function account(provider, baseUrl) {
-  return {
+  const named = {
     provider,
     baseUrl,
     login: 'fixture-user',
@@ -55,16 +63,23 @@ function account(provider, baseUrl) {
     authMethod: 'token',
     token: `fixture-${provider}-token`
   };
+  return provider === 'github'
+    ? signedIn({ ...named, providerAccountId: 7 })
+    : { ...named, identityKey: hashJson({ provider, baseUrl, login: named.login }) };
 }
 
 function githubAppAccount() {
-  return {
-    ...account('github', ''),
+  const connection = {
+    provider: 'github',
+    baseUrl: '',
+    login: 'fixture-user',
+    avatar: '',
     authMethod: 'github-app',
     token: '',
     installationId: 4242,
     installationAccountId: 4343
   };
+  return { ...connection, identityKey: providerIdentityKey(connection) };
 }
 
 const accounts = Object.freeze({
@@ -76,12 +91,9 @@ const accounts = Object.freeze({
   githubApp: githubAppAccount()
 });
 
+/* The key an account carries: what its session, its CSRF token and its step-up grant are bound to. */
 function identityKey(selectedAccount) {
-  return hashJson({
-    provider: selectedAccount.provider,
-    baseUrl: selectedAccount.baseUrl,
-    login: selectedAccount.login
-  });
+  return selectedAccount.identityKey;
 }
 
 function providerSession(selectedAccount, stepUp = null) {

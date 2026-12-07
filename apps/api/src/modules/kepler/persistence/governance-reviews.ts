@@ -7,7 +7,7 @@ import { property } from '../../../platform/values/fields.ts';
 import {
   translateDatabaseError, requiredText, sha256Stable, rowsOf, actorOf, optionalText, onlyRow, boundedListLimit,
   reviewResponse, authorizationEvidenceOf, mapReviewAssignment, REVIEW_SENSITIVE_TEXT_RX, mapReviewDecision,
-  activationAuthorizationEvidenceOf, activationSimulationEvidenceOf, activePolicySetLockKey, type Fields
+  activationAuthorizationEvidenceOf, activationSimulationEvidenceOf, activePolicySetLockKey, sameActor, type Fields
 } from './governance-records.ts';
 import type { GovernanceStoreContext } from './governance-store.ts';
 
@@ -85,7 +85,7 @@ export async function claimReviewer(store: GovernanceStoreContext, input: Fields
     if (version.has_activation) throw new GovernanceError('Review assignments are frozen after activation', 'GOVERNANCE_VERSION_FINALIZED', 409);
     if (version.withdrawn) throw new GovernanceError('This version was withdrawn and can no longer be reviewed', 'GOVERNANCE_VERSION_WITHDRAWN', 409);
     if (current.terminal) throw new GovernanceError('The policy review is already final', 'GOVERNANCE_REVIEW_FINALIZED', 409, { status: current.status });
-    if (version.disallow_author_approval && version.authored_by_identity_key === actor.identityKey) {
+    if (version.disallow_author_approval && await sameActor(client, actor.identityKey, String(version.authored_by_identity_key))) {
       throw new GovernanceError('The policy author cannot review this version', 'GOVERNANCE_AUTHOR_REVIEW_FORBIDDEN', 403);
     }
     const existing = rows.assignments.find(row => row.reviewer_identity_key === actor.identityKey);
@@ -153,7 +153,7 @@ export async function recordReviewDecision(store: GovernanceStoreContext, input:
     if (version.has_activation) throw new GovernanceError('Review decisions are frozen after activation', 'GOVERNANCE_VERSION_FINALIZED', 409);
     if (version.withdrawn) throw new GovernanceError('This version was withdrawn and can no longer be reviewed', 'GOVERNANCE_VERSION_WITHDRAWN', 409);
     if (current.terminal) throw new GovernanceError('The policy review is already final', 'GOVERNANCE_REVIEW_FINALIZED', 409, { status: current.status });
-    if (version.disallow_author_approval && version.authored_by_identity_key === actor.identityKey) {
+    if (version.disallow_author_approval && await sameActor(client, actor.identityKey, String(version.authored_by_identity_key))) {
       throw new GovernanceError('The policy author cannot review this version', 'GOVERNANCE_AUTHOR_REVIEW_FORBIDDEN', 403);
     }
     const assignment = rows.assignments.find(row => row.reviewer_identity_key === actor.identityKey);

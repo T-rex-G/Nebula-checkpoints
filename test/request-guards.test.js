@@ -5,14 +5,15 @@
  * what each checks and in what order, what they refuse and how they answer.
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const { createRequestGuards } = require('../apps/api/src/modules/identity-access/index.ts');
 const { guardSafety } = require('../apps/api/src/modules/corona/index.ts');
 
 let finished = false;
 process.on('exit', code => { if (!finished && code === 0) { console.error('the request guard tests did not finish'); process.exitCode = 1; } });
 
-const alice = { provider: 'github', login: 'alice', token: 't-alice' };
-const bob = { provider: 'github', login: 'bob', token: 't-bob' };
+const alice = signedIn({ provider: 'github', login: 'alice', token: 't-alice' });
+const bob = signedIn({ provider: 'github', login: 'bob', token: 't-bob' });
 const retired = { provider: 'gitlab', login: 'old', token: 't-old', baseUrl: 'https://gitlab.com' };
 
 function harness(options = {}) {
@@ -102,7 +103,7 @@ const names = calls => calls.map(call => call[0]);
     const revoke = harness();
     await run('auth', revoke, request({ method: 'POST', path: '/api/security/revoke-others' }));
     assert.deepStrictEqual(revoke.calls.at(-1)[1].action, 'sessions.revoke-others');
-    const unnamed = harness({ resolve: account => ({ login: account.login }) });
+    const unnamed = harness({ resolve: account => ({ login: account.login, identityKey: account.identityKey }) });
     await run('auth', unnamed, request({ method: 'DELETE', path: '/api/repo/alice/demo', params: { owner: 'alice', repo: 'demo' } }));
     assert.deepStrictEqual(unnamed.calls.at(-1), ['stepUp', { action: 'repository.delete', scope: { provider: 'github', owner: 'alice', repo: 'demo' } }], 'an account without a provider is GitHub\'s');
     const providerOf = harness({ resolve: account => ({ ...account, provider: 'gitea' }) });

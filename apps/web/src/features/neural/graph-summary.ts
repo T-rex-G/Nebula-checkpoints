@@ -159,7 +159,8 @@ export function summarize(input: SummaryInput): Summary {
     emergency: truthy(field(safety, 'readOnly') && field(safety, 'freezeSync')),
     readOnlyLabel: field(safety, 'readOnly') ? 'Disable read-only' : 'Enable read-only',
     readOnlyManaged: field(safety, 'globalControls') === false,
-    readOnlyTitle: field(safety, 'globalControls') === false ? 'Set by the deployment in the hosted alpha' : '',
+    readOnlyTitle: field(safety, 'recordsHeld') === true ? 'Earlier records are held for review; an operator decides'
+      : field(safety, 'globalControls') === false ? 'Set by the deployment in the hosted alpha' : '',
     live: {
       disabled: !available,
       label: connected ? 'Disconnect verified live events' : 'Connect verified live events',

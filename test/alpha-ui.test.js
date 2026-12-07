@@ -237,6 +237,18 @@ scenario('a sign-in that came back says why it did not finish, and leaves the ad
   await unknown.AlphaUI.boot();
   assert.equal(unknown.elements.alphaAccessError.textContent, 'Could not finish signing in with GitHub — it failed (rate limited).');
   assert.equal(unknown.state.url, '/#/overview');
+  /* What the identity directory refused, each in words a person can act on. */
+  for (const [marker, words] of [
+    ['account_suspended', 'this account is suspended. Contact the operator.'],
+    ['account_closed', 'this account is closed.'],
+    ['records_held', 'this account\'s records are held for review. Contact the operator.'],
+    ['identity_incomplete', 'GitHub did not say which account this is. Try again.'],
+    ['sign_in_unavailable', 'sign-in is temporarily unavailable. Try again shortly.']
+  ]) {
+    const refused = page({ search: `?oauth=${marker}`, answers: url => (url === '/readyz' ? ready : { body: { mode: 'off' } }) });
+    await refused.AlphaUI.boot();
+    assert.equal(refused.elements.alphaAccessError.textContent, `Could not finish signing in with GitHub — ${words}`, marker);
+  }
   /* A name every object inherits is not one of the reasons: it is said as it came, never looked up. */
   for (const inherited of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
     const odd = page({ search: `?oauth=${inherited}`, answers: url => (url === '/readyz' ? ready : { body: { mode: 'off' } }) });

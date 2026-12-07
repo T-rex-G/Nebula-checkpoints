@@ -240,7 +240,13 @@ export function createRepositoryAccess(deps: RepositoryAccessDeps) {
    */
   function alphaSafetyView(req: AccessRequest, state: unknown) {
     const view = deps.defaultSafety(state);
-    if (!deps.alphaEnabled) return { ...view, globalControls: true };
+    /*
+     * Records kept earlier under the account's name are held: read-only and the
+     * freeze are on, and they are an operator's to lift, not switches to offer.
+     */
+    const recordsHeld = Boolean(state && typeof state === 'object' && 'recordsHeld' in state && state.recordsHeld === true);
+    const held = recordsHeld ? { recordsHeld } : {};
+    if (!deps.alphaEnabled) return { ...view, ...held, globalControls: !recordsHeld };
     const protectedRepositories: Record<string, unknown> = {};
     for (const [repository, patterns] of Object.entries(view.protected)) {
       const match = String(repository).match(/^([^/\s]+)\/([^/\s]+)$/);
@@ -251,7 +257,7 @@ export function createRepositoryAccess(deps: RepositoryAccessDeps) {
         }
       } catch {}
     }
-    return { ...view, protected: protectedRepositories, globalControls: false };
+    return { ...view, ...held, protected: protectedRepositories, globalControls: false };
   }
 
   function alphaSafetyMutationAccess(req: AccessRequest, res: AccessResponse, next: Next) {

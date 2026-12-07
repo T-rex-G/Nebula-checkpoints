@@ -23,7 +23,9 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { Client } = require('pg');
 const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
-const { AlphaAccessStore } = require('../apps/api/src/modules/identity-access/index.ts');
+const { AlphaAccessStore, createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
+const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
+const { createSessionSeal } = require('../apps/api/src/platform/authorization/session-cookie.ts');
 
 const root = path.join(__dirname, '..');
 const adminUrl = process.env.NV_TEST_DATABASE_URL;
@@ -33,6 +35,8 @@ const databaseUrl = new URL(adminUrl);
 databaseUrl.pathname = `/${database}`;
 databaseUrl.searchParams.set('sslmode', 'disable');
 const pepper = crypto.randomBytes(32).toString('hex');
+const sessionSecret = crypto.randomBytes(40).toString('hex');
+const { seal } = createSessionSeal(deriveKey(sessionSecret, KEY_PURPOSES.SESSION_CONTENT));
 const termsVersion = '2026-07-29';
 const repository = 'github:github.com/acme/sandbox';
 let child;
@@ -79,12 +83,13 @@ async function main() {
     client = new Client({ connectionString: databaseUrl.toString() });
     await client.connect();
     await runMigrations(client, { directory: path.join(root, 'db/migrations') });
-    const store = new AlphaAccessStore({ pool: { query: (...args) => client.query(...args), connect: async () => ({ query: (...args) => client.query(...args), release() {} }) }, pepper });
+    const pool = { query: (...args) => client.query(...args), connect: async () => ({ query: (...args) => client.query(...args), release() {} }) };
+    const store = new AlphaAccessStore({ pool, pepper });
     const port = await freePort();
     child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures/provider-identity-fetch.js'), serverEntry()], {
       cwd: root,
       env: {
-        ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'),
+        ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: sessionSecret,
         DATABASE_URL: databaseUrl.toString(), NV_DB_INSECURE: '1', NV_DEPLOYMENT_PROFILE: 'local',
         NV_ALPHA_ACCESS_MODE: 'invite', NV_ALPHA_INVITE_PEPPER: pepper, NV_ALPHA_TERMS_VERSION: termsVersion,
         NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn'
@@ -126,6 +131,37 @@ async function main() {
     assert.strictEqual(login.status, 200, login.text);
     const before = await send('GET', '/api/me');
     assert.deepStrictEqual([before.status, before.data && before.data.login], [200, 'disconnect-tester'], before.text);
+
+    /*
+     * A session written with invitations off is nobody's here. Its row is a
+     * principal's and no tester's. Sent in place of the tester's own provider
+     * session, beside their access, it serves no account, and the tester's own
+     * session is still theirs afterwards. Without any access it is not looked
+     * at.
+     */
+    const standardAccount = { provider: 'github', providerAccountId: 990001, login: 'standard-account' };
+    const admitted = await createIdentityDirectory({ pool: () => pool }).admit({
+      subject: providerSubject(standardAccount), issuedKey: providerIdentityKey(standardAccount, { perAuthorizer: true }), legacyKeys: legacyNameKeys(standardAccount)
+    });
+    const standardSession = { accounts: [{ ...standardAccount, authMethod: 'token', token: 'fixture-standard', identityKey: admitted.scopeKey, principalId: admitted.principalId, sessionEpoch: admitted.sessionEpoch }], active: 0 };
+    await client.query('INSERT INTO nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES ($1,$2,$3::text[],$4::uuid[],now())',
+      ['standard-sid', seal(standardSession), [admitted.scopeKey], [admitted.principalId]]);
+    const standardCookie = seal({ sid: 'standard-sid' });
+    const withAccess = [...new Map([...cookies.snapshot(), ['nv_session', standardCookie]])].map(([name, value]) => `${name}=${value}`).join('; ');
+    for (const route of ['/api/me', '/api/repos', '/api/safety']) {
+      const crossedModes = await send('GET', route, { cookie: withAccess });
+      assert.notStrictEqual(crossedModes.status, 200, `${route} served a session written with invitations off: ${crossedModes.text}`);
+      assert(!/standard-account/.test(crossedModes.text), `${route} named the account of a session written with invitations off`);
+    }
+    const crossedMe = await send('GET', '/api/me', { cookie: withAccess });
+    assert.deepStrictEqual([crossedMe.status, crossedMe.data && crossedMe.data.code], [401, 'AUTH_REQUIRED'], `a session written with invitations off, beside a tester's access: ${crossedMe.text}`);
+    const noAccess = await send('GET', '/api/me', { cookie: `nv_session=${standardCookie}` });
+    assert.deepStrictEqual([noAccess.status, noAccess.data && noAccess.data.code], [401, 'ALPHA_ACCESS_REQUIRED'], noAccess.text);
+    assert.deepStrictEqual((await client.query(`SELECT session_key_hash IS NULL AS standard, identity_keys FROM nv_sessions WHERE sid='standard-sid'`)).rows,
+      [{ standard: true, identity_keys: [admitted.scopeKey] }], 'the row is left as it was written');
+    const stillTheirs = await send('GET', '/api/me');
+    assert.deepStrictEqual([stillTheirs.status, stillTheirs.data && stillTheirs.data.login], [200, 'disconnect-tester'], stillTheirs.text);
+    await client.query(`DELETE FROM nv_sessions WHERE sid='standard-sid'`);
 
     /* A copy of the cookies as they were while signed in. */
     const heldCookies = cookies.snapshot();

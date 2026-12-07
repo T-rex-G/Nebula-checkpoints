@@ -14,7 +14,7 @@
 const assert = require('node:assert/strict');
 const { composedApplication, browser, standInForOutbound, bodyOf } = require('./helpers/composed-application');
 const { disposableDatabase, watchOverlappingQueries } = require('./helpers/disposable-database');
-const { identityKey } = require('../apps/api/src/modules/identity-access/index.ts');
+const { providerIdentityKey } = require('../apps/api/src/modules/identity-access/index.ts');
 
 const BASE = Object.freeze({ NODE_ENV: 'test', SESSION_SECRET: 's'.repeat(48), NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn' });
 /* Three people, told apart by their tokens, and what GitHub says each may do. */
@@ -48,7 +48,7 @@ const DOCUMENT = Object.freeze({ schemaVersion: 1, rules: [{ id: 'deny-reset', a
     for (const [login, person] of Object.entries(PEOPLE)) {
       const page = browser(application);
       assert.equal((await page.signIn(person.token)).status, 200);
-      people[login] = { page, csrf: await page.csrf(), key: identityKey({ provider: 'github', login, baseUrl: '' }) };
+      people[login] = { page, csrf: await page.csrf(), key: providerIdentityKey({ provider: 'github', providerAccountId: PEOPLE[login].id }, { perAuthorizer: true }) };
     }
     let writes = 0;
     const ask = (login, route, body, method = 'POST') => people[login].page.request(`/api/repo/acme/demo/governance${route}`, {

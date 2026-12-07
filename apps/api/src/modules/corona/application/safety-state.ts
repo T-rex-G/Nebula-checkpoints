@@ -5,12 +5,17 @@
  * With a database the controls belong to the identity, in nv_security_state,
  * and the session holds a copy; without one the session holds them. A store
  * that cannot answer is unavailable, never "all controls off": an outage must
- * not quietly lift a read-only mode. A change takes the identity's advisory
+ * not quietly lift a read-only mode. Where records kept before the identity
+ * directory are held for the person -- they signed in under the login the
+ * records were kept under, and no operator has decided about them -- the
+ * safeguards those records may hold cannot be read, so they are taken to be
+ * on: read-only and frozen, whatever the person's present controls say, until
+ * an operator releases or retires the records. A change takes the identity's advisory
  * lock and the row, so two changes at once are applied one after the other to
  * the latest controls, an absent row included, and never to the snapshot the
  * request's middleware read.
  */
-import { applySafetyPatch, defaultSafety, type SafetyControls, type SafetyPatch } from '../domain/safety-controls.ts';
+import { applySafetyPatch, defaultSafety, withRecordsHeld, type SafetyControls, type SafetyPatch } from '../domain/safety-controls.ts';
 import { protectedPatternsForRepository } from '../domain/safeguards.ts';
 
 interface Client {
@@ -57,8 +62,13 @@ export function createSafetyState(deps: SafetyStateDeps) {
     if (!deps.databaseConfigured) return fallback;
     if (!(await deps.ready())) throw safetyUnavailable();
     try {
-      const r = await deps.pool().query('SELECT state FROM nv_security_state WHERE identity_key=$1', [deps.identityKey(req.gh)]);
-      return r.rows.length ? defaultSafety(r.rows[0]!.state) : fallback;
+      const key = deps.identityKey(req.gh);
+      const r = await deps.pool().query(
+        'SELECT (SELECT state FROM nv_security_state WHERE identity_key=$1) AS state, nv_identity_records_held($1) AS records_held', [key]
+      );
+      const row = r.rows[0];
+      const kept = row && row.state ? defaultSafety(row.state) : fallback;
+      return row && row.records_held === true ? withRecordsHeld(kept) : kept;
     } catch { throw safetyUnavailable(); }
   }
 

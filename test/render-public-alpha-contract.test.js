@@ -74,8 +74,7 @@ const exactValues = {
   NV_UPLOAD_MAX_MB: '25',
   NV_UPLOAD_CONCURRENCY: '1',
   NV_UPLOAD_TIMEOUT_MINUTES: '10',
-  NV_STALE_UPLOAD_HOURS: '2',
-  NV_MAINTENANCE_MODE: '0'
+  NV_STALE_UPLOAD_HOURS: '2'
 };
 
 for (const generatedSecret of ['SESSION_SECRET', 'NV_SNAPSHOT_SIGNING_SECRET']) {
@@ -100,6 +99,16 @@ for (const secret of [
 }
 
 const envExampleLines = envExample.split(/\r?\n/);
+/*
+ * The maintenance switch is the operator's and not the Blueprint's. A sync
+ * writes every value the file gives over what the service has, so a value
+ * there would end a window an operator had opened on the service.
+ */
+const maintenanceEntry = yamlEnvironmentEntry(render, 'NV_MAINTENANCE_MODE');
+assert(maintenanceEntry.includes('sync: false'), 'the maintenance switch is entered on the service by hand');
+assert(!maintenanceEntry.includes('value:'), 'a Blueprint sync must not set the maintenance switch');
+assert(envExampleLines.includes('NV_MAINTENANCE_MODE=0'), '.env.example missing NV_MAINTENANCE_MODE=0');
+assert.match(deploymentGuide, /The maintenance switch is\s+marked so/, 'the guide says a sync leaves the maintenance switch alone');
 for (const [key, value] of Object.entries({
   ...exactValues,
   NV_ALPHA_ACCESS_MODE: 'off',

@@ -44,6 +44,8 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/exposure-store.test.js': 'test:exposure-store',
   'test/governance-activation-postgres.test.js': 'test:governance-lifecycle',
   'test/governance-lifecycle-postgres.test.js': 'test:governance-lifecycle',
+  'test/identity-directory-postgres.test.js': 'test:multi-instance',
+  'test/identity-isolation-server.test.js': 'test:multi-instance',
   'test/migrations-postgres.test.js': 'test:migrations',
   'test/multi-instance-contract.test.js': 'test:multi-instance',
   'test/session-account-selection-server.test.js': 'test:multi-instance',

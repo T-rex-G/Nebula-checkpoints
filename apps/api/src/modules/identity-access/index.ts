@@ -8,6 +8,8 @@
 export * from './domain.ts';
 export { AlphaAccessOperationalError, AlphaAccessStore, GENERIC_REDEMPTION_ERROR } from './persistence/alpha-access-store.ts';
 export type { AlphaSession, AlphaTester, IssuedInvite, Redemption } from './persistence/alpha-access-store.ts';
+export { createIdentityDirectory } from './persistence/identity-directory.ts';
+export type { Admission, AdmissionRequest, IdentityDirectory, IdentityDirectoryDeps, OperatorDecision, PrincipalDescription, PrincipalQuery, ScopeClaim, ScopeDescription, ScopeRefusal, ScopeSummary, ShownIdentity } from './persistence/identity-directory.ts';
 export { AlphaPrivacyStore, AlphaPrivacyStoreError } from './persistence/alpha-privacy-store.ts';
 export type { PurgeReport, SessionCodec } from './persistence/alpha-privacy-store.ts';
 export {

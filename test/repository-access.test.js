@@ -7,12 +7,13 @@
  * safety controls a tester sees; and the actor the ledger keeps.
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const { createRepositoryAccess, alphaActorLabel } = require('../apps/api/src/modules/identity-access/index.ts');
 const github = require('../apps/api/src/modules/github-provider/index.ts');
 const { defaultSafety } = require('../apps/api/src/modules/corona/index.ts');
 
 const TESTER = 'ab'.repeat(16);
-const ALICE = { provider: 'github', login: 'alice', token: 't' };
+const ALICE = signedIn({ provider: 'github', login: 'alice', token: 't' });
 const DENIED = { error: 'This repository is not allowed for this alpha invitation', code: 'ALPHA_REPOSITORY_NOT_ALLOWED' };
 
 function access(alphaEnabled) {
@@ -62,9 +63,9 @@ function call(guard, req) {
     assert.strictEqual(refused.alphaRepository, undefined);
   }
   assert.strictEqual(call(on.alphaRepositoryAccess, request({ alpha: alpha([]) })).next, 1, 'an invitation that names no repository reaches every one');
-  const unnamed = request({ gh: { login: 'alice', token: 't' } });
+  const unnamed = request({ gh: { login: 'alice', token: 't', identityKey: ALICE.identityKey } });
   assert.strictEqual(call(on.alphaRepositoryAccess, unnamed).next, 1, 'an account without a provider is GitHub\'s');
-  const enterprise = request({ gh: { provider: 'github', login: 'alice', baseUrl: 'https://ghe.example' } });
+  const enterprise = request({ gh: { provider: 'github', login: 'alice', baseUrl: 'https://ghe.example', identityKey: ALICE.identityKey } });
   call(on.alphaRepositoryAccess, enterprise);
   assert.strictEqual(enterprise.alphaRepository.canonical, 'github:github.com/alice/demo', 'a GitHub account is on github.com');
   const off = access(false);
@@ -136,7 +137,7 @@ function call(guard, req) {
   const global = request({ body: { action: 'sessions.revoke-others', scope: {} } });
   assert.strictEqual(call(on.alphaStepUpRepositoryAccess, global).next, 1, 'a grant for no repository needs no scope');
   assert.strictEqual(global.alphaRepository, undefined);
-  assert.strictEqual(call(on.alphaStepUpRepositoryAccess, request({ gh: { provider: 'gitea', login: 'x' }, body: { action: 'sessions.revoke-others', scope: {} } })).next, 0, 'a grant names the account\'s own provider');
+  assert.strictEqual(call(on.alphaStepUpRepositoryAccess, request({ gh: { provider: 'gitea', login: 'x', identityKey: ALICE.identityKey }, body: { action: 'sessions.revoke-others', scope: {} } })).next, 0, 'a grant names the account\'s own provider');
   assert.strictEqual(on.fails.at(-1).code, 'STEP_UP_SCOPE_INVALID');
   const off = access(false);
   const outside = request({ body: { action: 'repository.delete', scope: { owner: 'bob', repo: 'x' } } });
@@ -150,6 +151,11 @@ function call(guard, req) {
   assert.deepStrictEqual(access(false).alphaSafetyView(request(), state), { readOnly: true, freezeSync: false, protected: state.protected, globalControls: true });
   assert.deepStrictEqual(access(true).alphaSafetyView(request({ alpha: alpha(['github:github.com/alice/demo', 'github:github.com/alice/other']) }), state),
     { readOnly: true, freezeSync: false, protected: { 'alice/demo': ['src'], 'Alice/Other': ['x'] }, globalControls: false }, 'only the invitation\'s repositories, and the switches are the deployment\'s');
+  /* Records kept earlier are held: the page is told, and the switches are not offered, with invitations off or on. */
+  const heldState = { readOnly: true, freezeSync: true, protected: {}, recordsHeld: true };
+  assert.deepStrictEqual(access(false).alphaSafetyView(request(), heldState), { readOnly: true, freezeSync: true, protected: {}, recordsHeld: true, globalControls: false });
+  assert.deepStrictEqual(access(true).alphaSafetyView(request({ alpha: alpha([]) }), heldState), { readOnly: true, freezeSync: true, protected: {}, recordsHeld: true, globalControls: false });
+  assert.deepStrictEqual(access(false).alphaSafetyView(request(), { ...heldState, recordsHeld: 'yes' }), { readOnly: true, freezeSync: true, protected: {}, globalControls: true }, 'only the directory\'s yes says so');
 
   const on = access(true);
   for (const body of [{ readOnly: true }, { freezeSync: false }]) {

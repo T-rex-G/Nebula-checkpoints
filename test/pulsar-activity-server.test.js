@@ -2,6 +2,7 @@
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const assert = require('node:assert/strict');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -17,7 +18,7 @@ const secret = crypto.randomBytes(40).toString('hex');
 function sessionCookie() {
 const iv = crypto.randomBytes(12);
 const cipher = crypto.createCipheriv('aes-256-gcm', deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT), iv);
-const encrypted = Buffer.concat([cipher.update(JSON.stringify(withLifetime({ accounts: [{ provider: 'github', login: 'operator', token: 'pulsar-fixture-only' }], active: 0 }))), cipher.final()]);
+const encrypted = Buffer.concat([cipher.update(JSON.stringify(withLifetime({ accounts: [signedIn({ provider: 'github', login: 'operator', token: 'pulsar-fixture-only' })], active: 0 }))), cipher.final()]);
 return 'nv_session=' + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 let cookie;

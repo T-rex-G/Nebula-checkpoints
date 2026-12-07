@@ -101,6 +101,11 @@ async function serverAs(role) {
     say('dropping a table', await attempt(async () => { await pool.query('DROP TABLE nv_sessions'); }));
     say('emptying the evidence chain', await attempt(async () => { await pool.query('TRUNCATE nv_evidence_chain'); }));
     say('disabling the governance history\'s triggers', await attempt(async () => { await pool.query('ALTER TABLE nv_governance_audit DISABLE TRIGGER ALL'); }));
+    /* The directory's rule on what a session may carry (ADR-100) stands on a trigger: a role that owns nothing cannot take it away, and is held by it. */
+    say('disabling the rule on what a session may carry', await attempt(async () => { await pool.query('ALTER TABLE nv_sessions DISABLE TRIGGER nv_sessions_scope_guard'); }));
+    say('rewriting that rule', await attempt(async () => { await pool.query('CREATE OR REPLACE FUNCTION nv_sessions_scope_guard() RETURNS trigger LANGUAGE plpgsql AS \'BEGIN RETURN NEW; END\''); }));
+    say('switching triggers off for its own session', await attempt(async () => { await pool.query('SET session_replication_role = replica'); }));
+    say('writing a session for a scope no principal it names owns', await attempt(async () => { await pool.query('INSERT INTO nv_sessions(sid,data,identity_keys) VALUES ($1,$2,$3::text[])', ['lp-earlier', 'sealed', [sha256('least-privilege-login')]]); }));
     await pool.end();
 
     console.log('\nthe read-only role');

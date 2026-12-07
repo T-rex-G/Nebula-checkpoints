@@ -6,6 +6,7 @@
  * mutation metadata).
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const { OWN_WORK, createGovernanceContext, governanceMutationMetadata } = require('../apps/api/src/modules/kepler/index.ts');
 const { identityKey } = require('../apps/api/src/modules/identity-access/index.ts');
@@ -13,7 +14,7 @@ const { identityKey } = require('../apps/api/src/modules/identity-access/index.t
 let finished = false;
 process.on('exit', code => { if (!finished && code === 0) { console.error('the governance context tests did not finish'); process.exitCode = 1; } });
 
-const ACCOUNT = { provider: 'github', login: 'alice', token: 't' };
+const ACCOUNT = signedIn({ provider: 'github', login: 'alice', token: 't' });
 const KEY = identityKey(ACCOUNT);
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -107,7 +108,7 @@ async function access(h, role, options, req = request()) {
     assert.strictEqual(collaborator.passed, true);
   }
   {
-    const unnamed = await access(harness(), 'reader', undefined, request({ gh: { login: 'alice', token: 't' } }));
+    const unnamed = await access(harness(), 'reader', undefined, request({ gh: { login: 'alice', token: 't', identityKey: ACCOUNT.identityKey } }));
     assert.strictEqual(unnamed.passed, true, 'an account without a provider is GitHub\'s');
     const failed = await access(harness({ serviceFails: true }), 'reader');
     assert.deepStrictEqual(failed.res.answer, { status: 500, body: { error: 'Governance operation failed', code: 'GOVERNANCE_OPERATION_FAILED' } });
@@ -118,7 +119,7 @@ async function access(h, role, options, req = request()) {
   /* ---- The governance context --------------------------------------------------------- */
   {
     const h = harness();
-    const { req } = await access(h, 'author', undefined, request({ gh: { provider: 'GitHub', login: 'alice', token: 't' }, body: { policyKey: 'Main-Branch' } }));
+    const { req } = await access(h, 'author', undefined, request({ gh: { provider: 'GitHub', login: 'alice', token: 't', identityKey: ACCOUNT.identityKey }, body: { policyKey: 'Main-Branch' } }));
     const res = response();
     let ran = false;
     await h.governanceMutationContext('governance.policy.create')(req, res, () => { ran = true; assert.deepStrictEqual(req.mutation, { governance: true }); res.emit('finish'); });

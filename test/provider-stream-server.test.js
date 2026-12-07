@@ -2,6 +2,7 @@
 const { serverEntry } = require('./helpers/server-entry');
 const { freePort } = require('./helpers/free-port');
 const assert = require('assert/strict');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -72,7 +73,7 @@ async function main() {
       const replay = await fetch(origin + '/api/security/csrf', { headers: { cookie: cleanupCookie } });
       assert.equal(replay.status, 401, 'retired account logout must revoke the saved cookie');
       await replay.body.cancel();
-      const github = { provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' };
+      const github = signedIn({ provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' });
       for (const active of [0, 1]) {
         /* Beside a GitHub account a retired one is listed, marked, so it can be removed; the selection is never moved for the person. */
         const accounts = await fetch(origin + '/api/accounts', { headers: { cookie: sessionCookie([retired, github], active) } });
@@ -104,7 +105,7 @@ async function main() {
      */
     for (const provider of ['gitlab', 'gitea']) {
       const retired = { provider, login: 'retired', token: 'retired-provider-secret', baseUrl: `https://${provider}.example` };
-      const github = { provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' };
+      const github = signedIn({ provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' });
       const relogin = await fetch(`${origin}/api/login`, { method: 'POST',
         headers: { cookie: sessionCookie([retired, github], 0), 'content-type': 'application/json', 'x-nv': '1' },
         body: JSON.stringify({ provider: 'github', token: 'stream-fixture-only' }) });

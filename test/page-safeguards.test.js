@@ -128,6 +128,15 @@ check('the screen names its repository and branch as text, and a lock as an attr
   assert.deepStrictEqual([host.querySelector('[data-preset="2"]').disabled, host.querySelector('[data-preset="2"]').getAttribute('aria-pressed')], [true, 'true']);
   assert.deepStrictEqual([host.querySelector('#sgReadOnly').disabled, host.querySelector('#sgFreeze').disabled, host.querySelector('#sgFreeze').checked], [true, true, true], 'the deployment\u2019s switches are shown, not offered');
   assert.ok(host.querySelector('.sg-note').textContent.startsWith('Set by the deployment'));
+  /* Records kept earlier are held: both switches are shown on and not offered, and the note says whose decision lifts it. */
+  for (const global of [true, false]) {
+    host.innerHTML = view.screenHTML({ key: 'k', branch: 'b', readOnly: true, freeze: true, global, held: true, locks: [], snapshotAt: null, ago: () => '' });
+    assert.deepStrictEqual(['#sgReadOnly', '#sgFreeze'].map(id => [host.querySelector(id).disabled, host.querySelector(id).checked]), [[true, true], [true, true]], `held, global ${global}`);
+    assert.strictEqual(host.querySelector('#sgHeldNote').textContent, 'Records kept earlier under this account\u2019s name are held for review. Changes are off until an operator decides; contact the operator.');
+    assert.strictEqual(host.querySelectorAll('.sg-note').some(note => note.textContent.startsWith('Set by the deployment')), false);
+  }
+  host.innerHTML = view.screenHTML({ key: 'k', branch: 'b', readOnly: true, freeze: true, global: true, held: false, locks: [], snapshotAt: null, ago: () => '' });
+  assert.deepStrictEqual([host.querySelector('#sgHeldNote'), host.querySelector('#sgReadOnly').disabled], [null, false], 'a read-only mode the reader chose is theirs to switch');
   assert.strictEqual(host.querySelector('#sgSnap').querySelector('.sg-tile-sub').textContent, 'None taken yet');
   host.innerHTML = view.screenHTML({ key: 'k', branch: 'b', readOnly: false, freeze: false, global: true, locks: [], snapshotAt: null, ago: () => '' });
   assert.ok(host.querySelector('.sg-empty'));
@@ -580,6 +589,11 @@ check('the switches are sent and kept, and a refused one is put back', async () 
   await unsaid.screen.render();
   await settle();
   assert.deepStrictEqual([unsaid.$('#sgReadOnly').disabled, unsaid.$('#sgFreeze').disabled, unsaid.root.querySelectorAll('.sg-note').some(note => note.textContent.startsWith('Set by the deployment'))], [false, false, false], 'a record that does not say is the reader\u2019s to change');
+  const held = setup({ global: true });
+  Object.assign(held.server, { readOnly: true, freezeSync: true, recordsHeld: true, globalControls: false });
+  await held.screen.render();
+  await settle();
+  assert.deepStrictEqual([held.$('#sgReadOnly').disabled, held.$('#sgReadOnly').checked, held.$('#sgFreeze').disabled, Boolean(held.$('#sgHeldNote'))], [true, true, true, true], 'records held: both shown on, neither offered, and the screen says whose decision lifts it');
 });
 
 check('each recovery tile opens its flow', async () => {

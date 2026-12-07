@@ -5,7 +5,9 @@
  * names one of them, and, while any are protected, a write that acts on the
  * whole repository: a restore, a reset, a reference restore, a branch's
  * deletion or the repository's. A request's controls are the ones its guard
- * loaded for the identity (effectiveSafety), else the session's copy.
+ * loaded for the identity (effectiveSafety), else the session's copy. While
+ * records kept earlier under the person's name are held, every write is
+ * refused as in read-only mode, and the person cannot turn that off.
  *
  * Not every write is the repository's. The controls themselves, the session's
  * security, sign-out, the accounts and the GitHub App are always reachable,
@@ -15,10 +17,14 @@
  * protected paths do not apply to its lifecycle routes either.
  */
 import { pathMatches } from '../../../platform/values/path-patterns.ts';
-import { defaultSafety, type SafetyControls } from './safety-controls.ts';
+import { read } from '../../../platform/values/fields.ts';
+import { defaultSafety, withRecordsHeld, type SafetyControls } from './safety-controls.ts';
 import { protectedPatternsForRepository } from './safeguards.ts';
 
 export const SAFETY_EXEMPT: readonly string[] = ['/api/safety', '/api/security', '/api/logout', '/api/accounts', '/api/github-app'];
+
+/* What a write is told while records kept earlier under the account's name are held. The person cannot lift it; an operator's decision does. */
+export const RECORDS_HELD_REFUSAL = 'Records kept earlier under this account\'s name are held for review, so changes are off until an operator decides. Contact the operator.';
 
 export interface GuardedRequest {
   readonly method?: string;
@@ -38,7 +44,10 @@ interface PathFields {
 }
 
 export function safetyOf(req: GuardedRequest): SafetyControls {
-  return defaultSafety(req.effectiveSafety || req.session && req.session.safety);
+  const loaded = req.effectiveSafety || req.session && req.session.safety;
+  const controls = defaultSafety(loaded);
+  /* Only what the guard loaded says that records are held: the session's copy never does. */
+  return read(req.effectiveSafety, 'recordsHeld') === true ? withRecordsHeld(controls) : controls;
 }
 
 /* Every repository path a request names, in its body or its query. */
@@ -123,6 +132,7 @@ export function guardSafety(req: GuardedRequest): string | null {
   if (r.path.endsWith('/snapshot-compare') || r.path.endsWith('/restore-preview') || r.path.endsWith('/emergency-manifest')) return null;
   if (SAFETY_EXEMPT.some(p => r.path.startsWith(p))) return null;
   const sf = safetyOf(r);
+  if (sf.recordsHeld) return RECORDS_HELD_REFUSAL;
   if (sf.readOnly) return 'Read-only mode is on — writes are disabled. Turn it off in Safeguards.';
   const list = protectedPatternsForReq(r);
   if (list.length) {

@@ -40,6 +40,12 @@ dependencies and the built page. The server refuses to start without that
 build. A service created before the page was built, whose build command is
 still `npm ci --omit=dev`, must take this command before it runs this release.
 
+A sync writes every value the Blueprint file gives over what the service has,
+and leaves alone what the file marks `sync: false`. The maintenance switch is
+marked so: it is the operator's, and a sync neither opens nor ends a window.
+Read a sync's plan before approving it. A value set on the service by hand
+goes back to the file's.
+
 ## 3. Environment
 
 Open:
@@ -162,6 +168,121 @@ cannot be rolled back across a migration
 ([runbook 06](runbooks/06-failed-deploy-rollback.md)).
 `test/migrations-postgres.test.js` holds all of this on a real server.
 
+### Migration 034 and the identity directory
+
+Migration 034 is applied in the order above. It differs from an additive
+migration in three ways.
+
+- **It ends every standard session.** Each was issued to an account no
+  principal is bound to. Everybody signs in again once. An invitation session
+  is its tester's and is left alone.
+- **It holds the history kept before it.** Every identity key in use becomes a
+  held scope: a key rows are kept under, a key a decision about a finding was
+  made under, and a key a governance record only names. No kept row is
+  changed.
+- **Held history restricts the account that claims it.** An account that signs
+  in under a name history was kept under is given a scope of its own, and is
+  read-only with sync frozen until an operator decides about the held scope.
+  The safeguards kept under it may have been stricter than a new scope's, and
+  the person cannot switch the restriction off. `release` or `retire` lifts
+  it, in the sessions already open.
+- **The release before it cannot run on it.** Where that release verifies
+  migrations it never becomes ready. Where it applies them it starts, and
+  every sign-in fails: the database refuses the session it would write.
+
+After the deploy, the operator reads what is held and decides. The tool
+connects with `DATABASE_URL`; its credential must be able to write the
+directory.
+
+```
+node scripts/identity-directory.js scopes --state held
+node scripts/identity-directory.js scope --key <scope key>
+```
+
+The second shows how many rows each table keeps under the scope, with what
+hangs from those rows by reference, every
+principal that signed in under the name it was kept under, and every principal
+whose sign-in the scope refused, with the provider's id and login of each. It
+shows counts and identifiers, never the rows.
+
+A person is found by the provider's id of their account, or by its login:
+
+```
+node scripts/identity-directory.js principal --subject <provider's account id>
+node scripts/identity-directory.js principal --login <login>
+```
+
+It shows the principal's id, status, the scopes it owns, how many sessions it
+has and its latest refused sign-ins. A login finds whom to look at and decides
+nothing: every principal last seen under it is shown, and the provider's id
+beside each says which account it is.
+
+A scope whose key the account's own provider id derives is released to that
+account when it signs in, with no decision. Any other is released only by:
+
+```
+node scripts/identity-directory.js release --key <scope key> --principal <id> \
+  --retire-current yes --actor <who> --reason "<why>" --confirm RELEASE
+```
+
+Release a scope only once it is established, outside this tool, that the
+history is that person's. A claim shows who holds the name now. It shows
+nothing about who wrote the rows. Two claimants of one scope is a conflict to
+resolve with the people, not with the tool. `--retire-current yes` retires the
+empty scope the account was given at its first sign-in; without it the release
+is refused if the account already uses one.
+
+The other decisions are `hold`, `retire`, `suspend`, `restore`, `close` and
+`revoke-sessions`. Each takes `--actor`, `--reason` and its own `--confirm`
+word, and each is recorded in `nv_identity_events`, which cannot be edited.
+`close` and `retire` are final.
+
+- **`hold` is for review.** While a scope is held its account cannot sign in.
+  The refusal is recorded with the principal and the scope, so a held scope
+  can be released to the account it was refused to.
+- **`retire` ends a scope's history. It does not stop the person.** At their
+  next sign-in they are given a scope with nothing in it. To stop a person,
+  `suspend` or `close` their principal.
+- **A release made to the wrong principal is undone with `hold`.** The history
+  is held again, and that principal signs in to a scope of its own. The scope
+  `--retire-current yes` retired is not brought back: to keep it, `hold` it
+  before the release in place of `--retire-current yes`, and release it again
+  afterwards.
+
+#### The order for this migration
+
+The database before this migration is the one an earlier release keyed by
+login. It is served only behind the maintenance switch.
+
+1. `NV_MAINTENANCE_MODE=1` on the service, and its redeploy. `/healthz` says
+   `"maintenance": true` and every `/api` route answers 503.
+2. The encrypted backup and the database branch, and the backup verified.
+3. Migrations 033 and 034, by the operator, on the direct host.
+4. The build command, then this release deployed, still in maintenance.
+5. The operator's decisions about what is held, and the removal of what was
+   retired (below), where they are to stand before anybody signs in.
+6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
+   with `034_identity_directory`, and `/api/version` the candidate's digests.
+
+Going back is the database of step 2. The earlier keys come back with it, so
+the switch of step 1 is on from before the restore until this release, or a
+repaired one, serves again. The earlier release honours the same switch.
+
+#### Removing what a retired scope kept
+
+```
+node scripts/identity-directory.js purge --key <scope key> --backup <name of the backup> \
+  --actor <who> --reason "<why>" --confirm PURGE
+```
+
+It takes a retired scope and nothing else. It removes the rows kept under the
+scope, what hangs from them by reference, and its evidence chains. What it
+recorded is the count by table, taken before anything was removed, beside the
+backup's name. Only that backup brings them back. A decision about a finding
+is kept under the key of whoever made it, so it goes too, and the findings it
+covered read as open again. A record that belongs to a
+repository and only names the key stays: `scope --key` lists those as `named`.
+
 ### The settings of the role the service runs as
 
 The service asks for its limits as it connects: ten seconds for a statement,
@@ -224,13 +345,17 @@ for. Static assets and the application shell keep loading, so the page shows a
 notice rather than a browser error.
 
 Read once at startup. Changing it on Render redeploys the service, which is what
-applies it; unset it or set `0` to return to service.
+applies it; unset it or set `0` to return to service. It is entered on the
+service by hand: the Blueprint marks it `sync: false`, so a sync leaves it as
+the operator set it.
 
 ## 7. Safe rollback
 
 Deploy the last externally qualified commit only after confirming database
 compatibility and preserving an encrypted backup. Never delete a table as part
-of rollback; use the verified migration and restore procedures.
+of rollback; use the verified migration and restore procedures. Across
+migration 034 the way back is the earlier database, behind the maintenance
+switch (section 4).
 
 
 ## Optional free-tier resource controls

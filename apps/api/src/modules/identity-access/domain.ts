@@ -27,10 +27,10 @@ export type { AlphaRetentionPolicy, RevocationGuidance, SupportBundle } from './
 export { disconnectProviderAccount, providerResourceKeyHash, providerSessionKeyHash } from './domain/provider-disconnect.ts';
 export type { DisconnectOptions, DisconnectResult } from './domain/provider-disconnect.ts';
 export {
-  assertGithubAccount, githubSession, identityKey, isGithubAccount, persistedSession, providerAuthority, sessionAccountCapacity,
-  stableProviderIdentityKey
+  assertGithubAccount, carriesIdentity, currentBinding, githubSession, identityKey, isGithubAccount, legacyNameKeys, persistedSession,
+  providerAuthority, providerIdentityKey, providerSubject, sameProviderAccount, sessionAccountCapacity
 } from './domain/account-identity.ts';
 export { safeGithubAppAuditDetails } from './domain/github-app-audit.ts';
-export type { AccountLike, SessionAccounts } from './domain/account-identity.ts';
+export type { AccountLike, ProviderSubject, ScopeStanding, SessionAccounts } from './domain/account-identity.ts';
 export { hostedAccountKey, mergeHostedSessionValue, recomputeHostedSessionMutation } from './domain/hosted-session-merge.ts';
 export type { HostedSession } from './domain/hosted-session-merge.ts';

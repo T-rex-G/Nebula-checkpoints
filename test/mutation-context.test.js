@@ -7,6 +7,7 @@
  * itself when it runs, refuses or fails.
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const {
   applyPolicyDecisionHeaders, createRepositoryMutationContext, runInMutationContext
 } = require('../apps/api/src/platform/mutation-gateway/mutation-context.ts');
@@ -21,7 +22,7 @@ const { auditTriage, mergeFactsFor } = require('../apps/api/src/modules/uranus/i
 let finished = false;
 process.on('exit', code => { if (!finished && code === 0) { console.error('the mutation context tests did not finish'); process.exitCode = 1; } });
 
-const ACCOUNT = { provider: 'github', login: 'alice', token: 't' };
+const ACCOUNT = signedIn({ provider: 'github', login: 'alice', token: 't' });
 const TESTER = 'ab'.repeat(16);
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -181,12 +182,12 @@ const request = (extra = {}) => ({
   /* ---- The descriptor ------------------------------------------------------------------ */
   {
     const c = context();
-    const created = c.mutationDescriptorFor(request({ body: { name: 'fresh' }, params: { owner: 'bob', repo: 'other' }, gh: { login: 'alice', token: 't' }, route: null, path: '/api/repos', method: 'POST', authorization: { a: 1 } }), 'repository.create');
+    const created = c.mutationDescriptorFor(request({ body: { name: 'fresh' }, params: { owner: 'bob', repo: 'other' }, gh: ACCOUNT, route: null, path: '/api/repos', method: 'POST', authorization: { a: 1 } }), 'repository.create');
     assert.deepStrictEqual(
       [created.provider, created.baseUrl, created.owner, created.repo, created.actorLogin, created.route, created.security, created.authorization],
       ['github', '', 'alice', 'fresh', 'alice', '/api/repos', {}, { a: 1 }], 'a new repository is the account\'s own, named by the body'
     );
-    assert.strictEqual(created.actorIdentityKey, identityKey({ login: 'alice' }));
+    assert.strictEqual(created.actorIdentityKey, ACCOUNT.identityKey);
     const write = c.mutationDescriptorFor(request({ alpha: { testerId: TESTER }, stepUp: { action: 'pull.merge', assurance: 'credential', authorizedAt: 5 } }), 'file.write');
     assert.deepStrictEqual([write.owner, write.repo, write.actorLogin, write.route, write.method], ['alice', 'demo', 'alpha-actor', '/api/repo/:owner/:repo/file', 'PUT']);
     assert.deepStrictEqual(write.security, { stepUpAction: 'pull.merge', assurance: 'credential', authorizedAt: 5 });
@@ -334,7 +335,7 @@ const request = (extra = {}) => ({
   {
     const c = context();
     const disconnecting = request({ method: 'POST', path: '/api/alpha/providers/disconnect-all', route: { path: '/api/alpha/providers/disconnect-all' }, params: {} });
-    const account = { provider: 'github', login: 'alice', token: 'resolved' };
+    const account = signedIn({ provider: 'github', login: 'alice', token: 'resolved' });
     let inside = null;
     const answer = await c.runProviderMutation(disconnecting, { account, action: 'webhook.disconnect', owner: 'acme', repo: 'demo', method: 'DELETE' }, async () => {
       inside = c.gateway.current();

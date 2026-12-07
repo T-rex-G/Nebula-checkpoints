@@ -3,9 +3,12 @@
  * Where the provider session is kept (identity-access/application/provider-sessions.ts):
  * a row in nv_sessions, the hosted alpha's privacy store, or the cookie
  * itself. Each is driven through a fake store, a fake pool and the real
- * cookie codec and local session policy.
+ * cookie codec and local session policy. The fake pool answers a session with
+ * the identity directory's standing of the scopes it carries, as the one
+ * statement that reads both does.
  */
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const {
   createProviderSessions, HOSTED_SESSION_BASE, HOSTED_SESSION_REVISION, ownedSessionRefusal, alphaConnectionRefusal, identityKey
 } = require('../apps/api/src/modules/identity-access/index.ts');
@@ -14,29 +17,52 @@ const { createLocalSessionPolicy } = require('../apps/api/src/platform/authoriza
 const { deriveKey, KEY_PURPOSES } = require('../apps/api/src/platform/crypto/key-derivation.ts');
 
 const { seal, unseal } = createSessionSeal(deriveKey('s'.repeat(48), KEY_PURPOSES.SESSION_CONTENT));
-const alice = { login: 'alice', token: 't-a' };
-const bob = { login: 'bob', token: 't-b' };
-const retired = { login: 'old', provider: 'gitea', baseUrl: 'https://git.example' };
+/* An account as the directory bound it at sign-in: its scope, its principal and that principal's session epoch. */
+const bound = (account, principalId, sessionEpoch = 0) => ({ ...signedIn(account), principalId, sessionEpoch });
+const alice = bound({ login: 'alice', token: 't-a' }, '00000000-0000-4000-8000-0000000a11ce');
+const bob = bound({ login: 'bob', token: 't-b' }, '00000000-0000-4000-8000-000000000b0b');
+const retired = { login: 'old', provider: 'gitea', baseUrl: 'https://git.example', identityKey: 'e'.repeat(64) };
 
 function harness({ database = true, alpha = false, ready = true } = {}) {
   const calls = [];
   const rows = new Map();
   const owned = new Map();
   const state = { ready, readFails: false, updateMisses: false, storeError: null, concurrent: null };
+  /* The directory: the scopes an active principal owns, and that principal's session epoch. */
+  const directory = new Map([alice, bob].map(account => [account.identityKey, { principalId: account.principalId, sessionEpoch: account.sessionEpoch }]));
+  /* The database's own rule: a standard row carries only scopes the directory answers for. */
+  const guarded = keys => {
+    if (keys.some(key => !directory.has(key))) throw new Error('NV_SESSION_SCOPE_UNOWNED: a session may carry only scopes an active principal owns');
+  };
   const pool = () => ({
     async query(text, values) {
       calls.push(['query', text.split(' ')[0], values && values[0]]);
       if (/^SELECT/.test(text)) {
         if (state.readFails) throw new Error('connection reset');
-        return { rows: rows.has(values[0]) ? [{ data: rows.get(values[0]) }] : [], rowCount: 0 };
+        assert.match(text, /nv_identity_scopes[\s\S]*scope\.state='owned'[\s\S]*principal\.status='active'/, 'the session is read with the standing of its scopes');
+        const row = rows.get(values[0]);
+        return {
+          rows: row ? [{ data: row.data, standing: row.keys.filter(key => directory.has(key)).map(key => ({ k: key, p: directory.get(key).principalId, e: directory.get(key).sessionEpoch })) }] : [],
+          rowCount: 0
+        };
       }
       if (/^UPDATE/.test(text)) {
         if (state.updateMisses || !rows.has(values[0])) return { rows: [], rowCount: 0 };
-        rows.set(values[0], values[1]);
+        guarded(values[2]);
+        assert.match(text, /principal_ids=\$4::uuid\[\]/, 'a save names the principals again');
+        rows.set(values[0], { data: values[1], keys: values[2] });
         calls.push(['identity_keys', values[2]]);
+        calls.push(['principal_ids', values[3]]);
         return { rows: [], rowCount: 1 };
       }
-      if (/^INSERT/.test(text)) { rows.set(values[0], values[1]); calls.push(['identity_keys', values[2]]); return { rows: [], rowCount: 1 }; }
+      if (/^INSERT/.test(text)) {
+        guarded(values[2]);
+        assert.match(text, /\(sid,data,identity_keys,principal_ids,updated\) VALUES \(\$1,\$2,\$3::text\[\],\$4::uuid\[\],now\(\)\)/);
+        rows.set(values[0], { data: values[1], keys: values[2] });
+        calls.push(['identity_keys', values[2]]);
+        calls.push(['principal_ids', values[3]]);
+        return { rows: [], rowCount: 1 };
+      }
       if (/^DELETE/.test(text)) { rows.delete(values[0]); return { rows: [], rowCount: 1 }; }
       throw new Error(text);
     }
@@ -78,7 +104,7 @@ function harness({ database = true, alpha = false, ready = true } = {}) {
     }
   });
   return {
-    sessions, calls, rows, owned, state, localSessionPolicy, request, response,
+    sessions, calls, rows, owned, state, directory, localSessionPolicy, request, response,
     cookie: () => unseal((jar || '=').split('=').slice(1).join('=')),
     setJar: value => { jar = value; }
   };
@@ -97,14 +123,17 @@ async function main() {
     assert.match(sid, /^[0-9a-f]{48}$/);
     assert.deepStrictEqual(Object.keys(h.cookie()), ['sid'], 'the cookie carries the id alone');
     assert.match(res.headers[0][1], /; Max-Age=2592000$/);
-    assert.deepStrictEqual(unseal(h.rows.get(sid)), { accounts: [alice, bob, alice], active: 1 }, 'retiredSelection is never stored');
+    assert.deepStrictEqual(unseal(h.rows.get(sid).data), { accounts: [alice, bob, alice], active: 1 }, 'retiredSelection is never stored');
     assert.deepStrictEqual(h.calls.find(call => call[0] === 'identity_keys')[1], [identityKey(alice), identityKey(bob)], 'each identity once');
+    assert.deepStrictEqual(h.calls.find(call => call[0] === 'principal_ids')[1], [alice.principalId, bob.principalId], 'and the principal each scope was issued to, once: the database refuses a session that does not name them');
+    assert.ok(/^[0-9a-f-]{36}$/.test(alice.principalId) && alice.principalId !== bob.principalId);
+    assert.notStrictEqual(identityKey(alice), identityKey(bob));
     assert.deepStrictEqual(h.sessions.sessionIdFromRequest(h.request()), sid);
     const rewritten = h.request();
     await h.sessions.setSession(rewritten, h.response(), { accounts: [bob], active: 0 });
     assert.deepStrictEqual(rewritten.session, { accounts: [bob], active: 0 }, 'and after a rewrite, as rewritten');
     assert.strictEqual(h.cookie().sid, sid, 'the same session, rewritten');
-    assert.deepStrictEqual(unseal(h.rows.get(sid)), { accounts: [bob], active: 0 });
+    assert.deepStrictEqual(unseal(h.rows.get(sid).data), { accounts: [bob], active: 0 });
     await h.sessions.setSession(h.request(), h.response(), { accounts: [bob], active: 0 }, { createNew: true });
     assert.notStrictEqual(h.cookie().sid, sid, 'a new session when asked for one');
     assert.strictEqual(h.rows.size, 2);
@@ -124,6 +153,7 @@ async function main() {
   {
     const h = harness();
     await h.sessions.setSession(h.request(), h.response(), { accounts: [retired, alice], active: 1 });
+    assert.deepStrictEqual(h.calls.findLast(call => call[0] === 'identity_keys')[1], [identityKey(alice)], 'a retired account acts through no scope, and its key is not listed');
     assert.deepStrictEqual(await h.sessions.sessionOf(h.request()), {
       accounts: [alice], active: 0, retiredSelection: false, security: { stepUp: null }
     });
@@ -147,6 +177,55 @@ async function main() {
     assert.strictEqual(h.sessions.sessionIdFromRequest(h.request()), '');
     h.setJar(`nv_session=${seal({ sid: 12 })}`);
     assert.strictEqual(h.sessions.sessionIdFromRequest(h.request()), '', 'an id that is not text is none');
+  }
+
+  /*
+   * Who the directory says: an account is served while its scope is owned by the principal it was issued to, in that
+   * principal's current epoch. One that is not is left out; if it was the selected account, there is no session.
+   */
+  {
+    const h = harness();
+    const carol = bound({ login: 'carol', token: 't-c' }, '00000000-0000-4000-8000-0000000ca401');
+    h.directory.set(carol.identityKey, { principalId: carol.principalId, sessionEpoch: 0 });
+    const res = h.response();
+    await h.sessions.setSession(h.request(), res, { accounts: [alice, carol, bob], active: 0, theme: 'dark' });
+    const whole = { accounts: [alice, carol, bob], active: 0, theme: 'dark' };
+    assert.deepStrictEqual(await h.sessions.sessionOf(h.request()), whole);
+    for (const [why, change] of [
+      ['a scope that is held, retired or its principal not active', () => h.directory.delete(carol.identityKey)],
+      ['a scope another principal owns now', () => h.directory.set(carol.identityKey, { principalId: '00000000-0000-4000-8000-0000000007e4', sessionEpoch: 0 })],
+      ['a session issued before the principal\'s sessions were ended', () => h.directory.set(carol.identityKey, { principalId: carol.principalId, sessionEpoch: 1 })]
+    ]) {
+      change();
+      assert.deepStrictEqual(await h.sessions.sessionOf(h.request()), { accounts: [alice, bob], active: 0, theme: 'dark' }, why);
+      assert.deepStrictEqual(await h.sessions.sessionOf(h.request(), { retainRetiredAccounts: true }), { accounts: [alice, bob], active: 0, theme: 'dark' }, 'not kept for account management either');
+      h.directory.set(carol.identityKey, { principalId: carol.principalId, sessionEpoch: 0 });
+    }
+    assert.deepStrictEqual(await h.sessions.sessionOf(h.request()), whole, 'and served again once the directory says so');
+    h.directory.delete(alice.identityKey);
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'the selected account no longer current: no session, rather than another account acting in its place');
+    h.directory.set(alice.identityKey, { principalId: alice.principalId, sessionEpoch: 0 });
+    h.directory.delete(bob.identityKey);
+    assert.deepStrictEqual((await h.sessions.sessionOf(h.request())).accounts, [alice, carol], 'the selected account keeps its place');
+
+    /* Accounts the directory never bound: written by an earlier release, under a key of their login. */
+    const { sid } = h.cookie();
+    const earlier = { login: 'alice', token: 't-old', identityKey: 'd'.repeat(64) };
+    h.rows.set(sid, { data: seal({ accounts: [earlier], active: 0 }), keys: [earlier.identityKey] });
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'a session of an earlier release is no session');
+    h.directory.set(earlier.identityKey, { principalId: '00000000-0000-4000-8000-0000000a11ce', sessionEpoch: 0 });
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'even where its key has an owner: it names no principal');
+    h.rows.set(sid, { data: seal({ accounts: [{ login: 'alice', token: 't-old' }], active: 0 }), keys: [] });
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'and one that carries no key at all');
+    h.rows.set(sid, { data: seal({ accounts: [retired, { login: 'alice', token: 't-old' }], active: 0 }), keys: [] });
+    assert.deepStrictEqual(await h.sessions.sessionOf(h.request(), { retainRetiredAccounts: true }), { accounts: [retired], active: 0 }, 'a retired account is still there to be removed');
+
+    /* The database refuses a row that carries a scope no active principal owns: the identity ended while the request ran. */
+    h.rows.set(sid, { data: seal(whole), keys: [] });
+    h.directory.delete(carol.identityKey);
+    await assert.rejects(h.sessions.setSession(h.request(), h.response(), whole), fails(401, 'SESSION_REVOKED', 'This session ended. Sign in again.'));
+    await assert.rejects(h.sessions.setSession(h.request(), h.response(), whole, { createNew: true }), fails(401, 'SESSION_REVOKED'));
+    await assert.rejects(h.sessions.setSession(h.request(), h.response(), { accounts: [{ login: 'nobody' }] }), fails(401, 'IDENTITY_UNBOUND'), 'an account that carries no key is written nowhere');
   }
 
   /* Signing out: the row goes, the live streams close, and the cookie is cleared; an outage says so. */
@@ -195,6 +274,17 @@ async function main() {
     assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'a cookie without a lifetime is no session');
     await h.sessions.setSession(h.request(), h.response(), { accounts: [] });
     assert.strictEqual(await h.sessions.sessionOf(h.request()), null);
+    /* Without a directory an account is served only under the key its own provider ids derive. */
+    const sealed = accounts => h.setJar(`nv_session=${seal(h.localSessionPolicy.prepare({ accounts, active: 0 }))}`);
+    sealed([{ login: 'alice', token: 't-old' }]);
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'a cookie of an earlier release, keyed by nothing');
+    sealed([{ ...alice, identityKey: 'd'.repeat(64) }]);
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'or by a key its ids do not derive');
+    sealed([{ ...alice, providerAccountId: alice.providerAccountId + 1 }]);
+    assert.strictEqual(await h.sessions.sessionOf(h.request()), null, 'or carrying another account\'s key');
+    sealed([signedIn({ login: 'alice-renamed', providerAccountId: alice.providerAccountId, token: 't-a' }), { login: 'bob', token: 't-old' }]);
+    assert.deepStrictEqual((await h.sessions.sessionOf(h.request())).accounts.map(account => account.login), ['alice-renamed'], 'a renamed account is served; the unkeyed one beside it is not');
+    assert(!h.calls.some(call => call[0] === 'query'), 'and no directory is asked where there is none');
     h.setJar(`nv_session=${seal({ sid: 'a'.repeat(48) })}`);
     await assert.rejects(h.sessions.sessionOf(h.request()), error => error.status === 503, 'an id in the cookie still needs the store');
     /* Signing out such a cookie asks nothing of a database there is not, and still ends its streams. */
@@ -225,6 +315,13 @@ async function main() {
     assert.deepStrictEqual(req[HOSTED_SESSION_BASE], read);
     assert.notStrictEqual(req[HOSTED_SESSION_BASE], read, 'the base is a copy');
     assert.strictEqual(req[HOSTED_SESSION_REVISION], 4);
+    /* The alpha's session is its tester's: the directory, which the alpha does not keep, is not asked, and the session is read as stored. */
+    h.directory.clear();
+    const unkeyed = { login: 'carol', token: 't-c' };
+    h.owned.set(`tester-1|${sid}`, { session: { accounts: [alice, unkeyed], active: 0, theme: 'dark' }, revision: 4 });
+    assert.deepStrictEqual(await h.sessions.sessionOf(h.request(tester)), { accounts: [alice, unkeyed], active: 0, theme: 'dark' });
+    assert(!h.calls.some(call => call[0] === 'query'), 'and no statement reads a directory');
+    h.owned.set(`tester-1|${sid}`, { session: { accounts: [alice], active: 0, theme: 'dark' }, revision: 4 });
 
     /* Another request adds an account between this read and this write; both survive. */
     h.state.concurrent = current => ({ ...current, accounts: [...current.accounts, bob], theme: 'light' });
@@ -271,6 +368,10 @@ async function main() {
     const other = { code: 'OTHER' };
     assert.strictEqual(ownedSessionRefusal(other), other);
     assert.strictEqual(ownedSessionRefusal(null), null);
+    /* The directory's decision stands in the alpha too: the database's refusal of the session is an answer, not a fault. */
+    const decided = ownedSessionRefusal(new Error('NV_SESSION_SCOPE_UNOWNED: a session may not carry a scope a decision stands against'));
+    assert.deepStrictEqual([decided.status, decided.code, decided.message], [409, 'IDENTITY_SCOPE_HELD', 'This account\'s records are held for review. Contact the operator.']);
+    assert.deepStrictEqual(Object.assign({}, alphaConnectionRefusal(new Error('NV_SESSION_SCOPE_UNOWNED: refused'))), { status: 409, code: 'IDENTITY_SCOPE_HELD' });
     for (const code of ['ALPHA_PROVIDER_LIFECYCLE_STARTED', 'ALPHA_PROVIDER_BINDING_CONFLICT']) {
       const answer = alphaConnectionRefusal({ code });
       assert.deepStrictEqual({ ...answer, message: answer.message }, {

@@ -15,6 +15,7 @@
  * account for each one.
  */
 const assert = require('node:assert/strict');
+const { signedIn } = require('./helpers/signed-in-account');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -182,7 +183,7 @@ function admitAll(hub, key, limit = 1000) {
     try {
       const { identityKey } = require('../apps/api/src/modules/identity-access/index.ts');
       const token = `ghp_${'c'.repeat(36)}`;
-      const account = Object.freeze({ provider: 'github', login: 'octo', id: 7, token, authMethod: 'token' });
+      const account = Object.freeze(signedIn({ provider: 'github', login: 'octo', id: 7, token, authMethod: 'token' }));
       await assert.rejects(
         application.core.github.gh(account, '/repos/acme/demo/contents/notes.md', { method: 'PUT', body: { message: 'write', content: 'eA==' } }),
         error => error.code === 'MUTATION_GATEWAY_REQUIRED',
@@ -473,8 +474,8 @@ function admitAll(hub, key, limit = 1000) {
       GITHUB_APP_CALLBACK_URL: 'http://127.0.0.1/api/github-app/oauth/callback', GITHUB_APP_WEBHOOK_SECRET: 'w'.repeat(32)
     });
     try {
-      const account = { provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' };
-      const identityKey = hashJson({ provider: 'github', baseUrl: '', login: 'alice' });
+      const account = signedIn({ provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' });
+      const { identityKey } = account;
       const sessionNonce = 'a'.repeat(48);
       const awaiting = nonce => `nv_session=${application.core.seal(withLifetime({
         accounts: [account], active: 0,
@@ -521,7 +522,7 @@ function admitAll(hub, key, limit = 1000) {
       const own = (await bodyOf(await person.request('/api/me'))).caps;
       const installation = browser(application);
       installation.cookie = `nv_session=${application.core.seal(withLifetime({
-        accounts: [{ provider: 'github', authMethod: 'github-app', login: 'acme', avatar: '', baseUrl: '', installationId: 42, installationAccountId: 9, authorizedByIdentityKey: 'k'.repeat(64) }],
+        accounts: [signedIn({ provider: 'github', authMethod: 'github-app', login: 'acme', avatar: '', baseUrl: '', installationId: 42, installationAccountId: 9, authorizedById: 7, authorizedByLogin: 'octo', authorizedByIdentityKey: 'k'.repeat(64) })],
         active: 0, security: { sessionNonce: 'b'.repeat(48) }
       }))}`;
       const installed = await bodyOf(await installation.request('/api/me'));

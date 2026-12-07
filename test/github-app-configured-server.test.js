@@ -4,6 +4,7 @@ const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -90,8 +91,8 @@ async function waitForServer() {
     assert.strictEqual(callback.status, 302);
     assert.match(callback.headers.get('location') || '', /^\/?\?githubApp=error&code=AUTH_REQUIRED$/);
 
-    const replayAccount = { provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' };
-    const replayIdentity = hashJson({ provider: 'github', baseUrl: '', login: 'alice' });
+    const replayAccount = signedIn({ provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' });
+    const replayIdentity = replayAccount.identityKey;
     const replayNonce = 'setup-replay-nonce';
     const replaySessionNonce = 'a'.repeat(48);
     const replayState = createGithubAppState(githubAppStateSecret, {
@@ -111,13 +112,13 @@ async function waitForServer() {
     assert.match(replayedSetup.headers.get('location') || '', /code=GITHUB_APP_STATE_REPLAY/);
 
     let cookie = `nv_session=${seal({
-      accounts: [{
+      accounts: [signedIn({
         provider: 'github', authMethod: 'github-app', login: 'nebula-org', avatar: '', installationId: 77,
         installationAccountId: 501, installationAccountType: 'Organization', repositorySelection: 'selected',
         permissions: { contents: 'write' }, authorizedByLogin: 'authorizer', authorizedById: 9001,
         authorizedByIdentityKey: 'identity-key-for-authorizer', installationStatus: 'connected',
         lastVerifiedAt: '2026-07-21T22:00:00.000Z'
-      }],
+      })],
       active: 0
     })}`;
     const meResponse = await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { cookie } });

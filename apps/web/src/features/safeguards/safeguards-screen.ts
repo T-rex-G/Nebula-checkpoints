@@ -148,7 +148,8 @@ export function createSafeguards(deps: SafeguardsDeps): Safeguards {
       key, branch: String(branch), locks, snapshotAt, ago: deps.ago,
       readOnly: Boolean(field(record, 'readOnly')),
       freeze: Boolean(field(record, 'freezeSync')),
-      global: field(record, 'globalControls') !== false
+      global: field(record, 'globalControls') !== false,
+      held: field(record, 'recordsHeld') === true
     });
     /* Bound in the same turn as the markup: no control is ever on screen without its handler. */
     deps.capabilities(root);

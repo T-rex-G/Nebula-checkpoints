@@ -1330,3 +1330,52 @@ No id, role, accessible name or data attribute of any control changed. The walk 
   - `test/e2e/design-system.spec.js` and `test/e2e/shell-chrome.spec.js`: the appearances, the shell's edges, and the floating action in the navigation's band on the sections where it lay over a control.
 - **What is left.** The stylesheet still carries a later layer of rules, scoped to the root, that restate component surfaces over their first rules. They read tokens only, which the checks above hold. Each is folded into its first rule when its component is next changed.
 - **The roadmap's `#171717`.** A flat near-black was tried and withdrawn by the owner on review. The canvas is `#0A0A0A`, with the artwork and motion kept on it.
+
+## ADR-100 — An account is a principal's, and kept state belongs to a scope the database issues
+
+**Status:** Accepted owner decision, 7 December 2026. It builds the principal and external identity of the data architecture's D1 and the alias of D2 ([DATA_ARCHITECTURE.md](mission/DATA_ARCHITECTURE.md)), ahead of the order that document proposed, and corrects D2 in one respect.
+
+**Context:** With invitations off, an account's identity key was a digest of its login. A login is a name an account holds for a while: it can be renamed, and another account can then take it. Whoever held the login read what had been kept under it. With invitations on the key was already a digest of the provider's own account id.
+
+**Decision:**
+
+- **A principal** is the application's own subject: a generated id, a status (active, suspended, closed) and a session epoch.
+- **An external identity** binds a provider's immutable subject, `(provider, authority, subject)`, to one principal. The login is kept beside it to be shown. It identifies nobody and decides nothing.
+- **A scope** is the unit that owns kept state: the 64-character identity key every kept row already carries. A scope is owned by one principal, held by nobody, or retired. No kept row is rewritten (D2).
+- **Signing in** resolves the provider's subject to its principal in one transaction and uses the scope that principal owns. A provider answer without an id signs nobody in. No key is worked out from a login.
+- **Two things refuse a sign-in:** a principal that is not active, and a scope an operator holds for review. A refusal keeps the principal the sign-in established, so the operator decides about someone who exists, and it is recorded once an hour.
+- **Retiring a scope ends its history, not its account.** Where the key an account's provider id derives is retired, or an operator gave it to another principal, the principal is issued a key of the directory's own, with nothing kept under it. Whether a person may sign in is their principal's status.
+- **Every read of a session** is answered with the directory's standing of its scopes. An account is served only while its scope is owned by its principal, the principal is active, and the session was issued in the principal's current epoch.
+- **History kept before this decision is held.** The migration cannot tell a key of the login from a key of the id, so it registers every key in use as held. A held key that the signing-in account's own provider id derives is that account's by construction and is released to it. A key that only a login reaches stays held: whoever signs in under the login is recorded as claiming it, and only an operator's recorded decision releases it.
+- **Held history restricts the account that claims it.** While a key somebody's sign-in claims is still held, that account is read-only and its sync is frozen, and the person cannot switch that off. The safeguards kept under the held key may have been stricter than the ones a new scope starts with, and nothing shows they were not this person's. An operator's decision about the held key, release or retire, lifts it.
+- **A decision about a finding is kept under the key of whoever made it,** in a column of its own name. It is held with the rest of that key's history, so the findings it covered read as open until the history is released, and it is removed with the rest.
+- **A key can be named without owning anything.** A governance record names the key of whoever asked, reviewed or decided. The migration registers those keys too. The rule that nobody decides their own request or reviews their own version holds across a person's earlier key and their present one. That reading refuses and never grants.
+- **The database holds the rules**, whatever code runs against it:
+  - a provider subject stays with its principal;
+  - a scope does not pass from one owner to another without being held between;
+  - closed and retired are final, and the record of decisions is append only;
+  - a standard session row names the active principal that owns each scope it carries, so a release that knows no principals can write none;
+  - an invitation session carries no scope a decision stands against: none retired, none an operator holds, none of a principal that is not active;
+  - when a scope stops being owned, or its principal's sessions are revoked, the sessions of both kinds that carry it are removed.
+- **The invitation alpha keeps its own bindings.** Its accounts are their testers', through its own tables, which keep no login. A session of one access mode is not read in the other.
+
+**Correction to D2.** D2 mapped each existing key to its principal. A surviving session shows who holds a login now. It does not show who wrote the rows kept under that login, so it cannot map them. The mapping exists only where the provider's id proves it or an operator has established it.
+
+**Reason:** The provider's account id is the only thing a provider never reassigns. Ownership decided by anything else is ownership a rename can move. Held history costs its owner a wait and an operator a decision; history given to the wrong account cannot be taken back.
+
+**Instead of:** deriving the key from the provider's id with no row behind it, which closes the rename and leaves no place for suspension, revocation, a second way to sign in, or history that has no proven owner; or binding each earlier key to the account its last session named, which gives history to whoever holds the name.
+
+**Consequence:**
+
+- **Held by tests.**
+  - `test/identity-directory-postgres.test.js`: the migration over an earlier release's database and interrupted part-way; sign-ins racing for one subject; claims by one account and by two; every operator decision and its refusals; a release to the wrong principal undone, before and after its rightful account first signs in; a refusal kept with its principal, once an hour; each database rule, including a session written while its scope is being held; a session of either kind against each state of a scope, and the row an earlier release would write; a key a record only names; one person under two keys; and the removal of a retired scope's rows.
+  - `test/identity-isolation-server.test.js`: the same from outside, against the server: two accounts that hold one login in turn, a rename, release, suspension, revocation, a session whose row was left behind, an account whose scope is retired, a provider that gives no id or fails, and a directory that cannot be read; held history's read-only state and its lifting; and an invitation session read with invitations off.
+  - `test/provider-sessions.test.js`, `test/account-lifecycle.test.js`, `test/account-identity.test.js`: the rules one at a time, with and without a database, and in the alpha.
+  - `test/identity-security-routes.test.js` and `test/alpha-ui.test.js`: each refusal named on the way back from the provider, and worded on the page.
+  - `test/alpha-disconnect-replay-server.test.js`: a session written with invitations off, sent beside a tester's access with invitations on, serves no account.
+- **Deploying it ends every standard session**, because each was issued to an account no principal is bound to. Everybody signs in again once.
+- **An earlier release cannot run on this schema.** Where it verifies migrations it never becomes ready. Where it applies them it starts, and every sign-in fails, because the database refuses the session it would write.
+- **The way back is the database from before the migration, and it is served only in maintenance.** That database is the one the defect applies to. `NV_MAINTENANCE_MODE=1` closes every `/api` route in the earlier release as in this one.
+- **A retired scope's rows are removed by a decision of their own.** It takes only a retired scope, names the backup that holds what it removes, and records the count by table, taken before anything is removed and including what hangs from a kept row by reference. A record that belongs to a repository and only names the key stays.
+- **One digest of a name is still read:** an account of a retired provider in an old session, so that it can be listed and removed. Nobody can sign in with those providers, and no request acts through such an account.
+- **What it leaves.** Workspaces, memberships and roles (D1), which attach to a scope; and a second sign-in provider and the linking of its subjects, which the table allows. The service still runs as the role that owns its tables; a role that only reads and changes rows is Step 2 of the data architecture.

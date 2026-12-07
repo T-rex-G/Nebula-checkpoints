@@ -141,17 +141,19 @@ hold a deployment to all of these.
 
 ### When the release carries a migration the database does not have
 
-A hosted deployment verifies and never migrates. Deployed against a database
-one migration behind, the service stays up, `/healthz` stays green, and
-`/readyz` answers 503 with `"database": "migration-mismatch"` until the
-migration is applied and the service restarts. A running service does not look
-again on its own. So the order is:
+A hosted deployment verifies and never migrates. Verifying reads and creates
+nothing, so the service's role needs no right to create a table. Deployed
+against a database one migration behind, the service stays up, `/healthz`
+stays green, and `/readyz` answers 503 with `"database": "migration-mismatch"`
+until the migration is applied. The service looks again at the first readiness
+check or request that comes fifteen seconds after a mismatch, so it needs no
+restart. The order is:
 
 1. Take an encrypted backup and a database branch
    ([runbook 07](runbooks/07-database-backup-restore.md)).
 2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
    host.
-3. Deploy the release at once, or restart it if it is already deployed.
+3. Deploy the release at once, if it is not deployed already.
 4. Read `/readyz`: 200, `connected`, and the new migration's name.
 
 The release that was running before step 2 is refused by the migrated
@@ -159,6 +161,31 @@ database in the same way, as soon as it reconnects. An application therefore
 cannot be rolled back across a migration
 ([runbook 06](runbooks/06-failed-deploy-rollback.md)).
 `test/migrations-postgres.test.js` holds all of this on a real server.
+
+### The settings of the role the service runs as
+
+The service asks for its limits as it connects: ten seconds for a statement,
+three for a lock, fifteen for a transaction left idle. A transaction pooler
+drops what a client asks for as it connects, and nothing asks for the
+compiler (`jit`) to be off, which costs the short statements this service
+sends more than it saves. Set on the role, all four hold for every session
+whatever it asked for. The settings are in
+`apps/api/src/platform/persistence/role-settings.ts`.
+
+- `node scripts/db-role-settings.js statements <role>` writes out the four
+  `ALTER ROLE` statements. It connects to nothing.
+- An operator runs them, with a credential that may alter that role. They
+  change the role's defaults and no row, and a session opened before keeps
+  what it had. This is a change to a live database, so it waits for the
+  owner's word, like a migration.
+- `DATABASE_URL=<the service's own> node scripts/db-role-settings.js check`
+  opens a session that asks for nothing, reads the four settings back, and
+  exits 1 where one differs.
+
+The service reads the same four back each time it becomes ready and logs
+`database-session-settings`, with the names that differ and what each is. A
+difference stops nothing. On a direct connection before the role is set, the
+one difference is `jit`.
 
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 

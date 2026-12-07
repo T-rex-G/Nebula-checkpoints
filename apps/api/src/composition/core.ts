@@ -35,6 +35,7 @@ import { fetchWithDeadline } from '../platform/network/timed-fetch.ts';
 import { createDatabaseLifecycle } from '../platform/persistence/database-lifecycle.ts';
 import { createDatabasePool } from '../platform/persistence/database-pool.ts';
 import { loadMigrations, runMigrations, verifyMigrations } from '../platform/persistence/migrations.ts';
+import { readSessionSettings, settingDifferences } from '../platform/persistence/role-settings.ts';
 import { createDurableStores } from '../platform/rate-limit/durable-stores.ts';
 import { APP_VERSION, PRODUCT_NAME } from '../platform/release/version.ts';
 import { DEPLOYMENT_PROFILE, type Release, type Settings } from './configuration.ts';
@@ -56,7 +57,8 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
     databaseUrl: env.databaseUrl, migrationMode: secrets.databaseMigrationMode, migrationsDirectory: path.join(release.root, 'db', 'migrations'),
     productName: PRODUCT_NAME, eventRetentionDays: env.eventRetentionDays, sessionRetentionDays: env.sessionRetentionDays,
     openPool: createDatabasePool, migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations },
-    onReady: () => alphaPrivacyRetention.start()
+    onReady: () => alphaPrivacyRetention.start(),
+    sessionDifferences: async client => settingDifferences(await readSessionSettings(client))
   });
   const { pool, ready } = database;
   const { apiRateLimitStore, durableSingleUseStore } = createDurableStores({ databaseConfigured, pool });

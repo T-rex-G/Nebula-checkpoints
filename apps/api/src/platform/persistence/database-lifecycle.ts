@@ -14,9 +14,17 @@
  * failure, and a mismatch when the store's migrations are not this release's.
  * In verify mode, the hosted alpha's, the store is checked and never migrated;
  * migrating is the release's job, not the web process's.
+ *
+ * A mismatch is not for good. A release deployed ahead of its migration
+ * matches once the operator applies it, so the answer stands for the same
+ * fifteen seconds a failure does and the next caller after that looks again.
+ * The probe goes on saying mismatch while it looks: it never says waking for
+ * a store that has already answered.
  */
 import { databaseReadiness } from './hosted-readiness.ts';
 import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
+import { retentionRules, sweep } from './retention.ts';
+import type { SettingDifference } from './role-settings.ts';
 import type { PoolClient, TransactionalPool } from './queryable.ts';
 
 export interface LifecyclePool extends TransactionalPool {
@@ -39,6 +47,8 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   };
   /* Called after each initialization that succeeds; what it starts, it starts once. */
   readonly onReady?: () => void;
+  /* Where the session's settings are not the runtime role's (role-settings.ts): read back once the store is ready, and logged. */
+  readonly sessionDifferences?: (client: PoolClient) => Promise<readonly SettingDifference[]>;
 }
 
 export type DatabaseReadiness = ReturnType<typeof databaseReadiness>;
@@ -70,6 +80,10 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   let retryAfter = 0;
   let generation = 0;
   let maintenanceStarted = false;
+  let sweeping = false;
+  const rules = retentionRules({ eventDays: deps.eventRetentionDays, sessionDays: deps.sessionRetentionDays });
+  /* The store's last answer was a mismatch, and it has not been lost since: an invalidation is what clears it. */
+  let mismatched = false;
   let readiness = databaseReadiness({
     required: !!databaseUrl,
     connected: !databaseUrl,
@@ -89,6 +103,23 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
       });
     }
     return opened;
+  }
+
+  /*
+   * What the session was given, read back and said: by name, never by value
+   * beyond the setting's own. A store whose settings cannot be read is still
+   * a ready store; that they could not be read is said instead.
+   */
+  async function reportSettings(client: PoolClient): Promise<void> {
+    if (!deps.sessionDifferences) return;
+    try {
+      const differing = await deps.sessionDifferences(client);
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-session-settings', ok: differing.length === 0, differing }));
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-session-settings', ok: false,
+        unread: SQLSTATE.test(String(code || '')) ? code : 'DB_SETTINGS_UNREAD' }));
+    }
   }
 
   async function initialize(): Promise<boolean> {
@@ -112,6 +143,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
           changedCount: verification.changed.length,
           unknownCount: verification.unknown.length
         }));
+        if (verification.ok) await reportSettings(client);
         return verification.ok;
       }
       const result = await deps.migrations.run(client, {
@@ -131,18 +163,35 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
         migrationMatch: true,
         quotaWarning: false
       });
+      await reportSettings(client);
       return true;
     } finally { client.release(); }
   }
 
-  /* Events and sessions past their retention, and idempotency keys past their day. */
+  /*
+   * Events and sessions past their retention, and idempotency keys past their
+   * day (retention.ts): one table after another, each in batches, on one
+   * connection at a time. A table that fails is reported and the next is
+   * still swept. A round that finds the last one still running leaves it to
+   * finish. A table that took more than one statement had a backlog, and the
+   * log says how much of it went.
+   */
   async function cleanup(): Promise<void> {
-    if (!opened) return;
-    await Promise.all([
-      pool().query(`DELETE FROM nv_intelligence_events WHERE created_at < now() - ($1::int * interval '1 day')`, [deps.eventRetentionDays]),
-      pool().query(`DELETE FROM nv_sessions WHERE updated < now() - ($1::int * interval '1 day')`, [deps.sessionRetentionDays]),
-      pool().query(`DELETE FROM nv_governance_idempotency WHERE created_at < now() - interval '24 hours'`)
-    ]).catch((error: Error) => console.error('Database retention cleanup failed:', error.message));
+    if (!opened || sweeping) return;
+    sweeping = true;
+    try {
+      for (const rule of rules) {
+        try {
+          const outcome = await sweep(pool(), rule);
+          if (outcome.statements > 1) {
+            console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-retention-backlog',
+              table: outcome.table, removed: outcome.removed, statements: outcome.statements }));
+          }
+        } catch (error) {
+          console.error('Database retention cleanup failed:', rule.table, error instanceof Error ? error.message : String(error));
+        }
+      }
+    } finally { sweeping = false; }
   }
 
   function startMaintenance(): void {
@@ -156,6 +205,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
   function invalidate(state: ReadinessLoss = 'unavailable'): void {
     generation += 1;
     pending = null;
+    mismatched = false;
     retryAfter = Date.now() + RETRY_AFTER_MS;
     readiness = databaseReadiness({
       required: true,
@@ -170,13 +220,15 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     if (!databaseUrl) return Promise.resolve(false);
     if (pending) return pending;
     if (Date.now() < retryAfter) return Promise.resolve(false);
-    readiness = databaseReadiness({
-      required: true,
-      connected: false,
-      waking: true,
-      migrationMatch: true,
-      quotaWarning: false
-    });
+    if (!mismatched) {
+      readiness = databaseReadiness({
+        required: true,
+        connected: false,
+        waking: true,
+        migrationMatch: true,
+        quotaWarning: false
+      });
+    }
     const started = generation;
     pending = initialize()
       .then(ok => {
@@ -187,8 +239,13 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
         if (ok) {
           startMaintenance();
           if (deps.onReady) deps.onReady();
+          return true;
         }
-        return ok;
+        /* The store answered, and its migrations are not this release's: asked again once the backoff has passed. */
+        mismatched = true;
+        pending = null;
+        retryAfter = Date.now() + RETRY_AFTER_MS;
+        return false;
       })
       .catch((error: Error) => {
         console.error('DB unavailable; retrying after a short backoff:', error.message);

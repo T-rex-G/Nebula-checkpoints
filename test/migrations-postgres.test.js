@@ -109,8 +109,11 @@ async function verifyUnboundInvites(scratchUrl) {
  *
  *  - a release one migration ahead of its database stays up, answers
  *    /healthz, reports the mismatch on /readyz and changes nothing;
- *  - it does not look again once the operator has migrated: the answer
- *    stands until the process restarts, and then it is ready;
+ *  - it looks again: once the operator has migrated, the same process is
+ *    ready after its backoff, with no restart;
+ *  - it needs no right to define anything: run as a role that owns nothing
+ *    and may only read and change rows, it is ready, because verifying is
+ *    reading;
  *  - a release one migration behind its database is refused the same way,
  *    so an application cannot be rolled back across a migration. The way
  *    back is the backup taken before it, or a repair forward.
@@ -129,7 +132,13 @@ async function verifyHostedReleaseContract(expected) {
   const secret = label => crypto.createHash('sha256').update(`migration-contract-${label}`).digest('hex');
   let child = null;
   let logs = '';
-  async function start() {
+  /* The role the server is run as for the last part: it may read and change rows, and define nothing. */
+  const runtimeRole = `nvx_runtime_${crypto.randomBytes(6).toString('hex')}`;
+  const runtimePassword = crypto.randomBytes(18).toString('hex');
+  const runtimeUrl = new URL(url.toString());
+  runtimeUrl.username = runtimeRole;
+  runtimeUrl.password = runtimePassword;
+  async function start(databaseUrl = url.toString()) {
     const port = freePort();
     logs = '';
     child = spawn(process.execPath, [serverEntry(root)], {
@@ -137,7 +146,7 @@ async function verifyHostedReleaseContract(expected) {
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port),
         NODE_ENV: 'production', NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_DATABASE_MIGRATION_MODE: 'verify',
-        DATABASE_URL: url.toString(), NV_DB_INSECURE: '1', SESSION_SECRET: secret('session'),
+        DATABASE_URL: databaseUrl, NV_DB_INSECURE: '1', SESSION_SECRET: secret('session'),
         NV_SNAPSHOT_SIGNING_KEY_ID: 'migration-contract', NV_SNAPSHOT_SIGNING_SECRET: secret('snapshot'),
         NV_ALPHA_ACCESS_MODE: 'invite', NV_ALPHA_INVITE_PEPPER: secret('pepper'), NV_ALPHA_TERMS_VERSION: '2026-07-29',
         NV_GOVERNANCE_AUDIT_SECRET: secret('governance'), PUBLIC_BASE_URL: 'https://migration-contract.example.test'
@@ -166,6 +175,14 @@ async function verifyHostedReleaseContract(expected) {
     await exited;
   }
   try {
+    /* Verifying a database nothing was applied to reads it, says so, and leaves it as it was: no migration record appears. */
+    const untouched = await withClient(url.toString(), client => verifyMigrations(client, { directory: DIRECTORY }));
+    assert.deepStrictEqual(untouched, { ok: false, expectedLatest: last.id, missing: expected.map(item => item.id), changed: [], unknown: [] });
+    await withClient(url.toString(), async client => {
+      assert.strictEqual((await client.query(`SELECT to_regclass('nv_schema_migrations') AS record`)).rows[0].record, null, 'the verifier created the migration record');
+      assert.strictEqual((await client.query(`SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'`)).rows[0].n, 0, 'the verifier created a table');
+    });
+
     /* The database as the previous release left it: every migration but the last. */
     await withClient(url.toString(), client => runMigrations(client, { directory: previous, logger: { info() {} } }));
     const before = await applied();
@@ -183,15 +200,59 @@ async function verifyHostedReleaseContract(expected) {
     assert.match(logs, /"db":"NebulaVisory migration verification complete","migration":"[^"]+","missingCount":1,"changedCount":0,"unknownCount":0/);
     assert(!/Applied database migration/.test(logs), 'a verify-mode server never runs the migrator');
 
-    /* The operator migrates. The running server does not look again; restarted, it is ready. */
+    /*
+     * The operator migrates. The running server looks again: the mismatch
+     * stands for the rest of its backoff, and then the same process is ready.
+     * Between the two it says mismatch or connected and nothing else -- a
+     * store that has answered is never reported as waking.
+     */
     const migrated = await withClient(url.toString(), client => runMigrations(client, { directory: DIRECTORY, logger: { info() {} } }));
     assert.deepStrictEqual(migrated.applied, [last.id]);
-    assert.deepStrictEqual((await probe('/readyz')).body, mismatch, 'the mismatch stands until the process restarts');
+    assert.deepStrictEqual((await probe('/readyz')).body, mismatch, 'the mismatch stands inside the backoff');
+    const process = child.pid;
+    const connected = { ok: true, database: 'connected', migration: last.id };
+    const seen = new Set();
+    let ready = null;
+    for (const until = Date.now() + 40000; Date.now() < until;) {
+      ready = await probe('/readyz');
+      seen.add(ready.body.database);
+      if (ready.status === 200) break;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    assert.strictEqual(ready.status, 200, `the running release did not look again: ${JSON.stringify(ready.body)}`);
+    assert.deepStrictEqual(ready.body, connected);
+    assert.deepStrictEqual([...seen].sort(), ['connected', 'migration-mismatch'], 'between the two answers the probe said something else');
+    assert.strictEqual(child.exitCode, null);
+    assert.strictEqual(child.pid, process, 'ready without a restart');
+    assert(!/Applied database migration/.test(logs), 'looking again never runs the migrator');
     await stop();
-    probe = await start();
-    const ready = await probe('/readyz');
-    assert.strictEqual(ready.status, 200, 'the restarted release is ready once its migrations are the database\'s');
-    assert.deepStrictEqual(ready.body, { ok: true, database: 'connected', migration: last.id });
+
+    /*
+     * The same release as a role that owns nothing. The owner migrated; this
+     * role may read and change rows and may not define, alter or drop
+     * anything. The server is ready as that role, which is what lets a
+     * deployment give it a credential that cannot drop a table.
+     */
+    await withClient(url.toString(), async client => {
+      await client.query(`CREATE ROLE ${runtimeRole} LOGIN PASSWORD '${runtimePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE`);
+      await client.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+      await client.query(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${runtimeRole}`);
+      await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${runtimeRole}`);
+    });
+    await withClient(runtimeUrl.toString(), async client => {
+      assert.strictEqual((await client.query('SELECT current_user AS role')).rows[0].role, runtimeRole);
+      await assert.rejects(() => client.query('CREATE TABLE nv_runtime_role_probe (id int)'), error => error.code === '42501',
+        'the runtime role can define a table, so this proves nothing');
+      await assert.rejects(() => client.query('DROP TABLE nv_sessions'), error => error.code === '42501');
+      await assert.rejects(() => client.query('ALTER TABLE nv_sessions DISABLE TRIGGER ALL'), error => error.code === '42501');
+      const verified = await verifyMigrations(client, { directory: DIRECTORY });
+      assert.deepStrictEqual(verified, { ok: true, expectedLatest: last.id, missing: [], changed: [], unknown: [] });
+    });
+    probe = await start(runtimeUrl.toString());
+    const owned = await probe('/readyz');
+    assert.strictEqual(owned.status, 200, `the release is not ready as a role that owns nothing: ${JSON.stringify(owned.body)} ${logs.slice(-400)}`);
+    assert.deepStrictEqual(owned.body, connected);
     await stop();
 
     /* The previous release against the database as it now is: refused, for a migration it does not know. */
@@ -201,6 +262,7 @@ async function verifyHostedReleaseContract(expected) {
   } finally {
     await stop().catch(() => {});
     await withClient(ADMIN_URL, client => client.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`)).catch(() => {});
+    await withClient(ADMIN_URL, client => client.query(`DROP ROLE IF EXISTS ${runtimeRole}`)).catch(() => {});
     fs.rmSync(previous, { recursive: true, force: true });
   }
 }
@@ -282,7 +344,7 @@ async function main() {
   }
   await verifyHostedReleaseContract(expected);
 
-  console.log(`postgres migration tests passed (${expected.length} migrations applied, verified, and re-applied clean; a hosted release ahead of or behind its database is refused and applies nothing)`);
+  console.log(`postgres migration tests passed (${expected.length} migrations applied, verified, and re-applied clean; a hosted release ahead of or behind its database is refused and applies nothing, looks again once migrated, and is ready as a role that owns nothing)`);
 }
 
 main().catch(error => {

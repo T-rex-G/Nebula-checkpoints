@@ -112,17 +112,21 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
   }
 }
 
+/*
+ * Verifying reads, and creates nothing. It used to open by creating the
+ * migration record if it was absent, and CREATE TABLE IF NOT EXISTS needs the
+ * right to create in the schema even when the table is there: so the server's
+ * own credential had to be one that can define tables, and a server given a
+ * role that owns nothing never became ready. A store with no migration record
+ * has had no migration applied, and that is what is reported for it.
+ */
 export async function verifyMigrations(client: Queryable, options: MigrationOptions): Promise<MigrationVerification> {
   const directory = migrationsDirectory(options);
   const migrations = loadMigrations(directory);
-  await client.query(`CREATE TABLE IF NOT EXISTS nv_schema_migrations (
-    migration_id text PRIMARY KEY,
-    checksum text NOT NULL,
-    applied_at timestamptz NOT NULL DEFAULT now()
-  )`);
-  const result = await client.query(
-    'SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id'
-  );
+  const record = await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS present`);
+  const result = record.rows?.[0]?.present === true
+    ? await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id')
+    : { rows: [] };
   const applied = appliedChecksums(result.rows);
   const expected = new Set<unknown>(migrations.map(item => item.id));
   const missing = migrations.filter(item => !applied.has(item.id)).map(item => item.id);

@@ -4452,3 +4452,9 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
 - **Also seen, in both builds:** one run in five of the editor's first load shifted its layout by 0.84. It is not M7's and is not corrected here.
 - **A test that raced.** The file tree's accessibility check read a folder's rows while they were still fading in, and failed on their contrast part way there: nine times in ten once the ribbon no longer slowed the page. It reads them once they have arrived (20 of 20).
 - **Checks.** `test/light-waves.test.js` (the cadence, each kind of move, the hold and what follows it, the verdict and each way it is asked again); 23 mutants, all caught; the whole browser suite on desktop and phone (1,923 passed, 88 skipped by their own conditions, that one failed and is corrected).
+
+### A folder journey that raced on the phone
+
+- **The defect, in the test.** `test/e2e/folders.spec.js` looked once for a row of the tree and opened the phone's Files drawer if none was there yet. A row is there as soon as the tree has answered, so the drawer was opened only on the runs where the look came first. With the drawer open the floating action that reaches the command palette is hidden, as it is meant to be, and the journey that moves a folder and then asks the palette for it could not go on: 5 failures in 80 runs of the head on the phone, none on the desk. The page was right in every one.
+- **Corrected.** The journeys wait for the tree to be read and leave the drawer closed. A folder's menu is asked of its row, which needs no drawer.
+- **Checks.** That journey 60 times on the phone, and the whole file four times on both devices (40 of 40).

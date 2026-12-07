@@ -17,11 +17,18 @@ test.use({ serviceWorkers: 'block' });
 
 const entry = (name, type = 'file') => ({ name, path: name, type, size: type === 'file' ? 12 : undefined, sha: 'a'.repeat(40) });
 
-/* On a phone the tree is in the drawer the bottom bar opens; it is opened only when it is not already showing. */
-async function showTree(page) {
-  const files = page.locator('#bottomNav [data-nav="files"]');
-  const shown = await page.locator('#tree .tree-item').first().isVisible().catch(() => false);
-  if (!shown && await files.isVisible().catch(() => false)) await files.click();
+/*
+ * The tree's rows, once the repository's tree has been read. On a phone they
+ * are in the Files drawer, and these journeys leave it closed: a folder's menu
+ * is asked of its row, which needs no drawer, and with the drawer open the
+ * floating action that reaches the palette is hidden, as it is meant to be.
+ *
+ * This used to look once and open the drawer if no row was there yet. A row
+ * is there as soon as the tree has answered, so the drawer was opened only on
+ * the runs where the look came first, and on those the palette could not be
+ * reached: one run in ten failed, by timing alone.
+ */
+async function treeRead(page) {
   await page.locator('#tree .tree-item').first().waitFor();
 }
 const rowOf = (page, name) => page.locator('#tree .tree-item').filter({ has: page.locator('.ti-name', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
@@ -35,7 +42,7 @@ test('a folder named with a quote is offered whole to move', async ({ page }) =>
   await mockTask20Api(page);
   await page.route('**/api/repo/acme/demo/tree**', route => route.fulfill({ json: [entry('a"b onfocus="x', 'dir')] }));
   await openRepository(page);
-  await showTree(page);
+  await treeRead(page);
   await folderMenu(page, 'a"b onfocus="x', 'movedir');
   await expect(page.locator('#modalTitle')).toHaveText('Rename / move folder');
   const field = page.locator('#mvDirTo');
@@ -56,13 +63,13 @@ test('a folder moved is offered in the palette where it went, not where it was',
     return route.fulfill({ json: { ok: true, commit: 'c'.repeat(40), moved: 1 } });
   });
   await openRepository(page);
-  await showTree(page);
+  await treeRead(page);
   await (await ui.action(page, 'Command palette')).click();
   await ui.palette(page).fill('intro');
   await expect(page.locator('#paletteList .pal-item').first()).toContainText('docs/intro.md');
   await page.keyboard.press('Escape');
   await expect(page.locator('#paletteScrim')).toBeHidden();
-  await showTree(page);
+  await treeRead(page);
   await folderMenu(page, 'docs', 'movedir');
   await page.locator('#mvDirTo').fill('guides');
   await page.locator('#modalOk').click();
@@ -91,7 +98,7 @@ test('a folder deletion refused partway reads the tree again for what was delete
     return route.fulfill({ json: { ok: true, commit: 'd'.repeat(40), count: 100 } });
   });
   await openRepository(page);
-  await showTree(page);
+  await treeRead(page);
   await folderMenu(page, 'docs', 'delete');
   await expect(page.locator('#modalBody')).toContainText('This deletes 150 files under docs/ from main in 2 commits.');
   await page.locator('#delFolderName').fill('docs');
@@ -150,12 +157,12 @@ test('a write after a folder move lands on the head the move made', async ({ pag
     return route.fulfill({ json: { ok: true, commit: String(moves + 2).repeat(40), moved: 1 } });
   });
   await openRepository(page);
-  await showTree(page);
+  await treeRead(page);
   await folderMenu(page, 'docs', 'movedir');
   await page.locator('#mvDirTo').fill('guides');
   await page.locator('#modalOk').click();
   await expect(rowOf(page, 'guides')).toBeVisible();
-  await showTree(page);
+  await treeRead(page);
   await folderMenu(page, 'notes', 'movedir');
   await page.locator('#mvDirTo').fill('memos');
   await page.locator('#modalOk').click();

@@ -24,6 +24,8 @@ export type { WebhookIntake, WebhookIntakeDeps } from './application/webhook-int
 export { publicCallbackBase } from './domain/public-callback.ts';
 export { decodeEventCursor, encodeEventCursor } from './domain/event-cursor.ts';
 export type { EventCursor } from './domain/event-cursor.ts';
+export { eventPageStatement } from './application/event-page.ts';
+export type { EventPageRequest, EventPageStatement } from './application/event-page.ts';
 export { registerActivityRoutes } from './http/activity-routes.ts';
 export type { ActivityRouteDeps } from './http/activity-routes.ts';
 export { registerLiveEventRoutes } from './http/live-event-routes.ts';

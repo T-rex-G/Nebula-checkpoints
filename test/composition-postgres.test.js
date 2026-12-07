@@ -251,10 +251,10 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
       stopped.abort();
 
       /*
-       * The stored events, a page at a time: every event once, in the order the
-       * page sorts them, each page starting after the last one's final event --
-       * though events are stored to the microsecond, several share one, and a
-       * cursor names its event to the millisecond.
+       * The stored events, a page at a time: every event once, in the order
+       * they were stored, each page starting after the last one's final event
+       * -- though two share a microsecond, and three a millisecond. A cursor
+       * names its event by the time it is stored at, to the microsecond.
        */
       const stamps = ['2026-10-01T09:00:00.123456Z', '2026-10-01T09:00:00.123456Z', '2026-10-01T09:00:00.123900Z', '2026-10-01T09:00:00.124001Z', '2026-10-01T09:00:01.000000Z'];
       for (const [index, stamp] of stamps.entries()) {
@@ -264,9 +264,10 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
         );
       }
       const all = (await client.query(
-        `SELECT event_id FROM nv_intelligence_events WHERE owner='acme' AND repo='demo' AND identity_key=$1 ORDER BY date_trunc('milliseconds', created_at), event_id`, [octoKey]
+        `SELECT event_id FROM nv_intelligence_events WHERE owner='acme' AND repo='demo' AND identity_key=$1 ORDER BY created_at, event_id`, [octoKey]
       )).rows.map(row => row.event_id);
       assert.equal(all.length, 6);
+      assert.deepEqual(all.slice(0, 5), ['paged-d', 'paged-e', 'paged-c', 'paged-b', 'paged-a'], 'by the stored time, then the id');
       for (const limit of [1, 2, 4]) {
         const seen = [];
         let after = encodeURIComponent('2026-01-01T00:00:00.000Z');
@@ -283,6 +284,20 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
       assert.deepEqual(newest.events.map(item => item.id), all.slice(-2), 'without a cursor, the newest page, oldest first');
       const caughtUp = await bodyOf(await page.request(`/api/repo/acme/demo/intelligence/events?limit=2&after=${newest.cursor}`));
       assert.deepEqual([caughtUp.events, caughtUp.hasMore], [[], false], 'and its cursor is caught up');
+      const cursorOf = value => JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+      const first = await bodyOf(await page.request(`/api/repo/acme/demo/intelligence/events?limit=1&after=${encodeURIComponent('2026-01-01T00:00:00.000Z')}`));
+      assert.deepEqual(cursorOf(first.cursor), { t: '2026-10-01T09:00:00.123456Z', id: 'paged-d' }, 'a cursor carries the stored time, not the millisecond the reader is shown');
+      assert.equal(first.events[0].createdAt, '2026-10-01T09:00:00.123Z');
+      /*
+       * A cursor from before this release named its event to the millisecond,
+       * and pages were ordered by that millisecond and then the id. It is
+       * still honoured for what it meant: what that order had already given
+       * -- the events of its millisecond up to its id -- is not given again,
+       * and nothing after it is lost.
+       */
+      const older = Buffer.from(JSON.stringify({ t: '2026-10-01T09:00:00.123Z', id: 'paged-d' }), 'utf8').toString('base64url');
+      const resumed = await bodyOf(await page.request(`/api/repo/acme/demo/intelligence/events?limit=10&after=${older}`));
+      assert.deepEqual(resumed.events.map(item => item.id), ['paged-e', 'paged-b', 'paged-a', all[5]], 'a cursor to the millisecond continues as it would have');
       await client.query("DELETE FROM nv_intelligence_events WHERE event_id LIKE 'paged-%'");
     }
 

@@ -48,7 +48,7 @@
     "test:public-alpha:matrix": "node scripts/test-matrix.js --require-all --require-subject --report staging/evidence/public-alpha-matrix.json",
     "design:review": "node scripts/design-review.js",
     "a11y:audit": "node scripts/accessibility-audit.js",
-    "test:database-resilience": "node test/integration/database-resilience.js && node test/database-upkeep-postgres.test.js",
+    "test:database-resilience": "node test/integration/database-resilience.js && node test/database-upkeep-postgres.test.js && node test/event-feed-postgres.test.js",
     "test:integration": "playwright test --config=playwright.integration.config.js",
     "check:deployment": "node scripts/check-deployment-readiness.js",
     "test:restore-integration": "node test/integration/database-restore.js"

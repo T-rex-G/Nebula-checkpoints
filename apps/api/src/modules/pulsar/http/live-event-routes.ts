@@ -19,6 +19,7 @@ import type { Application, Request, RequestHandler, Response } from 'express';
 import type { Queryable } from '../../../platform/persistence/queryable.ts';
 import { member, read } from '../../../platform/values/fields.ts';
 import { decodeEventCursor, encodeEventCursor } from '../domain/event-cursor.ts';
+import { eventPageStatement } from '../application/event-page.ts';
 import { writeLiveClient } from '../application/live-stream.ts';
 import type { LiveHub } from '../application/live-hub.ts';
 
@@ -346,24 +347,12 @@ export function registerLiveEventRoutes(app: Application, deps: LiveEventRouteDe
       const limit = Math.min(Math.max(parseInt(String(req.query.limit || '200'), 10) || 200, 1), 500);
       const after = decodeEventCursor(req.query.after);
       const session = account(req);
-      const values: unknown[] = [member(session, 'provider') || 'github', req.params.owner, req.params.repo, deps.identityKey(session), limit + 1];
-      /*
-       * An event is stored to the microsecond, and a cursor names it to the
-       * millisecond, as its time is given to the reader. Pages are ordered and
-       * continued by that millisecond and then the event's id -- the order the
-       * page sorts them in -- so a page starts after its cursor's event, never on it.
-       */
-      const at = "date_trunc('milliseconds', created_at)";
-      let where = 'provider=$1 AND lower(owner)=lower($2) AND lower(repo)=lower($3) AND identity_key=$4';
-      if (after) {
-        values.push(after.createdAt, after.eventId);
-        where += ` AND (${at} > $${values.length - 1} OR (${at} = $${values.length - 1} AND event_id > $${values.length}))`;
-      }
-      const order = after ? 'ASC' : 'DESC';
-      const r = await deps.pool().query(
-        `SELECT event_id,event_type,action,actor,target_type,target_id,ref,before_sha,after_sha,severity,risk_score,reasons,summary,paths,metadata,delivery_id,created_at
-       FROM nv_intelligence_events WHERE ${where} ORDER BY ${at} ${order}, event_id ${order} LIMIT $5`, values
-      );
+      /* Ordered by the stored time and continued from exactly the last row read (application/event-page.ts). */
+      const statement = eventPageStatement({
+        provider: String(member(session, 'provider') || 'github'), owner: String(req.params.owner), repo: String(req.params.repo),
+        identityKey: deps.identityKey(session), limit, after
+      });
+      const r = await deps.pool().query(statement.text, [...statement.values]);
       const found = rowsOf(r);
       const hasMore = !!after && found.length > limit;
       const truncatedBefore = !after && found.length > limit;
@@ -376,7 +365,7 @@ export function registerLiveEventRoutes(app: Application, deps: LiveEventRouteDe
         summary: member(row, 'summary'), paths: member(row, 'paths') || [], metadata: member(row, 'metadata') || {}, deliveryId: member(row, 'delivery_id'), createdAt: member(row, 'created_at')
       }));
       const lastRow = rows[rows.length - 1];
-      res.json({ available: true, events, hasMore, truncatedBefore, cursor: lastRow ? encodeEventCursor(member(lastRow, 'created_at'), member(lastRow, 'event_id')) : String(req.query.after || '') });
+      res.json({ available: true, events, hasMore, truncatedBefore, cursor: lastRow ? encodeEventCursor(member(lastRow, 'stored_at') || member(lastRow, 'created_at'), member(lastRow, 'event_id')) : String(req.query.after || '') });
     } catch (e) { fail(res, e); }
   });
 

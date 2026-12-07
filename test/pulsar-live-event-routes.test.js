@@ -16,7 +16,7 @@
  */
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createLiveHub, registerLiveEventRoutes, encodeEventCursor } = require('../apps/api/src/modules/pulsar/index.ts');
+const { createLiveHub, registerLiveEventRoutes, encodeEventCursor, decodeEventCursor, eventPageStatement } = require('../apps/api/src/modules/pulsar/index.ts');
 
 /* A stream's response: what was written to it, and whether it was ended. */
 function client() {
@@ -229,6 +229,66 @@ function world(overrides = {}) {
     await after.call('GET /api/repo/:owner/:repo/intelligence/events', { query: { after: encodeEventCursor('2026-09-01T00:00:00.000Z', 'e0') } });
     assert.deepEqual(after.calls.find(entry => entry[0] === 'sql').slice(-2), ['2026-09-01T00:00:00.000Z', 'e0']);
     assert.equal((await world({ ready: false }).call('GET /api/repo/:owner/:repo/intelligence/events')).body.available, false);
+
+    /* The cursor a page hands back names its last event by the time it is stored at, to the microsecond, and the next page is asked for from exactly there. */
+    const stored = events.map((event, index) => ({ ...event, stored_at: `2026-09-0${index + 1}T00:00:00.00012${index}Z` }));
+    const exact = await world({ events: stored }).call('GET /api/repo/:owner/:repo/intelligence/events', { query: { limit: '2' } });
+    assert.equal(exact.body.cursor, encodeEventCursor('2026-09-01T00:00:00.000120Z', 'e0'));
+    assert.deepEqual(decodeEventCursor(exact.body.cursor), { createdAt: '2026-09-01T00:00:00.000120Z', eventId: 'e0', exact: true });
+    assert.deepEqual(Object.keys(exact.body.events[0]).includes('stored_at'), false, 'the stored time is the cursor\'s, not the reader\'s');
+    assert.equal(exact.body.events[1].createdAt, '2026-09-01T00:00:00.000Z', 'an event is given to the reader as it was');
+    const next = world({ events: stored });
+    await next.call('GET /api/repo/:owner/:repo/intelligence/events', { query: { after: exact.body.cursor, limit: '7' } });
+    assert.deepEqual(next.calls.find(entry => entry[0] === 'sql').slice(1), ['SELECT', 'github', 'Acme', 'Demo', 'github:ann', 8, '2026-09-01T00:00:00.000120Z', 'e0']);
+    /* With nothing after the cursor, the cursor stands. */
+    const caughtUp = await world({ events: [] }).call('GET /api/repo/:owner/:repo/intelligence/events', { query: { after: exact.body.cursor } });
+    assert.deepEqual([caughtUp.body.events, caughtUp.body.hasMore, caughtUp.body.cursor], [[], false, exact.body.cursor]);
+  }
+
+  /*
+   * A cursor (domain/event-cursor.ts). The stored time is carried as it is
+   * written, never through a Date, which would cut it to the millisecond.
+   * The two older forms are read for what they meant.
+   */
+  {
+    const exact = encodeEventCursor('2026-10-01T09:00:00.123456Z', 'evt-1');
+    assert.deepEqual(JSON.parse(Buffer.from(exact, 'base64url').toString('utf8')), { t: '2026-10-01T09:00:00.123456Z', id: 'evt-1' });
+    assert.deepEqual(decodeEventCursor(exact), { createdAt: '2026-10-01T09:00:00.123456Z', eventId: 'evt-1', exact: true });
+    const byMillisecond = encodeEventCursor(new Date('2026-10-01T09:00:00.123Z'), 'evt-1');
+    assert.deepEqual(decodeEventCursor(byMillisecond), { createdAt: '2026-10-01T09:00:00.123Z', eventId: 'evt-1', exact: false });
+    assert.deepEqual(decodeEventCursor('2026-01-01T00:00:00.000Z'), { createdAt: '2026-01-01T00:00:00.000Z', eventId: '', exact: false }, 'a bare time, from before ids were part of a cursor');
+    /* Six places that are not an instant are not a stored time. */
+    const forged = value => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+    assert.equal(decodeEventCursor(forged({ t: '2026-13-40T99:99:99.123456Z', id: 'x' })), null);
+    assert.equal(decodeEventCursor(forged({ t: "2026-10-01T09:00:00.123456Z'; DROP TABLE x; --", id: 'x' })), null, 'a time is a time or the cursor is none');
+    assert.deepEqual(decodeEventCursor(forged({ t: '2026-10-01T09:00:00.123456Z' })), null, 'a stored time with no id is not a cursor');
+    for (const none of ['', '   ', 'not-a-cursor', forged({ id: 'x' }), forged(null), forged([1])]) assert.equal(decodeEventCursor(none), null);
+    for (const [time, id] of [['', 'x'], ['never', 'x'], ['2026-10-01T09:00:00.123456Z', ''], [undefined, undefined]]) {
+      assert.equal(encodeEventCursor(time, id), time === '' && id === 'x' ? encodeEventCursor(0, 'x') : '', 'an event with no usable time or id has no cursor');
+    }
+  }
+
+  /*
+   * The statement a page is read with (application/event-page.ts): ordered by
+   * the stored time and then the id, never by an expression over it, and
+   * continued by comparing the pair -- which is what lets an index hold the
+   * order and a page start at its row.
+   */
+  {
+    const scope = { provider: 'github', owner: 'Acme', repo: 'Demo', identityKey: 'k', limit: 200 };
+    const newest = eventPageStatement({ ...scope, after: null });
+    assert.deepEqual(newest.values, ['github', 'Acme', 'Demo', 'k', 201]);
+    assert.match(newest.text, / WHERE provider=\$1 AND lower\(owner\)=lower\(\$2\) AND lower\(repo\)=lower\(\$3\) AND identity_key=\$4 ORDER BY created_at DESC, event_id DESC LIMIT \$5$/);
+    const exact = eventPageStatement({ ...scope, after: { createdAt: '2026-10-01T09:00:00.123456Z', eventId: 'evt-1', exact: true } });
+    assert.deepEqual(exact.values, ['github', 'Acme', 'Demo', 'k', 201, '2026-10-01T09:00:00.123456Z', 'evt-1']);
+    assert.match(exact.text, / AND \(created_at, event_id\) > \(\$6::timestamptz, \$7\) ORDER BY created_at ASC, event_id ASC LIMIT \$5$/);
+    const older = eventPageStatement({ ...scope, after: { createdAt: '2026-10-01T09:00:00.123Z', eventId: 'evt-1', exact: false } });
+    assert.match(older.text, / AND created_at >= \$6::timestamptz AND NOT \(created_at < \$6::timestamptz \+ interval '1 millisecond' AND event_id <= \$7\) ORDER BY created_at ASC, event_id ASC LIMIT \$5$/);
+    for (const statement of [newest, exact, older]) {
+      assert(!/date_trunc/.test(statement.text), 'the page is ordered by an expression no index stores');
+      assert.match(statement.text, /to_char\(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\) AS stored_at FROM nv_intelligence_events /);
+      assert(!/Acme|Demo|evt-1|2026/.test(statement.text), 'a value is written into the statement');
+    }
   }
 
   /* The stream: admitted under the limit, ready at once, forgotten when its reader goes. */

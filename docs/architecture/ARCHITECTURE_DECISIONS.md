@@ -925,6 +925,8 @@ The run-time comment stripper, the `?v=` asset stamp derived from the version, t
 
 **Consequence:** The hosting build command becomes `npm ci && npm run build && npm prune --omit=dev`. That is a deployment change the owner applies, ahead of the merge, in a form that works for the code being replaced. Qualification compares both digests with the candidate's.
 
+**Amended, 8 December 2026:** The command is `npm ci --include=dev && npm run build && npm prune --omit=dev`. The hosted service builds under `NODE_ENV=production`, and under it a plain `npm ci` installs no build tool, so the command as first written failed on staging at the build's first import. Nothing else of the decision changes: the tools are still pruned from what runs.
+
 ## ADR-092 — The interface keeps today's URLs and publishes nothing on window
 
 **Status:** Accepted owner decision, 18 October 2026.

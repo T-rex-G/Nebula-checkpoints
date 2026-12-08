@@ -11,14 +11,24 @@ const { identityMismatches, isCandidateIdentity } = require('../apps/api/src/pla
 // The candidate is named whole (deployment-identity.ts): its release
 // fingerprint, the served-assets digest its build gives and, for a deployment
 // that runs the compiled server, that server's digest.
+//
+// The purpose `maintenance` is the check made behind the switch, before it is
+// lifted: the deployment is the candidate, and it serves no account. It asks
+// the same identity of /api/version, the one read of the API that maintenance
+// leaves open, and requires health to say maintenance, readiness to say
+// not-ready for that reason, and the routes a cohort would use to be closed.
+// It cannot pass on a deployment that is open, and the other purposes cannot
+// pass on one that is closed.
+const PURPOSES = Object.freeze(['cohort', 'operator-verification', 'maintenance']);
+const closedForMaintenance = body => body.error === 'SERVICE_IN_MAINTENANCE';
 async function checkDeployment({ baseUrl, expected, purpose = 'cohort', timeoutMs = 10000 }) {
   const base = validateBaseUrl(baseUrl);
   if (!isCandidateIdentity(expected)) throw new Error('An exact candidate fingerprint and served-assets digest are required');
-  if (!['cohort', 'operator-verification'].includes(purpose)) throw new Error('Invalid deployment purpose');
+  if (!PURPOSES.includes(purpose)) throw new Error('Invalid deployment purpose');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error('Invalid request deadline');
   const migration = loadMigrations(path.join(__dirname, '../db/migrations')).at(-1).id;
   const checks = [];
-  async function request(route, predicate) {
+  async function request(route, predicate, status = 200) {
     let ok = false;
     let reason = 'request failed';
     const controller = new AbortController();
@@ -38,11 +48,20 @@ async function checkDeployment({ baseUrl, expected, purpose = 'cohort', timeoutM
           chunks.push(Buffer.from(value));
         }
       } finally { await reader.cancel().catch(() => {}); }
-      ok = response.status === 200 && predicate(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      ok = response.status === status && predicate(JSON.parse(Buffer.concat(chunks).toString('utf8'))) === true;
       reason = ok ? 'matched' : 'deployment does not match the required state';
     } catch { /* Report no remote response text, secrets, or supplied URL. */ }
     finally { clearTimeout(timer); }
     checks.push({ route, ok, reason });
+  }
+  if (purpose === 'maintenance') {
+    await request('/healthz', body => body.ok === true && body.maintenance === true);
+    await request('/readyz', body => body.ok === false && body.maintenance === true, 503);
+    await request('/api/version', body => identityMismatches(body, expected).length === 0);
+    await request('/api/alpha/status', closedForMaintenance, 503);
+    await request('/api/config', closedForMaintenance, 503);
+    return { ok: checks.every(check => check.ok), purpose, expected, migration, migrationChecked: false,
+      cohortAdmissionChecked: false, releaseQualification: 'requires separate live and manual evidence', checks };
   }
   await request('/healthz', body => body.ok === true && body.maintenance === false);
   await request('/readyz', body => body.ok === true && body.database === 'connected' && body.migration === migration);
@@ -50,7 +69,7 @@ async function checkDeployment({ baseUrl, expected, purpose = 'cohort', timeoutM
   await request('/api/alpha/status', body => purpose === 'cohort' ? body.mode === 'invite' : ['off', 'invite'].includes(body.mode));
   /* A deployment serving capabilities ahead of their proof is a qualification target, never a cohort's. */
   await request('/api/config', body => purpose !== 'cohort' || !(body.qualification && Array.isArray(body.qualification.capabilities) && body.qualification.capabilities.length));
-  return { ok: checks.every(check => check.ok), purpose, expected, migration,
+  return { ok: checks.every(check => check.ok), purpose, expected, migration, migrationChecked: true,
     cohortAdmissionChecked: purpose === 'cohort', releaseQualification: 'requires separate live and manual evidence', checks };
 }
 

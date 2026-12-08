@@ -133,6 +133,11 @@ node scripts/alpha-load.js
   `npm run check:deployment` with `NV_ALPHA_BASE_URL` and those values. Its default `cohort` purpose requires
   invitation mode, the candidate's latest migration, a live database and no
   maintenance. Repeat immediately before cohort admission and after rollout.
+- A release deployed behind the maintenance switch is held to its candidate
+  before the switch is lifted, using `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance`
+  with the same values. It requires the candidate's digests, maintenance in
+  `/healthz` and `/readyz`, and a closed API. It does not read the database's
+  migration, which the deploy's log and the check after the switch give.
 - A gate-off deployment can be inspected using
   `NV_DEPLOYMENT_CHECK_PURPOSE=operator-verification`. That result explicitly
   does not qualify cohort admission. The previously observed Render service

@@ -13,4 +13,4 @@ export { apiNoStore, type OfflineBinding } from './api-cache.ts';
 export { SAFE_API_METHODS, apiSameOrigin } from './same-origin.ts';
 export { API_RATE_LIMIT, API_RATE_WINDOW_MS, LOCAL_ADMISSION_CEILING, apiRateAdmission, type RateAdmissionOptions, type RateCounter } from './rate-admission.ts';
 export { JSON_BODY_LIMIT, jsonBody, staticFiles } from './static-files.ts';
-export { apiMaintenance, maintenanceMode } from './maintenance.ts';
+export { apiMaintenance, closedDuringMaintenance, maintenanceMode } from './maintenance.ts';

@@ -13,7 +13,7 @@
 const assert = require('assert/strict');
 const {
   retireLegacyCookies, securityHeaders, PERMISSIONS_POLICY, contentSecurityPolicy, apiNoStore,
-  apiSameOrigin, SAFE_API_METHODS, apiMaintenance, maintenanceMode
+  apiSameOrigin, SAFE_API_METHODS, apiMaintenance, closedDuringMaintenance, maintenanceMode
 } = require('../apps/api/src/http/pipeline/index.ts');
 
 /* A response that records each call made on it, and the headers it holds. */
@@ -142,6 +142,28 @@ for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 
   assert.strictEqual(res.header('Retry-After'), '120');
   assert.strictEqual(res.header('Cache-Control'), 'no-store');
   assert.strictEqual(res.body.error, 'SERVICE_IN_MAINTENANCE');
+  /*
+   * Which build is answering stays readable, so a release deployed behind the
+   * switch is held to its candidate before the switch is lifted. That read and
+   * no other: not another method on it, not a path beside or beneath it.
+   */
+  assert(step(apiMaintenance(true), request({ path: '/version' })).passed, 'the build identity is read during maintenance');
+  for (const closed of [
+    { path: '/version', method: 'POST' }, { path: '/version', method: 'HEAD' }, { path: '/version/' }, { path: '/version/x' },
+    { path: '/versions' }, { path: '/VERSION' }, { path: '/me' }, { path: '/' }, { path: '/alpha/version' }
+  ]) {
+    const refused = step(apiMaintenance(true), request(closed));
+    assert.deepStrictEqual([refused.passed, refused.res.statusCode, refused.res.body.error], [false, 503, 'SERVICE_IN_MAINTENANCE'], JSON.stringify(closed));
+  }
+  /* A handler outside /api that changes data on a request from outside is the refusal itself, and is itself otherwise. */
+  let reached = 0;
+  const handler = () => { reached += 1; };
+  assert.strictEqual(closedDuringMaintenance(false, handler), handler);
+  const shut = closedDuringMaintenance(true, handler);
+  const answer = response();
+  shut(request({ method: 'POST', path: '/hooks/github/0' }), answer, () => { reached += 1; });
+  assert.deepStrictEqual([reached, answer.statusCode, answer.body.error, answer.header('Retry-After'), answer.header('Cache-Control')],
+    [0, 503, 'SERVICE_IN_MAINTENANCE', '120', 'no-store']);
 }
 
 console.log('http pipeline tests passed');

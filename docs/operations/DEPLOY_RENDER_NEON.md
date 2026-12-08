@@ -29,7 +29,7 @@ Create or update the Blueprint from that repository. Confirm the review screen s
 The Blueprint runs:
 
 ```text
-Build: npm ci && npm run build && npm prune --omit=dev
+Build: npm ci --include=dev && npm run build && npm prune --omit=dev
 Start: npm start
 Health check: /healthz
 ```
@@ -39,6 +39,12 @@ prunes the build tools, so the running service carries only its runtime
 dependencies and the built page. The server refuses to start without that
 build. A service created before the page was built, whose build command is
 still `npm ci --omit=dev`, must take this command before it runs this release.
+
+The install names the build tools (`--include=dev`) because the service's
+`NODE_ENV` is `production` while it builds, and under it a plain `npm ci`
+installs none of them: the build then stops with `Cannot find package 'vite'`
+and the deploy fails, leaving the earlier deploy in place. A service whose
+build command is set by hand takes the whole command, word for word.
 
 A sync writes every value the Blueprint file gives over what the service has,
 and leaves alone what the file marks `sync: false`. The maintenance switch is
@@ -257,8 +263,15 @@ login. It is served only behind the maintenance switch.
 1. `NV_MAINTENANCE_MODE=1` on the service, and its redeploy. `/healthz` says
    `"maintenance": true` and every `/api` route answers 503.
 2. The encrypted backup and the database branch, and the backup verified.
-3. Migrations 033 and 034, by the operator, on the direct host.
-4. The build command, then this release deployed, still in maintenance.
+3. Migrations 033 to 035, by the operator, on the direct host.
+4. The build command, then this release deployed, still in maintenance. It is
+   held to the candidate before anything else is done:
+   `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`, run
+   from the frozen candidate with the values of section 4. It passes only on
+   a deployment that names the candidate's digests in `/api/version`, says
+   maintenance in `/healthz` and `/readyz`, and answers 503 on the routes an
+   account would use. The deploy's log carries the line
+   `migration verification complete` with `035_owner_only_decisions`.
 5. The operator's decisions about what is held, and the removal of what was
    retired (below), where they are to stand before anybody signs in.
 6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
@@ -389,6 +402,19 @@ drains, while `/healthz` deliberately stays green — a host restarts an instanc
 that fails its health check, which would take away the control you just reached
 for. Static assets and the application shell keep loading, so the page shows a
 notice rather than a browser error.
+
+- **One read of the API stays open: `GET /api/version`.** It says which build
+  is answering, from what the process observed of itself at startup, and
+  reads no database, session or account. A release deployed behind the switch
+  is held to its candidate with it before the switch is lifted
+  (`NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`).
+- **Webhook deliveries are refused too.** They arrive outside `/api`
+  (`/hooks/github/…`) and are stored under the scope their hook belongs to,
+  so during maintenance they get the same `503`. GitHub keeps a failed
+  delivery, and it can be sent again from the hook's delivery log.
+- **The service's own housekeeping keeps running:** retention and the
+  background workers. For a database that nothing writes to, suspend the
+  service.
 
 Read once at startup. Changing it on Render redeploys the service, which is what
 applies it; unset it or set `0` to return to service. It is entered on the

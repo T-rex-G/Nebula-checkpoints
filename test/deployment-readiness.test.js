@@ -19,12 +19,14 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     '/api/alpha/status': { mode: 'invite' },
     '/api/config': { profile: 'hosted-alpha' }
   };
+  /* The status each route answers with, where it is not 200. */
+  const statuses = {};
   let stalled = false;
   let redirect = false;
   const server = http.createServer((req, res) => {
     if (req.url === '/api/version' && stalled) { res.writeHead(200); res.write('{'); return; }
     if (req.url === '/api/version' && redirect) { res.writeHead(302, { Location: '/healthz' }); res.end(); return; }
-    res.setHeader('Content-Type', 'application/json');
+    res.writeHead(statuses[req.url] || 200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(states[req.url]));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -70,6 +72,54 @@ const { loadMigrations } = require('../apps/api/src/platform/persistence/migrati
     states['/healthz'].maintenance = true;
     assert.equal((await checkDeployment(options)).ok, false);
     states['/healthz'].maintenance = false;
+    /*
+     * Behind the maintenance switch, before it is lifted: the deployment is
+     * the candidate and serves no account. The open deployment does not pass
+     * for a closed one, nor the closed one for an open one.
+     */
+    const maintenance = { ...options, purpose: 'maintenance' };
+    assert.equal((await checkDeployment(maintenance)).ok, false, 'an open deployment is not in maintenance');
+    const open = JSON.parse(JSON.stringify(states));
+    const closed = { error: 'SERVICE_IN_MAINTENANCE' };
+    const close = () => {
+      Object.assign(states, { '/healthz': { ok: true, service: 'maintenance', maintenance: true },
+        '/readyz': { ok: false, service: 'maintenance', maintenance: true }, '/api/alpha/status': closed, '/api/config': closed });
+      Object.assign(statuses, { '/readyz': 503, '/api/alpha/status': 503, '/api/config': 503 });
+    };
+    close();
+    const held = await checkDeployment(maintenance);
+    assert.deepStrictEqual([held.ok, held.purpose, held.cohortAdmissionChecked, held.migrationChecked], [true, 'maintenance', false, false]);
+    assert.deepStrictEqual(held.checks.map(check => check.route), ['/healthz', '/readyz', '/api/version', '/api/alpha/status', '/api/config']);
+    assert.equal((await checkDeployment(options)).ok, false, 'a deployment in maintenance admits no cohort');
+    assert.equal((await checkDeployment({ ...options, purpose: 'operator-verification' })).ok, false, 'nor passes for an open one');
+    /* Another build behind the switch is refused by each of its identities. */
+    for (const field of ['releaseTreeSha256', 'servedAssetsSha256']) {
+      const other = await checkDeployment({ ...maintenance, expected: { ...expected, [field]: 'e'.repeat(64) } });
+      assert.deepStrictEqual([other.ok, other.checks.filter(check => !check.ok).map(check => check.route)], [false, ['/api/version']], field);
+    }
+    /* Each thing maintenance means is required, one at a time. */
+    const refusedAt = async (route, change) => {
+      const before = [JSON.stringify(states[route]), statuses[route]];
+      change();
+      const result = await checkDeployment(maintenance);
+      assert.deepStrictEqual([result.ok, result.checks.filter(check => !check.ok).map(check => check.route)], [false, [route]], route);
+      states[route] = JSON.parse(before[0]);
+      if (before[1] === undefined) delete statuses[route]; else statuses[route] = before[1];
+    };
+    await refusedAt('/healthz', () => { states['/healthz'].maintenance = false; });
+    await refusedAt('/healthz', () => { states['/healthz'].ok = false; });
+    await refusedAt('/readyz', () => { statuses['/readyz'] = 200; });
+    await refusedAt('/readyz', () => { states['/readyz'] = { ok: false, database: 'unavailable' }; });
+    await refusedAt('/readyz', () => { states['/readyz'].ok = true; });
+    await refusedAt('/api/version', () => { statuses['/api/version'] = 503; });
+    await refusedAt('/api/alpha/status', () => { statuses['/api/alpha/status'] = 200; });
+    await refusedAt('/api/alpha/status', () => { states['/api/alpha/status'] = { mode: 'invite' }; });
+    await refusedAt('/api/config', () => { statuses['/api/config'] = 200; });
+    await refusedAt('/api/config', () => { states['/api/config'] = { error: 'ALPHA_ACCESS_REQUIRED' }; });
+    assert.equal((await checkDeployment(maintenance)).ok, true);
+    Object.assign(states, open);
+    for (const route of Object.keys(statuses)) delete statuses[route];
+    assert.equal((await checkDeployment(options)).ok, true);
     stalled = true;
     const start = Date.now();
     assert.equal((await checkDeployment({ ...options, timeoutMs: 200 })).ok, false);

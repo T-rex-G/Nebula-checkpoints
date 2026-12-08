@@ -63,7 +63,7 @@ reads them from repository variables.
 
 | | State on 6 December | Needed for Phase R |
 |---|---|---|
-| Staging service | Suspended since 28 October. Deploys by hand, from this branch. Its live deploy is `4cb63c5`. It builds with `npm ci --omit=dev` and has no health check path. | Resume it. Set the build command to the Blueprint's, `npm ci && npm run build && npm prune --omit=dev`, and the health check path to `/healthz`. Deploy the candidate commit. |
+| Staging service | Suspended since 28 October. Deploys by hand, from this branch. Its live deploy is `4cb63c5`. It builds with `npm ci --omit=dev` and has no health check path. | Resume it. Set the build command to the Blueprint's, `npm ci --include=dev && npm run build && npm prune --omit=dev`, and the health check path to `/healthz`. Deploy the candidate commit. |
 | Staging restore service | The same. | The same; its database is the restore branch. |
 | Staging databases | PostgreSQL 17.12. The cohort branch and the restore branch are both at migration 032. Both are archived and their computes idle since October; they wake on a connection. Pooling is off on both endpoints. Six hours of history are kept. | Migration 033 on the cohort branch, by the operator, after a backup (section 3). |
 | Staging configuration | `4cb63c5` refuses to start with `NV_QUALIFICATION_CAPABILITIES` set, and it ran there, so the variable is already gone. This release requires no variable that `4cb63c5` did not. | Nothing new. The values themselves were not read. |
@@ -160,11 +160,13 @@ This is the order used for migrations 031 and 032 on 18 October.
 
 ### This release
 
-- **Migrations.** 001 to 034 run forward only. 032 and 033 each add one
+- **Migrations.** 001 to 035 run forward only. 032 and 033 each add one
   nullable column to `nv_code_audits`. 034 adds the identity directory
   (ADR-100): five tables with their rules, every identity key in use
-  registered as a held scope, and the standard sessions ended. 033 and 034
-  have run only on isolated test databases. Both staging databases and
+  registered as a held scope, and the standard sessions ended. 035 keeps
+  decisions, the record of migrations and the evidence chain to the role
+  that owns the tables (ADR-101). 033 to 035 were applied to the staging
+  cohort database on 8 December; the staging restore database and
   production are at 032.
 - **The rename.** It changes no persistent identifier, so it needs no data
   migration (ADR-098):
@@ -251,7 +253,7 @@ These hold by tests rather than by hosted observation:
 | ADR-087: React does not own the chrome | Deferred by the owner to the enterprise interface redesign; recorded as deferred, not fulfilled |
 | ADR-093: DOM deviations | Reviewed by the owner; each is held by a spec |
 | Production builds with `npm ci --omit=dev` | **Before any deploy of this release.** That build makes no page, and the server refuses to start without one. Auto-deploy is off since 6 December, so a merge no longer deploys; the build command is changed before the owner deploys. |
-| Production's database is at 032 | Migrations 033 and 034 are the operator's act, immediately before the deploy and behind the maintenance switch, in the order of [DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md). Nothing applies them on its own. |
+| Production's database is at 032 | Migrations 033 to 035 are the operator's act, immediately before the deploy and behind the maintenance switch, in the order of [DEPLOY_RENDER_NEON.md](../../operations/DEPLOY_RENDER_NEON.md). Nothing applies them on its own. |
 | History kept before migration 034 is held | An account that claims it is read-only until the operator releases or retires the held scope. The decision, and the removal of what is retired, are the operator's, on the owner's word. |
 | The service's role owns its tables | It could drop a trigger the directory's rules stand on, and make an operator's decisions. ADR-101 gives the service a role that owns nothing, with the difference held by the schema (migration 035) and checked by `scripts/db-role-grants.js`. Staging adopts it in Phase R. Production's adoption is part of the cutover decision. |
 | The Blueprint follows a branch that no longer exists | Two effects. The Blueprint file on `main` is not what the Blueprint applies, so merging this release changes no build command. And a branch pushed under the old name would have its Blueprint file applied to the production service without passing `main`'s ruleset. Automatic syncing was turned off on 7 December, on the owner's word; the branch was left as it is. The build command is set on the service by hand. The Blueprint is pointed at `main` only once its file says what production is meant to run: a sync writes every value the file gives over what was set on the service by hand, so its plan is read before it is approved. The maintenance switch is marked `sync: false`, and no sync opens or ends a window. |
@@ -274,10 +276,10 @@ These hold by tests rather than by hosted observation:
 
 R passes when all of the following hold for one candidate:
 
-1. Migrations 033 and 034 are applied to the staging cohort branch by the
+1. Migrations 033 to 035 are applied to the staging cohort branch by the
    operator, after the encrypted backup and the database branch.
 2. The candidate is then deployed to the staging service. `/api/version`
-   reports its tree, page and server digests, and `/readyz` reports 034.
+   reports its tree, page and server digests, and `/readyz` reports 035.
 3. Alpha.17 with `run_github` passes on the candidate.
 4. Alpha.17 with `run_drills` reports `"ok": true` with its cleanup readback,
    and the owner signs the report.
@@ -288,7 +290,7 @@ R passes when all of the following hold for one candidate:
    - one bounded mutation;
    - cleanup.
 6. The compatibility checks of section 3 pass.
-7. The transition from 032 through 033 to 034 is rehearsed whole, on
+7. The transition from 032 through 033 and 034 to 035 is rehearsed whole, on
    staging's own data. No copy of production is served by a staging service.
    - The backup verifies, and restores into the isolated restore database.
    - A migration interrupted part-way leaves the database as it was, and

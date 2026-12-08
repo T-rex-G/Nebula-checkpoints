@@ -47,8 +47,23 @@ assert.throws(() => yamlEnvironmentEntry(boundedEntryFixture, 'MISSING_SECRET'),
 assert.strictEqual((render.match(/^\s*- type:\s*web\s*$/gm) || []).length, 1);
 assert.match(render, /name:\s*nebulaverse-x-public-alpha/);
 assert.match(render, /plan:\s*free/);
-assert.match(render, /buildCommand:\s*npm ci && npm run build && npm prune --omit=dev\s*$/m,
+assert.match(render, /buildCommand:\s*npm ci --include=dev && npm run build && npm prune --omit=dev\s*$/m,
   'the service builds the browser application, then drops the build tools from what it runs');
+/*
+ * The service's NODE_ENV is production while it builds, and under it a plain
+ * `npm ci` installs no devDependency: the page's build tools would be missing
+ * and the build would stop at its first import. So the install names them, the
+ * build follows it, and the prune that drops them again comes last.
+ */
+{
+  const steps = /buildCommand:\s*(.+?)\s*$/m.exec(render)[1].split(' && ');
+  assert.deepStrictEqual(steps, ['npm ci --include=dev', 'npm run build', 'npm prune --omit=dev']);
+  assert.match(yamlEnvironmentEntry(render, 'NODE_ENV'), /value:\s*production\s*$/m, 'the build runs under the production environment');
+  const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const manifest = JSON.parse(read('package.json'));
+  assert(read('scripts/build-web.js').includes("await import('vite')"), 'the page is built with vite');
+  assert('vite' in manifest.devDependencies && !('vite' in manifest.dependencies), 'which only a full install brings');
+}
 assert.match(render, /startCommand:\s*npm start/);
 /* The guide names the Blueprint's own commands: a service built as it once said would start with no page and refuse to run. */
 assert.strictEqual(/^Build: (.+)$/m.exec(deploymentGuide)?.[1], /buildCommand:\s*(.+?)\s*$/m.exec(render)?.[1],

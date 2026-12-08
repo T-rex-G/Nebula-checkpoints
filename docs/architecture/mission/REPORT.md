@@ -167,9 +167,11 @@ it.
 
 1. **Deploying this release needs two things done first, by hand.**
    - **The build command.** It is
-     `npm ci && npm run build && npm prune --omit=dev`. The server refuses
-     to start without the built page, and the production service still
-     builds with `npm ci --omit=dev`, which builds none.
+     `npm ci --include=dev && npm run build && npm prune --omit=dev`. The
+     server refuses to start without the built page, and the production
+     service still builds with `npm ci --omit=dev`, which builds none. The
+     install names the build tools because the service builds under
+     `NODE_ENV=production` (found on staging, 8 December).
    - **Migration 033.** A hosted deployment verifies its database's
      migrations and never applies one. The operator applies 033, after a
      backup, immediately before the deploy

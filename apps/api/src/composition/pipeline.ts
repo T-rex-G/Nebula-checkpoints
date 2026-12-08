@@ -11,8 +11,8 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, correlationId, jsonBody, maintenanceMode, retireLegacyCookies,
-  securityHeaders, staticFiles, structuredLogging
+  apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody, maintenanceMode,
+  retireLegacyCookies, securityHeaders, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
 import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
@@ -72,7 +72,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
     protectedPatternsForIdentity: core.safety.protectedPatternsForIdentity,
     evidenceKey: scopedEvidenceKey, appendEvidence: core.evidenceChain.appendEvidence, liveHub: core.liveHub
   });
-  registerWebhookIntakeRoute(app, { receiveGithubWebhook });
+  registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
   app.use(jsonBody());
   registerWebShellRoutes(app, { webBuild: release.webBuild });
   app.use('/api', apiMaintenance(maintenance));

@@ -4515,3 +4515,17 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - **It does not stop a compromised service signing in as somebody.** The service is what asks the provider who they are.
   - **The alpha's own deletion path** is the service's still.
 - **Checks.** `test/runtime-role-postgres.test.js` and `test/role-grants.test.js`; 42 mutants over the rules, the derivation, the grants and the check, all caught; the gates of M8 again.
+
+### M11 — What staging found: the build command, and maintenance
+
+- **Found on staging (8 December), deploying `e06c296` in Phase R.**
+  - **The build command failed.** The hosted service builds under `NODE_ENV=production`, and under it a plain `npm ci` installs no devDependency. The build stopped at `Cannot find package 'vite'`; the deploy failed and the earlier deploy stayed in place. Reproduced locally under the same environment, with the corrected command beside it.
+  - **Which build answers could not be read during maintenance.** `/api/version` was closed with the rest of the API, so a release deployed behind the switch could be held to its candidate only by lifting the switch, which serves accounts from a release nobody has checked.
+  - **A webhook delivery was still taken during maintenance.** Deliveries arrive outside `/api`. A signed one was stored, with its evidence, under the scope its hook belongs to, while an operator behind the switch is entitled to nothing arriving.
+- **Built.**
+  1. **The build command** is `npm ci --include=dev && npm run build && npm prune --omit=dev`, in the Blueprint, the guide and the contract tests (ADR-091, amended). The tools are still pruned from what runs.
+  2. **`GET /api/version` answers during maintenance**, and nothing else of the API does. It reads what the process observed of itself at startup.
+  3. **Webhook deliveries get maintenance's refusal** before anything is read or looked up.
+  4. **`check:deployment` has the purpose `maintenance`:** the candidate's digests, maintenance in `/healthz` and `/readyz`, and a closed API. It cannot pass on an open deployment, nor the other purposes on a closed one.
+- **What it did not do.** Maintenance does not stop the service's own housekeeping; a database nothing writes to needs the service suspended. The deployment check behind the switch does not read the database's migration.
+- **Checks.** `test/maintenance-mode.test.js` on the real server, `test/http-pipeline.test.js`, `test/deployment-readiness.test.js` and the two Blueprint contract tests, with mutants over each rule; the gates of M10 again.

@@ -1,16 +1,19 @@
 'use strict';
+const { serverEntry } = require('./helpers/server-entry');
+const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
-const { createGithubAppState } = require('../src/github-app');
-const { hashJson } = require('../src/intelligence');
-const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../src/key-derivation');
+const { createGithubAppState } = require('../apps/api/src/modules/github-provider/index.ts');
+const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
+const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
 
 const root = path.resolve(__dirname, '..');
-const port = 30100 + Math.floor(Math.random() * 500);
+const port = freePort();
 const sessionSecret = 'github-app-configured-test-secret-0123456789abcdef-0123456789abcdef';
 const snapKey = 'github-app-configured-snapshot-secret-fedcba9876543210-fedcba9876543210';
 /* The server derives a purpose-specific key per construction; mirror those
@@ -34,7 +37,7 @@ const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }
 const privateKeyBase64 = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
 const clientSecret = 'configured-server-client-secret';
 const webhookSecret = 'configured-server-webhook-secret';
-const child = spawn(process.execPath, ['server.js'], {
+const child = spawn(process.execPath, [serverEntry()], {
   cwd: root,
   env: {
     ...process.env,
@@ -88,8 +91,8 @@ async function waitForServer() {
     assert.strictEqual(callback.status, 302);
     assert.match(callback.headers.get('location') || '', /^\/?\?githubApp=error&code=AUTH_REQUIRED$/);
 
-    const replayAccount = { provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' };
-    const replayIdentity = hashJson({ provider: 'github', baseUrl: '', login: 'alice' });
+    const replayAccount = signedIn({ provider: 'github', authMethod: 'token', login: 'alice', avatar: '', baseUrl: '', token: 'not-used' });
+    const replayIdentity = replayAccount.identityKey;
     const replayNonce = 'setup-replay-nonce';
     const replaySessionNonce = 'a'.repeat(48);
     const replayState = createGithubAppState(githubAppStateSecret, {
@@ -109,13 +112,13 @@ async function waitForServer() {
     assert.match(replayedSetup.headers.get('location') || '', /code=GITHUB_APP_STATE_REPLAY/);
 
     let cookie = `nv_session=${seal({
-      accounts: [{
+      accounts: [signedIn({
         provider: 'github', authMethod: 'github-app', login: 'nebula-org', avatar: '', installationId: 77,
         installationAccountId: 501, installationAccountType: 'Organization', repositorySelection: 'selected',
         permissions: { contents: 'write' }, authorizedByLogin: 'authorizer', authorizedById: 9001,
         authorizedByIdentityKey: 'identity-key-for-authorizer', installationStatus: 'connected',
         lastVerifiedAt: '2026-07-21T22:00:00.000Z'
-      }],
+      })],
       active: 0
     })}`;
     const meResponse = await fetch(`http://127.0.0.1:${port}/api/me`, { headers: { cookie } });

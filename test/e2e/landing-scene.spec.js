@@ -128,7 +128,7 @@ async function litPixels(page) {
 async function sceneOrSkip(page) {
   const ok = await page.evaluate(() => {
     const canvas = document.getElementById('lpPortal');
-    return !!canvas && !canvas.hidden && !!window.NebulaVortex;
+    return !!canvas && !canvas.hidden;
   });
   test.skip(!ok, 'This build has no WebGL; the no-WebGL path is covered by the unit guards.');
 }
@@ -359,7 +359,7 @@ test('the real Settings motion switch stays off at the landing gate after reload
   await expect(ui.screen(page, 'overview')).toBeVisible();
   await (await ui.action(page, 'Settings')).click();
   const settings = ui.dialog(page, 'Settings');
-  await ui.checkbox(settings, 'Animated nebula background').uncheck();
+  await ui.toggle(settings, 'Interface animations').uncheck();
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
   await ui.button(settings, 'Done').click();
   session.accessGranted = false;

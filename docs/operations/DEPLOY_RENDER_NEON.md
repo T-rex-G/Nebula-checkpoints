@@ -1,4 +1,4 @@
-# Deploy Nebulaverse-X 5.3.0-alpha.17.0 Controlled Alpha
+# Deploy NebulaVisory 5.3.0-alpha.17.0 Controlled Alpha
 
 Public alpha: **NO-GO** until the exact documentation successor completes the
 automated, live-provider, hosted, manual-accessibility, and final release gates.
@@ -8,8 +8,11 @@ the cohort; do not reuse a production environment.
 This package intentionally deploys only one Render resource:
 
 ```text
-Nebulaverse-X — Web Service — Free
+nebulaverse-x-public-alpha — Web Service — Free
 ```
+
+The service keeps its Render name, `nebulaverse-x-public-alpha`: renaming it is a
+provider change, outside this release (ADR-098).
 
 It does not create a Render PostgreSQL database.
 
@@ -26,10 +29,28 @@ Create or update the Blueprint from that repository. Confirm the review screen s
 The Blueprint runs:
 
 ```text
-Build: npm ci --omit=dev
+Build: npm ci --include=dev && npm run build && npm prune --omit=dev
 Start: npm start
 Health check: /healthz
 ```
+
+The build installs every dependency, builds the page into `dist/web` and then
+prunes the build tools, so the running service carries only its runtime
+dependencies and the built page. The server refuses to start without that
+build. A service created before the page was built, whose build command is
+still `npm ci --omit=dev`, must take this command before it runs this release.
+
+The install names the build tools (`--include=dev`) because the service's
+`NODE_ENV` is `production` while it builds, and under it a plain `npm ci`
+installs none of them: the build then stops with `Cannot find package 'vite'`
+and the deploy fails, leaving the earlier deploy in place. A service whose
+build command is set by hand takes the whole command, word for word.
+
+A sync writes every value the Blueprint file gives over what the service has,
+and leaves alone what the file marks `sync: false`. The maintenance switch is
+marked so: it is the operator's, and a sync neither opens nor ends a window.
+Read a sync's plan before approving it. A value set on the service by hand
+goes back to the file's.
 
 ## 3. Environment
 
@@ -37,7 +58,7 @@ Open:
 
 ```text
 Render Dashboard
-→ Nebulaverse-X
+→ nebulaverse-x-public-alpha
 → Environment
 ```
 
@@ -81,7 +102,7 @@ safe to run on the server and paste into an issue.
 
 It exits non-zero when something required for the selected profile is missing.
 
-The Neon URL carries SSL parameters. Nebulaverse-X normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
+The Neon URL carries SSL parameters. NebulaVisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
 Check whether pooling is actually enabled on the endpoint before using a pooled
 host. The Neon console offers the pooled string by default, and its host carries
@@ -117,11 +138,234 @@ Expected:
 ```json
 { "ok": true }
 { "ok": true, "database": "connected" }
-{ "version": "5.3.0-alpha.17.0", "product": "Nebulaverse-X", "releaseTreeSha256": "<64 lowercase hex characters>" }
+{ "product": "NebulaVisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
 The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
-for the frozen candidate; a version string alone is not deployment identity.
+for the frozen candidate, and `servedAssetsSha256` the digest of the page that
+candidate builds: `npm run build:web`, run in the reviewed release archive,
+prints it. A version string alone is not deployment identity, and
+`/api/version` deliberately carries none. A server run from its compiled tree
+reports `"serverRuntime": "compiled"` and that tree's digest as
+`serverBuildSha256`, which must equal what `npm run build:server` prints in the
+same archive. `npm run check:deployment` and the hosted qualification gates
+hold a deployment to all of these.
+
+### When the release carries a migration the database does not have
+
+A hosted deployment verifies and never migrates. Verifying reads and creates
+nothing, so the service's role needs no right to create a table. Deployed
+against a database one migration behind, the service stays up, `/healthz`
+stays green, and `/readyz` answers 503 with `"database": "migration-mismatch"`
+until the migration is applied. The service looks again at the first readiness
+check or request that comes fifteen seconds after a mismatch, so it needs no
+restart. The order is:
+
+1. Take an encrypted backup and a database branch
+   ([runbook 07](runbooks/07-database-backup-restore.md)).
+2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
+   host.
+3. Deploy the release at once, if it is not deployed already.
+4. Read `/readyz`: 200, `connected`, and the new migration's name.
+
+The release that was running before step 2 is refused by the migrated
+database in the same way, as soon as it reconnects. An application therefore
+cannot be rolled back across a migration
+([runbook 06](runbooks/06-failed-deploy-rollback.md)).
+`test/migrations-postgres.test.js` holds all of this on a real server.
+
+### Migration 034 and the identity directory
+
+Migration 034 is applied in the order above. It differs from an additive
+migration in three ways.
+
+- **It ends every standard session.** Each was issued to an account no
+  principal is bound to. Everybody signs in again once. An invitation session
+  is its tester's and is left alone.
+- **It holds the history kept before it.** Every identity key in use becomes a
+  held scope: a key rows are kept under, a key a decision about a finding was
+  made under, and a key a governance record only names. No kept row is
+  changed.
+- **Held history restricts the account that claims it.** An account that signs
+  in under a name history was kept under is given a scope of its own, and is
+  read-only with sync frozen until an operator decides about the held scope.
+  The safeguards kept under it may have been stricter than a new scope's, and
+  the person cannot switch the restriction off. `release` or `retire` lifts
+  it, in the sessions already open.
+- **The release before it cannot run on it.** Where that release verifies
+  migrations it never becomes ready. Where it applies them it starts, and
+  every sign-in fails: the database refuses the session it would write.
+
+After the deploy, the operator reads what is held and decides. The tool
+connects with `DATABASE_URL`; its credential must be able to write the
+directory.
+
+```
+node scripts/identity-directory.js scopes --state held
+node scripts/identity-directory.js scope --key <scope key>
+```
+
+The second shows how many rows each table keeps under the scope, with what
+hangs from those rows by reference, every
+principal that signed in under the name it was kept under, and every principal
+whose sign-in the scope refused, with the provider's id and login of each. It
+shows counts and identifiers, never the rows.
+
+A person is found by the provider's id of their account, or by its login:
+
+```
+node scripts/identity-directory.js principal --subject <provider's account id>
+node scripts/identity-directory.js principal --login <login>
+```
+
+It shows the principal's id, status, the scopes it owns, how many sessions it
+has and its latest refused sign-ins. A login finds whom to look at and decides
+nothing: every principal last seen under it is shown, and the provider's id
+beside each says which account it is.
+
+A scope whose key the account's own provider id derives is released to that
+account when it signs in, with no decision. Any other is released only by:
+
+```
+node scripts/identity-directory.js release --key <scope key> --principal <id> \
+  --retire-current yes --actor <who> --reason "<why>" --confirm RELEASE
+```
+
+Release a scope only once it is established, outside this tool, that the
+history is that person's. A claim shows who holds the name now. It shows
+nothing about who wrote the rows. Two claimants of one scope is a conflict to
+resolve with the people, not with the tool. `--retire-current yes` retires the
+empty scope the account was given at its first sign-in; without it the release
+is refused if the account already uses one.
+
+The other decisions are `hold`, `retire`, `suspend`, `restore`, `close` and
+`revoke-sessions`. Each takes `--actor`, `--reason` and its own `--confirm`
+word, and each is recorded in `nv_identity_events`, which cannot be edited.
+`close` and `retire` are final.
+
+- **`hold` is for review.** While a scope is held its account cannot sign in.
+  The refusal is recorded with the principal and the scope, so a held scope
+  can be released to the account it was refused to.
+- **`retire` ends a scope's history. It does not stop the person.** At their
+  next sign-in they are given a scope with nothing in it. To stop a person,
+  `suspend` or `close` their principal.
+- **A release made to the wrong principal is undone with `hold`.** The history
+  is held again, and that principal signs in to a scope of its own. The scope
+  `--retire-current yes` retired is not brought back: to keep it, `hold` it
+  before the release in place of `--retire-current yes`, and release it again
+  afterwards.
+
+#### The order for this migration
+
+The database before this migration is the one an earlier release keyed by
+login. It is served only behind the maintenance switch.
+
+1. `NV_MAINTENANCE_MODE=1` on the service, and its redeploy. `/healthz` says
+   `"maintenance": true` and every `/api` route answers 503.
+2. The encrypted backup and the database branch, and the backup verified.
+3. Migrations 033 to 035, by the operator, on the direct host.
+4. The build command, then this release deployed, still in maintenance. It is
+   held to the candidate before anything else is done:
+   `NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`, run
+   from the frozen candidate with the values of section 4. It passes only on
+   a deployment that names the candidate's digests in `/api/version`, says
+   maintenance in `/healthz` and `/readyz`, and answers 503 on the routes an
+   account would use. The deploy's log carries the line
+   `migration verification complete` with `035_owner_only_decisions`.
+5. The operator's decisions about what is held, and the removal of what was
+   retired (below), where they are to stand before anybody signs in.
+6. `NV_MAINTENANCE_MODE` unset or `0`, and its redeploy. `/readyz` answers 200
+   with `035_owner_only_decisions`, and `/api/version` the candidate's digests.
+
+Going back is the database of step 2. The earlier keys come back with it, so
+the switch of step 1 is on from before the restore until this release, or a
+repaired one, serves again. The earlier release honours the same switch.
+
+A service that was suspended instead comes back on its last deploy, and a
+variable saved while it was suspended applies only to a deploy started
+afterwards. Resumed first and switched second, it would serve the earlier
+release in between. So for a suspended service the order is: steps 2 and 3
+while it is still suspended, then the build command and the switch saved,
+then the resume, then step 4. What comes back at the resume is the earlier
+release against a database it does not know, which serves nobody.
+
+#### Removing what a retired scope kept
+
+```
+node scripts/identity-directory.js purge --key <scope key> --backup <name of the backup> \
+  --actor <who> --reason "<why>" --confirm PURGE
+```
+
+It takes a retired scope and nothing else. It removes the rows kept under the
+scope, what hangs from them by reference, and its evidence chains. What it
+recorded is the count by table, taken before anything was removed, beside the
+backup's name. Only that backup brings them back. A decision about a finding
+is kept under the key of whoever made it, so it goes too, and the findings it
+covered read as open again. A record that belongs to a
+repository and only names the key stays: `scope --key` lists those as `named`.
+
+### The role the service runs as
+
+The service may run as a role that owns nothing (ADR-101). The owner role
+keeps the tables, the migrations and an operator's decisions; the runtime
+role reads and changes rows. Migration 035 holds the difference in the
+schema, so it does not rest on the grants alone.
+
+1. As the owner, on the direct host, create the role. Its password is
+   generated and kept by the operator and is written nowhere else:
+
+   ```
+   CREATE ROLE <runtime role> LOGIN PASSWORD '<generated, 32 or more random characters>';
+   ```
+
+2. `node scripts/db-role-grants.js statements <runtime role> <owner role> <database>`
+   writes out the statements. Read them, and run them as the owner. Run
+   again, they leave the same privileges.
+3. Give the service the runtime role's address as `DATABASE_URL`, and deploy.
+4. `DATABASE_URL=<the service's own> node scripts/db-role-grants.js check`
+   exits 0 when the credential may do nothing the runtime role must not and
+   lacks nothing the service needs. It names each difference otherwise.
+
+Migrations, backups and `scripts/identity-directory.js` keep the owner's
+credential, on the operator's machine. With the service's credential a
+decision is refused, and the tool says whose it is. Going back is the
+service's `DATABASE_URL` pointed at the owner again.
+
+A backup carries no privileges. A restore recreates the tables and the
+functions, and the runtime role then holds on each of them what it holds on a
+new table. The rules of migration 035 are restored with the schema and hold
+meanwhile. After a restore, run the statements of step 2 again, and the check
+of step 4.
+
+The runtime role cannot: make an operator's identity decision; write the
+record of migrations; rewrite the evidence chain or the identity record;
+define, alter, drop or empty anything; create a temporary table; switch
+triggers off; or give itself more.
+
+### The settings of the role the service runs as
+
+The service asks for its limits as it connects: ten seconds for a statement,
+three for a lock, fifteen for a transaction left idle. A transaction pooler
+drops what a client asks for as it connects, and nothing asks for the
+compiler (`jit`) to be off, which costs the short statements this service
+sends more than it saves. Set on the role, all four hold for every session
+whatever it asked for. The settings are in
+`apps/api/src/platform/persistence/role-settings.ts`.
+
+- `node scripts/db-role-settings.js statements <role>` writes out the four
+  `ALTER ROLE` statements. It connects to nothing.
+- An operator runs them, with a credential that may alter that role. They
+  change the role's defaults and no row, and a session opened before keeps
+  what it had. This is a change to a live database, so it waits for the
+  owner's word, like a migration.
+- `DATABASE_URL=<the service's own> node scripts/db-role-settings.js check`
+  opens a session that asks for nothing, reads the four settings back, and
+  exits 1 where one differs.
+
+The service reads the same four back each time it becomes ready and logs
+`database-session-settings`, with the names that differ and what each is. A
+difference stops nothing. On a direct connection before the role is set, the
+one difference is `jit`.
 
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 
@@ -135,7 +379,7 @@ server refuses to start while it is set, and the cohort readiness check
 (`scripts/check-deployment-readiness.js`) fails any deployment that reports a
 capability served that way in `/api/config` (`qualification.capabilities`).
 
-1. Sign in to Nebulaverse-X.
+1. Sign in to NebulaVisory.
 2. Open a GitHub repository.
 3. Open **Neural**.
 4. Select **Connect verified live events**.
@@ -159,14 +403,31 @@ that fails its health check, which would take away the control you just reached
 for. Static assets and the application shell keep loading, so the page shows a
 notice rather than a browser error.
 
+- **One read of the API stays open: `GET /api/version`.** It says which build
+  is answering, from what the process observed of itself at startup, and
+  reads no database, session or account. A release deployed behind the switch
+  is held to its candidate with it before the switch is lifted
+  (`NV_DEPLOYMENT_CHECK_PURPOSE=maintenance npm run check:deployment`).
+- **Webhook deliveries are refused too.** They arrive outside `/api`
+  (`/hooks/github/…`) and are stored under the scope their hook belongs to,
+  so during maintenance they get the same `503`. GitHub keeps a failed
+  delivery, and it can be sent again from the hook's delivery log.
+- **The service's own housekeeping keeps running:** retention and the
+  background workers. For a database that nothing writes to, suspend the
+  service.
+
 Read once at startup. Changing it on Render redeploys the service, which is what
-applies it; unset it or set `0` to return to service.
+applies it; unset it or set `0` to return to service. It is entered on the
+service by hand: the Blueprint marks it `sync: false`, so a sync leaves it as
+the operator set it.
 
 ## 7. Safe rollback
 
 Deploy the last externally qualified commit only after confirming database
 compatibility and preserving an encrypted backup. Never delete a table as part
-of rollback; use the verified migration and restore procedures.
+of rollback; use the verified migration and restore procedures. Across
+migration 034 the way back is the earlier database, behind the maintenance
+switch (section 4).
 
 
 ## Optional free-tier resource controls
@@ -197,7 +458,7 @@ The defaults are intentionally conservative for one Render Free Node process. Na
 
 ## Optional GitHub App configuration
 
-The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, Nebulaverse-X starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
+The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, NebulaVisory starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
 
 Create a GitHub App with these callback URLs:
 
@@ -229,7 +490,7 @@ YARA is optional and is not installed by the Render Free native Node environment
 
 Governance policy and draft APIs require a reachable `DATABASE_URL`. When PostgreSQL/Neon is absent or unavailable, governance operations fail with `503 GOVERNANCE_DATABASE_REQUIRED`; existing non-governance features keep their prior behavior.
 
-Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, Nebulaverse-X derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
+Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, NebulaVisory derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
 
 Governance write clients may send an `Idempotency-Key` of 8–200 printable characters. Exact retries are replayed for 24 hours; the server stores only a SHA-256 hash of the key.
 

@@ -1,4 +1,6 @@
 'use strict';
+const { serverEntry } = require('./helpers/server-entry');
+const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 /*
@@ -16,23 +18,24 @@ const { withLifetime } = require('./fixtures/local-session');
  */
 
 const assert = require('assert');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
-const { hashJson } = require('../src/intelligence');
-const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../src/key-derivation');
-const { createCsrfToken, createStepUpGrant, normalizeStepUpRequest, scopeHash } = require('../src/security-foundation');
+const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
+const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
+const { createCsrfToken, createStepUpGrant, normalizeStepUpRequest, scopeHash } = require('../apps/api/src/platform/authorization/security-foundation.ts');
 
 const root = path.resolve(__dirname, '..');
-const port = 18000 + Math.floor(Math.random() * 1000);
+const port = freePort();
 const secret = 'workbench-route-test-secret-0123456789abcdef-0123456789abcdef';
 const key = deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT);
 const csrfSecret = deriveSecret(secret, KEY_PURPOSES.CSRF_TOKEN);
 const stepUpSecret = deriveSecret(secret, KEY_PURPOSES.STEP_UP_GRANT);
 const sessionNonce = 'c'.repeat(48);
 const TOKEN = 'github-model-mutation-credential';
-const account = { provider: 'github', authMethod: 'token', login: 'fixture-user', token: TOKEN };
-const identity = hashJson({ provider: 'github', baseUrl: '', login: account.login });
+const account = signedIn({ provider: 'github', authMethod: 'token', login: 'fixture-user', token: TOKEN });
+const identity = account.identityKey;
 const csrf = createCsrfToken(csrfSecret, { sessionBinding: sessionNonce, identityKey: identity });
 
 function seal(value) {
@@ -52,7 +55,7 @@ function mutation(method, body, extra = {}, stepUp = null) {
   };
 }
 
-const child = spawn(process.execPath, ['-r', path.join(__dirname, 'fixtures', 'github-model-fetch.js'), 'server.js'], {
+const child = spawn(process.execPath, ['-r', path.join(__dirname, 'fixtures', 'github-model-fetch.js'), serverEntry()], {
   cwd: root,
   env: {
     ...process.env,

@@ -32,7 +32,7 @@ response. Do the same when finished. Both go in the candidate binding.
      Controls, then swipe down or up to jump between them;
    - two-finger scrub (a quick Z) to go back or close a dialog.
 3. Open the candidate URL in Safari. With the rotor on Headings, confirm the
-   landing reads "Enter the Nebulaverse-X test orbit" first, and that service
+   landing reads "Enter the NebulaVisory test orbit" first, and that service
    readiness is announced on its own ("Checking service readiness…" and then
    the result) without being touched.
 4. Move to the invitation field, paste the invitation, accept the terms and
@@ -48,7 +48,7 @@ response. Do the same when finished. Both go in the candidate binding.
 7. Open a repository, preview a change, and confirm the preview and its
    verification are told apart by words, not by colour alone.
 8. Open Settings and find "Alpha privacy and credentials": "Disconnect from
-   Nebulaverse-X", "End alpha session" and "Delete alpha data" should each
+   NebulaVisory", "End alpha session" and "Delete alpha data" should each
    announce a different name, and the text around them should say what each
    one does.
 9. Turn the phone to landscape and back, and set Safari's text size to its
@@ -79,7 +79,7 @@ how bad it is. A failure is recorded as a failure, not left blank.
 
 ## Candidate binding
 
-- Subject: `Nebulaverse-X-v5.3.0-alpha.17.0`
+- Subject: `NebulaVisory-v5.3.0-alpha.17.0`
 - Source commit: ____________________
 - Release archive filename: ____________________
 - Release archive SHA-256: ____________________

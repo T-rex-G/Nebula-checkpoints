@@ -1,8 +1,8 @@
-# Nebulaverse-X Architecture
+# NebulaVisory Architecture
 
 ## Current implemented foundation
 
-Nebulaverse-X is one Node.js web service with browser-delivered workspaces and
+NebulaVisory is one Node.js web service with browser-delivered workspaces and
 a GitHub repository integration. PostgreSQL is optional for
 basic repository work and required for durable sessions, verified events,
 governance, and invitation access when invite mode is enabled. Durable state belongs in
@@ -14,6 +14,76 @@ central mutation gateway, provider permission and governance-role resolution,
 and active-policy evaluation before provider transport. The server-owned
 capability registry is projected read-only to the browser; client controls are
 advisory, never an authorization boundary.
+
+## Code structure
+
+The service is TypeScript from end to end, in three parts that share one set of
+contracts. ADR-087 to ADR-094 and ADR-097 decided the structure, and the
+[architecture mission's ledger](mission/LEDGER.md) and
+[report](mission/REPORT.md) record how the code reached it.
+
+- **The server, `apps/api/src`.** `main.ts` starts it. Node runs the
+  TypeScript as written, or the tree that `npm run build:server` compiles into
+  `dist/server`; `/api/version` names which (`serverRuntime`). `composition/`
+  is the composition root: it builds the settings, the stores and the request
+  pipeline, and registers every route in one recorded order. `http/` holds the
+  pipeline's steps and the platform's own routes. Each product area is a module
+  under `modules/`:
+  - identity and access;
+  - the GitHub provider;
+  - Kepler, for governance;
+  - Quasar, for exposure;
+  - Uranus, for code audits;
+  - Parallax, for deployed sites;
+  - Pulsar, for live activity;
+  - Corona, for safeguards and recovery;
+  - posture;
+  - the workbench.
+
+  Each module has the domain, application, persistence, client and HTTP parts
+  it needs. The rest of the server reaches a module through its `index.ts`.
+  Code that needs only the module's decisions reaches them through its
+  `domain.ts`, which re-exports the domain layer and nothing else. Another
+  module's domain layer must, and so must Uranus's analysis worker. That
+  worker thread reads a customer's source, so it starts with an empty
+  environment and loads no route, session, store or provider client
+  (ADR-097). Every module stands on `platform/`: authorization and step-up,
+  the mutation gateway, persistence, configuration, release identity, rate
+  limits, jobs, and typed readers of untyped values.
+- **The page, `apps/web`.** `index.html` and `src/main.tsx` are in strict
+  TypeScript; `main.tsx` is the page's one entry and its composition root.
+  `src/app/` composes each area of the page, `src/features/` holds the typed
+  controllers and the React views, and `src/platform/` holds the router, the
+  store and the test probe. Vite builds the page into `dist/web`
+  (`npm run build`). Every file is named by its content under `/build/`, and
+  the service worker's precache list is generated from that build. The server
+  serves the build and does not start without it. The page publishes nothing
+  on `window`.
+- **The contracts, `packages/contracts/src`.** Platform-free TypeScript that
+  the server, the page and the tooling all load:
+  - identifiers and their formats;
+  - guards;
+  - the canonical JSON that signatures are taken over;
+  - the mutation, capability, scope and evidence shapes;
+  - the offline cache policy;
+  - upload planning.
+- **The database, `db/migrations`.** Numbered SQL migrations. A hosted start
+  only verifies them (`NV_DATABASE_MIGRATION_MODE=verify`).
+- **The tooling.** These programs are CommonJS, and none of them loads the
+  server it qualifies:
+  - `scripts/`: the build and operator programs;
+  - `ci/`: the harnesses the qualification workflow drives;
+  - `src/`: the qualification, staging and configuration-registry modules the
+    other two share.
+- **The tests.**
+  - `npm test` builds the page. It then runs the build verification and every
+    `test/*.test.js` (`scripts/run-unit-tests.js`), except the PostgreSQL
+    suites, which have scripts of their own.
+  - `test/e2e` is the Playwright browser suite, run at desktop and phone sizes.
+  - `test/integration` drives the real server against PostgreSQL.
+  - `test/oracles` holds what was recorded from the server and the page before
+    they were rebuilt: the route policy, the negative-request matrix and the
+    DOM contract. The tests hold the code to those recordings.
 
 ## Data and evidence boundaries
 
@@ -36,7 +106,7 @@ resource cleanup. Disconnect fails closed when webhook absence or ownership is
 not verified; provider-side PAT, OAuth, and App revocation is always described
 as a separate provider action.
 
-The browser presents **Disconnect from Nebulaverse-X**, **Revoke at provider**,
+The browser presents **Disconnect from NebulaVisory**, **Revoke at provider**,
 **End alpha session**, and **Delete alpha data** as distinct operations. Every
 identity boundary clears offline writes, session storage, in-memory repository
 state, scoped API caches, and CSRF state. The service worker deletes only

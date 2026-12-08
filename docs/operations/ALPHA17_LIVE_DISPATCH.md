@@ -123,7 +123,7 @@ not evidence of a stronger approval boundary.
 
 After candidate review, target verification and explicit live-run authorization:
 
-1. Open Actions → **Nebulaverse-X alpha.17 qualification** → Run workflow.
+1. Open Actions → **NebulaVisory alpha.17 qualification** → Run workflow.
 2. Select the reviewed branch/commit and set `run_github` to true.
 3. Leave `run_hosted` false unless that separate target and destructive restore
    procedure were also reviewed and authorized. A GitHub-only dispatch does
@@ -211,7 +211,7 @@ Every new candidate is a new restore deployment, so
 `ALPHA17_RESTORE_APP_DEPLOY_ID` changes with each one.
 
 **What the disconnect drill holds the product to.** After "Disconnect from
-Nebulaverse-X", a copy of the old session cookie is answered `401
+NebulaVisory", a copy of the old session cookie is answered `401
 AUTH_REQUIRED`, the same as no session, and another tester presenting it is
 refused `403 ALPHA_PROVIDER_SESSION_OWNERSHIP_CONFLICT`. Neither is a server
 fault: a `500` fails the drill.

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const { GovernanceStore } = require('../src/governance-store');
+const { GovernanceStore } = require('../apps/api/src/modules/kepler/index.ts');
 class ScriptedClient {
   constructor(steps) { this.steps = [...steps]; this.calls = []; }
   async query(sql, params = []) {
@@ -21,6 +21,12 @@ const ids = {
 };
 const author = { identityKey: 'a'.repeat(64), login: 'author' };
 const reviewer = { identityKey: 'b'.repeat(64), login: 'reviewer' };
+/* The identity directory asked whether the one reviewing may be the author under another key. */
+const directoryAsked = (acting, named, same) => ({
+  match: /^SELECT nv_identity_same_actor\(\$1,\$2\) AS same$/,
+  check(params) { assert.deepStrictEqual(params, [acting, named]); },
+  result: { rows: [{ same }] }
+});
 const scope = { provider: 'github', owner: 'Acme', repo: 'Demo' };
 const scopeKey = 'github:github.com:acme/demo';
 const versionRow = {
@@ -53,6 +59,33 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
     ]);
     await assert.rejects(() => store(client, [ids.assignment]).claimReviewer({ policyId: ids.policy, versionId: ids.version, scope, actor: author, authorizationEvidence: evidence }), error => error.code === 'GOVERNANCE_AUTHOR_REVIEW_FORBIDDEN');
   }
+  /* The author, under a key the identity directory gave them since, still cannot claim or decide the review of their own version. */
+  for (const act of ['claimReviewer', 'recordReviewDecision']) {
+    const rekeyed = { identityKey: 'c'.repeat(64), login: 'author' };
+    const client = new ScriptedClient([
+      { match: /^BEGIN$/ }, { match: /pg_advisory_xact_lock/ }, { match: /pg_advisory_xact_lock/ },
+      { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
+      { match: /FROM nv_governance_review_assignments/, result: { rows: [{ ...assignmentRow, reviewer_identity_key: rekeyed.identityKey }] } },
+      { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(rekeyed.identityKey, author.identityKey, true),
+      { match: /^ROLLBACK$/ }
+    ]);
+    await assert.rejects(() => store(client, [ids.assignment])[act]({ policyId: ids.policy, versionId: ids.version, scope, actor: rekeyed, authorizationEvidence: evidence, decision: 'approve' }),
+      error => error.code === 'GOVERNANCE_AUTHOR_REVIEW_FORBIDDEN', act);
+    assert.strictEqual(client.steps.length, 0, act);
+  }
+  /* A version that lets its author approve asks nothing of the directory. */
+  {
+    const client = new ScriptedClient([
+      { match: /^BEGIN$/ }, { match: /pg_advisory_xact_lock/ }, { match: /pg_advisory_xact_lock/ },
+      { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [{ ...versionRow, disallow_author_approval: false }] } },
+      { match: /FROM nv_governance_review_assignments/, result: { rows: [assignmentRow] } },
+      { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      { match: /^COMMIT$/ }
+    ]);
+    await store(client, [ids.assignment]).claimReviewer({ policyId: ids.policy, versionId: ids.version, scope, actor: reviewer, authorizationEvidence: evidence });
+    assert(!client.calls.some(call => /nv_identity_same_actor/.test(call.text)));
+  }
   {
     const client = new ScriptedClient([
       { match: /^BEGIN$/ }, { match: /pg_advisory_xact_lock/, check(params) { assert.deepStrictEqual(params, [`nv-governance:${ids.policy}`]); } },
@@ -60,6 +93,7 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
       { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
       { match: /FROM nv_governance_review_assignments/, result: { rows: [] } },
       { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(reviewer.identityKey, author.identityKey, false),
       { match: /INSERT INTO nv_governance_review_assignments/, result: { rows: [assignmentRow], rowCount: 1 } },
       ...auditSteps(), { match: /^COMMIT$/ }
     ]);
@@ -74,6 +108,7 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
       { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
       { match: /FROM nv_governance_review_assignments/, result: { rows: [assignmentRow] } },
       { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(reviewer.identityKey, author.identityKey, false),
       { match: /INSERT INTO nv_governance_approvals/, result: { rows: [{ approval_id: ids.decision, version_id: ids.version, assignment_id: ids.assignment, decision: 'approve', actor_identity_key: reviewer.identityKey, actor_login: reviewer.login, rationale: '', reviewer_access_level: 40, reviewer_provider_role: 'maintain', authorization_source: evidence.source, authorization_fetched_at: evidence.fetchedAt, authorization_expires_at: evidence.expiresAt, created_at: '2026-07-22T16:00:30.000Z' }], rowCount: 1 } },
       ...auditSteps(), { match: /^COMMIT$/ }
     ]);
@@ -106,6 +141,7 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
       { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
       { match: /FROM nv_governance_review_assignments/, result: { rows: [] } },
       { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(reviewer.identityKey, author.identityKey, false),
       { match: /^ROLLBACK$/ }
     ]);
     await assert.rejects(
@@ -127,6 +163,7 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
       { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
       { match: /FROM nv_governance_review_assignments/, result: { rows: [assignmentRow] } },
       { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(reviewer.identityKey, author.identityKey, false),
       { match: /INSERT INTO nv_governance_approvals/, result: { rows: [rejectedRow], rowCount: 1 } },
       ...auditSteps(), { match: /^COMMIT$/ }
     ]);
@@ -164,6 +201,7 @@ function store(client, generated) { let i = 0; return new GovernanceStore(new Po
       { match: /FROM nv_governance_policy_versions v JOIN nv_governance_policies p/, result: { rows: [versionRow] } },
       { match: /FROM nv_governance_review_assignments/, result: { rows: [assignmentRow] } },
       { match: /FROM nv_governance_approvals/, result: { rows: [] } },
+      directoryAsked(reviewer.identityKey, author.identityKey, false),
       { match: /^COMMIT$/ }
     ]);
     const result = await store(client, [ids.assignment]).claimReviewer({

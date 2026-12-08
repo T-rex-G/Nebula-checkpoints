@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "project": "Nebulaverse-X",
+  "project": "NebulaVisory",
   "historicalIntegrityBaseline": "config/historical-document-integrity.json",
   "documents": [
     {
@@ -49,6 +49,62 @@
       "path": "docs/architecture/ARCHITECTURE_DECISIONS.md",
       "lifecycle": "architecture",
       "authority": "accepted-architecture-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/URANUS_SEMANTIC_EVIDENCE.md",
+      "lifecycle": "architecture",
+      "authority": "accepted-architecture-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/BASELINE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/BASELINE_TESTS.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/LEDGER.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/REPORT.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/PHASE_R_Q_PLAN.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/DATA_ARCHITECTURE.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/architecture/mission/RESIDUE_REGISTER.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
       "releaseIncluded": true,
       "immutableHistory": false
     },
@@ -438,6 +494,41 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/qualification/URANUS_2_5.md",
+      "lifecycle": "qualification",
+      "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/qualification/URANUS_3_0.md",
+      "lifecycle": "qualification",
+      "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/qualification/URANUS_3_0_INTEGRATION.md",
+      "lifecycle": "qualification",
+      "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/qualification/URANUS_INTEGRATION_HANDOFF.md",
+      "lifecycle": "qualification",
+      "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/qualification/URANUS_QUALIFICATION.md",
+      "lifecycle": "qualification",
+      "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/qualification/PUBLIC_ALPHA_COHORT_CHECKLIST.md",
       "lifecycle": "qualification",
       "authority": "release-qualification-record",
@@ -455,6 +546,13 @@
       "path": "docs/qualification/accessibility/PUBLIC_ALPHA_MANUAL_AUDIT.md",
       "lifecycle": "qualification",
       "authority": "release-qualification-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/reference/NAMING_INVENTORY.md",
+      "lifecycle": "current",
+      "authority": "authored-feature-reference",
       "releaseIncluded": true,
       "immutableHistory": false
     },

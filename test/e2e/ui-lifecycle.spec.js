@@ -39,7 +39,11 @@ test('late notification response cannot restore a purged account badge', async (
   });
   await page.goto('/');
   await request.promise;
-  await page.evaluate(() => window.NebulaPwa.purgePrivateData(true));
+  /* The reader clears this browser's data from Settings while the read is on its way. */
+  await (await ui.action(page, 'Settings')).click();
+  await ui.button(await ui.settingsSection(page, 'Data'), 'Clear offline data').click();
+  await expect(page.locator('.toast').last()).toContainText('Offline caches and queued commits cleared');
+  await page.keyboard.press('Escape');
   const response = page.waitForResponse('**/api/notifications');
   release.resolve();
   await settleResponse(page, response);
@@ -127,11 +131,11 @@ for (const source of ['Notifications', 'Accounts']) {
       await ui.dialog(page, source).getByRole('button', { name: 'Close dialog', exact: true }).click();
       await (await ui.action(page, 'Settings')).click();
       const settings = ui.dialog(page, 'Settings');
-      await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+      await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
       const response = page.waitForResponse(path);
       release.resolve();
       await settleResponse(page, response);
-      await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+      await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
       await expect(settings).not.toContainText('Delayed');
     });
   }
@@ -149,7 +153,7 @@ test('Settings opens before optional connection status finishes, and ignores its
   await (await ui.action(page, 'Settings')).click();
   await started.promise;
   const settings = ui.dialog(page, 'Settings');
-  await expect(ui.checkbox(settings, 'Animated nebula background')).toBeVisible();
+  await expect(ui.toggle(settings, 'Interface animations')).toBeVisible();
   await settings.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await ui.button(page, 'Accounts').click();
   await expect(ui.dialog(page, 'Accounts')).toBeVisible();
@@ -168,7 +172,7 @@ test('mobile scroll effects obey the live Settings switch and system preference'
   await expect(art).toHaveCSS('animation-name', supports ? 'nv-drift' : 'none');
   await (await ui.action(page, 'Settings')).click();
   const settings = ui.dialog(page, 'Settings');
-  await ui.checkbox(settings, 'Animated nebula background').uncheck();
+  await ui.toggle(settings, 'Interface animations').uncheck();
   await ui.button(settings, 'Done').click();
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
   await expect(art).toHaveCSS('animation-name', 'none');
@@ -177,7 +181,7 @@ test('mobile scroll effects obey the live Settings switch and system preference'
   await page.reload();
   await expect(art).toHaveCSS('animation-name', 'none');
   await (await ui.action(page, 'Settings')).click();
-  await ui.checkbox(settings, 'Animated nebula background').check();
+  await ui.toggle(settings, 'Interface animations').check();
   await ui.button(settings, 'Done').click();
   await expect(art).toHaveCSS('animation-name', supports ? 'nv-drift' : 'none');
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -213,8 +217,7 @@ for (const motion of [true, false]) {
     // Otherwise it reopens the palette behind Settings and its autofocus
     // steals the next keyboard action from the dialog.
     await expect(ui.palette(page)).toBeHidden();
-    const disconnect = page.locator('[data-alpha-privacy-action="disconnect"]');
-    await ui.focusAndConfirm(expect, disconnect);
+    await ui.focusAndConfirm(expect, ui.toggle(settings, 'Interface animations'));
     await page.keyboard.press('Tab');
     await expect.poll(() => settings.evaluate(el => el.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');
@@ -242,6 +245,38 @@ test('a skipped native page transition still navigates without an unhandled reje
   await expect.poll(() => page.evaluate(() => window.skippedTransitions)).toBeGreaterThan(0);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(failures).toEqual([]);
+});
+
+/*
+ * A dismissed dialog leaves through the exit the stylesheet draws, and is
+ * hidden only once that exit is over: the overlay rules the workbench builds
+ * its dialogs from (test/overlay-motion.test.js) are the rules the page runs.
+ * With motion off there is no exit, and the dialog is gone at once.
+ */
+test('a dismissed dialog leaves through its exit, and is hidden once the exit is over', async ({ page }) => {
+  await boot(page);
+  await ui.button(page, 'Accounts').click();
+  await expect(ui.dialog(page, 'Accounts')).toBeVisible();
+  await page.locator('#modal').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  const leaving = await page.evaluate(() => {
+    document.getElementById('modalClose').click();
+    const scrim = document.getElementById('scrim');
+    return { closing: scrim.hasAttribute('data-closing'), hidden: scrim.hidden, exits: scrim.getAnimations({ subtree: true }).length };
+  });
+  expect(leaving).toEqual({ closing: true, hidden: false, exits: expect.any(Number) });
+  expect(leaving.exits).toBeGreaterThan(0);
+  await expect(page.locator('#scrim')).toBeHidden();
+  await expect(page.locator('#scrim')).not.toHaveAttribute('data-closing', '');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await ui.button(page, 'Accounts').click();
+  await expect(ui.dialog(page, 'Accounts')).toBeVisible();
+  const cut = await page.evaluate(() => {
+    document.getElementById('modalClose').click();
+    const scrim = document.getElementById('scrim');
+    return { closing: scrim.hasAttribute('data-closing'), hidden: scrim.hidden };
+  });
+  expect(cut).toEqual({ closing: false, hidden: true });
 });
 
 test('each popup opening animates, including replacement and reopening during dismissal', async ({ page }) => {

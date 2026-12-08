@@ -1,4 +1,4 @@
-name: Nebulaverse-X alpha.17 qualification
+name: NebulaVisory alpha.17 qualification
 
 on:
   pull_request:
@@ -72,7 +72,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
           cache: npm
       - name: Bind Playwright cache for extracted-candidate qualification
         shell: bash
@@ -105,7 +105,24 @@ jobs:
               { mode: 0o600 }
             );
           '
+      # The browser build twice from the same tree, as ci.yml has it: the
+      # candidate is qualified on the served-assets digest its server attests,
+      # so that digest must name the same bytes on every build.
+      - run: npm run build:web:check
       - run: npm run test:runtime:matrix
+      # The browsers' system packages are kept between runs (see ci.yml).
+      - name: Restore the browsers' system packages
+        id: browser-packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: browser-packages-ubuntu-24.04-chromium-webkit.
+          restore-keys: browser-packages-ubuntu-24.04-chromium-webkit.
+      - name: Return them to apt's archive
+        continue-on-error: true
+        run: bash ci/browser-packages.sh restore "${RUNNER_TEMP}/browser-packages"
       # Chromium is installed here for the qualifier below, which runs the
       # browser suite inside the extracted candidate.
       #
@@ -122,7 +139,23 @@ jobs:
       # whether the bytes that were packaged from it are -- and a failure in
       # the candidate alone is what tells you packaging broke something. What
       # they no longer do is wait for each other.
+      # Bounded on its own, as in ci.yml: a slow package mirror fails here,
+      # by name, rather than eating into the qualification.
       - run: bash ci/install-browser.sh chromium webkit
+        timeout-minutes: 15
+      - name: Collect the browsers' system packages
+        id: browser-packages-kept
+        if: always()
+        continue-on-error: true
+        run: bash ci/browser-packages.sh collect "${RUNNER_TEMP}/browser-packages" browser-packages-ubuntu-24.04-chromium-webkit.
+      - name: Keep them for the next run
+        if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: ${{ steps.browser-packages-kept.outputs.key }}
       - run: bash ci/install-postgres-client.sh
       - name: Build candidate twice and freeze bytes
         id: freeze
@@ -130,8 +163,8 @@ jobs:
         run: |
           npm run package:release -- "${RUNNER_TEMP}/build-a"
           npm run package:release -- "${RUNNER_TEMP}/build-b"
-          archive_a="${RUNNER_TEMP}/build-a/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
-          archive_b="${RUNNER_TEMP}/build-b/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive_a="${RUNNER_TEMP}/build-a/NebulaVisory-v5.3.0-alpha.17.0.zip"
+          archive_b="${RUNNER_TEMP}/build-b/NebulaVisory-v5.3.0-alpha.17.0.zip"
           cmp "${archive_a}" "${archive_b}"
           subject_sha256="$(sha256sum "${archive_a}" | cut -d' ' -f1)"
           echo "${subject_sha256}  ${archive_a}" | sha256sum -c -
@@ -145,7 +178,7 @@ jobs:
             --evidence "${RUNNER_TEMP}/automated-evidence/automated.json" \
             --source-commit "$(git rev-parse HEAD)" \
             --origin-id "workflow-${GITHUB_RUN_ID}-automated"
-          cp "${archive_a}" "${RUNNER_TEMP}/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          cp "${archive_a}" "${RUNNER_TEMP}/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${subject_sha256}" > "${RUNNER_TEMP}/automated-evidence/subject.sha256"
           echo "subject_sha256=${subject_sha256}" >> "${GITHUB_OUTPUT}"
           echo "source_commit=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
@@ -175,7 +208,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: alpha17-candidate
-          path: ${{ runner.temp }}/Nebulaverse-X-v5.3.0-alpha.17.0.zip
+          path: ${{ runner.temp }}/NebulaVisory-v5.3.0-alpha.17.0.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -202,13 +235,20 @@ jobs:
   # A shallow checkout is enough here. The server computes its release
   # fingerprint with `git ls-files`, which reads the working tree rather than
   # history, and declines to claim anything when git cannot answer.
+  #
+  # Each step has its own bound, as in ci.yml's browser job: the install may
+  # take 15 minutes on a slow mirror and the tests 18, neither at the other's
+  # expense. Twelve slices, as there: six were outgrown when the fourth was
+  # cut off at its 18 minutes on e593bc9 with all 302 of its tests passed;
+  # the slice budget test keeps each slice inside its bound as the suite
+  # grows.
   browser-matrix:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -216,11 +256,39 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
           cache: npm
       - run: npm ci
+      # The browsers' system packages are kept between runs (see ci.yml).
+      - name: Restore the browsers' system packages
+        id: browser-packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: browser-packages-ubuntu-24.04-chromium.
+          restore-keys: browser-packages-ubuntu-24.04-chromium.
+      - name: Return them to apt's archive
+        continue-on-error: true
+        run: bash ci/browser-packages.sh restore "${RUNNER_TEMP}/browser-packages"
       - run: bash ci/install-browser.sh
-      - run: npx playwright test --shard=${{ matrix.shard }}/6
+        timeout-minutes: 15
+      - name: Collect the browsers' system packages
+        id: browser-packages-kept
+        if: always()
+        continue-on-error: true
+        run: bash ci/browser-packages.sh collect "${RUNNER_TEMP}/browser-packages" browser-packages-ubuntu-24.04-chromium.
+      - name: Keep them for the next run
+        if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: ${{ steps.browser-packages-kept.outputs.key }}
+      - run: npx playwright test --shard=${{ matrix.shard }}/12
+        timeout-minutes: 18
       # This job uses synthetic browser credentials. Keep only its diagnostics;
       # live-provider and hosted jobs must not upload browser session material.
       - name: Retain browser failure evidence
@@ -254,7 +322,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
       # The run mints its own activation envelope, so nothing sensitive travels
       # as a dispatch input. The ledger is kept because an operator holding a
       # key can return to the signed flow by minting the envelope themselves;
@@ -384,13 +452,13 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
       - name: Verify candidate before extraction
         shell: bash
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"
@@ -444,7 +512,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -456,7 +524,7 @@ jobs:
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"
@@ -490,6 +558,16 @@ jobs:
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && npm ci --ignore-scripts --no-audit --no-fund)
           bash "${trusted_root}/ci/install-postgres-client.sh"
+      # The hosted gate holds the deployment to the candidate whole: its source,
+      # the bytes its page builds to and, for a compiled server, that server
+      # (apps/api/src/platform/release/deployment-identity.ts). Both are built
+      # here, in the exact checkout the gate fingerprints; neither enters the
+      # source fingerprint.
+      - name: Build the candidate's page and server in the trusted checkout
+        shell: bash
+        run: |
+          trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
+          (cd "${trusted_root}" && npm run build:web && npm run build:server)
       - name: Run authenticated restore and hosted gate from trusted runner
         shell: bash
         env:
@@ -606,7 +684,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.1'
+          node-version: '22.23.5'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -618,7 +696,7 @@ jobs:
         env:
           NV_ALPHA17_CANDIDATE_SHA256: ${{ needs.automated.outputs.subject_sha256 }}
         run: |
-          archive="${RUNNER_TEMP}/candidate/Nebulaverse-X-v5.3.0-alpha.17.0.zip"
+          archive="${RUNNER_TEMP}/candidate/NebulaVisory-v5.3.0-alpha.17.0.zip"
           printf '%s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" | grep -qxE '[0-9a-f]{64}'
           printf '%s  %s\n' "${NV_ALPHA17_CANDIDATE_SHA256}" "${archive}" | sha256sum -c -
           mkdir -p "${RUNNER_TEMP}/subject"
@@ -651,6 +729,13 @@ jobs:
         run: |
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && npm ci --ignore-scripts --no-audit --no-fund)
+      # As for the hosted gate: the drills refuse a target that is not serving
+      # the candidate's page and, compiled, its server, so both are built here.
+      - name: Build the candidate's page and server in the trusted checkout
+        shell: bash
+        run: |
+          trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
+          (cd "${trusted_root}" && npm run build:web && npm run build:server)
       - name: Run the hosted drills from the trusted runner
         shell: bash
         env:
@@ -671,3 +756,29 @@ jobs:
         run: |
           trusted_root="${GITHUB_WORKSPACE}/trusted-runner"
           (cd "${trusted_root}" && node ci/run-alpha17-hosted-drills.js)
+
+  # One verdict for the run (ci/aggregate-gate.js), as ci.yml's gate is for
+  # its run. The automated job and every browser slice must have succeeded.
+  # Each live job must have succeeded when the dispatch asked for it and must
+  # have been skipped otherwise: on a pull request all four are owed as
+  # skipped, and one that ran there fails the gate as surely as one that
+  # failed. On a pull request it reports as `alpha17-gate`; a dispatch says so
+  # in its name.
+  alpha17-gate:
+    name: alpha17-gate${{ github.event_name != 'pull_request' && format(' ({0})', github.event_name) || '' }}
+    if: always()
+    needs: [automated, browser-matrix, authorize-live, github-live, hosted-live, hosted-drills]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: ci/aggregate-gate.js
+          sparse-checkout-cone-mode: false
+      - run: node ci/aggregate-gate.js alpha17
+        env:
+          NV_GATE_NEEDS: ${{ toJSON(needs) }}
+          NV_GATE_EVENT: ${{ github.event_name }}
+          NV_GATE_INPUTS: ${{ toJSON(inputs) }}

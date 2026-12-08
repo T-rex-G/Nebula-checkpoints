@@ -1,5 +1,6 @@
 'use strict';
 
+const { serverEntry } = require('./helpers/server-entry');
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -8,11 +9,12 @@ const path = require('path');
 const net = require('net');
 const { spawn } = require('child_process');
 const { Client, Pool } = require('pg');
-const vm = require('vm');
-const { loadMigrations, runMigrations } = require('../src/migrations');
-const { hashJson } = require('../src/intelligence');
-const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../src/key-derivation');
-const { createCsrfToken, createStepUpGrant, normalizeStepUpRequest, scopeHash } = require('../src/security-foundation');
+const { namedOwners, ownedScope } = require('./helpers/bound-account');
+const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
+const { createSafetyState } = require('../apps/api/src/modules/corona/index.ts');
+const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
+const { createCsrfToken, createStepUpGrant, normalizeStepUpRequest, scopeHash } = require('../apps/api/src/platform/authorization/security-foundation.ts');
 
 const root = path.join(__dirname, '..');
 const adminUrl = process.env.NV_TEST_DATABASE_URL;
@@ -41,7 +43,13 @@ function seal(value) {
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
 
-async function seedSession(client, { stepUp = false, accounts = [account], active = 0 } = {}) {
+/*
+ * A session as a sign-in leaves it: the GitHub account carries its scope, the principal that owns it and that
+ * principal's session epoch, and the row lists the scope. A retired account acts through none.
+ */
+async function seedSession(client, { stepUp = false, accounts: named = [account], active = 0 } = {}) {
+  const owner = await ownedScope(client, identityKey);
+  const accounts = named.map(item => (item.provider === 'github' ? { ...item, identityKey, principalId: owner.principalId, sessionEpoch: owner.sessionEpoch } : item));
   const sid = crypto.randomBytes(24).toString('hex');
   const sessionNonce = crypto.randomBytes(24).toString('hex');
   const security = { sessionNonce, stepUp: null };
@@ -58,8 +66,8 @@ async function seedSession(client, { stepUp = false, accounts = [account], activ
     }, { jti });
   }
   const data = { accounts, active, security, safety: { readOnly: false, freezeSync: false, protected: {} } };
-  const keys = accounts.map(item => hashJson({ provider: item.provider, login: item.login, baseUrl: item.baseUrl || '' }));
-  await client.query('INSERT INTO nv_sessions(sid,data,identity_keys,updated) VALUES($1,$2,$3,now())', [sid, seal(data), keys]);
+  const keys = accounts.filter(item => item.provider === 'github').map(item => item.identityKey);
+  await client.query(`INSERT INTO nv_sessions(sid,data,identity_keys,principal_ids,updated) VALUES($1,$2,$3,${namedOwners(3)},now())`, [sid, seal(data), keys]);
   return { sid, headers };
 }
 
@@ -93,16 +101,20 @@ async function main() {
     created = true;
     client = new Client({ connectionString: databaseUrl.toString() });
     await client.connect();
-    await runMigrations(client, loadMigrations(path.join(root, 'db/migrations')));
-    // Execute the production persistence functions against independent pool
-    // connections. Both requests carry stale middleware/session snapshots.
+    await runMigrations(client, { directory: path.join(root, 'db/migrations') });
+    // Execute Corona's safety store, as the server composes it, against
+    // independent pool connections. Both requests carry stale
+    // middleware/session snapshots.
     const safetyPool = new Pool({ connectionString: databaseUrl.toString() });
     try {
-      const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-      const functions = source.slice(source.indexOf('function defaultSafety('), source.indexOf('async function appendEvidence('));
-      const context = { DB_URL: databaseUrl.toString(), dbReady: async () => true, pool: () => safetyPool, identityKey: () => identityKey };
-      vm.createContext(context);
-      vm.runInContext(functions + ';this.save = savePersistentSafety;', context);
+      let currentPool = safetyPool;
+      const stores = databaseConfigured => createSafetyState({
+        databaseConfigured, ready: async () => true, pool: () => currentPool, identityKey: () => identityKey,
+        setSession: async () => assert.fail('a safety change does not write the session itself')
+      });
+      const durable = stores(true);
+      const cookieStore = stores(false);
+      const context = { save: (req, patch) => durable.savePersistentSafety(req, patch) };
       const staleRequest = () => ({ gh: account, session: { safety: { readOnly: false, freezeSync: false, protected: {} } } });
       const readState = async () => (await client.query('SELECT state FROM nv_security_state WHERE identity_key=$1', [identityKey])).rows[0].state;
       // Also exercises the initially absent row: row locks alone cannot serialize it.
@@ -126,22 +138,21 @@ async function main() {
         { connect: async () => ({ query: async sql => { if (sql === 'ROLLBACK') return null; throw Object.assign(new Error('terminating connection'), { code: '57P01' }); }, release() {} }) }
       ];
       for (const broken of brokenPools) {
-        context.pool = () => broken;
+        currentPool = broken;
         await assert.rejects(context.save(staleRequest(), { readOnly: true }), error => error.status === 503 && error.code === 'SAFETY_STATE_UNAVAILABLE');
       }
-      context.pool = () => safetyPool;
+      currentPool = safetyPool;
       await assert.rejects(context.save(staleRequest(), { protect: { repo: 'not a repository', path: 'x' } }), error => error.status === 400 && error.code === 'SAFETY_INPUT_INVALID', 'a refused change still says why');
       const cookieOnly = staleRequest();
-      context.DB_URL = '';
-      await context.save(cookieOnly, { readOnly: true });
-      await context.save(cookieOnly, { protect: { repo: 'alice/demo', path: 'private' } });
+      await cookieStore.savePersistentSafety(cookieOnly, { readOnly: true });
+      await cookieStore.savePersistentSafety(cookieOnly, { protect: { repo: 'alice/demo', path: 'private' } });
       assert.strictEqual(cookieOnly.session.safety.readOnly, true, 'cookie-only deployments retain controls across patches');
       assert.deepStrictEqual(Array.from(cookieOnly.session.safety.protected['alice/demo']), ['private']);
       await client.query('DELETE FROM nv_security_state WHERE identity_key=$1', [identityKey]);
       console.log('Corona concurrent safety patch regressions passed');
     } finally { await safetyPool.end(); }
     const port = await freePort();
-    child = spawn(process.execPath, ['-r', './test/fixtures/corona-fetch.js', 'server.js'], {
+    child = spawn(process.execPath, ['-r', './test/fixtures/corona-fetch.js', serverEntry()], {
       cwd: root,
       env: {
         ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: secret,

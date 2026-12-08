@@ -4,9 +4,10 @@
  * gives the picture back when it cannot or should not move.
  */
 const assert = require('node:assert/strict');
+const { loadsInShell } = require('./helpers/web-shell');
 const fs = require('node:fs');
 const path = require('node:path');
-const { meet, along, ease, rgb, createLandingMap, BUDGET } = require('../public/landing-map');
+const { meet, along, ease, rgb, createLandingMap, BUDGET } = require('../apps/web/src/visualizations/landing-map.ts');
 
 /* ---- The geometry ------------------------------------------------------------------- */
 {
@@ -229,7 +230,7 @@ function harness({ context = true, display = 'block', layout = null } = {}) {
   assert.equal(h.view.dataset.fx, 'running');
 
   /* It listens only for the attributes that change what it draws. */
-  assert.deepEqual(h.observers[0].options.attributeFilter, ['data-theme', 'data-motion', 'data-design']);
+  assert.deepEqual(h.observers[0].options.attributeFilter, ['data-theme', 'data-motion'], 'the theme and the motion setting: there is no preset to follow');
 
   h.api.destroy();
   h.api.destroy();
@@ -287,13 +288,15 @@ function harness({ context = true, display = 'block', layout = null } = {}) {
 
 /* ---- Delivery ---------------------------------------------------------------------- */
 const root = path.resolve(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
-assert.match(html, /<script src="\/landing-map\.js\?v=__NV_ASSET_VERSION__"><\/script>/);
-assert.match(fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8'), /\/landing-map\.js\?v=__NV_ASSET_VERSION__/);
-const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8');
-assert.match(css, /\.lp-frame-view\.has-fx \.lp-map-flows,\.lp-frame-view\.has-fx \.lp-map-arcs\{display:none\}/,
-  'while the layer runs, the SVG must not draw the same motion underneath it');
-assert.match(css, /\.lp-map-fx\{[^}]*pointer-events:none/);
+const html = fs.readFileSync(path.join(root, 'apps/web/index.html'), 'utf8');
+assert(loadsInShell('apps/web/src/visualizations/landing-map.ts'), 'the landing map is part of the page and therefore of its precached entry');
+/* Asked of the stylesheet's syntax tree (test/helpers/stylesheet.js). */
+const styled = require('./helpers/stylesheet').rules();
+const ruleFor = selector => styled.filter(rule => rule.selectors.includes(selector) && !rule.within.length);
+for (const selector of ['.lp-frame-view.has-fx .lp-map-flows', '.lp-frame-view.has-fx .lp-map-arcs']) {
+  assert(ruleFor(selector).some(rule => rule.decl.display === 'none'), 'while the layer runs, the SVG must not draw the same motion underneath it');
+}
+assert(ruleFor('.lp-map-fx').some(rule => rule.decl['pointer-events'] === 'none'), 'the layer never takes the pointer from the map');
 console.log('landing map geometry, lifecycle, budget and delivery tests passed');
 
 /*

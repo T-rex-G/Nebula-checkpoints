@@ -13,8 +13,8 @@ const {
   validateRunnerRestoreAttestation
 } = require('../ci/run-hosted-alpha17-validation');
 const { signRunnerRestoreAttestation } = require('../ci/alpha17-restore-attestation');
-const { computeReleaseFingerprint } = require('../src/release-fingerprint');
-const { loadMigrations } = require('../src/migrations');
+const { candidateIdentity } = require('../apps/api/src/platform/release/deployment-identity.ts');
+const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const LATEST_MIGRATION = loadMigrations(path.join(__dirname, '..', 'db', 'migrations')).at(-1).id;
 
 const SUBJECT = 'a'.repeat(64);
@@ -109,10 +109,13 @@ function runnerRestoreAttestation() {
   });
 }
 
-function startFixtureServer(initialReleaseTreeSha256) {
+/* The deployment answers with the candidate's identity until a case says otherwise; natively, at first. */
+function startFixtureServer(candidate) {
   let mutationPresent = false;
   let requestCount = 0;
-  let releaseTreeSha256 = initialReleaseTreeSha256;
+  let releaseTreeSha256 = candidate.releaseTreeSha256;
+  let servedAssetsSha256 = candidate.servedAssetsSha256;
+  let runtime = { serverRuntime: 'native-ts' };
   const server = http.createServer((request, response) => {
     requestCount += 1;
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -141,7 +144,7 @@ function startFixtureServer(initialReleaseTreeSha256) {
     if (supported.has(url.pathname)) {
       response.statusCode = 200;
       const body = JSON.stringify(url.pathname === '/api/version'
-        ? { product: 'Nebulaverse-X', releaseTreeSha256 }
+        ? { product: 'NebulaVisory', releaseTreeSha256, servedAssetsSha256, ...runtime }
         : { ok: true, memoryMb: 128, mutationPresent });
       response.setHeader('Content-Length', String(Buffer.byteLength(body)));
       response.end(body);
@@ -157,7 +160,9 @@ function startFixtureServer(initialReleaseTreeSha256) {
       baseUrl: `http://127.0.0.1:${server.address().port}`,
       mutationPresent: () => mutationPresent,
       requestCount: () => requestCount,
-      setReleaseTreeSha256: value => { releaseTreeSha256 = value; }
+      setReleaseTreeSha256: value => { releaseTreeSha256 = value; },
+      setServedAssetsSha256: value => { servedAssetsSha256 = value; },
+      setRuntime: value => { runtime = value; }
     }));
   });
 }
@@ -178,17 +183,32 @@ function startFixtureServer(initialReleaseTreeSha256) {
  * what broke the candidate qualification: the test passed in the workspace and
  * failed inside the archive it was qualifying.
  */
+/*
+ * The gate also holds the deployment to the page the candidate builds, so the
+ * checkout must have one. Inside an extracted candidate the qualification has
+ * built it before any unit program runs. The clean checkout extracted here has
+ * none, and a page's bytes are all the gate reads of it, so a small one is
+ * written in its place.
+ */
 function cleanCheckout() {
   const root = path.resolve(__dirname, '..');
   const archive = spawnSync('git', ['-C', root, 'archive', 'HEAD'], {
     encoding: 'buffer',
     maxBuffer: 256 * 1024 * 1024
   });
-  if (archive.error || archive.status !== 0) return root;
+  if (archive.error || archive.status !== 0) {
+    assert.ok(fs.existsSync(path.join(root, 'dist', 'web', 'index.html')), 'the candidate qualification builds the page first');
+    return { root, temporary: false };
+  }
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-release-tree-'));
   const extract = spawnSync('tar', ['-x', '-C', directory], { input: archive.stdout });
   assert.strictEqual(extract.status, 0, 'the clean checkout did not extract');
-  return directory;
+  const page = path.join(directory, 'dist', 'web');
+  fs.mkdirSync(path.join(page, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(page, 'index.html'), '<!doctype html><title>candidate</title>\n');
+  fs.writeFileSync(path.join(page, 'sw.js'), 'self.addEventListener("fetch", () => {});\n');
+  fs.writeFileSync(path.join(page, 'build', 'app-0a1b2c3d.js'), 'console.log("candidate");\n');
+  return { root: directory, temporary: true };
 }
 
 (async () => {
@@ -203,9 +223,11 @@ function cleanCheckout() {
    * carries exactly those, so pointing this at the repository would fail here
    * for a reason that has nothing to do with the harness.
    */
-  const releaseRoot = cleanCheckout();
-  const expectedDeploymentSha256 = computeReleaseFingerprint(releaseRoot, { requireClean: true });
-  const fixture = await startFixtureServer(expectedDeploymentSha256);
+  const checkout = cleanCheckout();
+  const releaseRoot = checkout.root;
+  const candidate = candidateIdentity(releaseRoot);
+  const expectedDeploymentSha256 = candidate.releaseTreeSha256;
+  const fixture = await startFixtureServer(candidate);
   try {
     const env = {
       NV_PUBLIC_ALPHA_SUBJECT_SHA256: SUBJECT,
@@ -368,6 +390,50 @@ function cleanCheckout() {
       'deployment mismatch must stop after the single identity request'
     );
     assert.strictEqual(fixture.mutationPresent(), false, 'deployment mismatch must not execute a mutation');
+    fixture.setReleaseTreeSha256(candidate.releaseTreeSha256);
+
+    /*
+     * The candidate's source, serving a page its build does not make -- a build
+     * step that ran otherwise, or not at all. The fingerprint alone passed it.
+     */
+    fixture.setServedAssetsSha256('e'.repeat(64));
+    const requestCountBeforeAssetsMismatch = fixture.requestCount();
+    await assert.rejects(
+      () => runHostedValidation({ env, releaseRoot, operationalRecord, restoreAttestation, now: () => new Date(NOW) }),
+      error => error && error.code === 'ALPHA17_HOSTED_DEPLOYMENT_MISMATCH' && /servedAssetsSha256/.test(error.message)
+    );
+    assert.strictEqual(fixture.requestCount(), requestCountBeforeAssetsMismatch + 1, 'a page mismatch stops after the identity request');
+    assert.strictEqual(fixture.mutationPresent(), false, 'a page mismatch must not execute a mutation');
+    fixture.setServedAssetsSha256(candidate.servedAssetsSha256);
+
+    /* A compiled deployment is the candidate only with the server compiled in the candidate's checkout. */
+    fixture.setRuntime({ serverRuntime: 'compiled', serverBuildSha256: 'd'.repeat(64) });
+    await assert.rejects(
+      () => runHostedValidation({ env, releaseRoot, operationalRecord, restoreAttestation, now: () => new Date(NOW) }),
+      error => error && error.code === 'ALPHA17_HOSTED_DEPLOYMENT_MISMATCH' && /serverBuildSha256/.test(error.message)
+    );
+    fixture.setRuntime({ serverRuntime: 'native-ts' });
+
+    /*
+     * A checkout whose page was never built is no candidate to hold anything
+     * to: refused before any hosted request. Shown on the extracted checkout
+     * alone, whose page this test wrote; a candidate's own build is never moved.
+     */
+    if (checkout.temporary) {
+      const page = path.join(releaseRoot, 'dist', 'web');
+      const aside = path.join(releaseRoot, 'dist', 'web-aside');
+      fs.renameSync(page, aside);
+      const requestCountBeforeUnbuilt = fixture.requestCount();
+      try {
+        await assert.rejects(
+          () => runHostedValidation({ env, releaseRoot, operationalRecord, restoreAttestation, now: () => new Date(NOW) }),
+          error => error && error.code === 'ALPHA17_HOSTED_CANDIDATE_UNREADABLE' && /page is not built/.test(error.message)
+        );
+      } finally {
+        fs.renameSync(aside, page);
+      }
+      assert.strictEqual(fixture.requestCount(), requestCountBeforeUnbuilt, 'an unbuilt candidate must fail before hosted traffic');
+    }
 
     const wrongSubject = structuredClone(operationalRecord);
     wrongSubject.subjectSha256 = 'd'.repeat(64);
@@ -478,6 +544,7 @@ function cleanCheckout() {
     );
   } finally {
     await new Promise(resolve => fixture.server.close(resolve));
+    if (checkout.temporary) fs.rmSync(checkout.root, { recursive: true, force: true });
   }
   console.log('alpha17 hosted harness tests passed');
 })().catch(error => {

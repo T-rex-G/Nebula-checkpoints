@@ -1,4 +1,4 @@
-# Nebulaverse-X Neural Command Center v5.3
+# NebulaVisory Neural Command Center v5.3
 The Neural Command Center is an operational graph built from repository, identity, policy, dependency, recovery, and verified event data. It is not a decorative background and it does not require an AI API.
 
 ## The header and the summary
@@ -11,17 +11,16 @@ events**, **Refresh**, **Shield**), each with its icon. Under the bar, the
 four readings -- risk posture, active signals, protected assets and recovery
 state -- are one strip divided by hairlines, two by two on a phone. Each
 reading is set in ink on one line; its state is the dot beside its label
-(green, amber or rose), never the colour of the figure. While this view is
+(green, amber or red), never the colour of the figure. While this view is
 open the workbench's repository trust bar stands aside: the view carries
 the same reading in its own summary, and the bar comes back with the other
 tabs.
 
 ## Reading the graph
 
-The repository is the hub at the centre, drawn as the Nebulaverse-X app icon
-in the design preset's colours: violet plates on a deep violet orb with a
-violet halo and rim in Nebula, and a graphite sphere with the mark cut in
-silver, lit white, in Obsidian. Its turning arcs and the spine follow suit.
+The repository is the hub at the centre, drawn as the NebulaVisory app icon:
+a graphite sphere with the mark cut in silver, lit white. Its turning arcs
+and the spine follow suit.
 Every other node belongs to a group -- branches, workflows, identities,
 vulnerabilities and so on -- and each group is a panel: a header with the
 group's icon and name and its count in a pill, then one row per member, its
@@ -136,14 +135,16 @@ effects layer above it, which takes no pointer events, redraws only what
 animates (the signals on the strands, a critical node's breathing ring, the
 hub's arcs, the relationship dashes and the card's line), at half rate once
 the graph is at rest. Paused, or scrolled out of view, or in a hidden tab, the
-graph does not draw at all. The ground is CSS, painted once by the browser,
-and follows the design preset: in Nebula, the violet deep of the nebula (a
-lavender field in light); in Obsidian, a black with a cool undertone, a soft
-light behind the hub, a diagonal sheen and a vignette, or quartz, a warm milky
-white, in light. A soft light follows the pointer across it; it is behind the
+graph does not draw at all. The ground is CSS, painted once by the browser:
+a black plate in either appearance, with a soft light behind the hub and a
+vignette. A soft light follows the pointer across it; it is behind the
 canvas, so the graph is never redrawn for it, and it stays put with motion off.
-The canvas palette follows the preset too, and the search is focused as one
-control: the ring goes round the whole box, not inside it.
+The canvas has one palette: every kind of node in one ink, and hue only
+where it means risk -- red for a vulnerability or a leak, amber for a
+credential or an outside party, green for what is protected. What stands on
+the plate -- the search, the tools, the minimap, a node's card -- is an
+opaque tile, and the search is focused as one control: the ring goes round
+the whole box, not inside it.
 
 Over that ground lies the **field**, on a canvas of its own beneath the graph
 (after Angelo Libero's Surface Field, re-made for a graph). Its dots belong to
@@ -164,8 +165,8 @@ the well stay and the light and the ripples do not.
 
 | Graph information | Source |
 |---|---|
-| Current repository and operator | Active encrypted Nebulaverse-X session |
-| Other Nebulaverse-X sessions | Existing Neon `nv_sessions` store |
+| Current repository and operator | Active encrypted NebulaVisory session |
+| Other NebulaVisory sessions | Existing Neon `nv_sessions` store |
 | Branches and tags | Provider references APIs |
 | Commits, PRs, issues, releases | Provider activity APIs |
 | Workflow state | GitHub Actions API |
@@ -232,7 +233,7 @@ Security and Governance modes add real access-path nodes for GitHub collaborator
 
 ## Explain this connection
 
-Select a starting node, then a destination node. Nebulaverse-X uses breadth-first graph traversal to return the shortest visible relationship path.
+Select a starting node, then a destination node. NebulaVisory uses breadth-first graph traversal to return the shortest visible relationship path.
 
 Example:
 
@@ -269,23 +270,25 @@ Safeguards accept:
 ```text
 .github/workflows/deploy.yml   exact file
 .github/workflows              folder and descendants
+.github/workflows/             folder and descendants, written as a folder
 .github/workflows/**           recursive wildcard
 src/*.js                       one directory level
+src/*/                         each folder one level down, and its descendants
 ```
 
-Protected paths block Nebulaverse-X write routes including edits, uploads, deletes, renames, staged commits, and other operations that expose candidate paths to the guard.
+Protected paths block NebulaVisory write routes including edits, uploads, deletes, renames, staged commits, and other operations that expose candidate paths to the guard.
 
 Enforcement label:
 
 ```text
-🛡 Nebulaverse-X enforced
+🛡 NebulaVisory enforced
 ```
 
-Provider rulesets remain necessary for enforcement outside Nebulaverse-X.
+Provider rulesets remain necessary for enforcement outside NebulaVisory.
 
 ## Verified recovery preview
 
-A snapshot node can open a non-mutating comparison against the current repository. The workflow shows branch resets/recreation, preserved newer branches, file-manifest differences, truncation limits, provider-protected branches, and active Nebulaverse-X policies. Read-only mode or protected-path policies make the preview fail closed until the operator explicitly unlocks them. A second typed confirmation is required before reference changes. The preview also returns a short-lived encrypted server authorization bound to the repository, active identity, and exact branch actions. The write route rejects expired/replayed authorizations and stops with `RESTORE_PREVIEW_STALE` if a branch moved after preview.
+A snapshot node can open a non-mutating comparison against the current repository. The workflow shows branch resets/recreation, preserved newer branches, file-manifest differences, truncation limits, provider-protected branches, and active NebulaVisory policies. Read-only mode or protected-path policies make the preview fail closed until the operator explicitly unlocks them. A second typed confirmation is required before reference changes. The preview also returns a short-lived encrypted server authorization bound to the repository, active identity, and exact branch actions. The write route rejects expired/replayed authorizations and stops with `RESTORE_PREVIEW_STALE` if a branch moved after preview.
 
 ## Emergency Shield
 
@@ -293,7 +296,7 @@ Emergency Shield coordinates existing controls:
 
 1. Calls one authenticated server-side containment endpoint.
 2. Captures a bounded branch, tag, and file manifest.
-3. Enables persistent Nebulaverse-X read-only mode.
+3. Enables persistent NebulaVisory read-only mode.
 4. Freezes offline/background synchronization.
 5. Revokes other Neon-backed sessions for the same identity and closes their live streams.
 6. Signs the emergency manifest and persists it/evidence when Neon is available.
@@ -301,7 +304,7 @@ Emergency Shield coordinates existing controls:
 
 Activation requires typing `FREEZE`. It is unavailable in repository-scoped hosted alpha because these controls apply to the entire identity; use repository Safeguards and session revocation there. An interrupted response does not prove that activation failed: check the controls and any retained evidence. A failed evidence download is reported separately from confirmed containment.
 
-Read-only mode blocks writes through Nebulaverse-X only. It does not disable direct Git/provider access.
+Read-only mode blocks writes through NebulaVisory only. It does not disable direct Git/provider access.
 
 ## Dependency and upload security posture
 

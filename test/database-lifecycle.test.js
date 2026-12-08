@@ -1,0 +1,570 @@
+'use strict';
+/*
+ * The database lifecycle (apps/api/src/platform/persistence/database-lifecycle.ts):
+ * one pool, one shared initialization, the backoff after a failure, the
+ * generation that keeps a late success from undoing an invalidation, what the
+ * readiness probe publishes, and the upkeep a ready store is given once.
+ *
+ * Every database operation is a deferred the test settles itself, the clock
+ * is the test's, and the timers and the console are recorded.
+ */
+const assert = require('assert');
+const path = require('path');
+const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
+const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
+const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
+const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
+
+const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
+const URL = 'postgres://tester:secret@db.example/nebula?sslmode=require';
+
+function harness(options = {}) {
+  const calls = [];
+  const pending = [];
+  const deferred = label => new Promise((resolve, reject) => pending.push({ label, resolve, reject }));
+  let idle = null;
+  let backgroundIdle = null;
+  let clients = 0;
+  const pool = {
+    connect() {
+      calls.push(['connect']);
+      return deferred('connect').then(() => {
+        const id = ++clients;
+        return { id, release() { calls.push(['release', id]); } };
+      });
+    },
+    query(text, values) { calls.push(['request-query', text, values]); return deferred('request-query'); },
+    end() { calls.push(['end']); return Promise.resolve(); }
+  };
+  /* The pool background work uses: what the upkeep sends goes through here, recorded as it always was. */
+  const background = {
+    connect() { calls.push(['background-connect']); return deferred('background-connect'); },
+    query(text, values) { calls.push(['query', text, values]); return deferred('query'); },
+    end() { calls.push(['end-background']); return Promise.resolve(); }
+  };
+  const migrations = {
+    load(directory) { calls.push(['load', directory]); return options.migrations || [{ id: '001_sessions' }, { id: '023_exposure_verifications' }]; },
+    run(client, runOptions) {
+      calls.push(['run', client.id, runOptions.directory]);
+      return deferred('run').then(result => { runOptions.logger.info('Applied database migration 023_exposure_verifications'); return result; });
+    },
+    verify(client, verifyOptions) { calls.push(['verify', client.id, verifyOptions.directory, Object.keys(verifyOptions)]); return deferred('verify'); }
+  };
+  let readyCalls = 0;
+  const lifecycle = createDatabaseLifecycle({
+    databaseUrl: options.databaseUrl === undefined ? URL : options.databaseUrl,
+    migrationMode: options.mode || 'apply',
+    migrationsDirectory: DIRECTORY,
+    productName: 'NebulaVisory',
+    eventRetentionDays: 90,
+    sessionRetentionDays: 35,
+    openPool(url, onIdleError, purpose) {
+      if (purpose === 'background') { calls.push(['open-background', url]); backgroundIdle = onIdleError; return background; }
+      assert.strictEqual(purpose, 'requests');
+      calls.push(['open', url]); idle = onIdleError; return pool;
+    },
+    migrations,
+    onReady: () => { readyCalls += 1; },
+    ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {})
+  });
+  const settle = async (label, answer, fail) => {
+    const index = pending.findIndex(item => item.label === label);
+    assert(index >= 0, `nothing pending for ${label}`);
+    const [item] = pending.splice(index, 1);
+    if (fail) item.reject(answer); else item.resolve(answer);
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+  return { lifecycle, calls, pending, settle, idle: error => idle(error), backgroundIdle: error => backgroundIdle(error), pool, background, readyCalls: () => readyCalls };
+}
+
+const world = { now: 1_700_000_000_000, timers: [], logs: [] };
+const saved = { now: Date.now, setInterval: global.setInterval, log: console.log, error: console.error };
+function install() {
+  Date.now = () => world.now;
+  global.setInterval = (callback, ms) => {
+    const timer = { callback, ms, unrefed: false, unref() { timer.unrefed = true; } };
+    world.timers.push(timer);
+    return timer;
+  };
+  console.log = (...args) => world.logs.push(['log', ...args]);
+  console.error = (...args) => world.logs.push(['error', ...args]);
+}
+function restore() {
+  Date.now = saved.now;
+  global.setInterval = saved.setInterval;
+  console.log = saved.log;
+  console.error = saved.error;
+}
+function reset() { world.timers = []; world.logs = []; }
+const json = entry => JSON.parse(entry[1]);
+const state = lifecycle => lifecycle.readiness().state;
+
+async function main() {
+  install();
+  try {
+    /* Without a database: nothing is required, nothing is dialled, and the release's latest migration is reported. */
+    {
+      reset();
+      const { lifecycle, calls } = harness({ databaseUrl: '' });
+      assert.deepStrictEqual(lifecycle.readiness(), { state: 'connected', ok: true, retryable: false, message: 'Database is connected.' });
+      assert.strictEqual(lifecycle.migration(), '023_exposure_verifications');
+      assert.strictEqual(await lifecycle.ready(), false);
+      assert.deepStrictEqual(calls, [['load', DIRECTORY]]);
+      await lifecycle.close();
+      assert.deepStrictEqual(calls, [['load', DIRECTORY]], 'closing never opens a pool');
+      assert.strictEqual(harness({ databaseUrl: '', migrations: [] }).lifecycle.migration(), '');
+    }
+
+    /* A cold start migrates once, however many callers ask, and then starts the upkeep. */
+    {
+      reset();
+      const h = harness();
+      const { lifecycle, calls } = h;
+      assert.strictEqual(state(lifecycle), 'waking', 'a configured database is waking until it answers');
+      const first = lifecycle.ready();
+      assert.strictEqual(lifecycle.ready(), first, 'callers share one initialization');
+      assert.strictEqual(state(lifecycle), 'waking');
+      assert.deepStrictEqual(calls.slice(1), [['open', URL], ['connect']]);
+      await h.settle('connect');
+      assert.deepStrictEqual(calls.slice(3), [['run', 1, DIRECTORY]]);
+      await h.settle('run', { applied: ['022_exposure_scans', '023_exposure_verifications'], total: 23 });
+      assert.strictEqual(await first, true);
+      assert.strictEqual(state(lifecycle), 'connected');
+      assert.deepStrictEqual(calls.slice(4, 5), [['release', 1]], 'the client goes back to the pool');
+      const logged = world.logs.filter(entry => entry[0] === 'log').map(json);
+      assert.deepStrictEqual(logged.map(entry => entry.db), ['Applied database migration 023_exposure_verifications', 'NebulaVisory intelligence store ready']);
+      assert.deepStrictEqual([logged[1].migrationsApplied, logged[1].migrationsTotal], [2, 23]);
+      assert(logged.every(entry => /^\d{4}-\d{2}-\d{2}T/.test(entry.t)));
+      /* The upkeep: one table after another, a batch a statement, each with its own retention -- through the background pool, opened for it, and never the pool requests use. */
+      assert.deepStrictEqual(calls.slice(5, 6), [['open-background', URL]], 'the background pool is opened when the upkeep first needs it');
+      const swept = () => calls.slice(5).filter(call => call[0] === 'query').map(call => [/FROM (nv_\w+) WHERE/.exec(call[1])[1], call[2]]);
+      const nothing = { rows: [{ found: 0, removed: 0 }] };
+      assert.deepStrictEqual(swept(), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'one statement at a time');
+      await h.settle('query', nothing);
+      assert.deepStrictEqual(swept().slice(1), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      await h.settle('query', nothing);
+      assert.deepStrictEqual(swept().slice(2), [['nv_governance_idempotency', [RETENTION_BATCH]]]);
+      await h.settle('query', nothing);
+      assert.strictEqual(swept().length, 3, 'events and sessions past retention, and idempotency keys past their day');
+      assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true]]);
+      assert.strictEqual(h.readyCalls(), 1);
+      assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
+      assert.strictEqual(world.logs.filter(entry => entry[0] === 'log').length, 2, 'a round with no backlog says nothing');
+
+      /* The timer runs the upkeep again. A table with a backlog is swept until a statement finds less than a batch, and the log says so. */
+      world.timers[0].callback();
+      assert.strictEqual(swept().length, 4);
+      world.timers[0].callback();
+      assert.strictEqual(swept().length, 4, 'a round that finds the last one still running leaves it to finish');
+      await h.settle('query', { rows: [{ found: RETENTION_BATCH, removed: RETENTION_BATCH }] });
+      assert.deepStrictEqual(swept().slice(4), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
+      await h.settle('query', { rows: [{ found: 12, removed: 12 }] });
+      assert.deepStrictEqual(swept().slice(5), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      const backlog = world.logs.filter(entry => entry[0] === 'log').map(json).at(-1);
+      assert.deepStrictEqual({ ...backlog, t: undefined }, { t: undefined, event: 'database-retention-backlog', table: 'nv_intelligence_events', removed: RETENTION_BATCH + 12, statements: 2 });
+      await h.settle('query', nothing);
+      await h.settle('query', nothing);
+      world.timers[0].callback();
+      assert.strictEqual(swept().length, 8, 'and the round after a finished one runs');
+      assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');
+      assert.strictEqual(calls.filter(call => call[0] === 'open-background').length, 1, 'one background pool, however many rounds');
+    }
+
+    /* A table whose sweep fails is reported by its name and the failure's message, and the tables after it are still swept. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await ready, true);
+      await h.settle('query', new Error('canceling statement due to statement timeout'), true);
+      assert.deepStrictEqual(world.logs.filter(entry => entry[0] === 'error'), [['error', 'Database retention cleanup failed:', 'nv_intelligence_events', 'canceling statement due to statement timeout']]);
+      const tables = () => h.calls.filter(call => call[0] === 'query').map(call => /FROM (nv_\w+) WHERE/.exec(call[1])[1]);
+      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions'], 'the next table is swept');
+      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
+      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
+      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency']);
+    }
+
+    /* Verify mode checks the store and never migrates it; what it expects is what the probe reports. */
+    {
+      reset();
+      const h = harness({ mode: 'verify' });
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      assert.deepStrictEqual(h.calls.slice(3), [['verify', 1, DIRECTORY, ['directory']]]);
+      await h.settle('verify', { ok: true, expectedLatest: '024_next', missing: [], changed: ['003_intelligence'], unknown: ['x', 'y'] });
+      assert.strictEqual(await ready, true);
+      assert.strictEqual(state(h.lifecycle), 'connected');
+      assert.strictEqual(h.lifecycle.migration(), '024_next');
+      const [log] = world.logs.filter(entry => entry[0] === 'log').map(json);
+      assert.deepStrictEqual({ ...log, t: undefined }, {
+        t: undefined, db: 'NebulaVisory migration verification complete', migration: '024_next', missingCount: 0, changedCount: 1, unknownCount: 2
+      });
+      assert(!h.calls.some(call => call[0] === 'run'));
+      assert.strictEqual(h.readyCalls(), 1);
+    }
+
+    /*
+     * A store whose migrations are not this release's is a mismatch: not
+     * ready and given no upkeep. The answer stands for fifteen seconds and
+     * then the store is asked again, so a release deployed ahead of its
+     * migration is ready once the migration is applied, without a restart.
+     * While it asks, the probe goes on saying mismatch.
+     */
+    {
+      reset();
+      const h = harness({ mode: 'verify' });
+      const connects = () => h.calls.filter(call => call[0] === 'connect').length;
+      const mismatch = { ok: false, expectedLatest: '023_exposure_verifications', missing: ['023_exposure_verifications'], changed: [], unknown: [] };
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', mismatch);
+      assert.strictEqual(await ready, false);
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
+      assert.strictEqual(h.lifecycle.readiness().retryable, false);
+      assert.strictEqual(h.readyCalls(), 0);
+      assert.strictEqual(world.timers.length, 0);
+      world.now += 14999;
+      assert.strictEqual(await h.lifecycle.ready(), false);
+      assert.strictEqual(connects(), 1, 'the answer stands inside the backoff');
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
+
+      /* Still behind: asked again, and the same answer, with the probe never leaving it. */
+      world.now += 1;
+      const second = h.lifecycle.ready();
+      assert.strictEqual(connects(), 2, 'the store is asked again once the backoff has passed');
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch', 'a store that has answered is not said to be waking');
+      assert.strictEqual(h.lifecycle.ready(), second, 'one look at a time, whoever asks');
+      await h.settle('connect');
+      await h.settle('verify', mismatch);
+      assert.strictEqual(await second, false);
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
+      assert.strictEqual(await h.lifecycle.ready(), false);
+      assert.strictEqual(connects(), 2, 'and the backoff starts over');
+
+      /* The operator migrates: the next look finds a match, and the server is ready as it would be from a start. */
+      world.now += 15000;
+      const third = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', { ok: true, expectedLatest: '023_exposure_verifications', missing: [], changed: [], unknown: [] });
+      assert.strictEqual(await third, true);
+      assert.strictEqual(state(h.lifecycle), 'connected');
+      assert.strictEqual(h.readyCalls(), 1);
+      assert.strictEqual(world.timers.length, 1, 'upkeep starts with readiness');
+      assert.strictEqual(h.lifecycle.ready(), third, 'a ready store is not asked again');
+      assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1], ['release', 2], ['release', 3]], 'each look gives its client back');
+      assert(!h.calls.some(call => call[0] === 'run'), 'looking again never migrates');
+    }
+
+    /* A store lost while it was a mismatch is unavailable, and says waking when it is dialled again. */
+    {
+      reset();
+      const h = harness({ mode: 'verify' });
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', { ok: false, expectedLatest: '023_exposure_verifications', missing: ['023_exposure_verifications'], changed: [], unknown: [] });
+      assert.strictEqual(await ready, false);
+      world.now += 15000;
+      const again = h.lifecycle.ready();
+      await h.settle('connect', new Error('connect ECONNREFUSED'), true);
+      assert.strictEqual(await again, false);
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      world.now += 15000;
+      h.lifecycle.ready();
+      assert.strictEqual(state(h.lifecycle), 'waking', 'nothing is known of a store that stopped answering');
+    }
+
+    /*
+     * Once the store is ready, what its session was given is read back on the
+     * client that verified or migrated it, before the client goes back, and
+     * said: nothing differing, what differs, or that it could not be read --
+     * which leaves the store as ready as it was. A mismatch reads nothing.
+     */
+    for (const mode of ['apply', 'verify']) {
+      const settle = async h => {
+        await h.settle('connect');
+        if (mode === 'verify') await h.settle('verify', { ok: true, expectedLatest: '023_exposure_verifications', missing: [], changed: [], unknown: [] });
+        else await h.settle('run', { applied: [], total: 23 });
+      };
+      const said = () => world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-session-settings').map(entry => ({ ...entry, t: undefined }));
+      reset();
+      const matching = harness({ mode, sessionDifferences: async () => [] });
+      const first = matching.lifecycle.ready();
+      await settle(matching);
+      assert.strictEqual(await first, true);
+      assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-session-settings', ok: true, differing: [] }]);
+      const order = matching.calls.map(call => call[0]).filter(name => ['settings', 'release'].includes(name));
+      assert.deepStrictEqual(order.slice(0, 2), ['settings', 'release'], 'read on the client that made the store ready, before it goes back');
+
+      reset();
+      const differing = [{ name: 'jit', expected: 'off', actual: 'on' }];
+      const unset = harness({ mode, sessionDifferences: async () => differing });
+      const second = unset.lifecycle.ready();
+      await settle(unset);
+      assert.strictEqual(await second, true, 'a setting that differs is said, and the store is ready');
+      assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-session-settings', ok: false, differing }]);
+
+      reset();
+      const unread = harness({ mode, sessionDifferences: async () => { throw Object.assign(new Error('permission denied for view pg_settings at db.example'), { code: '42501' }); } });
+      const third = unread.lifecycle.ready();
+      await settle(unread);
+      assert.strictEqual(await third, true);
+      assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-session-settings', ok: false, unread: '42501' }]);
+      assert(!JSON.stringify(world.logs).includes('db.example'), 'the failure\'s message never reaches the log');
+      assert.strictEqual(state(unread.lifecycle), 'connected');
+    }
+    {
+      reset();
+      const h = harness({ mode: 'verify', sessionDifferences: async () => [] });
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', { ok: false, expectedLatest: '023_exposure_verifications', missing: ['023_exposure_verifications'], changed: [], unknown: [] });
+      assert.strictEqual(await ready, false);
+      assert(!h.calls.some(call => call[0] === 'settings'), 'a store that is not this release\'s is not asked about its session');
+    }
+
+    /* A failure is reported, published as unavailable, and not retried for fifteen seconds. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect', new Error('connect ECONNREFUSED'), true);
+      assert.strictEqual(await ready, false);
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.deepStrictEqual(world.logs, [['error', 'DB unavailable; retrying after a short backoff:', 'connect ECONNREFUSED']]);
+      world.now += 14999;
+      assert.strictEqual(await h.lifecycle.ready(), false);
+      assert.strictEqual(h.calls.filter(call => call[0] === 'connect').length, 1, 'no connection inside the backoff');
+      world.now += 1;
+      const again = h.lifecycle.ready();
+      assert.strictEqual(state(h.lifecycle), 'waking');
+      assert.strictEqual(h.calls.filter(call => call[0] === 'connect').length, 2, 'the backoff ends at fifteen seconds');
+      await h.settle('connect');
+      await h.settle('run', new Error('could not obtain lock'), true);
+      assert.strictEqual(await again, false);
+      assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1]], 'a failed migration still gives the client back');
+      assert.strictEqual(h.readyCalls(), 0);
+    }
+
+    /* An invalidation while an initialization is in flight wins over its late success. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      h.lifecycle.invalidate('waking');
+      assert.strictEqual(state(h.lifecycle), 'waking');
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await ready, false);
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.strictEqual(h.readyCalls(), 0);
+      assert.strictEqual(world.timers.length, 0, 'no upkeep for a store that was lost');
+      world.now += 15000;
+      const fresh = h.lifecycle.ready();
+      assert.notStrictEqual(fresh, ready, 'the next caller starts over');
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await fresh, true);
+      assert.strictEqual(h.readyCalls(), 1);
+    }
+
+    /* Each reason for a loss, and the default; a mismatch shows only once the store answers. */
+    {
+      reset();
+      const h = harness();
+      h.lifecycle.invalidate();
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      h.lifecycle.invalidate('waking');
+      assert.deepStrictEqual(h.lifecycle.readiness(), { state: 'waking', ok: false, retryable: true, message: 'Database is waking; retry shortly.' });
+      h.lifecycle.invalidate('migration-mismatch');
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.strictEqual(await h.lifecycle.ready(), false, 'an invalidation starts the backoff');
+      assert(!h.calls.some(call => call[0] === 'connect'));
+    }
+
+    /* A connection lost while idle invalidates the store and is logged by its SQLSTATE alone. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await ready, true);
+      world.logs = [];
+      h.idle(Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' }));
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.notStrictEqual(h.lifecycle.ready(), ready, 'the shared answer is forgotten');
+      h.idle(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+      h.idle(Object.assign(new Error('odd'), { code: 12345 }));
+      h.idle(null);
+      const logged = world.logs.map(json);
+      assert.deepStrictEqual(logged.map(entry => [entry.event, entry.code]), [
+        ['database-idle-disconnect', '57P01'], ['database-idle-disconnect', 'DB_CONNECTION_FAILED'],
+        ['database-idle-disconnect', 12345], ['database-idle-disconnect', 'DB_CONNECTION_FAILED']
+      ]);
+      assert(!JSON.stringify(world.logs).includes('administrator'), 'the message never reaches the log');
+    }
+
+    /* The upkeep starts once, however often the store becomes ready again. */
+    {
+      reset();
+      const h = harness();
+      for (let round = 0; round < 2; round += 1) {
+        const ready = h.lifecycle.ready();
+        await h.settle('connect');
+        await h.settle('run', { applied: [], total: 23 });
+        assert.strictEqual(await ready, true);
+        h.lifecycle.invalidate();
+        world.now += 15000;
+      }
+      assert.strictEqual(world.timers.length, 1);
+      assert.strictEqual(h.calls.filter(call => call[0] === 'query').length, 1, 'one sweep, on its first statement');
+      assert.strictEqual(h.readyCalls(), 2, 'the ready hook is told each time; what it starts, it starts once');
+      assert.strictEqual(h.lifecycle.pool(), h.lifecycle.pool());
+      assert.strictEqual(h.calls.filter(call => call[0] === 'open').length, 1, 'one pool for requests for the life of the process');
+      assert.strictEqual(h.lifecycle.background(), h.lifecycle.background());
+      assert.strictEqual(h.lifecycle.background(), h.background);
+      assert.notStrictEqual(h.lifecycle.background(), h.lifecycle.pool(), 'background work has a pool of its own');
+      assert.strictEqual(h.calls.filter(call => call[0] === 'open-background').length, 1, 'and one for background work');
+      await h.lifecycle.close();
+      assert.deepStrictEqual(h.calls.slice(-2).map(call => call[0]).sort(), ['end', 'end-background'], 'closing ends both');
+    }
+
+    /* The background pool is opened by its first use and not before: a server that does no background work holds no connection for it. */
+    {
+      reset();
+      const h = harness({ mode: 'verify' });
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', { ok: false, expectedLatest: '023_exposure_verifications', missing: ['023_exposure_verifications'], changed: [], unknown: [] });
+      assert.strictEqual(await ready, false);
+      assert(!h.calls.some(call => call[0] === 'open-background'), 'a store that is not ready is given no upkeep, so no second pool');
+      await h.lifecycle.close();
+      assert.deepStrictEqual(h.calls.filter(call => /^end/.test(call[0])), [['end']], 'closing ends only what was opened');
+      const used = harness();
+      assert.strictEqual(used.lifecycle.background(), used.background);
+      assert.deepStrictEqual(used.calls.slice(1), [['open-background', URL]], 'asked for first, the background pool does not open the other');
+    }
+
+    /* A connection of the background pool lost while idle is the store lost: forgotten for both pools, and logged the same way. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await ready, true);
+      world.logs = [];
+      h.backgroundIdle(Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' }));
+      assert.strictEqual(state(h.lifecycle), 'unavailable');
+      assert.notStrictEqual(h.lifecycle.ready(), ready);
+      assert.deepStrictEqual(world.logs.map(json).map(entry => [entry.event, entry.code]), [['database-idle-disconnect', '57P01']]);
+    }
+  } finally {
+    restore();
+  }
+  /*
+   * A sweep, asked directly (retention.ts): a statement removes at most a
+   * batch, a full batch asks for another, and less than one ends it. Each
+   * statement names its table once to choose and once to remove, chooses
+   * with the limit, locks what it chose and passes over what is held.
+   */
+  {
+    const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
+    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []]]);
+    assert(Object.isFrozen(rules) && rules.every(Object.isFrozen));
+    for (const rule of rules) {
+      const text = rule.statement.replace(/\s+/g, ' ');
+      assert.strictEqual(text.split(rule.table).length - 1, 2, `${rule.table}: the statement names another table`);
+      assert.match(text, /LIMIT \$1 FOR UPDATE SKIP LOCKED/, `${rule.table}: a batch is not limited, or waits on a row that is held`);
+      assert.match(text, new RegExp(`DELETE FROM ${rule.table} AS kept USING doomed WHERE kept\\.ctid = doomed\\.ctid`), `${rule.table}: removes more than it chose`);
+      assert.match(text, /< now\(\) - /, `${rule.table}: the age is not the database's own clock`);
+      assert(!/;/.test(text), 'one statement');
+    }
+    const answers = [[5, 5], [5, 5], [3, 3]];
+    const sent = [];
+    const db = { query(text, values) { sent.push(values); const [found, removed] = answers.shift(); return Promise.resolve({ rows: [{ found, removed }] }); } };
+    assert.deepStrictEqual(await sweep(db, rules[0], 5), { table: 'nv_intelligence_events', removed: 13, statements: 3 });
+    assert.deepStrictEqual(sent, [[5, 90], [5, 90], [5, 90]]);
+    /* A full batch found and none of it removed: rows it may not remove. Asking again would find the same ones. */
+    let asked = 0;
+    const stuck = { query() { asked += 1; if (asked > 3) throw new Error('asked again for rows it could not remove'); return Promise.resolve({ rows: [{ found: 5, removed: 0 }] }); } };
+    assert.deepStrictEqual(await sweep(stuck, rules[1], 5), { table: 'nv_sessions', removed: 0, statements: 1 });
+    assert.strictEqual(asked, 1);
+    /* Rows passed over because another transaction holds them make a short batch, and a short batch ends the sweep. */
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: 4, removed: 4 }] }) }, rules[2], 5), { table: 'nv_governance_idempotency', removed: 4, statements: 1 });
+    /* An answer that is not a count is none. */
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({ rows: [{ found: '5', removed: 'x' }] }) }, rules[0], 5), { table: 'nv_intelligence_events', removed: 0, statements: 1 });
+    assert.deepStrictEqual(await sweep({ query: () => Promise.resolve({}) }, rules[0], 5), { table: 'nv_intelligence_events', removed: 0, statements: 1 });
+    for (const batch of [0, -1, 1.5, NaN]) await assert.rejects(() => sweep({ query() { throw new Error('sent'); } }, rules[0], batch), RangeError);
+    assert.strictEqual(RETENTION_BATCH, 10000);
+  }
+  /*
+   * The runtime role's settings (role-settings.ts): the compiler off and the
+   * pool's own limits, as pg_settings reports them; the statements that set
+   * a role to them; and where a session's differ.
+   */
+  {
+    assert.deepStrictEqual(RUNTIME_ROLE_SETTINGS, {
+      jit: 'off', statement_timeout: String(DATABASE_BUDGETS.statement_timeout), lock_timeout: String(DATABASE_BUDGETS.lock_timeout),
+      idle_in_transaction_session_timeout: String(DATABASE_BUDGETS.idle_in_transaction_session_timeout)
+    });
+    assert(Object.isFrozen(RUNTIME_ROLE_SETTINGS));
+    assert.deepStrictEqual(roleSettingStatements('nv_runtime'), [
+      'ALTER ROLE "nv_runtime" SET jit = off', 'ALTER ROLE "nv_runtime" SET statement_timeout = 10000',
+      'ALTER ROLE "nv_runtime" SET lock_timeout = 3000', 'ALTER ROLE "nv_runtime" SET idle_in_transaction_session_timeout = 15000'
+    ]);
+    for (const name of ['', 'x"; DROP ROLE y; --', 'a b', '9lives', 'a'.repeat(64), null, undefined, 7, ['nv']]) assert.throws(() => roleSettingStatements(name), TypeError);
+    assert.strictEqual(roleSettingStatements('Neon_Owner-1$').length, 4);
+    const asked = [];
+    const read = await readSessionSettings({ query(text, values) { asked.push([text, values]); return Promise.resolve({ rows: [{ name: 'jit', setting: 'on' }, { name: 'statement_timeout', setting: '10000' }, { name: 'lock_timeout', setting: 3000 }] }); } });
+    assert.deepStrictEqual(asked, [['SELECT name, setting FROM pg_settings WHERE name = ANY($1::text[])', [Object.keys(RUNTIME_ROLE_SETTINGS)]]]);
+    assert.deepStrictEqual(read, { jit: 'on', statement_timeout: '10000', lock_timeout: '3000' });
+    assert.deepStrictEqual(settingDifferences(read), [
+      { name: 'jit', expected: 'off', actual: 'on' }, { name: 'idle_in_transaction_session_timeout', expected: '15000', actual: null }
+    ]);
+    assert.deepStrictEqual(settingDifferences({ ...RUNTIME_ROLE_SETTINGS }), []);
+    assert.deepStrictEqual(await readSessionSettings({ query: () => Promise.resolve({}) }), {});
+  }
+  finished = true;
+  /*
+   * The pool the server opens: channel binding on, so a credential is only
+   * ever proved to the server holding the TLS session it was sent over, and
+   * the budgets that bound each wait. Built without connecting.
+   */
+  {
+    const pool = createDatabasePool('postgres://tester:secret@db.example/nebula?sslmode=require', () => {});
+    assert.equal(pool.options.enableChannelBinding, true, 'the pool binds its credentials to the channel');
+    for (const [name, value] of Object.entries(DATABASE_BUDGETS)) assert.equal(pool.options[name], value, name);
+    assert.deepEqual([DATABASE_BUDGETS.max, DATABASE_BUDGETS.connectionTimeoutMillis, DATABASE_BUDGETS.statement_timeout, DATABASE_BUDGETS.lock_timeout], [3, 5000, 10000, 3000]);
+    await pool.end();
+    /*
+     * The background pool: the same limits on every wait and every statement,
+     * and fewer connections. What an instance may hold open is the two
+     * together, and twenty instances of it fit inside PostgreSQL's default
+     * of a hundred with room for the operator.
+     */
+    const background = createDatabasePool('postgres://tester:secret@db.example/nebula?sslmode=require', () => {}, 'background');
+    assert.equal(background.options.enableChannelBinding, true);
+    for (const [name, value] of Object.entries(BACKGROUND_BUDGETS)) assert.equal(background.options[name], value, name);
+    assert.deepEqual({ ...BACKGROUND_BUDGETS, max: DATABASE_BUDGETS.max }, { ...DATABASE_BUDGETS }, 'the background pool differs from the request pool in something other than its size');
+    assert.deepEqual([BACKGROUND_BUDGETS.max, CONNECTIONS_AN_INSTANCE], [2, 5]);
+    assert(Object.isFrozen(BACKGROUND_BUDGETS));
+    assert(CONNECTIONS_AN_INSTANCE * 20 <= 100);
+    assert.equal(createDatabasePool('postgres://tester:secret@db.example/nebula?sslmode=require', () => {}, 'requests').options.max, 3);
+    await background.end();
+  }
+  console.log('database lifecycle tests passed');
+}
+
+/* A deferred nobody settles leaves main() waiting with nothing left to run, and Node would exit cleanly. */
+let finished = false;
+process.on('exit', () => {
+  if (finished) return;
+  restore();
+  console.error('database lifecycle tests did not finish: an operation was left waiting');
+  process.exitCode = 1;
+});
+main().catch(error => { restore(); console.error(error); process.exit(1); });

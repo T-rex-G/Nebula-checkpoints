@@ -47,8 +47,26 @@ const skipped = steps.filter(step => SKIPPED.some(entry => entry.match.test(step
 for (const skip of SKIPPED) assert(steps.some(step => skip.match.test(step)), 'every skip rule must match an actual provisioning step');
 for (const step of steps) assert(SKIPPED.filter(skip => skip.match.test(step)).length <= 1,
   'no workflow step may match two skip rules');
-assert(skipped.every(step => /^npm ci$|^bash ci\/install-(?:browser|postgres-client)\.sh(?:\s|$)|^npx playwright install/.test(step)),
-  'only provisioning may be skipped; integration and database gates must execute');
+const VERDICT = 'node ci/aggregate-gate.js ci';
+assert(skipped.every(step => step === VERDICT || /^npm ci$|^bash ci\/install-(?:browser|postgres-client)\.sh(?:\s|$)|^npx playwright install/.test(step)),
+  'only provisioning and the run\'s own verdict may be skipped; integration and database gates must execute');
+
+/*
+ * The verdict over a run's jobs is the one step that is not a check of the
+ * tree: it reads results only a run has. It is skipped, by name, and it is the
+ * workflow's last step, so nothing the runner must run can hide behind it. Run
+ * here without a run's results it refuses, which is why it is not run.
+ */
+assert.strictEqual(steps.filter(step => step === VERDICT).length, 1, 'the workflow ends with one verdict step');
+assert(skipped.includes(VERDICT), 'the runner does not run the verdict: it has no run to judge');
+assert.strictEqual(steps.at(-1), VERDICT, 'the verdict is the last step: every other step comes before it');
+assert.strictEqual(steps.filter(step => /aggregate-gate/.test(step)).length, 1, 'and no other step is the gate under another spelling');
+{
+  const { main: gate } = require('../ci/aggregate-gate');
+  let said = '';
+  assert.strictEqual(gate(['ci'], {}, text => { said += text; }), 1, 'given no results, the gate fails rather than passes');
+  assert.match(said, /the results of the jobs were not given/);
+}
 
 /*
  * The gates a change like this one is most likely to skip by hand. Named so
@@ -57,7 +75,7 @@ assert(skipped.every(step => /^npm ci$|^bash ci\/install-(?:browser|postgres-cli
  */
 for (const required of [/run docs:check/, /run check:syntax/, /run lint/, /^npm test$/,
   /run test:migrations/, /run test:database-resilience/, /run test:restore-integration/, /run test:integration/, /audit-production/, /run check:secrets/, /run test:staging:gate/,
-  /run test:release/, /run test:e2e/, /run package:release/]) {
+  /run test:release/, /run test:e2e/, /run package:release/, /run build:server:check/, /run test:server-compiled/]) {
   assert(steps.some(step => required.test(step)),
     `the workflow no longer runs ${required}; the local runner would stop covering it`);
 }

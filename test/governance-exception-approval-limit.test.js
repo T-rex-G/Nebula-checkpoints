@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('assert');
-const { GovernanceStore } = require('../src/governance-store');
-const { policyDocumentHash } = require('../src/governance-model');
+const { GovernanceStore } = require('../apps/api/src/modules/kepler/index.ts');
+const { policyDocumentHash } = require('../apps/api/src/modules/kepler/index.ts');
 
 const scope = { provider: 'github', authority: 'github.com', owner: 'Acme', repo: 'Demo', scopeKey: 'github:github.com:acme/demo' };
 const document = { schemaVersion: 1, enforcement: { mode: 'block' }, rules: [{ id: 'deny-write', action: 'file.write', effect: 'deny' }] };
@@ -24,6 +24,11 @@ class Client {
     if (/pg_advisory_xact_lock_shared/.test(text)) return { rows: [] };
     if (/nv-governance-exception:/.test(String(params[0] || ''))) return { rows: [] };
     if (/FROM nv_governance_exception_requests r JOIN nv_governance_policies p/.test(text)) return { rows: [requestRow] };
+    /* Who asked and who decides carry different keys, so the directory is asked whether they are one person's. */
+    if (text === 'SELECT nv_identity_same_actor($1,$2) AS same') {
+      assert.deepStrictEqual(params, ['b'.repeat(64), 'a'.repeat(64)]);
+      return { rows: [{ same: false }] };
+    }
     if (/nv-governance-active-exceptions:/.test(String(params[0] || ''))) return { rows: [] };
     if (/count\(\*\)::int AS active_count/.test(text)) {
       assert.match(text, /h\.revision=r\.head_revision/, 'approval counting must bind the exact policy-head revision');

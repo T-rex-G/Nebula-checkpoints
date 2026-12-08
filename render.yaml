@@ -3,7 +3,12 @@ services:
     name: nebulaverse-x-public-alpha
     runtime: node
     plan: free
-    buildCommand: npm ci --omit=dev
+    # The browser application is built here (ADR-091): every dependency is
+    # installed to build it, then the build tools are pruned, so the running
+    # service carries only its runtime dependencies and dist/web. The build
+    # tools are asked for by name: NODE_ENV is production below, and under it
+    # a plain `npm ci` installs none of them.
+    buildCommand: npm ci --include=dev && npm run build && npm prune --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
@@ -36,8 +41,11 @@ services:
         sync: false
       - key: NV_GOVERNANCE_RUNTIME_FAILURE_MODE
         value: warn
+      # The operator's switch, entered on the service by hand. A sync writes
+      # every value this file gives, so a value here would end a maintenance
+      # window an operator had opened. Unset or 0 serves; 1 closes the API.
       - key: NV_MAINTENANCE_MODE
-        value: 0
+        sync: false
       - key: NV_EVENT_RETENTION_DAYS
         value: 30
       - key: NV_SESSION_RETENTION_DAYS

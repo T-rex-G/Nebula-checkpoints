@@ -47,8 +47,28 @@ assert.throws(() => yamlEnvironmentEntry(boundedEntryFixture, 'MISSING_SECRET'),
 assert.strictEqual((render.match(/^\s*- type:\s*web\s*$/gm) || []).length, 1);
 assert.match(render, /name:\s*nebulaverse-x-public-alpha/);
 assert.match(render, /plan:\s*free/);
-assert.match(render, /buildCommand:\s*npm ci --omit=dev\s*$/m);
+assert.match(render, /buildCommand:\s*npm ci --include=dev && npm run build && npm prune --omit=dev\s*$/m,
+  'the service builds the browser application, then drops the build tools from what it runs');
+/*
+ * The service's NODE_ENV is production while it builds, and under it a plain
+ * `npm ci` installs no devDependency: the page's build tools would be missing
+ * and the build would stop at its first import. So the install names them, the
+ * build follows it, and the prune that drops them again comes last.
+ */
+{
+  const steps = /buildCommand:\s*(.+?)\s*$/m.exec(render)[1].split(' && ');
+  assert.deepStrictEqual(steps, ['npm ci --include=dev', 'npm run build', 'npm prune --omit=dev']);
+  assert.match(yamlEnvironmentEntry(render, 'NODE_ENV'), /value:\s*production\s*$/m, 'the build runs under the production environment');
+  const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const manifest = JSON.parse(read('package.json'));
+  assert(read('scripts/build-web.js').includes("await import('vite')"), 'the page is built with vite');
+  assert('vite' in manifest.devDependencies && !('vite' in manifest.dependencies), 'which only a full install brings');
+}
 assert.match(render, /startCommand:\s*npm start/);
+/* The guide names the Blueprint's own commands: a service built as it once said would start with no page and refuse to run. */
+assert.strictEqual(/^Build: (.+)$/m.exec(deploymentGuide)?.[1], /buildCommand:\s*(.+?)\s*$/m.exec(render)?.[1],
+  'the deployment guide names the build command the Blueprint runs');
+assert.strictEqual(/^Start: (.+)$/m.exec(deploymentGuide)?.[1], /startCommand:\s*(.+?)\s*$/m.exec(render)?.[1]);
 assert.match(render, /healthCheckPath:\s*\/healthz/);
 assert(!/^databases:/m.test(render));
 assert(!/^\s+disk:/m.test(render));
@@ -69,8 +89,7 @@ const exactValues = {
   NV_UPLOAD_MAX_MB: '25',
   NV_UPLOAD_CONCURRENCY: '1',
   NV_UPLOAD_TIMEOUT_MINUTES: '10',
-  NV_STALE_UPLOAD_HOURS: '2',
-  NV_MAINTENANCE_MODE: '0'
+  NV_STALE_UPLOAD_HOURS: '2'
 };
 
 for (const generatedSecret of ['SESSION_SECRET', 'NV_SNAPSHOT_SIGNING_SECRET']) {
@@ -95,6 +114,16 @@ for (const secret of [
 }
 
 const envExampleLines = envExample.split(/\r?\n/);
+/*
+ * The maintenance switch is the operator's and not the Blueprint's. A sync
+ * writes every value the file gives over what the service has, so a value
+ * there would end a window an operator had opened on the service.
+ */
+const maintenanceEntry = yamlEnvironmentEntry(render, 'NV_MAINTENANCE_MODE');
+assert(maintenanceEntry.includes('sync: false'), 'the maintenance switch is entered on the service by hand');
+assert(!maintenanceEntry.includes('value:'), 'a Blueprint sync must not set the maintenance switch');
+assert(envExampleLines.includes('NV_MAINTENANCE_MODE=0'), '.env.example missing NV_MAINTENANCE_MODE=0');
+assert.match(deploymentGuide, /The maintenance switch is\s+marked so/, 'the guide says a sync leaves the maintenance switch alone');
 for (const [key, value] of Object.entries({
   ...exactValues,
   NV_ALPHA_ACCESS_MODE: 'off',

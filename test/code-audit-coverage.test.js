@@ -13,14 +13,13 @@
  *     counted honestly in coverage, including when a reader has no batch read;
  *   - the rules run the same on a worker as in process;
  *   - and no source file carries a stray control byte, which is how six
- *     patterns once went blind: a `\b` written as a backspace.
+ *     patterns once went blind: a `\b` written as a backspace. The release
+ *     scan refuses one now, wherever the release carries text.
  */
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const audit = require('../src/code-audit');
-const { scanOffThread } = require('../src/code-audit-worker');
+const audit = require('../apps/api/src/modules/uranus/index.ts');
+const { scanOffThread } = require('../apps/api/src/modules/uranus/index.ts').auditWorker;
 
 /* A token-shaped fixture, built in pieces so no scanner mistakes it for a leak. */
 const TOKEN = `gh${'p'}_${'A'.repeat(36)}`;
@@ -74,7 +73,57 @@ const untracedKey = finding => `${finding.id}|${finding.rule}|${finding.path}|${
 }
 
 /* ---- The whole audit: batches within their bounds, counted honestly ------------ */
+/* A check left waiting forever ends the process with nothing failed: it fails unless every check has finished. */
+process.exitCode = 1;
 (async () => {
+  /* The provider has already removed oversized files by the time the audit sees the tree. */
+  {
+    const reader = {
+      resolveCommit: async () => ({ ref: 'main', commitSha: 'e'.repeat(40) }),
+      readTree: async () => ({ entries: [{ path: 'src/small.ts', size: 16, sha: 'a'.repeat(40) }], skipped: [
+        { path: 'src/large.ts', reason: 'oversize' }, { path: 'src/unknown.ts', reason: 'unreadable' },
+        { path: 'dist/bundle.js', reason: 'oversize' }, { path: 'photo.png', reason: 'oversize' }
+      ] }),
+      readBlob: async () => ({ text: 'export default 1' })
+    };
+    const result = await audit.auditRepository({ reader, ref: 'main' });
+    const { read, eligible, skipped, unreadable, complete } = result.coverage;
+    assert.deepStrictEqual([read, eligible, skipped.oversize, unreadable, complete], [1, 3, 1, 1, false]);
+    assert.strictEqual(audit.auditHistory.compactAudit(result).audit.analysis_complete, false);
+    assert.strictEqual(result.analysisComplete, false);
+    assert.strictEqual(result.ledger.find(entry => entry.id === 'injection').status, 'partial');
+    const offThread = await audit.auditRepository({ reader, ref: 'main', analyser: audit.auditWorker.analyseOffThread });
+    assert.deepStrictEqual(offThread.ledger, result.ledger, 'repository file coverage reaches the worker ledger');
+  }
+  {
+    const manifest = JSON.stringify({ name: 'example', dependencies: { lodash: '4.17.21' } });
+    const reader = {
+      resolveCommit: async () => ({ ref: 'main', commitSha: 'e'.repeat(40) }),
+      readTree: async () => ({ entries: [{ path: 'package.json', size: manifest.length, sha: 'a'.repeat(40) }], skipped: [] }),
+      readBlob: async () => ({ text: manifest })
+    };
+    const result = await audit.auditRepository({ reader, ref: 'main' });
+    const { packages, advisories } = result.coverage;
+    assert.deepStrictEqual([packages.declared, packages.checked, packages.notChecked], [1, 0, 1]);
+    assert.deepStrictEqual([advisories.versions, advisories.checked, advisories.notChecked], [1, 0, 1]);
+    const supply = result.ledger.find(entry => entry.id === 'supply');
+    assert.strictEqual(supply.status, 'partial');
+    assert.match(supply.detail, /0 of 1 dependency versions/);
+    assert.strictEqual(result.analysisComplete, false);
+    const entries = ['assets/a.js', 'examples/z.js', 'src/main.mts'].map(path => ({ path, size: 1 }));
+    const selection = audit.selectFiles(entries, { ...audit.LIMITS, maxFiles: 1 });
+    assert.deepStrictEqual(selection.selected.map(entry => entry.path), ['src/main.mts']);
+    assert.deepStrictEqual(selection.overflow.map(entry => entry.path), ['assets/a.js', 'examples/z.js']);
+  }
+  {
+    const source = { path: 'src/client.ts', text: 'import OpenAI from "openai";' };
+    const timed = audit.analyse({ files: [source], trace: { skip: 'time' } });
+    assert.strictEqual(timed.ledger.find(item => item.id === 'ai').status, 'patterns');
+    for (const ext of ['vue', 'svelte', 'astro']) {
+      const result = audit.analyse({ files: [{ path: 'App.' + ext, text: '<script>const title = "Report";</script>' }] });
+      assert.strictEqual(result.ledger.find(item => item.id === 'injection').status, 'patterns', ext);
+    }
+  }
   {
     const controller = new AbortController();
     controller.abort();
@@ -201,24 +250,20 @@ const untracedKey = finding => `${finding.id}|${finding.rule}|${finding.path}|${
     const limited = await audit.auditRepository({ reader: synthetic, scope: {}, ref: 'main', queryTransport: async () => ({}) });
     assert.strictEqual(limited.coverage.complete, true, 'file-read completeness remains distinct');
     assert.strictEqual(limited.coverage.advisories.inventoryComplete, false, 'missing dependency semantics are explicitly incomplete');
-    const { compactAudit } = require('../src/code-audit-history');
+    const { compactAudit } = require('../apps/api/src/modules/uranus/index.ts').auditHistory;
     assert.strictEqual(compactAudit(limited).audit.watch_state, 'unavailable', 'no retained versions is not proof of no vulnerable dependencies');
   }
 
-  /* ---- No stray control bytes in the code that ships ---------------------------- */
-  const root = path.join(__dirname, '..');
-  const shipped = [
-    ...fs.readdirSync(path.join(root, 'src')).filter(name => name.endsWith('.js')).map(name => path.join('src', name)),
-    ...fs.readdirSync(path.join(root, 'public')).filter(name => /\.(js|css|html)$/.test(name)).map(name => path.join('public', name)),
-    'server.js'
-  ];
-  for (const file of shipped) {
-    const text = fs.readFileSync(path.join(root, file), 'latin1');
-    const stray = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.exec(text);
-    assert(!stray, `${file} carries control byte 0x${stray && stray[0].charCodeAt(0).toString(16)} at offset ${stray && stray.index}`);
-  }
+  /*
+   * No stray control bytes in the code that ships: the release scan refuses a
+   * character no reader can see in any text the release carries, and a file
+   * that should be text and does not decode (platform/release/secret-scanner.ts,
+   * asked by test/secret-scanner.test.js); `npm run check:secrets` runs it
+   * over the tree.
+   */
 
   console.log('code audit coverage tests passed');
+  process.exitCode = 0;
 })().catch(error => {
   console.error(error && error.stack || error);
   process.exit(1);

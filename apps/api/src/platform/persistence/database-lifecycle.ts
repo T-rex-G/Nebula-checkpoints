@@ -1,0 +1,281 @@
+/*
+ * The database's lifecycle: the server's two pools, whether the store behind
+ * them is ready, and the upkeep a ready store is given.
+ *
+ * Requests have one pool. Background work -- the upkeep here, a scan's
+ * worker, the reads across a whole workspace -- has another, opened when it
+ * is first used, so neither waits on the other (database-pool.ts).
+ *
+ * Readiness is one promise, shared by every caller while it is pending, so a
+ * burst of requests on a cold start migrates the store once. A failure clears
+ * it and holds off for fifteen seconds, so a database that is down is not
+ * dialled again by every request. Each invalidation advances a generation, and
+ * an initialization that finishes after one is not believed: the store may have
+ * gone away while it ran, and a late success must not undo the invalidation.
+ *
+ * What the readiness probe publishes is kept here beside it: waking while an
+ * initialization runs, connected once one succeeds, unavailable after a
+ * failure, and a mismatch when the store's migrations are not this release's.
+ * In verify mode, the hosted alpha's, the store is checked and never migrated;
+ * migrating is the release's job, not the web process's.
+ *
+ * A mismatch is not for good. A release deployed ahead of its migration
+ * matches once the operator applies it, so the answer stands for the same
+ * fifteen seconds a failure does and the next caller after that looks again.
+ * The probe goes on saying mismatch while it looks: it never says waking for
+ * a store that has already answered.
+ */
+import { databaseReadiness } from './hosted-readiness.ts';
+import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
+import { retentionRules, sweep } from './retention.ts';
+import type { SettingDifference } from './role-settings.ts';
+import type { PoolClient, TransactionalPool } from './queryable.ts';
+
+export interface LifecyclePool extends TransactionalPool {
+  end(): Promise<void>;
+}
+
+export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
+  readonly databaseUrl: string;
+  readonly migrationMode: 'apply' | 'verify';
+  readonly migrationsDirectory: string;
+  readonly productName: string;
+  readonly eventRetentionDays: number;
+  readonly sessionRetentionDays: number;
+  /* Opens a pool for its purpose (database-pool.ts); its callback reports a connection lost while idle. */
+  readonly openPool: (connectionString: string, onIdleError: (error: unknown) => void, purpose: 'requests' | 'background') => P;
+  readonly migrations: {
+    readonly load: (directory: string) => readonly Migration[];
+    readonly run: (client: PoolClient, options: MigrationOptions) => Promise<{ readonly applied: readonly string[]; readonly total: number }>;
+    readonly verify: (client: PoolClient, options: MigrationOptions) => Promise<MigrationVerification>;
+  };
+  /* Called after each initialization that succeeds; what it starts, it starts once. */
+  readonly onReady?: () => void;
+  /* Where the session's settings are not the runtime role's (role-settings.ts): read back once the store is ready, and logged. */
+  readonly sessionDifferences?: (client: PoolClient) => Promise<readonly SettingDifference[]>;
+}
+
+export type DatabaseReadiness = ReturnType<typeof databaseReadiness>;
+export type ReadinessLoss = 'unavailable' | 'waking' | 'migration-mismatch';
+
+export interface DatabaseLifecycle<P extends LifecyclePool> {
+  /* The pool requests use, opened on first use. */
+  pool(): P;
+  /* The pool background work uses, opened on first use. */
+  background(): P;
+  /* Whether the store is ready, initializing it when it is not and the backoff has passed. */
+  ready(): Promise<boolean>;
+  /* The store has been lost: forget that it was ready, and say why. */
+  invalidate(state?: ReadinessLoss): void;
+  /* What the readiness probe publishes. */
+  readiness(): DatabaseReadiness;
+  /* The latest migration this release carries, or, once verified, the one it expects. */
+  migration(): string;
+  /* Closes each pool that was ever opened. */
+  close(): Promise<void>;
+}
+
+const RETRY_AFTER_MS = 15000;
+const RETENTION_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const SQLSTATE = /^[A-Z0-9]{5}$/;
+
+export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseLifecycleDeps<P>): DatabaseLifecycle<P> {
+  const { databaseUrl, migrationMode, migrationsDirectory, productName } = deps;
+  let opened: P | null = null;
+  let openedBackground: P | null = null;
+  let pending: Promise<boolean> | null = null;
+  let retryAfter = 0;
+  let generation = 0;
+  let maintenanceStarted = false;
+  let sweeping = false;
+  const rules = retentionRules({ eventDays: deps.eventRetentionDays, sessionDays: deps.sessionRetentionDays });
+  /* The store's last answer was a mismatch, and it has not been lost since: an invalidation is what clears it. */
+  let mismatched = false;
+  let readiness = databaseReadiness({
+    required: !!databaseUrl,
+    connected: !databaseUrl,
+    waking: !!databaseUrl,
+    migrationMatch: true,
+    quotaWarning: false
+  });
+  let migration = deps.migrations.load(migrationsDirectory).at(-1)?.id || '';
+
+  /* A connection of either pool lost while idle: the store is behind both, so it is forgotten for both. */
+  function idleLoss(error: unknown): void {
+    invalidate('unavailable');
+    const code = error && (error as { readonly code?: unknown }).code;
+    console.error(JSON.stringify({ t: new Date().toISOString(), event: 'database-idle-disconnect',
+      code: SQLSTATE.test(String(code || '')) ? code : 'DB_CONNECTION_FAILED' }));
+  }
+
+  function pool(): P {
+    if (!opened) opened = deps.openPool(databaseUrl, idleLoss, 'requests');
+    return opened;
+  }
+
+  function background(): P {
+    if (!openedBackground) openedBackground = deps.openPool(databaseUrl, idleLoss, 'background');
+    return openedBackground;
+  }
+
+  /*
+   * What the session was given, read back and said: by name, never by value
+   * beyond the setting's own. A store whose settings cannot be read is still
+   * a ready store; that they could not be read is said instead.
+   */
+  async function reportSettings(client: PoolClient): Promise<void> {
+    if (!deps.sessionDifferences) return;
+    try {
+      const differing = await deps.sessionDifferences(client);
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-session-settings', ok: differing.length === 0, differing }));
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-session-settings', ok: false,
+        unread: SQLSTATE.test(String(code || '')) ? code : 'DB_SETTINGS_UNREAD' }));
+    }
+  }
+
+  async function initialize(): Promise<boolean> {
+    const client = await pool().connect();
+    try {
+      if (migrationMode === 'verify') {
+        const verification = await deps.migrations.verify(client, { directory: migrationsDirectory });
+        migration = verification.expectedLatest;
+        readiness = databaseReadiness({
+          required: true,
+          connected: true,
+          waking: false,
+          migrationMatch: verification.ok,
+          quotaWarning: false
+        });
+        console.log(JSON.stringify({
+          t: new Date().toISOString(),
+          db: `${productName} migration verification complete`,
+          migration: verification.expectedLatest,
+          missingCount: verification.missing.length,
+          changedCount: verification.changed.length,
+          unknownCount: verification.unknown.length
+        }));
+        if (verification.ok) await reportSettings(client);
+        return verification.ok;
+      }
+      const result = await deps.migrations.run(client, {
+        directory: migrationsDirectory,
+        logger: { info(message) { console.log(JSON.stringify({ t: new Date().toISOString(), db: message })); } }
+      });
+      console.log(JSON.stringify({
+        t: new Date().toISOString(),
+        db: `${productName} intelligence store ready`,
+        migrationsApplied: result.applied.length,
+        migrationsTotal: result.total
+      }));
+      readiness = databaseReadiness({
+        required: true,
+        connected: true,
+        waking: false,
+        migrationMatch: true,
+        quotaWarning: false
+      });
+      await reportSettings(client);
+      return true;
+    } finally { client.release(); }
+  }
+
+  /*
+   * Events and sessions past their retention, and idempotency keys past their
+   * day (retention.ts): one table after another, each in batches, on one
+   * connection of the background pool at a time, so a sweep never takes a
+   * connection a request is waiting for. A table that fails is reported and the next is
+   * still swept. A round that finds the last one still running leaves it to
+   * finish. A table that took more than one statement had a backlog, and the
+   * log says how much of it went.
+   */
+  async function cleanup(): Promise<void> {
+    if (!opened || sweeping) return;
+    sweeping = true;
+    try {
+      for (const rule of rules) {
+        try {
+          const outcome = await sweep(background(), rule);
+          if (outcome.statements > 1) {
+            console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-retention-backlog',
+              table: outcome.table, removed: outcome.removed, statements: outcome.statements }));
+          }
+        } catch (error) {
+          console.error('Database retention cleanup failed:', rule.table, error instanceof Error ? error.message : String(error));
+        }
+      }
+    } finally { sweeping = false; }
+  }
+
+  function startMaintenance(): void {
+    if (maintenanceStarted) return;
+    maintenanceStarted = true;
+    cleanup().catch(() => {});
+    const timer = setInterval(() => cleanup().catch(() => {}), RETENTION_INTERVAL_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  function invalidate(state: ReadinessLoss = 'unavailable'): void {
+    generation += 1;
+    pending = null;
+    mismatched = false;
+    retryAfter = Date.now() + RETRY_AFTER_MS;
+    readiness = databaseReadiness({
+      required: true,
+      connected: false,
+      waking: state === 'waking',
+      migrationMatch: state !== 'migration-mismatch',
+      quotaWarning: false
+    });
+  }
+
+  function ready(): Promise<boolean> {
+    if (!databaseUrl) return Promise.resolve(false);
+    if (pending) return pending;
+    if (Date.now() < retryAfter) return Promise.resolve(false);
+    if (!mismatched) {
+      readiness = databaseReadiness({
+        required: true,
+        connected: false,
+        waking: true,
+        migrationMatch: true,
+        quotaWarning: false
+      });
+    }
+    const started = generation;
+    pending = initialize()
+      .then(ok => {
+        if (started !== generation) {
+          invalidate('unavailable');
+          return false;
+        }
+        if (ok) {
+          startMaintenance();
+          if (deps.onReady) deps.onReady();
+          return true;
+        }
+        /* The store answered, and its migrations are not this release's: asked again once the backoff has passed. */
+        mismatched = true;
+        pending = null;
+        retryAfter = Date.now() + RETRY_AFTER_MS;
+        return false;
+      })
+      .catch((error: Error) => {
+        console.error('DB unavailable; retrying after a short backoff:', error.message);
+        invalidate('unavailable');
+        return false;
+      });
+    return pending;
+  }
+
+  return {
+    pool,
+    background,
+    ready,
+    invalidate,
+    readiness: () => readiness,
+    migration: () => migration,
+    async close() { await Promise.all([opened, openedBackground].flatMap(each => (each ? [each.end()] : []))); }
+  };
+}

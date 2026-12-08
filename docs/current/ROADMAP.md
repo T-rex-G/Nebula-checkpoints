@@ -1,4 +1,4 @@
-# Nebulaverse-X Roadmap
+# NebulaVisory Roadmap
 
 Public alpha: **NO-GO**
 

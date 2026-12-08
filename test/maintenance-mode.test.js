@@ -16,20 +16,29 @@
  *     instance and the operator loses the very control they just reached for;
  *   - static assets still load, so the maintenance response is not a bare
  *     error page;
- *   - readiness reports not-ready, because the service is deliberately not.
+ *   - readiness reports not-ready, because the service is deliberately not;
+ *   - which build is answering stays readable, so a release deployed behind
+ *     the switch is held to its candidate before the switch is lifted
+ *     (scripts/check-deployment-readiness.js, purpose `maintenance`);
+ *   - nothing arriving from outside changes data: the provider's webhook
+ *     deliveries, which are taken outside /api, are refused as well.
  */
 
+const { serverEntry } = require('./helpers/server-entry');
+const { freePort } = require('./helpers/free-port');
+const { checkDeployment } = require('../scripts/check-deployment-readiness');
+const { computeReleaseFingerprint } = require('../apps/api/src/platform/release/release-fingerprint.ts');
 const assert = require('assert');
 const path = require('path');
 const { spawn } = require('child_process');
 
 const root = path.resolve(__dirname, '..');
-const port = 27000 + Math.floor(Math.random() * 2000);
+const port = freePort();
 const secret = ['maintenance-test', '0123456789abcdef', '0123456789abcdef'].join('-');
 /* Distinct from the session secret: the server refuses to reuse one for both. */
 const snapshotSecret = ['maintenance-snapshot', 'fedcba9876543210', 'fedcba9876543210'].join('-');
 
-const child = spawn(process.execPath, ['server.js'], {
+const child = spawn(process.execPath, [serverEntry()], {
   cwd: root,
   env: {
     ...process.env,
@@ -98,8 +107,49 @@ async function waitForBoot() {
       assert.strictEqual(response.status, 503, `${route} must be closed during maintenance`);
     }
 
+    /*
+     * Which build is answering is the one read the closed API keeps. It is
+     * this tree's, and the deployment check made behind the switch passes on
+     * it, where the check that admits a cohort does not.
+     */
+    const version = await get('/api/version');
+    assert.strictEqual(version.status, 200, 'the build identity must be readable during maintenance');
+    assert.strictEqual(version.headers.get('cache-control'), 'no-store');
+    const identity = await version.json();
+    assert.deepStrictEqual(Object.keys(identity).filter(key => key !== 'serverBuildSha256').sort(),
+      ['product', 'releaseTreeSha256', 'servedAssetsSha256', 'serverRuntime'], 'it names the build and nothing else');
+    assert.strictEqual(identity.releaseTreeSha256, computeReleaseFingerprint(root));
+    const expected = { releaseTreeSha256: identity.releaseTreeSha256, servedAssetsSha256: identity.servedAssetsSha256,
+      serverBuildSha256: identity.serverBuildSha256 || null };
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const held = await checkDeployment({ baseUrl, expected, purpose: 'maintenance' });
+    assert.deepStrictEqual([held.ok, held.checks.filter(check => !check.ok)], [true, []], 'the check made behind the switch');
+    for (const purpose of ['cohort', 'operator-verification']) {
+      assert.strictEqual((await checkDeployment({ baseUrl, expected, purpose })).ok, false, `${purpose} must not pass on a closed deployment`);
+    }
+    const another = await checkDeployment({ baseUrl, expected: { ...expected, releaseTreeSha256: 'e'.repeat(64) }, purpose: 'maintenance' });
+    assert.strictEqual(another.ok, false, 'another build behind the switch is refused');
+    /* Only that read: another method on it, or a path beneath it, is closed like the rest. */
+    assert.strictEqual((await get('/api/version/x')).status, 503);
+    assert.strictEqual((await get('/api/version', { method: 'HEAD' })).status, 503);
+
+    /*
+     * A webhook delivery is taken outside /api and stored under the scope its
+     * hook belongs to. During maintenance it is refused before anything is
+     * read or looked up, whatever it carries.
+     */
+    for (const hookId of ['0123456789abcdef0123456789abcdef', 'not-a-hook']) {
+      const delivery = await get(`/hooks/github/${hookId}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      assert.strictEqual(delivery.status, 503, 'a webhook delivery must be refused during maintenance');
+      assert.strictEqual(delivery.headers.get('retry-after'), '120');
+      assert.strictEqual((await delivery.json()).error, 'SERVICE_IN_MAINTENANCE');
+    }
+
     /* Static assets still load, so the page can render the notice. */
-    const asset = await get('/style.css');
+    const shell = await (await get('/')).text();
+    const stylesheet = (/<link rel="stylesheet" crossorigin href="([^"]+)">/.exec(shell) || [])[1];
+    assert(stylesheet, 'the page must name its built stylesheet');
+    const asset = await get(stylesheet);
     assert.strictEqual(asset.status, 200, 'static assets must survive maintenance');
 
     /* And the document itself is served, carrying the notice rather than an error. */

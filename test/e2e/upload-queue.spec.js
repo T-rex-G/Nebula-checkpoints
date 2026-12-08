@@ -1,7 +1,7 @@
 'use strict';
 
 const { test, expect } = require('@playwright/test');
-const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const { HEAD_SHA, mockPublicAlphaApi } = require('./public-alpha-fixtures');
 const ui = require('./semantic');
 
 /* Without this the page can run a cached app.js and measure yesterday's code. */
@@ -31,8 +31,10 @@ const QUEUED = ['one.txt', 'two.txt', 'three.txt', 'four.txt', 'five.txt'];
 test('the upload queue sends one file at a time', async ({ page }) => {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
   const heads = [];
+  const tokens = [];
   await page.route('**/api/repo/sandbox/demo/upload?**', route => {
     heads.push(new URL(route.request().url()).searchParams.get('expectedHeadSha'));
+    tokens.push(route.request().headers()['x-nv-csrf']);
     return route.fulfill({ json: { ok: true, commit: String(heads.length).repeat(40), strategy: 'git-data-api' } });
   });
 
@@ -87,7 +89,7 @@ test('the upload queue sends one file at a time', async ({ page }) => {
   await page.locator('.repo-card').first().click();
   await page.locator('#page-work.active').waitFor();
 
-  await page.evaluate(() => { if (window.switchTab) window.switchTab('upload'); });
+  await ui.openTab(page, 'upload');
   await page.locator('#filePicker').waitFor({ state: 'attached' });
   await page.locator('#filePicker').setInputFiles(QUEUED.map(name => ({
     name,
@@ -101,6 +103,8 @@ test('the upload queue sends one file at a time', async ({ page }) => {
   await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(QUEUED.length);
   await expect.poll(() => page.evaluate(() => window.__uploadFlight.open)).toBe(0);
   expect(heads).toEqual(['a', '1', '2', '3', '4'].map(value => value.repeat(40)));
+  /* Each raw upload carries the session's request-security token, as a JSON write does. */
+  expect(tokens).toEqual(QUEUED.map(() => 'upload-guard-csrf'));
 
   const flight = await page.evaluate(() => window.__uploadFlight);
   expect(
@@ -120,28 +124,30 @@ async function chooseTransport(page, value) {
   await page.locator(`#uploadTransport [data-v="${value}"]`).click();
 }
 
-async function openUploads(page) {
+/* `prepare` adds routes after the fixture's, so they answer first, before the page loads. */
+async function openUploads(page, prepare = null) {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current' });
+  if (prepare) await prepare();
   await page.goto('/');
   await ui.enterRepositories(page);
   await page.locator('.repo-card').first().click();
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.switchTab('upload'));
+  await ui.openTab(page, 'upload');
 }
 
-async function selectFiles(page, paths = ['one.txt', 'two.txt']) {
+async function selectFiles(page, paths = ['one.txt', 'two.txt'], bytes = 0) {
   // A directory selection supplies webkitRelativePath; preserve it at the DOM seam.
-  await page.evaluate(({ paths, content }) => {
+  await page.evaluate(({ paths, content, bytes }) => {
     const transfer = new DataTransfer();
     for (const path of paths) {
-      const file = new File([content], path.split('/').pop(), { type: 'text/plain' });
+      const file = new File([bytes ? new Uint8Array(bytes).fill(65) : content], path.split('/').pop(), { type: 'text/plain' });
       Object.defineProperty(file, 'webkitRelativePath', { value: path });
       transfer.items.add(file);
     }
     const picker = document.querySelector('#folderPicker');
     picker.files = transfer.files;
     picker.dispatchEvent(new Event('change', { bubbles: true }));
-  }, { paths, content: CONTENT });
+  }, { paths, content: CONTENT, bytes });
 }
 
 test('failed files are reported and group retry keeps nested paths without stripping again', async ({ page }) => {
@@ -180,14 +186,22 @@ test('individual Retry preserves folder, message, LFS choice and commit mode', a
   });
   await selectFiles(page, ['alpha/nested/one.txt', 'beta/two.txt']);
   await expect(page.locator('#uploadQueue .uq-item.error')).toHaveCount(1);
-  // The unfixed queue never opens the failure summary; cancel it when present.
+  /*
+   * The queue has finished when it says what failed. Asked once, straight
+   * after the second upload was sent, the summary was not open yet whenever
+   * that upload was answered a little late, and it then opened over the form
+   * the test went on to change -- or the retry went out before the second
+   * upload had landed.
+   */
   await expect.poll(() => requests.length).toBe(2);
-  if (await page.locator('#scrim').isVisible()) await page.locator('#modalCancel').click();
+  await expect(page.locator('#modalTitle')).toHaveText("1 of 2 didn't upload");
+  await page.locator('#modalCancel').click();
+  await expect(page.locator('#scrim')).toBeHidden();
   await page.locator('#uploadDir').fill('different');
   await page.locator('#uploadMsg').fill('Different message');
   await chooseTransport(page, 'auto');
   await page.locator('#uploadMode [data-v="batch"]').click();
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry original/alpha/nested/one.txt', exact: true }).click();
   await expect.poll(() => requests.length).toBe(3);
   expect(requests[2]).toMatchObject({
     path: 'original/alpha/nested/one.txt', branch: 'main', message: 'Original upload', lfs: 'lfs'
@@ -199,9 +213,11 @@ test('individual Retry preserves folder, message, LFS choice and commit mode', a
 test('batch selection says queued until the commit actually lands', async ({ page }) => {
   await openUploads(page);
   const writes = [];
+  const tokens = [];
   await page.route('**/api/repo/sandbox/demo/*', route => {
     if (route.request().method() === 'GET') return route.fallback();
     writes.push(new URL(route.request().url()).pathname);
+    tokens.push(route.request().headers()['x-nv-csrf']);
     return route.fulfill({ json: { ...GOOD, sha: 'c'.repeat(40) } });
   });
   await page.locator('#uploadMode [data-v="batch"]').click();
@@ -214,6 +230,8 @@ test('batch selection says queued until the commit actually lands', async ({ pag
   await expect(page.locator('#uploadQueue .done')).toHaveCount(2);
   await expect(page.locator('.toast.ok')).toContainText(['2 files landed as one commit']);
   expect(writes).toEqual(['/api/repo/sandbox/demo/blob', '/api/repo/sandbox/demo/blob', '/api/repo/sandbox/demo/batch']);
+  /* The blobs, sent raw, and the commit, sent as JSON, each carry the token. */
+  expect(tokens).toEqual(['fixture-csrf-value', 'fixture-csrf-value', 'fixture-csrf-value']);
 });
 
 test('unchanged files are reported as skipped, never uploaded', async ({ page }) => {
@@ -224,8 +242,26 @@ test('unchanged files are reported as skipped, never uploaded', async ({ page })
   ] }));
   await selectFiles(page);
   await expect(page.locator('#uploadQueue .v-skip')).toHaveCount(2);
+  await expect(page.locator('#uploadQueue .v-skip').first()).toBeVisible();
+  await expect(page.locator('#uploadQueue .v-skip').first()).toHaveText('unchanged');
   await expect(page.locator('.toast')).toContainText(['2 files unchanged']);
   await expect(page.locator('.toast.ok')).not.toContainText(['2 files uploaded']);
+});
+
+/* A file sent into a folder is compared with that folder's copy, not with what is at the top. */
+test('a file sent into a folder is compared with the copy in that folder', async ({ page }) => {
+  await openUploads(page);
+  const sha = createHash('sha1').update(`blob ${Buffer.byteLength(CONTENT)}\0${CONTENT}`).digest('hex');
+  const read = [];
+  await page.route('**/api/repo/sandbox/demo/tree?**', route => {
+    const path = new URL(route.request().url()).searchParams.get('path');
+    read.push(path);
+    return route.fulfill({ json: path === 'docs/notes' ? [{ type: 'file', name: 'one.txt', sha }] : [{ type: 'file', name: 'one.txt', sha: 'f'.repeat(40) }] });
+  });
+  await page.locator('#uploadDir').fill('docs/notes');
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .v-skip')).toHaveCount(1);
+  expect(read).toContain('docs/notes');
 });
 
 for (const failure of ['network', 'malformed', 'abort']) {
@@ -259,13 +295,19 @@ for (const failure of ['network', 'malformed', 'abort']) {
   });
 }
 
+/* A deployment whose per-file limit is one megabyte, and two files over it. */
 test('files exceeding the limit are failures in the summary', async ({ page }) => {
-  await openUploads(page);
-  await page.evaluate(() => { state.runtime.uploadMaxMb = 0; });
-  await selectFiles(page);
+  await openUploads(page, () => page.route('**/api/config', route => route.fulfill({ json: {
+    oauth: false, uploadMaxMb: 1, gitDataMaxMb: 16, nativePushMaxMb: 16, contentsMaxMb: 40,
+    githubApp: { enabled: true, webhookConfigured: true }
+  } })));
+  const writes = [];
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => { writes.push(route.request().url()); return route.fulfill({ json: GOOD }); });
+  await selectFiles(page, ['one.txt', 'two.txt'], 2 * 1048576);
   await expect(page.locator('#modalTitle')).toHaveText("2 of 2 didn't upload");
-  await expect(page.locator('#modalBody')).toContainText('per-file limit');
+  await expect(page.locator('#modalBody')).toContainText('exceeds the 1 MB per-file limit');
   await expect(page.locator('.toast.ok')).not.toContainText(['2 files uploaded']);
+  expect(writes).toEqual([]);
 });
 
 test('form changes during a queue do not retarget the remaining files', async ({ page }) => {
@@ -295,24 +337,62 @@ test('security-context failure is retryable and is never counted as uploaded', a
     token: 'upload-retry-fixture', expiresAt: new Date(Date.now() + 600000).toISOString()
   } }));
   await page.route('**/api/repo/sandbox/demo/upload?**', route => route.fulfill({ json: GOOD }));
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry one.txt', exact: true }).click();
   await expect(page.locator('#uploadQueue .done')).toHaveCount(1);
 });
 
+/*
+ * The reader switches account while a file is still being prepared -- its
+ * folder is being read to see whether it is new. Accounts are changed from
+ * the overview, so the reader goes there and switches, and then opens the
+ * same repository on the same branch as the second account before the file
+ * is ready: everything about the upload's place matches except whose it is.
+ * The file was queued for the first account, so it is not sent under the
+ * second: the queue says to return to the account it was chosen under, and
+ * nothing is written.
+ */
 test('an account change during preparation prevents an upload under the new account', async ({ page }) => {
   await openUploads(page);
+  let switched = false;
+  /* After the switch the session is the second account's, with its own scope. */
+  await page.route('**/api/me', route => (switched ? route.fulfill({ json: {
+    login: 'second-github', name: 'Second Account', avatar: '', provider: 'github', authMethod: 'token',
+    offlineCacheScope: 'second-account-scope-0123456789',
+    caps: { prs: true, issues: true, releases: true, actions: true, lfs: true, tm: true, batch: true, search: true, notif: true, compare: true }
+  } }) : route.fallback()));
+  await page.route('**/api/accounts', route => route.fulfill({ json: { active: 0, accounts: [
+    { login: 'alpha-tester', provider: 'github' }, { login: 'second-github', provider: 'github' }
+  ] } }));
+  await page.route('**/api/accounts/switch-idx', route => { switched = true; return route.fulfill({ json: { ok: true, login: 'second-github' } }); });
   const writes = [];
   await page.route('**/api/repo/sandbox/demo/upload?**', route => {
     writes.push(route.request().url());
     return route.fulfill({ json: GOOD });
   });
-  await page.route('**/api/security/csrf', async route => {
-    await page.evaluate(() => { state.me.offlineCacheScope = 'different-account-scope'; });
-    return route.fulfill({ json: {
-      token: 'upload-account-fixture', expiresAt: new Date(Date.now() + 600000).toISOString()
-    } });
+  /* The folder read that prepares the file is held until the switch is over. */
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let preparing = 0;
+  await page.route('**/api/repo/sandbox/demo/tree?**', async route => {
+    preparing += 1;
+    await held;
+    return route.fallback();
   });
+
   await selectFiles(page, ['one.txt']);
+  await expect.poll(() => preparing).toBeGreaterThan(0);
+  await ui.rail(page, 'overview');
+  await ui.button(page, 'Accounts').click();
+  const accounts = ui.dialog(page, 'Accounts');
+  await accounts.getByRole('button', { name: 'Switch' }).click();
+  await expect(page.locator('.toast').filter({ hasText: 'Switched to second-github' })).toBeVisible();
+  const repos = await ui.enterRepositories(page);
+  await repos.locator('.repo-card').first().click();
+  await expect(page.locator('#page-work')).toHaveClass(/active/);
+  await expect(page.locator('#workRepoName')).toHaveText('sandbox/demo');
+  await expect(page.locator('#branchSelect')).toHaveValue('main');
+  release();
+
   await expect(page.locator('#modalTitle')).toHaveText("1 of 1 didn't upload");
   await expect(page.locator('#modalBody')).toContainText('Return to the original account');
   expect(writes).toEqual([]);
@@ -345,6 +425,49 @@ test('each transport choice travels as itself', async ({ page }) => {
   expect(sent).toEqual(['git', 'auto']);
 });
 
+/*
+ * A file that lands is in the branch: the tree is read again to show it, the
+ * palette reads the list of files again rather than offering the one it held,
+ * and the rate the landing spent is read again.
+ */
+test('a file that lands is in the tree and offered by the command palette, and the rate read again', async ({ page }) => {
+  let rates = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/rate') rates += 1; });
+  await openUploads(page);
+  let landed = false;
+  await page.route('**/api/repo/sandbox/demo/tree?**', route => route.fulfill({ json: landed ? [{ name: 'one.txt', path: 'one.txt', type: 'file', size: 26, sha: 'a'.repeat(40) }] : [] }));
+  await page.route('**/api/repo/sandbox/demo/files?**', route => route.fulfill({ json: { files: landed ? ['README.md', 'one.txt'] : ['README.md'] } }));
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => { landed = true; return route.fulfill({ json: GOOD }); });
+  const offered = name => page.locator('#paletteList .pal-item').filter({ hasText: name });
+  await (await ui.action(page, 'Command palette')).click();
+  await expect(offered('README.md').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#paletteScrim')).toBeHidden();
+  const ratesBefore = rates;
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .done')).toHaveCount(1);
+  await expect(page.locator('#tree')).toContainText('one.txt');
+  await expect.poll(() => rates).toBeGreaterThan(ratesBefore);
+  await (await ui.action(page, 'Command palette')).click();
+  await ui.palette(page).fill('one.txt');
+  await expect(offered('one.txt').first()).toBeVisible();
+});
+
+/* A file is labelled, as it is queued, with the route its own transport takes, not the automatic one's. */
+test('a file is labelled with the route the transport chosen for it takes', async ({ page }) => {
+  await openUploads(page);
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => route.fulfill({ json: GOOD }));
+  const label = name => page.locator('#uploadQueue .uq-item').filter({ has: page.locator('.uq-name', { hasText: name }) }).locator('.uq-strategy');
+  await chooseTransport(page, 'lfs');
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .done')).toHaveCount(1);
+  await chooseTransport(page, 'auto');
+  await selectFiles(page, ['two.txt']);
+  await expect(page.locator('#uploadQueue .done')).toHaveCount(2);
+  await expect(label('one.txt')).toHaveText('Git LFS \u2726');
+  await expect(label('two.txt')).toHaveText('Git Data API');
+});
+
 test('a transport the reader did not choose is named on the file that got it', async ({ page }) => {
   await openUploads(page);
   await page.route('**/api/repo/sandbox/demo/upload?**', route => route.fulfill({
@@ -364,6 +487,7 @@ test('a transport the reader did not choose is named on the file that got it', a
   await expect(status).toContainText('via Git LFS');
   await expect(status).toContainText('asked for Git');
   await expect(status).toContainText('over the 64 MB native Git push ceiling');
+  await expect(page.locator('#uploadQueue .uq-item.fell-back')).toHaveCount(1);
 });
 
 test('an ordinary landing says nothing about a swap that did not happen', async ({ page }) => {
@@ -528,22 +652,172 @@ test('ZIP extraction also requires approval before forced LFS uses separate comm
   expect(requests).toEqual([]);
   await page.locator('#modalOk').click();
   await expect(page.locator('#uploadQueue .done')).toHaveCount(2);
+  // Each file extracted is pushed under its own name, the last part of its path.
+  await expect(page.locator('.toast.ok').filter({ hasText: /^Success: (one|two)\.txt pushed/ })).toHaveCount(2);
   expect(requests.map(r => r.path)).toEqual(['alpha/one.txt', 'beta/two.txt']);
   expect(requests.map(r => r.lfs)).toEqual(['lfs', 'lfs']);
   await expect(page.locator('#batchBar')).toBeHidden();
 });
 
+/*
+ * Git LFS cannot ride the ordinary batch commit, so choosing both asks first.
+ * Declined, nothing from the selection is queued, raw or otherwise, and
+ * nothing is sent.
+ */
 test('an unapproved forced-batch entry is refused before any raw blob is queued', async ({ page }) => {
   await openUploads(page);
+  const writes = [];
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => { writes.push(route.request().url()); return route.fulfill({ json: GOOD }); });
   await page.locator('#uploadMode [data-v="batch"]').click();
   await chooseTransport(page, 'lfs');
-  // Exercise the per-file boundary too: a future caller must not bypass consent.
-  const outcome = await page.evaluate(async () => {
-    const result = await window.uploadOne(new File(['fixture'], 'one.txt'), 'one.txt');
-    return result.status;
-  });
-  expect(outcome).toBe('failed');
-  await expect(page.locator('#uploadQueue .error')).toContainText('confirm separate LFS commits');
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#modalTitle')).toHaveText('Git LFS uses separate commits');
+  await page.locator('#modalCancel').click();
+  await expect(page.locator('#modal')).toBeHidden();
+  await expect(page.locator('#uploadQueue .uq-item')).toHaveCount(0);
   await expect(page.locator('#batchBar')).toBeHidden();
-  await expect(page.locator('#uploadQueue .done')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+/*
+ * One file at a time, across selections too. A second selection made while
+ * the first was uploading went out alongside it, both carrying the head the
+ * first had read: the provider refuses one of the two as stale, and the
+ * selections landed interleaved. It waits for the one before it, and says so.
+ */
+test('a selection made while another uploads waits for it, and no two files carry the same head', async ({ page }) => {
+  await openUploads(page);
+  const sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/repo/sandbox/demo/upload?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    sent.push([query.get('path'), query.get('expectedHeadSha')]);
+    if (sent.length === 1) await held;
+    return route.fulfill({ json: { ...GOOD, commit: String(sent.length).repeat(40) } });
+  });
+  await selectFiles(page, ['a1.txt', 'a2.txt']);
+  await expect.poll(() => sent.length).toBe(1);
+  await selectFiles(page, ['b1.txt', 'b2.txt']);
+  await expect(page.locator('.toast').filter({ hasText: '2 files will upload once the files ahead of them have.' })).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(1);
+  release();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(4);
+  expect(sent).toEqual([['a1.txt', 'a'], ['a2.txt', '1'], ['b1.txt', '2'], ['b2.txt', '3']].map(([path, head]) => [path, head.repeat(40)]));
+});
+
+test('a selection of nothing but what a system leaves behind is said to hold nothing', async ({ page }) => {
+  await openUploads(page);
+  const writes = [];
+  page.on('request', request => { if (request.method() !== 'GET' && /\/api\/repo\//.test(request.url())) writes.push(request.url()); });
+  await selectFiles(page, ['.DS_Store']);
+  await expect(page.locator('.toast.err')).toContainText('Nothing to upload: the file chosen is what a system leaves behind (__MACOSX, .DS_Store, Thumbs.db).');
+  await expect(page.locator('#uploadQueue .uq-item')).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test('a folder chosen whole asks first, named as text: its contents sent directly when ticked, the folder kept when not', async ({ page }) => {
+  await openUploads(page);
+  const paths = [];
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => {
+    paths.push(new URL(route.request().url()).searchParams.get('path'));
+    return route.fulfill({ json: GOOD });
+  });
+  await selectFiles(page, ['site<b>x/one.txt', 'site<b>x/sub/two.txt']);
+  const ask = ui.dialog(page, 'Wrapper folder detected');
+  await expect(ask.locator('#modalBody b.mono')).toHaveText('site<b>x/');
+  await expect(ask.locator('#modalBody b.mono b')).toHaveCount(0);
+  await expect(page.locator('#stripTop')).toBeChecked();
+  await page.locator('#modalOk').click();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(2);
+  await selectFiles(page, ['site/three.txt', 'site/sub/four.txt']);
+  await expect(ui.dialog(page, 'Wrapper folder detected')).toBeVisible();
+  await page.locator('#stripTop').uncheck();
+  await page.locator('#modalOk').click();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(4);
+  expect(paths).toEqual(['one.txt', 'sub/two.txt', 'site/three.txt', 'site/sub/four.txt']);
+});
+
+test('each selection reads the repository\u2019s folders afresh: a file the last selection landed is found unchanged', async ({ page }) => {
+  await openUploads(page);
+  const sha = createHash('sha1').update(`blob ${Buffer.byteLength(CONTENT)}\0${CONTENT}`).digest('hex');
+  let landed = false;
+  const uploads = [];
+  await page.route('**/api/repo/sandbox/demo/tree?**', route => route.fulfill({ json: landed ? [{ type: 'file', name: 'one.txt', sha }] : [] }));
+  await page.route('**/api/repo/sandbox/demo/upload?**', route => {
+    uploads.push(new URL(route.request().url()).searchParams.get('path'));
+    landed = true;
+    return route.fulfill({ json: GOOD });
+  });
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(1);
+  await selectFiles(page, ['one.txt']);
+  await expect(page.locator('#uploadQueue .v-skip')).toHaveCount(1);
+  expect(uploads).toEqual(['one.txt']);
+});
+
+/*
+ * A Retry is a turn in the queue like any selection. Pressed while a
+ * selection was uploading, the failed file went out alongside it, both
+ * carrying the head the selection had read.
+ */
+test('a Retry pressed while a selection uploads waits its turn, and no two files carry the same head', async ({ page }) => {
+  await openUploads(page);
+  const sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/repo/sandbox/demo/upload?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    sent.push([query.get('path'), query.get('expectedHeadSha')]);
+    if (sent.length === 1) return route.fulfill({ status: 409, json: { error: 'The branch moved' } });
+    if (sent.length === 2) await held;
+    return route.fulfill({ json: { ...GOOD, commit: String(sent.length).repeat(40) } });
+  });
+  await selectFiles(page, ['bad.txt']);
+  await expect(page.locator('#modalTitle')).toHaveText("1 of 1 didn't upload");
+  await page.locator('#modalCancel').click();
+  await selectFiles(page, ['a1.txt', 'a2.txt']);
+  await expect.poll(() => sent.length).toBe(2);
+  await page.getByRole('button', { name: 'Retry bad.txt', exact: true }).click();
+  await expect(page.locator('.toast').filter({ hasText: '1 file will upload once the files ahead of it have.' })).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(sent).toHaveLength(2);
+  release();
+  await expect(page.locator('#uploadQueue .uq-item.done')).toHaveCount(3);
+  expect(sent).toEqual([['bad.txt', 'a'], ['a1.txt', 'a'], ['a2.txt', '2'], ['bad.txt', '3']].map(([path, head]) => [path, head.repeat(40)]));
+});
+
+/*
+ * A selection is placed as it is queued. One that waited its turn while
+ * another file was sent took the form and the page as they stood when its
+ * turn came: queued on main with ordinary Git, it was sent to the branch
+ * opened meanwhile, by the transport chosen meanwhile.
+ */
+test('a selection waiting its turn is sent as it was queued and where, not to the branch opened meanwhile', async ({ page }) => {
+  await openUploads(page, () => page.route('**/api/repo/sandbox/demo', route => (route.request().method() === 'GET'
+    ? route.fulfill({ json: { full_name: 'sandbox/demo', private: true, default_branch: 'main', homepage: null,
+      branches: [{ name: 'main', protected: false, sha: HEAD_SHA }, { name: 'topic', protected: false, sha: 'a'.repeat(40) }] } })
+    : route.fallback())));
+  const sent = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/repo/sandbox/demo/upload?**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    sent.push([query.get('path'), query.get('branch'), query.get('lfs')]);
+    if (sent.length === 1) await held;
+    return route.fulfill({ json: GOOD });
+  });
+  await chooseTransport(page, 'git');
+  await selectFiles(page, ['one.txt']);
+  await expect.poll(() => sent.length).toBe(1);
+  await selectFiles(page, ['two.txt']);
+  await expect(page.locator('.toast').filter({ hasText: '1 file will upload once the files ahead of it have.' })).toBeVisible();
+  await chooseTransport(page, 'lfs');
+  await page.getByRole('combobox', { name: 'Repository branch' }).selectOption('topic');
+  await expect(page.getByRole('combobox', { name: 'Repository branch' })).toHaveValue('topic');
+  release();
+  const refused = ui.dialog(page, '1 of 1 didn\'t upload');
+  await expect(refused).toContainText('Return to the original account and sandbox/demo on main before retrying this upload.');
+  expect(sent).toEqual([['one.txt', 'main', 'git']]);
 });

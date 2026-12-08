@@ -1,0 +1,948 @@
+{
+ "schemaVersion": 1,
+ "subject": "Uranus 3.0 from PR #84, integrated into the architecture mission (ADR-097)",
+ "engine": {
+  "name": "Uranus",
+  "version": "3.0.0"
+ },
+ "versions": {
+  "pr84Head": {
+   "commit": "03d132e27db2bb0071fbcbeef776263546d8ad3a",
+   "ruleset": "20e9e556ef39ad413028d34975b9810c13f4dde8896f7eabc8c12c23d97ac427"
+  },
+  "merge": {
+   "commit": "fc63150bbaaf032b9a5663a48733345852eae983",
+   "ruleset": "746f0629ba17602fd4d7b18c03f1d64d1785a00c9047bfda466725cb81e6d575"
+  },
+  "integration": {
+   "commit": "008914d9f072fb20f9e6a515e588d630d4841202",
+   "ruleset": "8af79d45f1b4740281af31b5c067b8b2309f47c05bd17fb4f4e3884c93daac9d"
+  },
+  "recordedCandidate": {
+   "commit": "96ba4641da016190a7957e2dffa68906bf118d86",
+   "ruleset": "07fa4da9fc33ce964763a62eacbd76a3790b0464d23b67877bd17a3f1128673c",
+   "role": "the commit at which uranus-3.0-results.json's evaluations were recorded"
+  }
+ },
+ "machine": {
+  "node": "v22.23.5",
+  "platform": "linux",
+  "arch": "x64",
+  "cpus": 4,
+  "memoryGiB": 15.7,
+  "shared": true
+ },
+ "method": "Every replay ran as a fresh process per version, versions alternating in order on each repetition. Wall time is the process's; CPU is user plus system; peak RSS is the process's high-water mark from wait4, worker threads included. Each output, less timings, commit and ruleset fields, is compared by SHA-256. Public corpora are read as data; nothing in them is run.",
+ "corpora": {
+  "BenchmarkJava": {
+   "origin": "https://github.com/OWASP-Benchmark/BenchmarkJava",
+   "revision": "a452b3aafd232245d0753e54eb243d6651f8ef96"
+  },
+  "BenchmarkPython": {
+   "origin": "https://github.com/OWASP-Benchmark/BenchmarkPython",
+   "revision": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba"
+  },
+  "juice-shop": {
+   "origin": "https://github.com/juice-shop/juice-shop",
+   "revision": "266448aba68cd8ba5915f526a128da4fa7bc3f9f"
+  },
+  "eslint-plugin-no-unsanitized": {
+   "origin": "https://github.com/mozilla/eslint-plugin-no-unsanitized",
+   "revision": "7eb1c8ae4179da3bc3916ece1818cc493f026764"
+  }
+ },
+ "structure": {
+  "workerLoad": {
+   "merge": {
+    "files": 206,
+    "sourceBytes": 2887635,
+    "routeFiles": 17
+   },
+   "integration": {
+    "files": 99,
+    "sourceBytes": 1521875,
+    "routeFiles": 0
+   },
+   "measuredFrom": [
+    "apps/api/src/modules/uranus/application/audit-worker.ts",
+    "apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts"
+   ]
+  },
+  "workerEnvironment": {
+   "merge": "a copy of the server environment",
+   "integration": "empty"
+  },
+  "rulesetInputs": {
+   "merge": {
+    "sources": 213,
+    "plus": [
+     ".nvmrc",
+     "package-lock.json, whole",
+     "package.json, less test scripts"
+    ]
+   },
+   "integration": {
+    "sources": 112,
+    "plus": [
+     ".nvmrc",
+     "package-lock.json: node_modules/typescript"
+    ]
+   }
+  }
+ },
+ "replays": {
+  "dom-policy": {
+   "command": "node scripts/uranus-framework-benchmark.js dom-policy <eslint-plugin-no-unsanitized>",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 194.6,
+     "medianCpuSeconds": 1.214,
+     "medianRssMiB": 194.4,
+     "medianWallSeconds": 0.831,
+     "minRssMiB": 193.6,
+     "outputSha256": "a407db1946a7fe259af7f112abc7a72952676fb52626ea2740c53a6dc5f83486",
+     "p90WallSeconds": 0.903,
+     "processes": 5
+    },
+    "merge": {
+     "maxRssMiB": 194.1,
+     "medianCpuSeconds": 1.33,
+     "medianRssMiB": 193.5,
+     "medianWallSeconds": 0.955,
+     "minRssMiB": 191.8,
+     "outputSha256": "a407db1946a7fe259af7f112abc7a72952676fb52626ea2740c53a6dc5f83486",
+     "p90WallSeconds": 0.969,
+     "processes": 5
+    },
+    "integration": {
+     "maxRssMiB": 193.7,
+     "medianCpuSeconds": 1.24,
+     "medianRssMiB": 193.1,
+     "medianWallSeconds": 0.856,
+     "minRssMiB": 191.9,
+     "outputSha256": "a407db1946a7fe259af7f112abc7a72952676fb52626ea2740c53a6dc5f83486",
+     "p90WallSeconds": 0.904,
+     "processes": 5
+    }
+   }
+  },
+  "finding-ids": {
+   "command": "node test/uranus-finding-ids.test.js",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 373.4,
+     "medianCpuSeconds": 4.782,
+     "medianRssMiB": 371.8,
+     "medianWallSeconds": 2.48,
+     "minRssMiB": 371.5,
+     "outputSha256": "173bc7c66344764b399f12777c1e225a0abbc600df2b68b59c920e87575f9ddf",
+     "p90WallSeconds": 2.554,
+     "processes": 3
+    },
+    "merge": {
+     "maxRssMiB": 370.8,
+     "medianCpuSeconds": 5.057,
+     "medianRssMiB": 368.1,
+     "medianWallSeconds": 2.636,
+     "minRssMiB": 341.1,
+     "outputSha256": "173bc7c66344764b399f12777c1e225a0abbc600df2b68b59c920e87575f9ddf",
+     "p90WallSeconds": 2.694,
+     "processes": 3
+    },
+    "integration": {
+     "maxRssMiB": 330.1,
+     "medianCpuSeconds": 4.649,
+     "medianRssMiB": 326.6,
+     "medianWallSeconds": 2.386,
+     "minRssMiB": 324.3,
+     "outputSha256": "173bc7c66344764b399f12777c1e225a0abbc600df2b68b59c920e87575f9ddf",
+     "p90WallSeconds": 2.493,
+     "processes": 3
+    }
+   }
+  },
+  "internal-own": {
+   "command": "node scripts/uranus-benchmark.js --json",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 210.3,
+     "medianCpuSeconds": 2.329,
+     "medianRssMiB": 208.6,
+     "medianWallSeconds": 1.346,
+     "minRssMiB": 204.8,
+     "outputSha256": "e64fe6ba48db98a0534f6010761390aeb420ddf84043526c7e4df79b478c0283",
+     "p90WallSeconds": 1.364,
+     "processes": 3
+    },
+    "merge": {
+     "maxRssMiB": 215.9,
+     "medianCpuSeconds": 2.323,
+     "medianRssMiB": 209.9,
+     "medianWallSeconds": 1.357,
+     "minRssMiB": 209.6,
+     "outputSha256": "e64fe6ba48db98a0534f6010761390aeb420ddf84043526c7e4df79b478c0283",
+     "p90WallSeconds": 1.379,
+     "processes": 3
+    },
+    "integration": {
+     "maxRssMiB": 219.6,
+     "medianCpuSeconds": 2.292,
+     "medianRssMiB": 219.1,
+     "medianWallSeconds": 1.303,
+     "minRssMiB": 218.8,
+     "outputSha256": "e64fe6ba48db98a0534f6010761390aeb420ddf84043526c7e4df79b478c0283",
+     "p90WallSeconds": 1.432,
+     "processes": 3
+    }
+   }
+  },
+  "java": {
+   "command": "scripts/uranus-owasp-benchmark.js score() on <BenchmarkJava>, each case's findings digested",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 189.4,
+     "medianCpuSeconds": 90.363,
+     "medianRssMiB": 189.4,
+     "medianWallSeconds": 87.908,
+     "minRssMiB": 189.4,
+     "outputSha256": "cb94dff7e1879bd3af3fa5db8759b5b8f3275aa170d75fccef4e2fa14fafe95b",
+     "p90WallSeconds": 87.908,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 186.9,
+     "medianCpuSeconds": 93.842,
+     "medianRssMiB": 186.9,
+     "medianWallSeconds": 91.232,
+     "minRssMiB": 186.9,
+     "outputSha256": "cb94dff7e1879bd3af3fa5db8759b5b8f3275aa170d75fccef4e2fa14fafe95b",
+     "p90WallSeconds": 91.232,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 228.8,
+     "medianCpuSeconds": 97.285,
+     "medianRssMiB": 228.8,
+     "medianWallSeconds": 93.529,
+     "minRssMiB": 228.8,
+     "outputSha256": "cb94dff7e1879bd3af3fa5db8759b5b8f3275aa170d75fccef4e2fa14fafe95b",
+     "p90WallSeconds": 93.529,
+     "processes": 1
+    }
+   }
+  },
+  "juice-shop": {
+   "command": "node scripts/uranus-framework-benchmark.js juice-shop <juice-shop>",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 197.7,
+     "medianCpuSeconds": 1.924,
+     "medianRssMiB": 197.0,
+     "medianWallSeconds": 1.093,
+     "minRssMiB": 195.6,
+     "outputSha256": "04453f98f732a2ba84311d657461a93279ae632e2609710e2c8fa12fa41d8c9f",
+     "p90WallSeconds": 1.215,
+     "processes": 5
+    },
+    "merge": {
+     "maxRssMiB": 198.1,
+     "medianCpuSeconds": 1.999,
+     "medianRssMiB": 196.5,
+     "medianWallSeconds": 1.141,
+     "minRssMiB": 196.0,
+     "outputSha256": "04453f98f732a2ba84311d657461a93279ae632e2609710e2c8fa12fa41d8c9f",
+     "p90WallSeconds": 1.213,
+     "processes": 5
+    },
+    "integration": {
+     "maxRssMiB": 197.0,
+     "medianCpuSeconds": 1.929,
+     "medianRssMiB": 195.4,
+     "medianWallSeconds": 1.037,
+     "minRssMiB": 194.0,
+     "outputSha256": "04453f98f732a2ba84311d657461a93279ae632e2609710e2c8fa12fa41d8c9f",
+     "p90WallSeconds": 1.143,
+     "processes": 5
+    }
+   }
+  },
+  "python": {
+   "command": "scripts/uranus-owasp-benchmark.js score() on <BenchmarkPython>, each case's findings digested",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 145.7,
+     "medianCpuSeconds": 5.24,
+     "medianRssMiB": 145.1,
+     "medianWallSeconds": 4.089,
+     "minRssMiB": 144.4,
+     "outputSha256": "6acc0e14d8ebdca5a048add1401d612768edb9233bd5862b9bd2e1dd41dfa500",
+     "p90WallSeconds": 4.136,
+     "processes": 3
+    },
+    "merge": {
+     "maxRssMiB": 146.2,
+     "medianCpuSeconds": 5.045,
+     "medianRssMiB": 145.2,
+     "medianWallSeconds": 3.974,
+     "minRssMiB": 144.8,
+     "outputSha256": "6acc0e14d8ebdca5a048add1401d612768edb9233bd5862b9bd2e1dd41dfa500",
+     "p90WallSeconds": 4.362,
+     "processes": 3
+    },
+    "integration": {
+     "maxRssMiB": 144.3,
+     "medianCpuSeconds": 4.909,
+     "medianRssMiB": 143.2,
+     "medianWallSeconds": 3.744,
+     "minRssMiB": 141.7,
+     "outputSha256": "6acc0e14d8ebdca5a048add1401d612768edb9233bd5862b9bd2e1dd41dfa500",
+     "p90WallSeconds": 3.826,
+     "processes": 3
+    }
+   }
+  },
+  "repository": {
+   "command": "node scripts/uranus-repository-benchmark.js <juice-shop>",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 403.1,
+     "medianCpuSeconds": 11.421,
+     "medianRssMiB": 399.3,
+     "medianWallSeconds": 8.212,
+     "minRssMiB": 396.7,
+     "outputSha256": "ca8f50d79a8250d02afae6aa1ea33c94b5b82840f9649731eb281a1e86737f25",
+     "p90WallSeconds": 8.995,
+     "processes": 5
+    },
+    "merge": {
+     "maxRssMiB": 403.9,
+     "medianCpuSeconds": 11.73,
+     "medianRssMiB": 402.2,
+     "medianWallSeconds": 8.514,
+     "minRssMiB": 400.7,
+     "outputSha256": "ca8f50d79a8250d02afae6aa1ea33c94b5b82840f9649731eb281a1e86737f25",
+     "p90WallSeconds": 8.788,
+     "processes": 5
+    },
+    "integration": {
+     "maxRssMiB": 395.7,
+     "medianCpuSeconds": 11.83,
+     "medianRssMiB": 372.5,
+     "medianWallSeconds": 8.626,
+     "minRssMiB": 371.0,
+     "outputSha256": "ca8f50d79a8250d02afae6aa1ea33c94b5b82840f9649731eb281a1e86737f25",
+     "p90WallSeconds": 8.975,
+     "processes": 5
+    }
+   }
+  },
+  "summary-async": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-async --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 205.1,
+     "medianCpuSeconds": 1.514,
+     "medianRssMiB": 205.1,
+     "medianWallSeconds": 1.127,
+     "minRssMiB": 205.1,
+     "outputSha256": "251d4f62e0e4f4478cae098670bbb0a86002a6349b4c3a49952b4c0297d0ca57",
+     "p90WallSeconds": 1.127,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 208.4,
+     "medianCpuSeconds": 1.607,
+     "medianRssMiB": 208.4,
+     "medianWallSeconds": 1.228,
+     "minRssMiB": 208.4,
+     "outputSha256": "251d4f62e0e4f4478cae098670bbb0a86002a6349b4c3a49952b4c0297d0ca57",
+     "p90WallSeconds": 1.228,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 191.8,
+     "medianCpuSeconds": 1.258,
+     "medianRssMiB": 191.8,
+     "medianWallSeconds": 0.901,
+     "minRssMiB": 191.8,
+     "outputSha256": "251d4f62e0e4f4478cae098670bbb0a86002a6349b4c3a49952b4c0297d0ca57",
+     "p90WallSeconds": 0.901,
+     "processes": 1
+    }
+   }
+  },
+  "summary-capacity": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-capacity --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 232.0,
+     "medianCpuSeconds": 1.804,
+     "medianRssMiB": 231.0,
+     "medianWallSeconds": 1.212,
+     "minRssMiB": 225.0,
+     "outputSha256": "1f0b3d50df5e61d7d44c75c257a2875817ce571c1de713ae0224043024a8545c",
+     "p90WallSeconds": 1.399,
+     "processes": 9
+    },
+    "merge": {
+     "maxRssMiB": 232.1,
+     "medianCpuSeconds": 1.868,
+     "medianRssMiB": 231.3,
+     "medianWallSeconds": 1.263,
+     "minRssMiB": 230.0,
+     "outputSha256": "1f0b3d50df5e61d7d44c75c257a2875817ce571c1de713ae0224043024a8545c",
+     "p90WallSeconds": 1.344,
+     "processes": 9
+    },
+    "integration": {
+     "maxRssMiB": 218.1,
+     "medianCpuSeconds": 1.497,
+     "medianRssMiB": 217.6,
+     "medianWallSeconds": 0.949,
+     "minRssMiB": 212.0,
+     "outputSha256": "1f0b3d50df5e61d7d44c75c257a2875817ce571c1de713ae0224043024a8545c",
+     "p90WallSeconds": 1.038,
+     "processes": 9
+    }
+   }
+  },
+  "summary-capture": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-capture --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 206.1,
+     "medianCpuSeconds": 1.483,
+     "medianRssMiB": 206.1,
+     "medianWallSeconds": 1.101,
+     "minRssMiB": 206.1,
+     "outputSha256": "591cf45da087a4bfa13987f2710b3a24a35b3094f7427050898de33a6c3f2ad8",
+     "p90WallSeconds": 1.101,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 205.2,
+     "medianCpuSeconds": 1.556,
+     "medianRssMiB": 205.2,
+     "medianWallSeconds": 1.134,
+     "minRssMiB": 205.2,
+     "outputSha256": "591cf45da087a4bfa13987f2710b3a24a35b3094f7427050898de33a6c3f2ad8",
+     "p90WallSeconds": 1.134,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 191.9,
+     "medianCpuSeconds": 1.219,
+     "medianRssMiB": 191.9,
+     "medianWallSeconds": 0.912,
+     "minRssMiB": 191.9,
+     "outputSha256": "591cf45da087a4bfa13987f2710b3a24a35b3094f7427050898de33a6c3f2ad8",
+     "p90WallSeconds": 0.912,
+     "processes": 1
+    }
+   }
+  },
+  "summary-cold": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-cold --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 221.7,
+     "medianCpuSeconds": 1.776,
+     "medianRssMiB": 220.0,
+     "medianWallSeconds": 1.224,
+     "minRssMiB": 214.6,
+     "outputSha256": "844a6d89de39083fa39d1e74928bb252d1342315881aac94f4a28f0215d55383",
+     "p90WallSeconds": 1.296,
+     "processes": 9
+    },
+    "merge": {
+     "maxRssMiB": 222.6,
+     "medianCpuSeconds": 1.692,
+     "medianRssMiB": 222.0,
+     "medianWallSeconds": 1.134,
+     "minRssMiB": 216.5,
+     "outputSha256": "844a6d89de39083fa39d1e74928bb252d1342315881aac94f4a28f0215d55383",
+     "p90WallSeconds": 1.245,
+     "processes": 9
+    },
+    "integration": {
+     "maxRssMiB": 207.5,
+     "medianCpuSeconds": 1.399,
+     "medianRssMiB": 206.3,
+     "medianWallSeconds": 0.882,
+     "minRssMiB": 205.8,
+     "outputSha256": "844a6d89de39083fa39d1e74928bb252d1342315881aac94f4a28f0215d55383",
+     "p90WallSeconds": 1.055,
+     "processes": 9
+    }
+   }
+  },
+  "summary-opaque": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-opaque --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 206.5,
+     "medianCpuSeconds": 1.239,
+     "medianRssMiB": 206.5,
+     "medianWallSeconds": 0.897,
+     "minRssMiB": 206.5,
+     "outputSha256": "456e7894e228ca1a48d4ca38e4ea9295b34b86e24e9bac03ac6863750fb42100",
+     "p90WallSeconds": 0.897,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 205.4,
+     "medianCpuSeconds": 1.299,
+     "medianRssMiB": 205.4,
+     "medianWallSeconds": 0.957,
+     "minRssMiB": 205.4,
+     "outputSha256": "456e7894e228ca1a48d4ca38e4ea9295b34b86e24e9bac03ac6863750fb42100",
+     "p90WallSeconds": 0.957,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 192.1,
+     "medianCpuSeconds": 1.013,
+     "medianRssMiB": 192.1,
+     "medianWallSeconds": 0.699,
+     "minRssMiB": 192.1,
+     "outputSha256": "456e7894e228ca1a48d4ca38e4ea9295b34b86e24e9bac03ac6863750fb42100",
+     "p90WallSeconds": 0.699,
+     "processes": 1
+    }
+   }
+  },
+  "summary-reject": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-reject --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 204.8,
+     "medianCpuSeconds": 1.267,
+     "medianRssMiB": 204.8,
+     "medianWallSeconds": 0.915,
+     "minRssMiB": 204.8,
+     "outputSha256": "1d7b41ca7d5d55d954de265c3995022064b993c8ff3ef9ecd14cad89efc5f68f",
+     "p90WallSeconds": 0.915,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 205.6,
+     "medianCpuSeconds": 1.288,
+     "medianRssMiB": 205.6,
+     "medianWallSeconds": 0.902,
+     "minRssMiB": 205.6,
+     "outputSha256": "1d7b41ca7d5d55d954de265c3995022064b993c8ff3ef9ecd14cad89efc5f68f",
+     "p90WallSeconds": 0.902,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 191.3,
+     "medianCpuSeconds": 1.202,
+     "medianRssMiB": 191.3,
+     "medianWallSeconds": 0.876,
+     "minRssMiB": 191.3,
+     "outputSha256": "1d7b41ca7d5d55d954de265c3995022064b993c8ff3ef9ecd14cad89efc5f68f",
+     "p90WallSeconds": 0.876,
+     "processes": 1
+    }
+   }
+  },
+  "summary-repeated": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-repeated --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 215.9,
+     "medianCpuSeconds": 1.379,
+     "medianRssMiB": 215.1,
+     "medianWallSeconds": 1.031,
+     "minRssMiB": 208.5,
+     "outputSha256": "0adde723de683268c6659af7408130ed0e368a88948c5641caae8d9cde490768",
+     "p90WallSeconds": 1.111,
+     "processes": 9
+    },
+    "merge": {
+     "maxRssMiB": 215.6,
+     "medianCpuSeconds": 1.403,
+     "medianRssMiB": 215.0,
+     "medianWallSeconds": 1.022,
+     "minRssMiB": 208.6,
+     "outputSha256": "0adde723de683268c6659af7408130ed0e368a88948c5641caae8d9cde490768",
+     "p90WallSeconds": 1.124,
+     "processes": 9
+    },
+    "integration": {
+     "maxRssMiB": 197.1,
+     "medianCpuSeconds": 1.069,
+     "medianRssMiB": 196.2,
+     "medianWallSeconds": 0.737,
+     "minRssMiB": 190.6,
+     "outputSha256": "0adde723de683268c6659af7408130ed0e368a88948c5641caae8d9cde490768",
+     "p90WallSeconds": 0.809,
+     "processes": 9
+    }
+   }
+  },
+  "summary-swapped": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-swapped --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 206.0,
+     "medianCpuSeconds": 1.256,
+     "medianRssMiB": 206.0,
+     "medianWallSeconds": 0.904,
+     "minRssMiB": 206.0,
+     "outputSha256": "39d932f976f5b3ddc7a999216a8bcfe28bce3cf45b5e4f2828fe68ed71ce686b",
+     "p90WallSeconds": 0.904,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 209.1,
+     "medianCpuSeconds": 1.257,
+     "medianRssMiB": 209.1,
+     "medianWallSeconds": 0.922,
+     "minRssMiB": 209.1,
+     "outputSha256": "39d932f976f5b3ddc7a999216a8bcfe28bce3cf45b5e4f2828fe68ed71ce686b",
+     "p90WallSeconds": 0.922,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 190.5,
+     "medianCpuSeconds": 0.978,
+     "medianRssMiB": 190.5,
+     "medianWallSeconds": 0.668,
+     "minRssMiB": 190.5,
+     "outputSha256": "39d932f976f5b3ddc7a999216a8bcfe28bce3cf45b5e4f2828fe68ed71ce686b",
+     "p90WallSeconds": 0.668,
+     "processes": 1
+    }
+   }
+  },
+  "summary-write": {
+   "command": "node test/helpers/uranus-semantic-sample.mts <engine> summary-write --check",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 204.4,
+     "medianCpuSeconds": 1.427,
+     "medianRssMiB": 204.4,
+     "medianWallSeconds": 1.03,
+     "minRssMiB": 204.4,
+     "outputSha256": "39ba5426a6108d6b3a047d705b36a27b421f5e989399a0b8192d7cc6916f4554",
+     "p90WallSeconds": 1.03,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 205.8,
+     "medianCpuSeconds": 1.433,
+     "medianRssMiB": 205.8,
+     "medianWallSeconds": 1.01,
+     "minRssMiB": 205.8,
+     "outputSha256": "39ba5426a6108d6b3a047d705b36a27b421f5e989399a0b8192d7cc6916f4554",
+     "p90WallSeconds": 1.01,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 191.8,
+     "medianCpuSeconds": 1.031,
+     "medianRssMiB": 191.8,
+     "medianWallSeconds": 0.727,
+     "minRssMiB": 191.8,
+     "outputSha256": "39ba5426a6108d6b3a047d705b36a27b421f5e989399a0b8192d7cc6916f4554",
+     "p90WallSeconds": 0.727,
+     "processes": 1
+    }
+   }
+  },
+  "uranus-unit": {
+   "command": "node test/uranus.test.js",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 257.2,
+     "medianCpuSeconds": 3.849,
+     "medianRssMiB": 257.2,
+     "medianWallSeconds": 1.934,
+     "minRssMiB": 257.2,
+     "outputSha256": "203cca5f97737930d470d1aa01a4fcdd293eb315b1be9cb6bb0ec8d6148ef307",
+     "p90WallSeconds": 1.934,
+     "processes": 1
+    },
+    "merge": {
+     "maxRssMiB": 258.2,
+     "medianCpuSeconds": 4.345,
+     "medianRssMiB": 258.2,
+     "medianWallSeconds": 2.115,
+     "minRssMiB": 258.2,
+     "outputSha256": "203cca5f97737930d470d1aa01a4fcdd293eb315b1be9cb6bb0ec8d6148ef307",
+     "p90WallSeconds": 2.115,
+     "processes": 1
+    },
+    "integration": {
+     "maxRssMiB": 273.6,
+     "medianCpuSeconds": 3.627,
+     "medianRssMiB": 273.6,
+     "medianWallSeconds": 1.825,
+     "minRssMiB": 273.6,
+     "outputSha256": "203cca5f97737930d470d1aa01a4fcdd293eb315b1be9cb6bb0ec8d6148ef307",
+     "p90WallSeconds": 1.825,
+     "processes": 1
+    }
+   }
+  },
+  "worker-start": {
+   "command": "one production worker run (analyseOffThread) on a two-file input, in a fresh process",
+   "sameOutput": true,
+   "versions": {
+    "pr84Head": {
+     "maxRssMiB": 208.2,
+     "medianCpuSeconds": 1.443,
+     "medianRssMiB": 204.0,
+     "medianWallSeconds": 1.039,
+     "minRssMiB": 196.9,
+     "outputSha256": "77ad2dd4092467bb8e568cc34feeba2bd6264b73bed315d06bc83d9953fda34b",
+     "p90WallSeconds": 1.169,
+     "processes": 15
+    },
+    "merge": {
+     "maxRssMiB": 208.6,
+     "medianCpuSeconds": 1.381,
+     "medianRssMiB": 204.2,
+     "medianWallSeconds": 1.003,
+     "minRssMiB": 195.0,
+     "outputSha256": "77ad2dd4092467bb8e568cc34feeba2bd6264b73bed315d06bc83d9953fda34b",
+     "p90WallSeconds": 1.232,
+     "processes": 15
+    },
+    "integration": {
+     "maxRssMiB": 190.6,
+     "medianCpuSeconds": 1.059,
+     "medianRssMiB": 189.8,
+     "medianWallSeconds": 0.745,
+     "minRssMiB": 183.2,
+     "outputSha256": "77ad2dd4092467bb8e568cc34feeba2bd6264b73bed315d06bc83d9953fda34b",
+     "p90WallSeconds": 0.946,
+     "processes": 15
+    }
+   }
+  }
+ },
+ "results": {
+  "note": "Identical for pr84Head, merge and integration.",
+  "internal": {
+   "cases": 337,
+   "safeCases": 132,
+   "tp": 208,
+   "fn": 0,
+   "fp": 17
+  },
+  "findingIds": "uranus finding id tests passed (262 findings in 337 cases held to the record)",
+  "java": {
+   "cases": 2038,
+   "all": {
+    "tp": 527,
+    "fp": 109,
+    "fn": 504,
+    "tn": 898
+   },
+   "confirmed": {
+    "tp": 84,
+    "fp": 4,
+    "fn": 947,
+    "tn": 1003
+   }
+  },
+  "python": {
+   "cases": 827,
+   "all": {
+    "tp": 115,
+    "fp": 56,
+    "fn": 181,
+    "tn": 475
+   },
+   "confirmed": {
+    "tp": 83,
+    "fp": 36,
+    "fn": 213,
+    "tn": 495
+   }
+  },
+  "juice-shop": {
+   "cases": 12,
+   "all": {
+    "tp": 5,
+    "fp": 1,
+    "fn": 1,
+    "tn": 5
+   },
+   "confirmed": {
+    "tp": 2,
+    "fp": 0,
+    "fn": 4,
+    "tn": 6
+   }
+  },
+  "dom-policy": {
+   "cases": 61,
+   "all": {
+    "tp": 21,
+    "fp": 0,
+    "fn": 9,
+    "tn": 31
+   },
+   "confirmed": {
+    "tp": 0,
+    "fp": 0,
+    "fn": 30,
+    "tn": 31
+   }
+  },
+  "repository": {
+   "findings": 139,
+   "verdicts": {
+    "confirmed": 28,
+    "needs-validation": 111
+   },
+   "analysisComplete": false,
+   "read": 999,
+   "eligible": 1000,
+   "spots": [
+    {
+     "path": "routes/login.ts",
+     "rule": "SEC-001",
+     "labelledLine": 34,
+     "lines": [
+      34
+     ]
+    },
+    {
+     "path": "routes/search.ts",
+     "rule": "SEC-001",
+     "labelledLine": 23,
+     "lines": [
+      23
+     ]
+    },
+    {
+     "path": "routes/profileImageUrlUpload.ts",
+     "rule": "SEC-021",
+     "labelledLine": 24,
+     "lines": [
+      24
+     ]
+    },
+    {
+     "path": "routes/updateProductReviews.ts",
+     "rule": "SEC-029",
+     "labelledLine": 18,
+     "lines": [
+      17
+     ]
+    }
+   ]
+  }
+ },
+ "againstThe30Record": {
+  "recordedCandidateReplayed": "At 96ba464 the same replays reproduce the record exactly: Java all 527/309/504/698 and confirmed 165/67/866/940; Juice Shop 3/1/3/5; DOM policy 3/0/27/31; whole repository 131 findings (28 confirmed, 103 to validate); internal 208 tp, 0 fn, 17 fp.",
+  "movedAfterTheRecord": "Between 96ba464 and 03d132e, PR #84 changed: Java false positives 309 to 109 and confirmed true positives 165 to 84 (recorded in uranus-java-before-after.tsv); Juice Shop all-verdict true positives 3 to 5; DOM policy all-verdict true positives 3 to 21; whole-repository findings 131 to 139 (needs-validation 103 to 111). Confirmed counts on Juice Shop, DOM policy and the whole repository did not move. Python and the internal corpus did not move.",
+  "independence": "The Juice Shop and DOM-policy cohorts were opened at the first freeze; gains on them after 96ba464 are not independent evidence."
+ },
+ "inProcessMemory": {
+  "scope": "The scorers' direct mode, with no worker. Production analysis runs on the worker (the replays above).",
+  "javaPeakRssMiB": {
+   "merge": [
+    186.9,
+    187.8,
+    188.5,
+    190.0,
+    190.2,
+    190.5,
+    191.3
+   ],
+   "integration": [
+    169.8,
+    172.6,
+    174.1,
+    174.7,
+    174.9,
+    228.8,
+    231.5,
+    233.2
+   ]
+  },
+  "internalPeakRssMiB": {
+   "merge": [
+    206.7,
+    208.6,
+    208.7,
+    209.6,
+    209.9,
+    210.3,
+    215.9
+   ],
+   "integration": [
+    215.2,
+    217.8,
+    218.6,
+    218.8,
+    218.9,
+    219.1,
+    219.6
+   ]
+  },
+  "unitPeakRssMiB": {
+   "merge": [
+    240.5,
+    258.2,
+    258.7,
+    260.6,
+    261.6
+   ],
+   "integration": [
+    272.7,
+    273.6,
+    275.2,
+    275.9,
+    276.5
+   ]
+  },
+  "liveHeapAfterFullGcMiB": {
+   "merge": [
+    21.0,
+    21.0,
+    21.0,
+    21.0
+   ],
+   "integration": [
+    15.8,
+    15.8,
+    15.9,
+    20.0,
+    20.8
+   ]
+  },
+  "withQuasarPreloaded": {
+   "javaPeakRssMiB": 184.0,
+   "internalMedianPeakRssMiB": {
+    "merge": 209.3,
+    "integration": 219.0,
+    "integrationWithQuasar": 208.4,
+    "mergeWithQuasar": 208.4
+   }
+  },
+  "reading": "The in-process peak follows how V8 sizes its heap from the smaller start: live memory after a full collection is not higher, and preloading the Quasar modules the integration no longer loads returns the peak to the merge's."
+ }
+}

@@ -85,7 +85,7 @@ they are never unlimited claims.
 
 Provider authorization is separate from invitation access. Prefer a
 repository-selected GitHub App when configured, then suitable OAuth, then a
-narrowly scoped short-lived token. Disconnecting Nebulaverse-X does not
+narrowly scoped short-lived token. Disconnecting NebulaVisory does not
 necessarily revoke a provider credential; testers also receive provider-side
 revocation guidance.
 
@@ -111,7 +111,7 @@ The default public-alpha retention schedule is explicit:
 
 Settings exposes four separate actions with different consequences:
 
-- **Disconnect from Nebulaverse-X** removes token-bearing application state
+- **Disconnect from NebulaVisory** removes token-bearing application state
   after verified resource cleanup. It does not claim provider-side revocation.
   A copy of the disconnected session's cookie is answered as signed out. The
   disconnected GitHub account keeps its cleanup evidence under this access and

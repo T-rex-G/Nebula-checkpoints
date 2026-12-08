@@ -71,6 +71,19 @@ test('a capability this connection does not have is not drawn at all', async ({ 
   await expect(repos).not.toContainText(/\b(?:Experimental|Unavailable)\b/);
 });
 
+/* Notifications the deployment does not offer are not asked for: the bell is
+ * not drawn, and no request is spent on the arrival or a refresh to be told no. */
+test('notifications the deployment does not offer are never asked for', async ({ page }) => {
+  const asked = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/notifications') asked.push(request.method()); });
+  await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', demote: ['notifications'] });
+  await page.goto('/');
+  await ui.enterRepositories(page);
+  await expect(page.locator('#notifBtn')).toBeHidden();
+  await page.waitForLoadState('networkidle');
+  expect(asked).toEqual([]);
+});
+
 async function repositoriesDuringOutage(page) {
   await mockPublicAlphaApi(page, { access: 'active', repositoryState: 'current', authMethod: 'github-app' });
   await page.route('**/api/account/capabilities**', route => route.fulfill({ status: 503, json: { error: 'Unavailable' } }));

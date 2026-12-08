@@ -1,9 +1,12 @@
 'use strict';
+const { serverEntry } = require('./helpers/server-entry');
+const { freePort } = require('./helpers/free-port');
 const assert = require('assert/strict');
+const { signedIn } = require('./helpers/signed-in-account');
 const crypto = require('crypto');
 const path = require('path');
 const { spawn } = require('child_process');
-const { KEY_PURPOSES, deriveKey } = require('../src/key-derivation');
+const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
 const { withLifetime } = require('./fixtures/local-session');
 const secret = crypto.randomBytes(40).toString('hex');
 function sessionCookie(accounts, active = 0) {
@@ -13,9 +16,9 @@ function sessionCookie(accounts, active = 0) {
   const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
   return 'nv_session=' + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url');
 }
-const port = 23000 + Math.floor(Math.random() * 2000);
+const port = freePort();
 const origin = `http://127.0.0.1:${port}`;
-const child = spawn(process.execPath, ['-r', './test/fixtures/provider-stream-fetch.js', 'server.js'], {
+const child = spawn(process.execPath, ['-r', './test/fixtures/provider-stream-fetch.js', serverEntry()], {
   cwd: path.resolve(__dirname, '..'),
   env: { ...process.env, PORT: String(port), NODE_ENV: 'test', DATABASE_URL: '',
     NV_ALPHA_ACCESS_MODE: 'off', NV_DEPLOYMENT_PROFILE: 'local',
@@ -70,7 +73,7 @@ async function main() {
       const replay = await fetch(origin + '/api/security/csrf', { headers: { cookie: cleanupCookie } });
       assert.equal(replay.status, 401, 'retired account logout must revoke the saved cookie');
       await replay.body.cancel();
-      const github = { provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' };
+      const github = signedIn({ provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' });
       for (const active of [0, 1]) {
         /* Beside a GitHub account a retired one is listed, marked, so it can be removed; the selection is never moved for the person. */
         const accounts = await fetch(origin + '/api/accounts', { headers: { cookie: sessionCookie([retired, github], active) } });
@@ -102,7 +105,7 @@ async function main() {
      */
     for (const provider of ['gitlab', 'gitea']) {
       const retired = { provider, login: 'retired', token: 'retired-provider-secret', baseUrl: `https://${provider}.example` };
-      const github = { provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' };
+      const github = signedIn({ provider: 'github', login: 'fixture-github', token: 'stream-fixture-only' });
       const relogin = await fetch(`${origin}/api/login`, { method: 'POST',
         headers: { cookie: sessionCookie([retired, github], 0), 'content-type': 'application/json', 'x-nv': '1' },
         body: JSON.stringify({ provider: 'github', token: 'stream-fixture-only' }) });

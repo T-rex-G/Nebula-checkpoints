@@ -24,20 +24,13 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const { validateEvidenceEnvelope } = require('../src/qualification-evidence');
+const { stableJson, validateEvidenceEnvelope } = require('../src/qualification-evidence');
 
 function fail(message) {
   process.stderr.write(`sign-restore-witness: ${message}\n`);
   process.exit(1);
 }
 
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function privateKey(encoded) {
   const value = String(encoded || '').trim();

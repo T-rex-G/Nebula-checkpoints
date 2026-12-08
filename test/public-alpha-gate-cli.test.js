@@ -9,8 +9,8 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const { createArtifactVerifier, parseArgs } = require('../scripts/public-alpha-gate');
 const { createPassFixture } = require('./helpers/public-alpha-pass-fixture');
-const { computeReleaseFingerprint } = require('../src/release-fingerprint');
-const { loadMigrations } = require('../src/migrations');
+const { computeReleaseFingerprint } = require('../apps/api/src/platform/release/release-fingerprint.ts');
+const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 assert.deepStrictEqual(parseArgs(['plan']), { command: 'plan' });
 assert.deepStrictEqual(parseArgs(['verify', '/tmp/evidence.json']), {
@@ -142,8 +142,8 @@ try {
     'scripts/public-alpha-gate.js', 'close', evidencePath, '--output-dir', closeoutDirectory
   ], { cwd: root, env, encoding: 'utf8' }));
   assert.strictEqual(closeResult.decision, 'go');
-  const qualificationPath = path.join(closeoutDirectory, 'Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json');
-  const closeoutPath = path.join(closeoutDirectory, 'Nebulaverse-X-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md');
+  const qualificationPath = path.join(closeoutDirectory, 'NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json');
+  const closeoutPath = path.join(closeoutDirectory, 'NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md');
   const qualification = JSON.parse(fs.readFileSync(qualificationPath, 'utf8'));
   const closeout = fs.readFileSync(closeoutPath, 'utf8');
   assert.strictEqual(qualification.subjectSha256, 'a'.repeat(64));

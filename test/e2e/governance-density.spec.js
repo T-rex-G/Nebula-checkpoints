@@ -18,6 +18,7 @@
 
 const { test, expect } = require('@playwright/test');
 const { mockPublicAlphaApi } = require('./public-alpha-fixtures');
+const ui = require('./semantic');
 
 test.use({ serviceWorkers: 'block' });
 test.skip(({ viewport }) => !viewport || viewport.width > 900, 'the collisions are with phone chrome');
@@ -32,7 +33,7 @@ async function openGovernance(page) {
   await page.goto('/#/sandbox/demo@main/editor');
   await page.reload();
   await page.locator('#page-work.active').waitFor();
-  await page.evaluate(() => window.switchTab('governance'));
+  await ui.openTab(page, 'governance');
   await page.locator('#tab-governance').waitFor();
   await page.waitForTimeout(900);
 }
@@ -156,4 +157,46 @@ test('the populated governance pane fits a 320px screen', async ({ page }) => {
   expect(reading.limit).toBe(320);
   expect(reading.escaping, 'nothing in the populated governance pane may hang off a 320px screen').toEqual([]);
   expect(reading.documentOverflow, 'the page must not scroll sideways at 320px').toBeLessThanOrEqual(2);
+});
+
+/*
+ * The evidence tabs are a strip that scrolls sideways with no bar to say so.
+ * At 320 pixels the two tabs ran 33 pixels past it: the second was cut off at
+ * the strip's edge, and the guard above passed because that edge was one
+ * pixel short of the screen's -- until a browser set the same words a little
+ * wider. The tabs fit the strip they are in, each with all of its words, on
+ * one line or one under the other, however wide the type runs: it is read in
+ * the page's own, and spaced out by a tenth and by a fifth of its size.
+ */
+test('the evidence tabs fit their strip on a 320px screen, in wider type too', async ({ page }) => {
+  await openGovernance(page);
+  await page.setViewportSize({ width: 320, height: 560 });
+  const read = () => page.evaluate(() => {
+    const strip = document.querySelector('#tab-governance .gov-ledger-tabs');
+    const edge = strip.getBoundingClientRect();
+    return {
+      spare: strip.clientWidth - strip.scrollWidth,
+      tabs: [...strip.querySelectorAll('[role="tab"]')].map(tab => {
+        const box = tab.getBoundingClientRect();
+        return { name: tab.textContent.trim(), inside: box.left >= edge.left - 1 && box.right <= edge.right + 1, cut: tab.scrollWidth - tab.clientWidth, height: Math.round(box.height) };
+      })
+    };
+  });
+  await expect.poll(async () => (await read()).tabs.length).toBe(2);
+  const size = await page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+  const spaced = [];
+  for (const [type, spacing] of [['the page\'s own', 0], ['wider', 0.1], ['much wider', 0.2]]) {
+    if (spacing) {
+      spaced.push(await page.addStyleTag({ content: `#tab-governance .gov-ledger-tab{letter-spacing:${spacing}em}` }));
+      await expect.poll(() => page.locator('#tab-governance .gov-ledger-tab').first().evaluate(node => parseFloat(getComputedStyle(node).letterSpacing))).toBeCloseTo(size * spacing, 1);
+    }
+    const strip = await read();
+    expect(strip.spare, `in ${type} type the strip holds its tabs with nothing to scroll to`).toBeGreaterThanOrEqual(0);
+    expect(strip.tabs.filter(tab => !tab.inside || tab.cut > 0), `in ${type} type every tab is inside the strip with all of its words`).toEqual([]);
+    expect(new Set(strip.tabs.map(tab => tab.height)).size, `in ${type} type the tabs are one height`).toBe(1);
+  }
+  /* And in the page's own type, where the strip has room for both, they share a line. */
+  for (const style of spaced) await style.evaluate(node => node.remove());
+  await page.setViewportSize({ width: 390, height: 640 });
+  await expect.poll(() => page.evaluate(() => new Set([...document.querySelectorAll('#tab-governance .gov-ledger-tab')].map(tab => Math.round(tab.getBoundingClientRect().top))).size)).toBe(1);
 });

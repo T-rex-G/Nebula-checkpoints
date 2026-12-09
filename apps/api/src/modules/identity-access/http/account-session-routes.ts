@@ -23,7 +23,13 @@ import { member } from '../../../platform/values/fields.ts';
 import type { VerifiedClerkToken } from '../domain/clerk-session-token.ts';
 import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
 
+/*
+ * The session's cookie. In production it carries the __Host- prefix: the
+ * browser then accepts it only from this host, over HTTPS, for the whole
+ * site and no other domain, so a sibling subdomain cannot plant one.
+ */
 export const ACCOUNT_COOKIE = 'nv_account';
+export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 /* Where the guard leaves the session it admitted on the request. */
 export const ACCOUNT_SESSION = Symbol('account session');
 
@@ -59,16 +65,17 @@ function accountBody(account: AccountView, session: { readonly expiresAt: string
 }
 
 export function registerAccountSessionRoutes(app: Application, deps: AccountSessionRouteDeps): void {
+  const cookieName = () => (deps.production() ? ACCOUNT_COOKIE_SECURE : ACCOUNT_COOKIE);
   function writeCookie(res: Response, value: string, maxAge: number): void {
     const secure = deps.production() ? '; Secure' : '';
-    res.append('Set-Cookie', `${ACCOUNT_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
+    res.append('Set-Cookie', `${cookieName()}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
   }
   const clearCookie = (res: Response) => writeCookie(res, '', 0);
 
   /* The session the request's cookie opens: signed out, asked to verify again, or admitted. */
   const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const value = deps.readCookie(req, ACCOUNT_COOKIE);
+      const value = deps.readCookie(req, cookieName());
       const state = value ? await deps.sessions.session(value) : null;
       if (!state) {
         if (value) clearCookie(res);
@@ -106,8 +113,8 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
         deps.fail(res, error);
         return;
       }
-      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, ACCOUNT_COOKIE) });
-      if (signedIn.sessionValue) writeCookie(res, signedIn.sessionValue, deps.sessions.sessionSeconds);
+      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, cookieName()) });
+      writeCookie(res, signedIn.sessionValue, Math.max(1, Math.ceil((Date.parse(signedIn.expiresAt) - Date.now()) / 1000)));
       res.json(accountBody(signedIn.account, signedIn));
     } catch (error) {
       const code = String(member(error, 'code') || '');
@@ -130,7 +137,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   /* Signing out needs no live session: a stale or lapsed one is ended all the same, and the cookie goes either way. */
   app.delete('/api/account/session', async (req: Request, res: Response) => {
     try {
-      await deps.sessions.signOut(deps.readCookie(req, ACCOUNT_COOKIE));
+      await deps.sessions.signOut(deps.readCookie(req, cookieName()));
       clearCookie(res);
       res.status(204).end();
     } catch (error) {

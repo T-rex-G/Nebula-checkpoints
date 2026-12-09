@@ -128,10 +128,17 @@ async function main() {
     const alphaToken = token('user_fixtureAlpha', 'sess_a1');
     const alpha = await ask('/api/account/session', { method: 'POST', body: { token: alphaToken } });
     assert.equal(alpha.status, 200, JSON.stringify(alpha.body));
-    assert.match(alpha.setCookie, /^nv_account=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=43200$/);
+    assert.match(alpha.setCookie, /^nv_account=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=(43199|43200)$/);
     assert.deepEqual([alpha.body.account, alpha.body.workspace.kind, alpha.body.workspace.role], [{ provider: 'clerk', subject: 'user_fixtureAlpha' }, 'personal', 'owner']);
     const replay = await ask('/api/account/session', { method: 'POST', body: { token: alphaToken } });
     assert.deepEqual([replay.status, replay.body.code, replay.setCookie], [409, 'ACCOUNT_TOKEN_USED', ''], 'the same token is not exchanged twice');
+    /* Nor is it exchanged again under another spelling of the same signature (a 2048-bit signature has spare bits). */
+    const [head, body, signature] = alphaToken.split('.');
+    const twin = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'].map(c => signature.slice(0, -1) + c)
+      .find(candidate => candidate !== signature && Buffer.from(candidate, 'base64url').equals(Buffer.from(signature, 'base64url')));
+    assert(twin, 'the fixture key leaves spare bits in its signature');
+    const respelled = await ask('/api/account/session', { method: 'POST', body: { token: `${head}.${body}.${twin}` } });
+    assert.deepEqual([respelled.status, respelled.body.code, respelled.setCookie], [401, 'ACCOUNT_TOKEN_INVALID', '']);
     assert(!logs.includes(alphaToken), 'no token is written to the log');
     assert.match(logs, /"event":"account.sign-in.refused","reason":"authorized-party"/, 'a refused sign-in is recorded with its reason');
 
@@ -162,13 +169,18 @@ async function main() {
     const lapsed = await ask('/api/account', { cookie: A });
     assert.deepEqual([lapsed.status, lapsed.body.code], [401, 'ACCOUNT_REVERIFY']);
     const confirmed = await ask('/api/account/session', { method: 'POST', cookie: A, body: { token: token('user_fixtureAlpha', 'sess_a1') } });
-    assert.deepEqual([confirmed.status, confirmed.setCookie], [200, ''], 'the session is confirmed in place and keeps its value');
-    assert.equal((await ask('/api/account', { cookie: A })).status, 200);
+    assert.equal(confirmed.status, 200);
+    assert.match(confirmed.setCookie, /^nv_account=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=\d+$/, 'the session is confirmed under a new value');
+    assert(Number(/Max-Age=(\d+)/.exec(confirmed.setCookie)[1]) <= 43200, 'whose cookie lasts no longer than the session');
+    assert.notEqual(confirmed.cookie, A);
+    assert.equal((await ask('/api/account', { cookie: A })).status, 401, 'the old value opens nothing from now on');
+    const A2 = confirmed.cookie;
+    assert.equal((await ask('/api/account', { cookie: A2 })).status, 200);
 
     /* 6. Suspension ends the session and refuses the next sign-in; restoring brings the account back to its own workspace. */
     const alphaPrincipal = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject = 'user_fixtureAlpha'`)).rows[0].principal_id;
     await operator.setPrincipalStatus({ principalId: alphaPrincipal, status: 'suspended', ...decided });
-    const ended = await ask('/api/account', { cookie: A });
+    const ended = await ask('/api/account', { cookie: A2 });
     assert.deepEqual([ended.status, ended.body.code], [401, 'ACCOUNT_SIGNED_OUT']);
     assert.match(ended.setCookie, /^nv_account=; HttpOnly; SameSite=Strict; Path=\/; Max-Age=0$/, 'and the browser is told to forget it');
     const refusedSignIn = await ask('/api/account/session', { method: 'POST', body: { token: token('user_fixtureAlpha', 'sess_a2') } });

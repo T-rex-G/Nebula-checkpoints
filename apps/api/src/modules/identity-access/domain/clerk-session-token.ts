@@ -20,6 +20,9 @@
  *   - The token is inside its lifetime, with a few seconds' allowance for
  *     the two clocks, and its lifetime is short: a token that claims to live
  *     longer than the bound was not issued as a session token.
+ *   - Every segment is in its one canonical spelling, so a token is a single
+ *     string and spending it once spends it (a second spelling of the same
+ *     signature would otherwise pass as a new token).
  *   - It names a user and a session. A session still pending a step at the
  *     provider is not signed in. A session one person acts in as another
  *     (an actor claim) is refused: an operator acting as somebody is a
@@ -145,7 +148,15 @@ export function createClerkTokenVerifier(options: ClerkVerifierOptions) {
   function verifyToken(token: unknown): VerifiedClerkToken {
     if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_LENGTH) throw new ClerkTokenError('malformed');
     const parts = token.split('.');
-    if (parts.length !== 3 || !parts.every(part => SEGMENT.test(part))) throw new ClerkTokenError('malformed');
+    /*
+     * Each segment spelled exactly as its bytes encode: base64url can leave a
+     * few bits of a segment's last character unused, so one signature can be
+     * written several ways. Accepting only the one spelling keeps a token one
+     * string, which the single-use guard depends on.
+     */
+    if (parts.length !== 3 || !parts.every(part => SEGMENT.test(part) && Buffer.from(part, 'base64url').toString('base64url') === part)) {
+      throw new ClerkTokenError('malformed');
+    }
     const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
     const header = decodeJson(headerPart);
     if (header.alg !== CLERK_TOKEN_ALGORITHM) throw new ClerkTokenError('algorithm');

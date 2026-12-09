@@ -9,8 +9,9 @@
  * refuses a principal that is suspended or closed. The principal's personal
  * workspace is made the first time and found every time after, one however
  * many sign-ins race to make it. The session is a new row with a new random
- * value, unless the browser already holds a live session of the same
- * principal and provider session, which is then verified again in place.
+ * value. When the browser already holds a live session of the same principal
+ * and provider session, that session is confirmed under a new value and
+ * keeps its start and end; the old value stops working at once.
  *
  * A session is used while three things hold: its principal is active in the
  * epoch the session was issued in, it has not reached its end, and the
@@ -66,8 +67,8 @@ export interface AccountView {
 
 export interface SignedIn {
   readonly account: AccountView;
-  /* The value to set in the browser, or null when the browser's own session was verified again in place. */
-  readonly sessionValue: string | null;
+  /* The value to set in the browser: a new one for every sign-in and every confirmation. */
+  readonly sessionValue: string;
   readonly expiresAt: string;
   readonly verifiedUntil: string;
 }
@@ -172,13 +173,28 @@ export function createAccountSessions(deps: AccountSessionDeps) {
         principalId: admitted.principalId, provider: subject.provider, authority: subject.authority, subject: subject.subject, workspace
       };
       if (presented) {
-        /* The browser's own live session of this principal and provider session is verified again, never lengthened. */
-        const renewed = rowsOf(await client.query(
-          `UPDATE nv_account_sessions SET verified_until = least(now() + make_interval(secs => $5), expires_at), last_seen_at = now()
+        /*
+         * The browser's own live session of this principal and provider session is verified again under a new value,
+         * keeping its start and its end: a copy of the old value stops working now, not when the session ends.
+         */
+        const held = rowsOf(await client.query(
+          `SELECT 1 FROM nv_account_sessions
             WHERE session_hash = $1 AND principal_id = $2 AND session_epoch = $3 AND provider_session = $4 AND expires_at > now()
-          RETURNING expires_at, verified_until`,
-          [presented, admitted.principalId, admitted.sessionEpoch, verified.providerSession, verifiedSeconds]))[0];
-        if (renewed) return { account, sessionValue: null, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
+            FOR UPDATE`,
+          [presented, admitted.principalId, admitted.sessionEpoch, verified.providerSession]))[0];
+        if (held) {
+          const sessionValue = newAccountSessionValue();
+          const renewed = rowsOf(await client.query(
+            `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+                                             created_at, verified_until, expires_at)
+             SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+                    created_at, least(now() + make_interval(secs => $3), expires_at), expires_at
+               FROM nv_account_sessions WHERE session_hash = $1
+             RETURNING expires_at, verified_until`,
+            [presented, accountSessionHash(sessionValue), verifiedSeconds]))[0];
+          await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
+          return { account, sessionValue, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
+        }
         /* Any other session the browser held ends: a sign-in as someone else does not leave the last one open behind it. */
         await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
       }

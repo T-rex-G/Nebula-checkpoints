@@ -174,14 +174,25 @@ async function main() {
        VALUES (repeat('b', 64), $1, 0, $2, 'clerk', $3, 'sess_forged', now() + interval '1 minute', now() + interval '1 hour')`, [A.principalId, B.workspace.workspaceId, AUTHORITY]),
     refusedAs('23503'), 'no session in a workspace the principal is not a member of');
 
-    /* The provider's session not shown alive within the window: the session asks for a fresh token, and one verifies it again in place. */
+    /* The provider's session not shown alive within the window: the session asks for a fresh token, and one confirms it under a new value. */
     await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [alphaHash]);
     assert.equal((await store.session(alpha.sessionValue)).verified, false);
-    const before = (await owner.query('SELECT expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].expires_at;
+    const before = (await owner.query('SELECT created_at, expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0];
     const renewed = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: alpha.sessionValue });
-    assert.equal(renewed.sessionValue, null, 'the browser keeps its value');
-    assert.equal((await store.session(alpha.sessionValue)).verified, true);
-    assert.equal((await owner.query('SELECT expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].expires_at.getTime(), before.getTime(), 'and the session\'s end does not move');
+    assert.match(renewed.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(renewed.sessionValue, alpha.sessionValue, 'the confirmed session has a new value');
+    assert.equal(await store.session(alpha.sessionValue), null, 'and a copy of the old value opens nothing from now on');
+    assert.equal((await store.session(renewed.sessionValue)).verified, true);
+    const after = (await owner.query('SELECT created_at, expires_at FROM nv_account_sessions WHERE session_hash = $1', [hashOf(renewed.sessionValue)])).rows[0];
+    assert.deepEqual([after.created_at.getTime(), after.expires_at.getTime()], [before.created_at.getTime(), before.expires_at.getTime()], 'it keeps its start and its end');
+    assert.equal(renewed.expiresAt, before.expires_at.toISOString());
+    /* Two confirmations of one value at once: one confirms it, the other finds it gone and starts a session of its own. */
+    await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [hashOf(renewed.sessionValue)]);
+    const confirmations = await Promise.all([1, 2].map(() => store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: renewed.sessionValue })));
+    assert.equal(new Set(confirmations.map(each => each.sessionValue)).size, 2);
+    assert.equal(await store.session(renewed.sessionValue), null);
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = ANY($1)', [confirmations.map(each => hashOf(each.sessionValue))])).rows[0].n, 2);
+    const current = confirmations[0];
     /* A presented session of another provider session, or another principal, is not renewed: it ends and a new one is made. */
     const switched = await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta2'), token: token(), presented: again.sessionValue });
     assert.match(switched.sessionValue, /^[A-Za-z0-9_-]{43}$/);
@@ -207,11 +218,12 @@ async function main() {
     assert(await store.session(elsewhere.sessionValue));
     await operator.setPrincipalStatus({ principalId: A.principalId, status: 'suspended', ...decided });
     assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [A.principalId])).rows[0].n, 0);
-    assert.equal(await store.session(alpha.sessionValue), null);
+    assert.equal(await store.session(current.sessionValue), null);
+    assert.equal(await store.session(confirmations[1].sessionValue), null);
     assert(await store.session(elsewhere.sessionValue), 'another principal\'s sessions are untouched');
     await assert.rejects(store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha4'), token: token() }), refusedAs('ACCOUNT_SUSPENDED'));
     await operator.setPrincipalStatus({ principalId: A.principalId, status: 'active', ...decided });
-    assert.equal(await store.session(alpha.sessionValue), null, 'restoring the principal brings no session back');
+    assert.equal(await store.session(current.sessionValue), null, 'restoring the principal brings no session back');
     const restored = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha5'), token: token() });
     assert.equal(restored.account.workspace.workspaceId, A.workspace.workspaceId, 'and the account signs in again to its own workspace');
     assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gamma.principalId])).rows[0].n, 8);

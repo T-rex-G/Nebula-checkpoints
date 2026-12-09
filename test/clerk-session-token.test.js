@@ -109,6 +109,23 @@ refused(sign(claims({ sid: 'session_1' })), 'session');
 refused(sign(claims({ sts: 'pending' })), 'status', 'a session pending a step at the provider');
 refused(sign(claims({ act: { sub: 'user_2operator', iss: 'https://dashboard.clerk.com' } })), 'actor', 'an impersonated session');
 
+/* 8b. One token, one spelling: a signature whose last character carries unused bits is refused in any other spelling. */
+{
+  const small = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const narrow = createClerkTokenVerifier({ issuer: ISSUER, authorizedParties: [ORIGIN], keys: { keys: [jwkOf(small.publicKey, 'ins_small')] }, now: () => NOW });
+  const genuineSmall = sign(claims(), { key: small.privateKey, header: { alg: 'RS256', kid: 'ins_small' } });
+  assert.equal(narrow.verify(genuineSmall).subject, 'user_2fixtureAccount');
+  const [hs, ps, ss] = genuineSmall.split('.');
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const twins = [...alphabet].filter(c => c !== ss.at(-1)).map(c => ss.slice(0, -1) + c).filter(t => Buffer.from(t, 'base64url').equals(Buffer.from(ss, 'base64url')));
+  assert(twins.length > 0, 'a 2048-bit signature has other spellings of the same bytes');
+  for (const twin of twins) {
+    assert.throws(() => narrow.verify(`${hs}.${ps}.${twin}`), error => error.reason === 'malformed', 'another spelling of the same signature is not another token');
+  }
+  const padded = genuine.split('.');
+  assert.throws(() => verifier.verify(`${padded[0]}.${padded[1]}=.${padded[2]}`), error => error.reason === 'malformed');
+}
+
 /* 9. What is not a token at all. */
 for (const value of [undefined, null, 42, '', 'a.b', 'a.b.c.d', `${'a'.repeat(8193)}`, `${encode({ alg: 'RS256' })}.${'!'}.sig`, `x.${encode(claims())}.sig`, `${encode([1])}.${encode(claims())}.sig`]) {
   refused(value, 'malformed', `not a token: ${String(value).slice(0, 20)}`);

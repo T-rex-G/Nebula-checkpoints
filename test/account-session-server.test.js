@@ -35,6 +35,7 @@ const DATABASE = `nv_account_srv_${tag}`;
 const OWNER = `nv_as_owner_${tag}`;
 const RUNTIME = `nv_as_runtime_${tag}`;
 const ISSUER = 'https://fixture-account.clerk.accounts.dev';
+const PUBLISHABLE = `pk_test_${Buffer.from('fixture-account.clerk.accounts.dev$').toString('base64')}`;
 const secretOf = () => crypto.randomBytes(18).toString('hex');
 const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `/${DATABASE}`; url.username = role; url.password = password; url.searchParams.set('sslmode', 'disable'); return url.toString(); };
 const decided = { actor: 'fixture-operator', reason: 'decided in the account session server regression' };
@@ -66,7 +67,7 @@ async function startServer(port, env) {
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = text; }
     const setCookie = response.headers.get('set-cookie') || '';
-    return { status: response.status, body: parsed, setCookie, cookie: setCookie.split(';')[0] };
+    return { status: response.status, body: parsed, setCookie, cookie: setCookie.split(';')[0], headers: response.headers };
   };
   const deadline = Date.now() + 20000;
   for (;;) {
@@ -100,6 +101,12 @@ async function main() {
     for (const [method, route] of [['POST', '/api/account/session'], ['GET', '/api/account'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current']]) {
       assert.equal((await plain(route, { method, body: method === 'POST' ? { token: 'x' } : undefined })).status, 404, `${method} ${route} does not exist without a provider`);
     }
+    /* Nor does its page: /account is the application's own route there, under the application's policy, and the built file is not served by its name. */
+    const plainPage = await plain('/account');
+    assert.equal(plainPage.status, 200);
+    assert.doesNotMatch(String(plainPage.body), /nv-clerk-publishable-key/, 'without a provider, /account is the application, not the account page');
+    assert.doesNotMatch(plainPage.headers.get('content-security-policy'), /clerk/);
+    assert.equal((await plain('/account.html')).status, 404);
     children[0].kill('SIGTERM');
 
     /* 2. With Clerk named, as the runtime role. */
@@ -107,8 +114,29 @@ async function main() {
     const ORIGIN = `http://127.0.0.1:${port}`;
     const ask = await startServer(port, {
       DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER,
-      NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS
+      NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
     });
+
+    /* The account page: the instance's key written in, and a policy that admits the instance's Frontend API and nothing wider. */
+    const page = await ask('/account');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /^text\/html/);
+    assert.equal(page.headers.get('cache-control'), 'no-cache');
+    assert(String(page.body).includes(`<meta name="nv-clerk-publishable-key" content="${PUBLISHABLE}">`), 'the page carries the instance\'s publishable key');
+    assert(!String(page.body).includes('__NV_CLERK_PUBLISHABLE_KEY__'));
+    const policy = page.headers.get('content-security-policy');
+    assert(policy.includes(`script-src 'self' ${ISSUER} https://challenges.cloudflare.com https://*.protect.clerk.com;`), policy);
+    assert(policy.includes(`connect-src 'self' ${ISSUER} https://*.protect.clerk.com:*;`), policy);
+    assert.match(policy, /frame-ancestors 'none'/);
+    assert.match(policy, /object-src 'none'/);
+    assert.doesNotMatch(policy, /unsafe-eval/, 'no evaluation');
+    assert.deepEqual([...new Set(policy.match(/[^\s;]*\*[^\s;]*/g))], ['https://*.protect.clerk.com', 'https://*.protect.clerk.com:*'], 'no wildcard beyond Clerk\'s own screening domain');
+    assert.doesNotMatch((await ask('/')).headers.get('content-security-policy'), /clerk/, 'the application keeps its own policy');
+    for (const spelling of ['/account.html', '//account.html', '/build/../account.html', '/%61ccount.html']) {
+      const raw = await ask(spelling);
+      assert.notEqual(raw.status, 200, `${spelling} is not served`);
+      assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${spelling} is not the page`);
+    }
     const now = () => Math.floor(Date.now() / 1000);
     /* Each token its own, as the page asks the provider for a fresh one for every exchange: an RS256 signature of the same claims in the same second is the same token. */
     const token = (sub, sid, extra = {}) => {

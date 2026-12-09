@@ -19,6 +19,8 @@ export interface WebBuild {
   readonly root: string;
   readonly index: string;
   readonly serviceWorker: string;
+  /* The account page (ADR-102), served at /account only where the deployment signs accounts in. */
+  readonly accountPage: string;
   readonly servedAssetsSha256: string;
 }
 
@@ -29,13 +31,15 @@ export function servedAssetsDigest(root: string): string {
 export function loadWebBuild(root: string): WebBuild {
   const indexFile = path.join(root, 'index.html');
   const workerFile = path.join(root, 'sw.js');
-  if (!existsSync(indexFile) || !existsSync(workerFile)) {
+  const accountFile = path.join(root, 'account.html');
+  if (!existsSync(indexFile) || !existsSync(workerFile) || !existsSync(accountFile)) {
     throw new Error(`The browser application is not built (${path.relative(process.cwd(), root) || root}); run npm run build:web`);
   }
   return Object.freeze({
     root,
     index: readFileSync(indexFile, 'utf8'),
     serviceWorker: readFileSync(workerFile, 'utf8'),
+    accountPage: readFileSync(accountFile, 'utf8'),
     servedAssetsSha256: servedAssetsDigest(root)
   });
 }

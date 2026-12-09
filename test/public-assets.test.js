@@ -121,8 +121,18 @@ for (const name of fs.readdirSync(copiedAsWritten).filter(file => file.endsWith(
   const sheets = program.statements.filter(ts.isImportDeclaration).map(node => node.moduleSpecifier.text).filter(name => name.endsWith('.css'))
     .map(name => (name.startsWith('.') ? path.resolve(path.dirname(entry), name) : require.resolve(name)));
   assert(sheets.length >= 2, 'the entry imports its stylesheets');
-  const builtSheets = fs.readdirSync(path.join(built, 'build')).filter(name => name.endsWith('.css'));
+  /* Each page links its own one sheet, and every built sheet is one a page links: the application's, and the account page's (ADR-102). */
+  const linked = page => [...fs.readFileSync(path.join(built, page), 'utf8').matchAll(/<link rel="stylesheet"[^>]*href="\/build\/([^"]+\.css)"/g)].map(match => match[1]);
+  const builtSheets = linked('index.html');
   assert.strictEqual(builtSheets.length, 1, 'the page loads one stylesheet');
+  const accountSheets = linked('account.html');
+  assert.strictEqual(accountSheets.length, 1, 'the account page loads one stylesheet');
+  assert.deepStrictEqual(fs.readdirSync(path.join(built, 'build')).filter(name => name.endsWith('.css')).sort(), [...builtSheets, ...accountSheets].sort(),
+    'every built stylesheet is one a page loads');
+  const accountComments = [];
+  postcss.parse(fs.readFileSync(path.join(built, 'build', accountSheets[0]), 'utf8'))
+    .walkComments(comment => { if (!/^!|@license|@preserve/.test(comment.text.trim())) accountComments.push(comment.text.slice(0, 60)); });
+  assert.deepStrictEqual(accountComments, [], 'the account page\'s stylesheet ships no comment');
   /* Each rule, declaration and at-rule in order, comments aside; asset URLs differ, as the build hashes fonts. */
   const nodes = tree => {
     const out = [];

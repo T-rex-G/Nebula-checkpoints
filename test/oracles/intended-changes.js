@@ -22,10 +22,11 @@ const INTENDED_CHANGES = Object.freeze({
     ['GET /api/account', ['accountSession']],
     ['DELETE /api/account/session', []],
     ['GET /api/workspaces/current', ['accountSession']],
-    ['GET /api/workspaces/:workspaceId', ['accountSession']]
+    ['GET /api/workspaces/:workspaceId', ['accountSession']],
+    ['GET /account', []]
   ].map(([route, guards]) => [route, Object.freeze({
     guards: Object.freeze(guards), publicByPosition: false, heldBy: 'test/account-session-server.test.js',
-    reason: 'An account signs in with an identity provider, holds a session of its own and reads its personal workspace (G1a, ADR-102). ' +
+    reason: 'An account signs in with an identity provider on its own page, holds a session of its own and reads its personal workspace (G1a, ADR-102). ' +
       'Registered only with NV_IDENTITY_PROVIDER=clerk.'
   })]))),
   removedMiddleware: Object.freeze({

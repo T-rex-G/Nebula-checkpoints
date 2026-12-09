@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Sign in — __NV_PRODUCT_NAME__</title>
+<meta name="description" content="Sign in to your __NV_PRODUCT_NAME__ account and open your private workspace.">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0A0A">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F3F3">
+<!-- The server writes the Clerk instance's publishable key here when it serves the page; public by design. -->
+<meta name="nv-clerk-publishable-key" content="__NV_CLERK_PUBLISHABLE_KEY__">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<script src="/theme-boot.js"></script>
+<script type="module" src="/src/account/account-main.ts"></script>
+</head>
+<body class="acct">
+<svg width="0" height="0" aria-hidden="true" focusable="false" class="acct-defs">
+  <defs>
+    <linearGradient id="nvMarkLight" x1="0" y1="0" x2="1" y2="1">
+      <stop class="nvm-light-a" offset="0%" stop-color="#FAFAFA"/><stop class="nvm-light-b" offset="100%" stop-color="#B3B3B3"/>
+    </linearGradient>
+    <linearGradient id="nvMarkDeep" x1="1" y1="0" x2="0" y2="1">
+      <stop class="nvm-deep-a" offset="0%" stop-color="#858585"/><stop class="nvm-deep-b" offset="100%" stop-color="#333333"/>
+    </linearGradient>
+    <symbol id="nvMark" viewBox="28 11 228 218">
+      <path d="M79 25 L40 217 L106 116 Z" fill="url(#nvMarkDeep)"/>
+      <path d="M79 25 L106 116 L171 112 Z" fill="url(#nvMarkLight)"/>
+      <path d="M244 23 L178 124 L205 215 Z" fill="url(#nvMarkDeep)"/>
+      <path d="M178 124 L113 128 L205 215 Z" fill="url(#nvMarkLight)"/>
+    </symbol>
+  </defs>
+</svg>
+<div class="acct-shell">
+  <aside class="acct-lens lens" aria-label="__NV_PRODUCT_NAME__">
+    <a class="acct-brand" href="/" aria-label="__NV_PRODUCT_NAME__ home">
+      <svg class="acct-mark" aria-hidden="true" focusable="false"><use href="#nvMark"/></svg>
+      <span class="acct-word">__NV_PRODUCT_NAME__</span>
+    </a>
+    <div class="acct-lens-body">
+      <p class="acct-eyebrow">Account</p>
+      <p class="acct-claim">One account. One private workspace. Nothing shared until you share it.</p>
+      <ul class="acct-points">
+        <li><span class="acct-point-title">Yours alone</span><span class="acct-point-text">Your workspace is readable by your account and nobody else's.</span></li>
+        <li><span class="acct-point-title">Verified continuously</span><span class="acct-point-text">Your session is confirmed with the identity provider every ten minutes.</span></li>
+        <li><span class="acct-point-title">No repository access</span><span class="acct-point-text">Signing in grants none. GitHub connects separately, when you choose.</span></li>
+      </ul>
+    </div>
+    <p class="acct-lens-foot">Development instance · synthetic accounts only</p>
+  </aside>
+  <main class="acct-main">
+    <div class="acct-panel">
+      <header class="acct-head">
+        <h1 class="acct-title" id="acctTitle" tabindex="-1">Sign in</h1>
+        <p class="acct-lead" id="acctLead">Preparing a secure sign-in.</p>
+      </header>
+      <div class="acct-status" id="acctStatus" role="status" aria-live="polite" hidden></div>
+      <div class="acct-signin" id="acctSignIn" hidden></div>
+      <div class="acct-body" id="acctBody" aria-live="polite"></div>
+      <noscript><p class="acct-note">Signing in needs JavaScript: the identity provider's form runs in the page.</p></noscript>
+    </div>
+  </main>
+</div>
+</body>
+</html>

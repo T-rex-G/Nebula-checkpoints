@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
-const { registerAccountSessionRoutes, ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE } = require('../apps/api/src/modules/identity-access/index.ts');
+const { registerAccountSessionRoutes, ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, accountPageHtml, accountPagePolicy } = require('../apps/api/src/modules/identity-access/index.ts');
 const { readCookie } = require('../apps/api/src/platform/authorization/session-cookie.ts');
 const { sendFailure } = require('../apps/api/src/http/errors.ts');
 
@@ -84,6 +84,25 @@ process.exitCode = 1;
     assert.match(signedIn.setCookie[0], new RegExp(`^${ACCOUNT_COOKIE}=${VALUE}; HttpOnly; SameSite=Strict; Path=/; Max-Age=(359\\d|3600)$`));
     assert.equal((await ask(local.port, 'GET', '/api/account', { cookie: `${ACCOUNT_COOKIE}=${VALUE}` })).status, 200);
   } finally { await local.close(); }
+
+  /* The account page: its key written in once and escaped, its policy the instance's Frontend API and nothing wider. */
+  const template = '<meta name="nv-clerk-publishable-key" content="__NV_CLERK_PUBLISHABLE_KEY__">';
+  assert.equal(accountPageHtml(template, 'pk_test_abc='), '<meta name="nv-clerk-publishable-key" content="pk_test_abc=">');
+  assert.equal(accountPageHtml(template, '"><script>x</script>'), '<meta name="nv-clerk-publishable-key" content="&quot;&gt;&lt;script&gt;x&lt;/script&gt;">');
+  assert.equal(accountPageHtml(template, ''), '<meta name="nv-clerk-publishable-key" content="">', 'without a key the page says sign-in is not set up');
+  assert.throws(() => accountPageHtml('<p>no key</p>', 'pk_test_abc'), /exactly once/);
+  assert.throws(() => accountPageHtml(template + template, 'pk_test_abc'), /exactly once/);
+  const policy = accountPagePolicy('https://fixture.clerk.accounts.dev', true);
+  for (const directive of ["script-src 'self' https://fixture.clerk.accounts.dev https://challenges.cloudflare.com https://*.protect.clerk.com",
+    "connect-src 'self' https://fixture.clerk.accounts.dev https://*.protect.clerk.com:*", "img-src 'self' data: https://img.clerk.com",
+    "frame-src https://challenges.cloudflare.com https://*.protect.clerk.com", "frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'",
+    "form-action 'self'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'", 'upgrade-insecure-requests']) {
+    assert(policy.split('; ').includes(directive), directive);
+  }
+  assert(!accountPagePolicy('https://fixture.clerk.accounts.dev', false).includes('upgrade-insecure-requests'), 'local development is plain HTTP');
+  assert.doesNotMatch(policy, /unsafe-eval/);
+  assert.doesNotMatch(policy.split('; ').find(directive => directive.startsWith('script-src')), /unsafe-inline/, 'no inline script');
+  assert.deepEqual([...new Set(policy.match(/[^\s;]*\*[^\s;]*/g))], ['https://*.protect.clerk.com', 'https://*.protect.clerk.com:*'], 'the only wildcard is Clerk\'s own screening domain');
 
   console.log('account session route checks passed');
   process.exitCode = 0;

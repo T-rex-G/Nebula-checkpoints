@@ -26,7 +26,8 @@ const OUT = path.join(ROOT, 'dist', 'web');
 /* Content-hashed output of the application build. */
 const BUILD_DIR = 'build';
 /* Built on first use instead of on install: see apps/web/src/offline/sw.ts. */
-const NOT_PRECACHED = /^(three\.module|nebula-galaxy|nebula-singularity)-.+\.js$|\.woff2$/;
+/* The account page's own files are served to it alone (ADR-102): the application never needs them offline. */
+const NOT_PRECACHED = /^(three\.module|nebula-galaxy|nebula-singularity)-.+\.js$|^account-.+\.(js|css)$|\.woff2$/;
 const WARMED_FACES = /^(geist-latin-wght-normal|geist-mono-latin-wght-normal|jetbrains-mono-latin-wght-normal)-.+\.woff2$/;
 
 async function buildApplication(vite) {

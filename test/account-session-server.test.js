@@ -117,6 +117,15 @@ async function main() {
       NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
     }, ['./test/fixtures/identity-isolation-fetch.js']);
 
+    /* How the server's connection reached the database is said once it is ready, with no address, role or secret: here plain, as the test service is. */
+    const transports = logs.split('\n').filter(line => line.includes('"event":"database-transport"')).map(line => JSON.parse(line));
+    assert(transports.length >= 1, 'the server says how it reached the database');
+    for (const said of transports) {
+      assert.deepEqual([said.tls, said.protocol, said.cipher, said.verified, said.hostnameChecked], [false, null, null, false, false]);
+      assert(['SCRAM-SHA-256', 'md5', 'cleartext', 'none'].includes(said.authentication), said.authentication);
+      for (const secret of [runtimePassword, ownerPassword, RUNTIME, DATABASE]) assert(!JSON.stringify(said).includes(secret), 'nothing of the connection string is said');
+    }
+
     /* The account page: the instance's key written in, and a policy that admits the instance's Frontend API and nothing wider. */
     const page = await ask('/account');
     assert.equal(page.status, 200);
@@ -279,6 +288,30 @@ async function main() {
     assert.equal((await ask('/api/account', { cookie: B })).status, 401);
     assert.equal((await ask('/api/account/session', { method: 'DELETE', cookie: B })).status, 204);
     assert.equal((await ask('/api/account', { cookie: back.cookie })).status, 200, 'the other account is still signed in');
+
+    /*
+     * 8. Two tabs share the cookie. One confirms the session; the other signs
+     * out with the value it sent before that confirmation's answer reached
+     * the browser -- or a confirmation's answer arrives only after the
+     * sign-out's. Either way the sign-out ends the logical session: the value
+     * the confirmation set opens nothing, whenever it lands.
+     */
+    {
+      const gamma = await ask('/api/account/session', { method: 'POST', body: { token: token('user_fixtureGamma', 'sess_g1') } });
+      assert.equal(gamma.status, 200);
+      const stale = gamma.cookie;
+      const otherTab = await ask('/api/account/session', { method: 'POST', cookie: stale, body: { token: token('user_fixtureGamma', 'sess_g1') } });
+      assert.equal(otherTab.status, 200);
+      assert.equal((await ask('/api/account', { cookie: otherTab.cookie })).status, 200, 'the other tab\'s confirmation is the live value');
+      const staleOut = await ask('/api/account/session', { method: 'DELETE', cookie: stale });
+      assert.deepEqual([staleOut.status, /^nv_account=; .*Max-Age=0$/.test(staleOut.setCookie)], [204, true]);
+      const late = await ask('/api/account', { cookie: otherTab.cookie });
+      assert.deepEqual([late.status, late.body.code], [401, 'ACCOUNT_SIGNED_OUT'], 'the value the confirmation set ends with the sign-out');
+      const reopened = await ask('/api/account/session', { method: 'POST', cookie: otherTab.cookie, body: { token: token('user_fixtureGamma', 'sess_g1', { iat: now() - 2 }) } });
+      assert.deepEqual([reopened.status, reopened.body.code, reopened.setCookie], [401, 'ACCOUNT_SIGNED_OUT', ''], 'and a token issued before the sign-out opens nothing');
+      const gammaPrincipal = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject = 'user_fixtureGamma'`)).rows[0].principal_id;
+      assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gammaPrincipal])).rows[0].n, 0, 'nothing of the session is left');
+    }
 
     console.log('account session server regressions passed');
   } finally {

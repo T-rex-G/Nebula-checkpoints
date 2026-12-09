@@ -65,7 +65,8 @@ function harness(options = {}) {
     },
     migrations,
     onReady: () => { readyCalls += 1; },
-    ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {})
+    ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {}),
+    ...(options.transport ? { transport: client => { calls.push(['transport', client.id]); return options.transport(); } } : {})
   });
   const settle = async (label, answer, fail) => {
     const index = pending.findIndex(item => item.label === label);
@@ -303,6 +304,22 @@ async function main() {
       assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-session-settings', ok: true, differing: [] }]);
       const order = matching.calls.map(call => call[0]).filter(name => ['settings', 'release'].includes(name));
       assert.deepStrictEqual(order.slice(0, 2), ['settings', 'release'], 'read on the client that made the store ready, before it goes back');
+
+      /* How the connection reached the store is said once, from the client that made it ready, and holds no address or secret. */
+      reset();
+      const transported = harness({ mode, transport: () => ({ tls: true, protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', verified: true, hostnameChecked: true, authentication: 'SCRAM-SHA-256-PLUS' }) });
+      const viaTls = transported.lifecycle.ready();
+      await settle(transported);
+      assert.strictEqual(await viaTls, true);
+      const transportSaid = world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-transport').map(entry => ({ ...entry, t: undefined }));
+      assert.deepStrictEqual(transportSaid, [{ t: undefined, event: 'database-transport', tls: true, protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', verified: true, hostnameChecked: true, authentication: 'SCRAM-SHA-256-PLUS' }]);
+      assert.deepStrictEqual(transported.calls.map(call => call[0]).filter(name => ['transport', 'release'].includes(name)).slice(0, 2), ['transport', 'release']);
+      assert(!JSON.stringify(world.logs).includes(URL), 'the database address never reaches the log');
+      reset();
+      const unknown = harness({ mode, transport: () => null });
+      await (async () => { const pending = unknown.lifecycle.ready(); await settle(unknown); assert.strictEqual(await pending, true); })();
+      assert.deepStrictEqual(world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-transport').map(entry => entry.known), [false],
+        'a connection whose transport cannot be read is said to be unknown');
 
       reset();
       const differing = [{ name: 'jit', expected: 'off', actual: 'on' }];

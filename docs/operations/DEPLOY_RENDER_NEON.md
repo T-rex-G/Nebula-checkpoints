@@ -367,6 +367,18 @@ The service reads the same four back each time it becomes ready and logs
 difference stops nothing. On a direct connection before the role is set, the
 one difference is `jit`.
 
+It also logs `database-transport` for the connection that made it ready: whether
+TLS carried it, the protocol and cipher, whether the server's certificate chain
+was verified (`verified`) and checked against the host name the URL names
+(`hostnameChecked`), and how the password was proven (`authentication`). With
+`SCRAM-SHA-256-PLUS` the password proof is bound to that TLS channel, so a party
+that terminated TLS in between could not have completed it. The event names no
+host, role, database or secret. Behind Neon's proxy, `pg_stat_ssl` on the compute
+sees the proxy's own connection, not this one; this event is the service's side.
+The driver names the host to TLS only when the URL gives a host name: given an
+address, it checks the certificate against `localhost`, and the event says
+`hostnameChecked: false`. Use the host name Neon gives.
+
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 
 ## 5. Connect GitHub live events

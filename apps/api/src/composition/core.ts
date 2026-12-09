@@ -33,7 +33,7 @@ import { createGracefulShutdown } from '../platform/lifecycle/graceful-shutdown.
 import { createMutationGateway } from '../platform/mutation-gateway/mutation-gateway.ts';
 import { fetchWithDeadline } from '../platform/network/timed-fetch.ts';
 import { createDatabaseLifecycle } from '../platform/persistence/database-lifecycle.ts';
-import { createDatabasePool } from '../platform/persistence/database-pool.ts';
+import { createDatabasePool, databaseTransport } from '../platform/persistence/database-pool.ts';
 import { loadMigrations, runMigrations, verifyMigrations } from '../platform/persistence/migrations.ts';
 import { readSessionSettings, settingDifferences } from '../platform/persistence/role-settings.ts';
 import { createDurableStores } from '../platform/rate-limit/durable-stores.ts';
@@ -58,7 +58,8 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
     productName: PRODUCT_NAME, eventRetentionDays: env.eventRetentionDays, sessionRetentionDays: env.sessionRetentionDays,
     openPool: createDatabasePool, migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations },
     onReady: () => alphaPrivacyRetention.start(),
-    sessionDifferences: async client => settingDifferences(await readSessionSettings(client))
+    sessionDifferences: async client => settingDifferences(await readSessionSettings(client)),
+    transport: client => databaseTransport(client)
   });
   const { pool, background, ready } = database;
   const { apiRateLimitStore, durableSingleUseStore } = createDurableStores({ databaseConfigured, pool });

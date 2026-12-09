@@ -25,6 +25,7 @@
  * The probe goes on saying mismatch while it looks: it never says waking for
  * a store that has already answered.
  */
+import type { DatabaseTransport } from './database-pool.ts';
 import { databaseReadiness } from './hosted-readiness.ts';
 import type { Migration, MigrationOptions, MigrationVerification } from './migrations.ts';
 import { retentionRules, sweep } from './retention.ts';
@@ -53,6 +54,8 @@ export interface DatabaseLifecycleDeps<P extends LifecyclePool> {
   readonly onReady?: () => void;
   /* Where the session's settings are not the runtime role's (role-settings.ts): read back once the store is ready, and logged. */
   readonly sessionDifferences?: (client: PoolClient) => Promise<readonly SettingDifference[]>;
+  /* How the connection that made the store ready reached it (database-pool.ts): TLS, its verification and the password exchange, logged. */
+  readonly transport?: (client: PoolClient) => DatabaseTransport | null;
 }
 
 export type DatabaseReadiness = ReturnType<typeof databaseReadiness>;
@@ -135,6 +138,13 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     }
   }
 
+  /* How the connection reached the store, said once it is ready: never a host, a user or a secret, which the transport does not hold. */
+  function reportTransport(client: PoolClient): void {
+    if (!deps.transport) return;
+    const transport = deps.transport(client);
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-transport', ...(transport ?? { known: false }) }));
+  }
+
   async function initialize(): Promise<boolean> {
     const client = await pool().connect();
     try {
@@ -156,7 +166,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
           changedCount: verification.changed.length,
           unknownCount: verification.unknown.length
         }));
-        if (verification.ok) await reportSettings(client);
+        if (verification.ok) { reportTransport(client); await reportSettings(client); }
         return verification.ok;
       }
       const result = await deps.migrations.run(client, {
@@ -176,6 +186,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
         migrationMatch: true,
         quotaWarning: false
       });
+      reportTransport(client);
       await reportSettings(client);
       return true;
     } finally { client.release(); }

@@ -195,7 +195,9 @@ async function main() {
     const confirmations = await Promise.all([1, 2].map(() => store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: renewed.sessionValue })));
     assert.equal(new Set(confirmations.map(each => each.sessionValue)).size, 2);
     assert.equal(await store.session(renewed.sessionValue), null);
-    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = ANY($1)', [confirmations.map(each => hashOf(each.sessionValue))])).rows[0].n, 1);
+    assert.deepEqual((await owner.query(`SELECT count(*) FILTER (WHERE verified_until <> '-infinity')::int AS opens, count(*)::int AS kept
+      FROM nv_account_sessions WHERE session_hash = ANY($1)`, [confirmations.map(each => hashOf(each.sessionValue))])).rows[0], { opens: 1, kept: 2 },
+    'one of the two opens the session; the other is kept, replaced, to sign it out with');
     assert.deepEqual(confirmations.map(each => each.expiresAt), [renewed.expiresAt, renewed.expiresAt]);
     const opened2 = await Promise.all(confirmations.map(each => store.session(each.sessionValue)));
     const current = confirmations[opened2.findIndex(Boolean)];

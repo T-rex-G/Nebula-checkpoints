@@ -21,11 +21,18 @@
  * taken one at a time on every instance (a transaction-scoped advisory lock),
  * so each is decided against what the last one left.
  *
- * Signing out ends the logical session: every row of its provider session.
- * It also marks the provider session signed out here at that moment, and a
- * token of that provider session issued before the mark is refused while it
- * could still be accepted: an exchange already on its way when the person
- * signed out cannot open the session again.
+ * A value a confirmation replaced opens nothing from then on, but it still
+ * names its logical session: the browser that held it -- a tab whose cookie
+ * was sent before another tab's confirmation reached it, a confirmation whose
+ * answer was lost -- can still sign that session out. Its row stays, marked
+ * replaced, until the session's own end, the newest few of each session only.
+ *
+ * Signing out ends the logical session: every row of its provider session,
+ * whichever of its values, live or replaced, the browser sent. It also marks
+ * the provider session signed out here at that moment, and a token of that
+ * provider session issued before the mark is refused while it could still be
+ * accepted: an exchange already on its way when the person signed out cannot
+ * open the session again.
  *
  * A session is used while three things hold: its principal is active in the
  * epoch the session was issued in, it has not reached its end, and the
@@ -70,6 +77,14 @@ const SESSION_LOCK_SPACE = 1853252979;
 const SIGNED_OUT_MARK_SECONDS = 300 + 5 + TOKEN_GUARD_GRACE_SECONDS;
 /* A token issued this close after a sign-out is taken as issued before it: the provider's clock and the database's may disagree. */
 const SIGNED_OUT_SKEW_SECONDS = 5;
+/*
+ * A value a confirmation replaced is kept with this verification time, which
+ * no session ever has: it opens nothing and is never confirmed, and it still
+ * names its logical session to a sign-out. Its last use is when it was
+ * replaced; the newest REPLACED_KEPT of a logical session are kept.
+ */
+const REPLACED = `'-infinity'::timestamptz`;
+export const REPLACED_KEPT = 16;
 /* The single-use guard's key for a provider session's sign-out mark. A token never holds a unit separator, so no token's key is one of these. */
 const signedOutKey = (principalId: string, providerSession: string) => guardKeyFor('account-token', `signed-out\u001f${principalId}\u001f${providerSession}`);
 
@@ -238,15 +253,21 @@ export function createAccountSessions(deps: AccountSessionDeps) {
       /* The provider session's live logical session, if it has one. */
       const live = text(rowsOf(await client.query(
         `SELECT session_hash FROM nv_account_sessions
-          WHERE principal_id = $1 AND session_epoch = $2 AND provider_session = $3 AND expires_at > now()
+          WHERE principal_id = $1 AND session_epoch = $2 AND provider_session = $3 AND expires_at > now() AND verified_until <> ${REPLACED}
           ORDER BY created_at LIMIT 1 FOR UPDATE`,
         [principalId, admitted.sessionEpoch, providerSession]))[0], 'session_hash');
-      /* Any other session the browser held ends: a sign-in as someone else, or in another provider session, leaves nothing open behind it. */
-      if (presented && presented !== live) await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
+      /*
+       * Any other session the browser held ends: a sign-in as someone else, or in another provider session, leaves nothing open behind it.
+       * A value of this provider session is this session's own, replaced below or before, and kept to sign it out.
+       */
+      if (presented && presented !== live) {
+        await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1 AND NOT (principal_id = $2 AND provider_session = $3)',
+          [presented, principalId, providerSession]);
+      }
       const sessionValue = newAccountSessionValue();
       const sessionHash = accountSessionHash(sessionValue);
       if (live) {
-        /* Confirmed under a new value, keeping its start and its end: every earlier value stops working now, not when the session ends. */
+        /* Confirmed under a new value, keeping its start and its end: every earlier value stops opening it now, not when the session ends. */
         const renewed = rowsOf(await client.query(
           `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
                                            created_at, verified_until, expires_at)
@@ -255,8 +276,16 @@ export function createAccountSessions(deps: AccountSessionDeps) {
              FROM nv_account_sessions WHERE session_hash = $1
            RETURNING expires_at, verified_until`,
           [live, sessionHash, verifiedSeconds]))[0];
-        await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 AND session_hash <> $3',
+        /* The values it replaces are kept, opening nothing, to sign it out with: the newest few, until the session's end. */
+        await client.query(
+          `UPDATE nv_account_sessions SET verified_until = ${REPLACED}, last_seen_at = now()
+            WHERE principal_id = $1 AND provider_session = $2 AND session_hash <> $3 AND verified_until <> ${REPLACED}`,
           [principalId, providerSession, sessionHash]);
+        await client.query(
+          `DELETE FROM nv_account_sessions WHERE session_hash IN (
+             SELECT session_hash FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 AND verified_until = ${REPLACED}
+              ORDER BY last_seen_at DESC, session_hash OFFSET $3)`,
+          [principalId, providerSession, REPLACED_KEPT]);
         return { account, sessionValue, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
       }
       /* A new logical session; whatever the provider session left behind (an ended one, one of an earlier epoch) goes first. */
@@ -284,7 +313,7 @@ export function createAccountSessions(deps: AccountSessionDeps) {
               s.last_seen_at < now() - make_interval(secs => $2) AS stale
          FROM nv_account_sessions s
          JOIN nv_identity_principals p ON p.principal_id = s.principal_id AND p.status = 'active' AND p.session_epoch = s.session_epoch
-        WHERE s.session_hash = $1 AND s.expires_at > now()`, [hash, SEEN_EVERY_SECONDS]))[0];
+        WHERE s.session_hash = $1 AND s.expires_at > now() AND s.verified_until <> ${REPLACED}`, [hash, SEEN_EVERY_SECONDS]))[0];
     if (!row) return null;
     if (read(row, 'stale') === true) {
       try {
@@ -302,11 +331,11 @@ export function createAccountSessions(deps: AccountSessionDeps) {
   }
 
   /*
-   * Ends the logical session a browser's value belongs to: every row of its
-   * provider session, under the principal's lock, so a confirmation of the
-   * same session on another instance either finished before (and its row is
-   * ended here) or waits and then meets the mark. Ending one that is gone
-   * already is not an error.
+   * Ends the logical session a browser's value belongs to, the value live or
+   * replaced: every row of its provider session, under the principal's lock,
+   * so a confirmation of the same session on another instance either finished
+   * before (and the value it set is ended here) or waits and then meets the
+   * mark. Ending one that is gone already is not an error.
    */
   async function signOut(value: unknown): Promise<boolean> {
     const hash = accountSessionHash(value);

@@ -134,7 +134,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
     }
   });
 
-  /* Signing out needs no live session: a stale or lapsed one is ended all the same, and the cookie goes either way. */
+  /* Signing out needs no live session: one whose value was replaced since, or that asks to be confirmed, is ended all the same, and the cookie goes either way. */
   app.delete('/api/account/session', async (req: Request, res: Response) => {
     try {
       await deps.sessions.signOut(deps.readCookie(req, cookieName()));

@@ -24,6 +24,9 @@
  *   sign-out   signing out ends the server's session -- a copy of the cookie
  *              taken before is refused -- and Clerk's
  *   binding    signing in again opens the same workspace
+ *   two tabs   a sign-out sent with a value another tab's confirmation has
+ *              replaced still ends the session: the value that confirmation
+ *              set opens nothing afterwards
  *   browser    no policy violation and no page error along the way
  *
  * Synthetic accounts only: each address must be a Clerk test address
@@ -179,6 +182,8 @@ async function run(options, deps = {}) {
         const response = await outsider.get(path, { headers: { cookie: `${cookieName}=${value}` }, maxRedirects: 0 });
         return response.status();
       };
+      /* A sign-out sent as another tab would send it, with the value given. */
+      const signOutWith = async value => (await outsider.delete('/api/account/session', { headers: { cookie: `${cookieName}=${value}` }, maxRedirects: 0 })).status();
       /* A confirmation sent as another tab would send it, with the value given: what it answered and the value it set, read from its own answer. */
       const confirmWith = async (value, token) => {
         const tab = await request.newContext({ baseURL: options.origin, ...(proxy ? { proxy } : {}), extraHTTPHeaders: APP_HEADER });
@@ -193,7 +198,7 @@ async function run(options, deps = {}) {
       };
       /* The browser holds the value given, as it would had it set it. */
       const holdValue = value => context.addCookies([{ name: cookieName, value, url: options.origin, httpOnly: true, sameSite: 'Strict', secure: Boolean(options.secure) }]);
-      return { context, page, call, cookie, signIn, freshToken, withCookie, confirmWith, holdValue };
+      return { context, page, call, cookie, signIn, freshToken, withCookie, signOutWith, confirmWith, holdValue };
     }
 
     /* Alpha signs in: its workspace, as the page shows it and as the server names it. */
@@ -266,6 +271,26 @@ async function run(options, deps = {}) {
     /* Signing in again opens the same workspace: the account is bound to its provider subject, not to a session. */
     const again2 = await alpha.signIn();
     check('binding: signing in again opens the same workspace', again2 === alphaWorkspace, '');
+
+    /*
+     * Two tabs: one confirms the session while the other signs out with the
+     * value it held before that confirmation reached it. The sign-out ends the
+     * session; the value the confirmation set opens nothing, and a token issued
+     * before the sign-out opens nothing either.
+     */
+    const stale = await alpha.cookie();
+    const before2 = await alpha.freshToken();
+    /* Tokens minted in the same second carry the same claims and so the same signature: the other tab's is minted a second later. */
+    await alpha.page.waitForTimeout(1100);
+    const otherToken = await alpha.freshToken();
+    const otherTab = stale && otherToken !== before2 ? await alpha.confirmWith(stale.value, otherToken) : { status: 0, value: '' };
+    const liveBefore = otherTab.value ? await alpha.withCookie(otherTab.value, '/api/account') : 0;
+    const staleOut = stale ? await alpha.signOutWith(stale.value) : 0;
+    const liveAfter = otherTab.value ? await alpha.withCookie(otherTab.value, '/api/account') : 0;
+    const reopened = await alpha.confirmWith(otherTab.value, before2);
+    check('two tabs: a sign-out with a value another tab\'s confirmation replaced ends the session',
+      otherTab.status === 200 && liveBefore === 200 && staleOut === 204 && liveAfter === 401 && reopened.status === 401 && !reopened.value,
+      `confirmation ${otherTab.status}, its value before ${liveBefore}, stale sign-out ${staleOut}, its value after ${liveAfter}, earlier token ${reopened.status}`);
 
     await beta.page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await beta.page.locator('#acctTitle', { hasText: 'Sign in to' }).waitFor({ timeout: STEP_TIMEOUT_MS });

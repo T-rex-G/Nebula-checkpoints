@@ -214,6 +214,22 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     return running;
   }
 
+  /*
+   * Whether the provider ended this browser's sign-in. Clerk forgets its
+   * session in the page even when the provider never heard the sign-out (its
+   * call failed, and it says nothing), and the provider then signs the page
+   * in again on the next load. So the provider's own list of the sessions
+   * signed in on this browser is read again, and only an empty one confirms
+   * it. A read that cannot reach the provider leaves the list as it was, which
+   * still names the session: that is not a confirmation either.
+   */
+  async function providerEnded(): Promise<boolean> {
+    if (!deps.clerk.client) return false;
+    try { await deps.clerk.client.reload(); } catch { /* the list is then what the page last had */ }
+    const listed = deps.clerk.client?.signedInSessions;
+    return !deps.clerk.session && Array.isArray(listed) && listed.length === 0;
+  }
+
   /* Ends the server's session and then Clerk's, and says which did not end if either did not; one sign-out at a time. */
   function signOut(): Promise<void> {
     if (signingOut) return signingOut;
@@ -234,7 +250,7 @@ export function createAccountFlow(deps: AccountFlowDeps) {
       try {
         /* With a callback Clerk stays on this page rather than navigating, so its outcome can be reported. */
         await deps.clerk.signOut(() => undefined);
-        provider = !deps.clerk.session;
+        provider = await providerEnded();
       } catch { provider = false; }
       exchangedFor = null;
       if (server && provider) {

@@ -49,12 +49,26 @@ function fixture({ session = null, intent = false } = {}) {
       return gate.promise;
     }
   });
+  /* What the provider holds for this browser, and what the page's copy of it lists until it is read again. */
+  const provider = new Set(session ? [session] : []);
+  const client = {
+    signedInSessions: [...provider],
+    reloadUnreachable: false,
+    /* A client whose shape no longer carries the list: nothing then confirms the provider's part. */
+    listMissing: false,
+    async reload() { calls.push(['clerk.reload']); if (!client.reloadUnreachable) client.signedInSessions = client.listMissing ? undefined : [...provider]; }
+  };
   const clerk = {
     session: session ? sessionOf(session) : null,
+    client,
     get user() { return this.session ? { id: users[this.session.id], primaryEmailAddress: { emailAddress: `${users[this.session.id]}@example.com` } } : null; },
     signOutFails: false,
     /* clerk-js swallows a network failure while it removes the session: the call resolves and the session is still there. */
     signOutSwallows: false,
+    /* What clerk-js 6.50.1 was seen to do in a real browser when its sign-out call failed: it resolves and forgets the session in the page, while the provider keeps it and the client still lists it. */
+    signOutForgets: false,
+    /* Another tab of this browser signs in at the moment of the sign-out: the provider lists a session this page has not seen. */
+    signsInElsewhere: false,
     async load() {},
     mountSignIn() {},
     unmountSignIn() {},
@@ -64,9 +78,15 @@ function fixture({ session = null, intent = false } = {}) {
       if (clerk.signOutFails) throw new Error('provider unreachable');
       if (clerk.signOutSwallows) return;
       clerk.session = null;
+      if (!clerk.signOutForgets) { provider.clear(); client.signedInSessions = []; }
+      if (clerk.signsInElsewhere) provider.add('sess_b');
       if (typeof callback === 'function') await callback();
     },
-    emit(id) { clerk.session = id ? sessionOf(id) : null; for (const listener of listeners) listener({ session: clerk.session }); }
+    emit(id) {
+      clerk.session = id ? sessionOf(id) : null;
+      if (id) { provider.add(id); client.signedInSessions = [...provider]; }
+      for (const listener of listeners) listener({ session: clerk.session });
+    }
   };
   const api = (method, path, payload) => {
     calls.push([method, path, payload && payload.token]);
@@ -113,6 +133,10 @@ process.exitCode = 1;
     ['server unreachable', new TypeError('Failed to fetch'), true, 'sign-out-failed:server-failed/clerk-ok'],
     ['Clerk refuses', NO_CONTENT, false, 'sign-out-failed:server-ok/clerk-failed'],
     ['Clerk resolves but keeps its session', NO_CONTENT, 'swallows', 'sign-out-failed:server-ok/clerk-failed'],
+    ['Clerk forgets its session in the page but the provider keeps it', NO_CONTENT, 'forgets', 'sign-out-failed:server-ok/clerk-failed'],
+    ['Clerk forgets its session and the provider cannot be read again', NO_CONTENT, 'forgets-unreachable', 'sign-out-failed:server-ok/clerk-failed'],
+    ['the provider lists a session this page had not seen', NO_CONTENT, 'elsewhere', 'sign-out-failed:server-ok/clerk-failed'],
+    ['Clerk\'s client no longer says which sessions it holds', NO_CONTENT, 'unlisted', 'sign-out-failed:server-ok/clerk-failed'],
     ['both fail', new TypeError('Failed to fetch'), false, 'sign-out-failed:server-failed/clerk-failed']
   ]) {
     const f = fixture({ session: 'sess_a' });
@@ -121,6 +145,10 @@ process.exitCode = 1;
     assert.deepEqual(f.states, ['opening', 'signed-in:user_fixtureAlpha'], label);
     f.clerk.signOutFails = provider === false;
     f.clerk.signOutSwallows = provider === 'swallows';
+    f.clerk.signOutForgets = String(provider).startsWith('forgets');
+    f.clerk.client.reloadUnreachable = provider === 'forgets-unreachable';
+    f.clerk.signsInElsewhere = provider === 'elsewhere';
+    f.clerk.client.listMissing = provider === 'unlisted';
     f.states.length = 0;
     const out = f.flow.signOut();
     await tick();
@@ -141,6 +169,10 @@ process.exitCode = 1;
       /* Trying again finishes it. */
       f.clerk.signOutFails = false;
       f.clerk.signOutSwallows = false;
+      f.clerk.signOutForgets = false;
+      f.clerk.client.reloadUnreachable = false;
+      f.clerk.signsInElsewhere = false;
+      f.clerk.client.listMissing = false;
       const retry = f.flow.signOut();
       await f.del(NO_CONTENT); await retry;
       assert.equal(f.states.at(-1), 'signed-out', `${label}: trying again finishes the sign-out`);

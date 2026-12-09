@@ -49,7 +49,8 @@ function fixture({ session = null, answers = [] } = {}) {
     mountSignIn() {},
     unmountSignIn() {},
     addListener(listener) { listeners.push(listener); },
-    async signOut(callback) { calls.push(['clerk.signOut']); clerk.session = null; if (typeof callback === 'function') await callback(); },
+    client: { signedInSessions: session ? [session] : [], async reload() {} },
+    async signOut(callback) { calls.push(['clerk.signOut']); clerk.session = null; clerk.client.signedInSessions = []; if (typeof callback === 'function') await callback(); },
     emit(id) { clerk.session = id ? sessionOf(id) : null; for (const listener of listeners) listener({ session: clerk.session }); }
   };
   const queue = [...answers];

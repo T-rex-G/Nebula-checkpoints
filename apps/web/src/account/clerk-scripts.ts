@@ -41,9 +41,16 @@ export interface ClerkUserLike {
   readonly primaryEmailAddress?: { readonly emailAddress?: string } | null;
   readonly fullName?: string | null;
 }
+/* This browser's client at the provider: the sessions signed in on it, read again from the provider on reload. */
+export interface ClerkClientLike {
+  reload(): Promise<unknown>;
+  readonly signedInSessions?: readonly unknown[];
+}
+
 export interface ClerkLike {
   load(options?: unknown): Promise<unknown>;
   readonly session?: ClerkSessionLike | null;
+  readonly client?: ClerkClientLike | null;
   readonly user?: ClerkUserLike | null;
   mountSignIn(node: HTMLElement, props?: unknown): void;
   unmountSignIn(node: HTMLElement): void;

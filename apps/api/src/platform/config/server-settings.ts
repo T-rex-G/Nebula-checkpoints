@@ -21,7 +21,7 @@
  */
 import { deriveKey, deriveSecret, KEY_PURPOSES } from '../crypto/key-derivation.ts';
 import {
-  loadAlphaAccessConfig, loadGithubAppConfig, loadHostedAlphaLimits, normalizeDatabaseUrl, normalizeGovernanceRuntimeFailureMode
+  loadAccountIdentityConfig, loadAlphaAccessConfig, loadGithubAppConfig, loadHostedAlphaLimits, normalizeDatabaseUrl, normalizeGovernanceRuntimeFailureMode
 } from './config.ts';
 import type { HostedAlphaLimits } from '../persistence/hosted-readiness.ts';
 
@@ -139,6 +139,8 @@ export interface ServerSettings {
   readonly staleUploadHours: number;
   readonly databaseUrl: string;
   readonly alphaAccess: ReturnType<typeof loadAlphaAccessConfig>;
+  /* How accounts sign in: off, or with an identity provider (G1a). */
+  readonly accountIdentity: ReturnType<typeof loadAccountIdentityConfig>;
   readonly eventRetentionDays: number;
   readonly sessionRetentionDays: number;
   /* The governance audit's own key, from its own secret when one is configured. */
@@ -164,6 +166,7 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   const staleUploadHours = hostedLimits?.staleUploadHours ?? clamped(env.NV_STALE_UPLOAD_HOURS, 6, 1, 72);
   const databaseUrl = normalizeDatabaseUrl(env.DATABASE_URL || '', { production, insecure: env.NV_DB_INSECURE === '1' });
   const alphaAccess = loadAlphaAccessConfig(env, { databaseUrl });
+  const accountIdentity = loadAccountIdentityConfig(env, { databaseUrl, alphaMode: alphaAccess.mode });
   const eventRetentionDays = hostedLimits?.eventRetentionDays ?? clamped(env.NV_EVENT_RETENTION_DAYS, 90, 7, 730);
   const sessionRetentionDays = hostedLimits?.sessionRetentionDays ?? clamped(env.NV_SESSION_RETENTION_DAYS, 35, 7, 365);
   const auditSecret = env.NV_GOVERNANCE_AUDIT_SECRET;
@@ -174,7 +177,7 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   return Object.freeze({
     githubApp, governanceRuntimeFailureMode, hostedLimits, publicAlphaLimits,
     gitDataMaxMb, nativePushMaxMb, uploadMaxMb, uploadConcurrency, uploadTimeoutMinutes, staleUploadHours,
-    databaseUrl, alphaAccess, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
+    databaseUrl, alphaAccess, accountIdentity, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
     liveClientsPerRepo: hostedLimits?.liveClientsPerRepo ?? clamped(env.NV_LIVE_CLIENTS_PER_REPO, 5, 1, 20),
     liveClientsTotal: hostedLimits?.liveClientsTotal ?? clamped(env.NV_LIVE_CLIENTS_TOTAL, 100, 10, 500),
     oauth: Object.freeze({ clientId: (env.GITHUB_CLIENT_ID || '').trim(), clientSecret: (env.GITHUB_CLIENT_SECRET || '').trim() }),

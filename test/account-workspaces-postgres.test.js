@@ -1,0 +1,239 @@
+'use strict';
+
+/*
+ * An account's personal workspace and session (036), on a real PostgreSQL,
+ * as the runtime role the service connects as (ADR-101).
+ *
+ *   - A sign-in is exchanged once. The same token a second time is refused.
+ *   - A provider subject is bound to one principal, which has exactly one
+ *     personal workspace, however many sign-ins race to make it.
+ *   - One account cannot read another's workspace: not through the store, not
+ *     by a query that forgets to say whose it is, not by writing a row in the
+ *     other's name. A personal workspace has no member but its owner.
+ *   - A session is used only while its principal is active in the epoch it
+ *     was issued in, until its end, and asks for a fresh token when the
+ *     provider's session was last shown alive too long ago. Suspension and
+ *     an operator's sign-out end it in the same transaction.
+ *   - The service changes and ends no workspace, and keeps no session past
+ *     its end.
+ *
+ * Run once against each PostgreSQL version the service supports; it names the
+ * version it ran on. Every account, token and credential here is synthetic.
+ */
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const { Client, Pool } = require('pg');
+const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
+const { createIdentityDirectory, createAccountSessions, accountScopeKey } = require('../apps/api/src/modules/identity-access/index.ts');
+const grantsTool = require('../scripts/db-role-grants.js');
+
+const root = path.join(__dirname, '..');
+const ADMIN = process.env.NV_TEST_DATABASE_URL;
+assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+const tag = crypto.randomBytes(5).toString('hex');
+const DATABASE = `nv_account_ws_${tag}`;
+const OWNER = `nv_aw_owner_${tag}`;
+const RUNTIME = `nv_aw_runtime_${tag}`;
+const AUTHORITY = 'fixture-account.clerk.accounts.dev';
+const secretOf = () => crypto.randomBytes(18).toString('hex');
+const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `/${DATABASE}`; url.username = role; url.password = password; url.searchParams.set('sslmode', 'disable'); return url.toString(); };
+const decided = { actor: 'fixture-operator', reason: 'decided in the account workspace regression' };
+const refusedAs = (code, pattern) => error => { assert.equal(error.code, code, error.message); if (pattern) assert.match(String(error.message), pattern); return true; };
+const token = () => `fixture.${crypto.randomBytes(24).toString('base64url')}.token`;
+const signInOf = (subject, providerSession) => ({ authority: AUTHORITY, subject, providerSession, tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 });
+
+async function onAdmin(work) { const admin = new Client({ connectionString: ADMIN }); await admin.connect(); try { return await work(admin); } finally { await admin.end(); } }
+
+async function main() {
+  const [ownerPassword, runtimePassword] = [secretOf(), secretOf()];
+  let owner;
+  let runtime;
+  const version = await onAdmin(async admin => {
+    await admin.query(`CREATE ROLE ${OWNER} LOGIN PASSWORD '${ownerPassword}' NOSUPERUSER CREATEROLE`);
+    await admin.query(`CREATE DATABASE ${DATABASE} OWNER ${OWNER}`);
+    return (await admin.query('SHOW server_version')).rows[0].server_version;
+  });
+  try {
+    owner = new Pool({ connectionString: urlAs(OWNER, ownerPassword), max: 3 });
+    owner.on('error', () => {});
+    const migrator = await owner.connect();
+    await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null });
+    migrator.release();
+    await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
+    for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
+    runtime = new Pool({ connectionString: urlAs(RUNTIME, runtimePassword), max: 10 });
+    runtime.on('error', () => {});
+
+    /* 1. The runtime role holds what it should on the new tables and nothing more, and every function reads the schema's own tables. */
+    const standing = await readRuntimeStanding(runtime);
+    assert.deepEqual(runtimeDifferences(standing), { excess: [], missing: [] });
+    assert.deepEqual(standing.tables.nv_account_workspaces, ['SELECT', 'INSERT']);
+    assert.deepEqual(standing.tables.nv_account_workspace_members, ['SELECT', 'INSERT']);
+    assert.deepEqual(standing.tables.nv_account_sessions, ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
+    assert.equal(standing.functionsReadingTheSessionPath, 0);
+    assert.deepEqual((await owner.query(`SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname IN ('nv_account_workspaces','nv_account_workspace_members','nv_account_sessions') ORDER BY relname`)).rows,
+      [{ relname: 'nv_account_sessions', relrowsecurity: false, relforcerowsecurity: false },
+        { relname: 'nv_account_workspace_members', relrowsecurity: true, relforcerowsecurity: false },
+        { relname: 'nv_account_workspaces', relrowsecurity: true, relforcerowsecurity: false }]);
+
+    const directory = createIdentityDirectory({ pool: () => runtime });
+    const operator = createIdentityDirectory({ pool: () => owner });
+    const guards = new SingleUseStore({ pool: runtime });
+    const store = createAccountSessions({ pool: () => runtime, directory, guards });
+
+    /* 2. A sign-in is exchanged once, and binds the provider's subject to one principal with one personal workspace. */
+    const firstToken = token();
+    const alpha = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: firstToken });
+    assert.match(alpha.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.deepEqual([alpha.account.provider, alpha.account.authority, alpha.account.subject, alpha.account.workspace.kind, alpha.account.workspace.role],
+      ['clerk', AUTHORITY, 'user_fixtureAlpha', 'personal', 'owner']);
+    await assert.rejects(store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: firstToken }), refusedAs('ACCOUNT_TOKEN_USED'));
+    assert.deepEqual((await owner.query(`SELECT provider, authority, subject, login FROM nv_external_identities WHERE principal_id = $1`, [alpha.account.principalId])).rows,
+      [{ provider: 'clerk', authority: AUTHORITY, subject: 'user_fixtureAlpha', login: 'user_fixtureAlpha' }]);
+    assert.deepEqual((await owner.query(`SELECT scope_key, state, connection FROM nv_identity_scopes WHERE principal_id = $1`, [alpha.account.principalId])).rows,
+      [{ scope_key: accountScopeKey({ authority: AUTHORITY, subject: 'user_fixtureAlpha' }), state: 'owned', connection: 'account:user_fixtureAlpha' }]);
+    const again = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha2'), token: token() });
+    assert.deepEqual([again.account.principalId, again.account.workspace.workspaceId], [alpha.account.principalId, alpha.account.workspace.workspaceId],
+      'signing in again is the same principal in the same workspace');
+    assert.notEqual(again.sessionValue, alpha.sessionValue);
+    /* The same subject under another issuer is another account. */
+    const elsewhere = await store.signIn({ signIn: { ...signInOf('user_fixtureAlpha', 'sess_alpha3'), authority: 'other-fixture.clerk.accounts.dev' }, token: token() });
+    assert.notEqual(elsewhere.account.principalId, alpha.account.principalId);
+
+    /* 3. Many sign-ins of a new account at once make one principal, one workspace and one membership. */
+    const raced = await Promise.all(Array.from({ length: 8 }, (_, n) => store.signIn({ signIn: signInOf('user_fixtureGamma', `sess_gamma${n}`), token: token() })));
+    assert.equal(new Set(raced.map(each => each.account.principalId)).size, 1);
+    assert.equal(new Set(raced.map(each => each.account.workspace.workspaceId)).size, 1);
+    const gamma = raced[0].account;
+    assert.deepEqual((await owner.query(`SELECT (SELECT count(*) FROM nv_account_workspaces WHERE owner_principal_id = $1)::int AS workspaces,
+      (SELECT count(*) FROM nv_account_workspace_members WHERE principal_id = $1)::int AS memberships,
+      (SELECT count(*) FROM nv_account_sessions WHERE principal_id = $1)::int AS sessions`, [gamma.principalId])).rows[0], { workspaces: 1, memberships: 1, sessions: 8 });
+
+    /* 4. One account does not read another's workspace. */
+    const beta = await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta1'), token: token() });
+    const [A, B] = [alpha.account, beta.account];
+    assert.deepEqual(await store.workspace(A.principalId, A.workspace.workspaceId), A.workspace);
+    assert.equal(await store.workspace(A.principalId, B.workspace.workspaceId), null, 'another account\'s workspace reads as none');
+    assert.equal(await store.workspace(A.principalId, crypto.randomUUID()), null, 'as does one that does not exist');
+    assert.equal(await store.workspace(A.principalId, 'not-a-workspace'), null);
+    const as = async (principalId, work) => {
+      const client = await runtime.connect();
+      try {
+        await client.query('BEGIN');
+        if (principalId) await client.query(`SELECT set_config('nv.request_principal', $1, true)`, [principalId]);
+        return await work(client);
+      } finally { await client.query('ROLLBACK').catch(() => {}); client.release(); }
+    };
+    assert.equal(await as(null, async client => (await client.query('SELECT count(*)::int AS n FROM nv_account_workspaces')).rows[0].n), 0, 'a query made for nobody reads no workspace');
+    assert.equal(await as(null, async client => (await client.query('SELECT count(*)::int AS n FROM nv_account_workspace_members')).rows[0].n), 0);
+    assert.deepEqual(await as(A.principalId, async client => (await client.query('SELECT workspace_id FROM nv_account_workspaces')).rows.map(row => row.workspace_id)),
+      [A.workspace.workspaceId], 'a query that forgets whose workspace it wants reads only the request\'s own');
+    assert.equal(await as(A.principalId, async client => (await client.query('SELECT count(*)::int AS n FROM nv_account_workspaces WHERE workspace_id = $1', [B.workspace.workspaceId])).rows[0].n), 0);
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_workspaces')).rows[0].n, 4, 'the owner\'s role is not subject to the rule');
+    await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) VALUES ($1, 'personal', $2)`, [crypto.randomUUID(), B.principalId])),
+      refusedAs('42501', /row-level security/), 'no workspace is made in another\'s name');
+    await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role) VALUES ($1, $2, 'owner')`, [B.workspace.workspaceId, A.principalId])),
+      refusedAs('23503'), 'no account joins another\'s personal workspace');
+    await assert.rejects(as(B.principalId, client => client.query(`INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role) VALUES ($1, $2, 'owner')`, [A.workspace.workspaceId, A.principalId])),
+      refusedAs('42501', /row-level security/));
+    await assert.rejects(owner.query(`INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role) VALUES ($1, $2, 'owner')`, [A.workspace.workspaceId, B.principalId]),
+      refusedAs('23503'), 'a personal workspace has no member but its owner, whoever writes the row');
+    await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) VALUES ($1, 'personal', $2)`, [crypto.randomUUID(), A.principalId])),
+      refusedAs('23505'), 'and a principal has one personal workspace');
+    await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) VALUES ($1, 'team', $2)`, [crypto.randomUUID(), A.principalId])), refusedAs('23514'));
+
+    /* 5. The service changes and ends no workspace; the owner's role ends one by decision and changes none. */
+    await assert.rejects(as(A.principalId, client => client.query('UPDATE nv_account_workspaces SET created_at = now()')), refusedAs('42501'));
+    await assert.rejects(as(A.principalId, client => client.query('DELETE FROM nv_account_workspaces')), refusedAs('42501'));
+    await assert.rejects(as(A.principalId, client => client.query('DELETE FROM nv_account_workspace_members')), refusedAs('42501'));
+    await assert.rejects(owner.query('UPDATE nv_account_workspaces SET kind = kind WHERE workspace_id = $1', [A.workspace.workspaceId]), refusedAs('23000', /NV_WORKSPACE_IMMUTABLE/));
+    await assert.rejects(owner.query(`UPDATE nv_account_workspace_members SET role = 'owner' WHERE workspace_id = $1`, [A.workspace.workspaceId]), refusedAs('23000', /NV_WORKSPACE_IMMUTABLE/));
+
+    /* 6. A session: read, verified again in place, never lengthened, never moved to another principal or epoch. */
+    const opened = await store.session(alpha.sessionValue);
+    assert.deepEqual([opened.principalId, opened.workspaceId, opened.providerSession, opened.verified], [A.principalId, A.workspace.workspaceId, 'sess_alpha1', true]);
+    assert.equal(await store.session('x'.repeat(43)), null);
+    assert.equal(await store.session('not a session'), null);
+    const hashOf = value => (crypto.createHash('sha256').update(`nv-account-session/v1\u001f${value}`, 'utf8').digest('hex'));
+    const alphaHash = hashOf(alpha.sessionValue);
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].n, 1, 'the row keeps the value\'s digest, under the session\'s own domain');
+    await assert.rejects(runtime.query('UPDATE nv_account_sessions SET principal_id = $2 WHERE session_hash = $1', [alphaHash, B.principalId]), refusedAs('23000', /NV_ACCOUNT_SESSION_IMMUTABLE/));
+    await assert.rejects(runtime.query('UPDATE nv_account_sessions SET session_epoch = session_epoch + 1 WHERE session_hash = $1', [alphaHash]), refusedAs('23000', /NV_ACCOUNT_SESSION_IMMUTABLE/));
+    await assert.rejects(runtime.query(`UPDATE nv_account_sessions SET expires_at = expires_at + interval '1 day', verified_until = verified_until WHERE session_hash = $1`, [alphaHash]),
+      refusedAs('23000', /NV_ACCOUNT_SESSION_LIFETIME/));
+    await assert.rejects(runtime.query(
+      `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+       VALUES (repeat('a', 64), $1, 7, $2, 'clerk', $3, 'sess_forged', now() + interval '1 minute', now() + interval '1 hour')`, [A.principalId, A.workspace.workspaceId, AUTHORITY]),
+    refusedAs('23514', /NV_ACCOUNT_SESSION_STANDING/), 'no session in an epoch the principal is not in');
+    await assert.rejects(runtime.query(
+      `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+       VALUES (repeat('b', 64), $1, 0, $2, 'clerk', $3, 'sess_forged', now() + interval '1 minute', now() + interval '1 hour')`, [A.principalId, B.workspace.workspaceId, AUTHORITY]),
+    refusedAs('23503'), 'no session in a workspace the principal is not a member of');
+
+    /* The provider's session not shown alive within the window: the session asks for a fresh token, and one verifies it again in place. */
+    await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [alphaHash]);
+    assert.equal((await store.session(alpha.sessionValue)).verified, false);
+    const before = (await owner.query('SELECT expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].expires_at;
+    const renewed = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: alpha.sessionValue });
+    assert.equal(renewed.sessionValue, null, 'the browser keeps its value');
+    assert.equal((await store.session(alpha.sessionValue)).verified, true);
+    assert.equal((await owner.query('SELECT expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].expires_at.getTime(), before.getTime(), 'and the session\'s end does not move');
+    /* A presented session of another provider session, or another principal, is not renewed: it ends and a new one is made. */
+    const switched = await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta2'), token: token(), presented: again.sessionValue });
+    assert.match(switched.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(await store.session(again.sessionValue), null, 'a sign-in as someone else ends the session the browser held');
+    /* Past its end, a session opens nothing and the sweep takes it. */
+    const brief = createAccountSessions({ pool: () => runtime, directory, guards, verifiedSeconds: 1, sessionSeconds: 1 });
+    const ending = await brief.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta3'), token: token() });
+    assert.equal((await brief.session(ending.sessionValue)).verified, true);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(await brief.session(ending.sessionValue), null);
+    assert.equal(await store.sweepEnded(), 1);
+    assert(await store.session(switched.sessionValue), 'and only that one');
+    assert.throws(() => createAccountSessions({ pool: () => runtime, directory, guards, verifiedSeconds: 3, sessionSeconds: 2 }), RangeError);
+
+    /* 7. Suspension and an operator's sign-out end the sessions in the same transaction; restoring brings none back. */
+    assert(await store.session(elsewhere.sessionValue));
+    await operator.setPrincipalStatus({ principalId: A.principalId, status: 'suspended', ...decided });
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [A.principalId])).rows[0].n, 0);
+    assert.equal(await store.session(alpha.sessionValue), null);
+    assert(await store.session(elsewhere.sessionValue), 'another principal\'s sessions are untouched');
+    await assert.rejects(store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha4'), token: token() }), refusedAs('ACCOUNT_SUSPENDED'));
+    await operator.setPrincipalStatus({ principalId: A.principalId, status: 'active', ...decided });
+    assert.equal(await store.session(alpha.sessionValue), null, 'restoring the principal brings no session back');
+    const restored = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha5'), token: token() });
+    assert.equal(restored.account.workspace.workspaceId, A.workspace.workspaceId, 'and the account signs in again to its own workspace');
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gamma.principalId])).rows[0].n, 8);
+    await operator.revokeSessions({ principalId: gamma.principalId, ...decided });
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [gamma.principalId])).rows[0].n, 0, 'an operator\'s sign-out ends every session');
+    /* A session issued in an epoch that has since moved on is not read, even if a row were left behind. */
+    await owner.query(`ALTER TABLE nv_identity_principals DISABLE TRIGGER nv_account_sessions_end`);
+    await operator.revokeSessions({ principalId: B.principalId, ...decided });
+    await owner.query(`ALTER TABLE nv_identity_principals ENABLE TRIGGER nv_account_sessions_end`);
+    assert.equal(await store.session(beta.sessionValue), null, 'the read names the principal\'s current epoch');
+
+    /* 8. Signing out ends the session; ending one that is gone is not an error. */
+    assert.equal(await store.signOut(restored.sessionValue), true);
+    assert.equal(await store.signOut(restored.sessionValue), false);
+    assert.equal(await store.session(restored.sessionValue), null);
+
+    /* 9. The guard kind is the database's, and nothing else is: a typo is a failed insert. */
+    await assert.rejects(runtime.query(`INSERT INTO nv_single_use_guards(guard_kind, guard_key, expires_at) VALUES ('account-tokens', repeat('0', 64), now())`), refusedAs('23514'));
+
+    console.log(`account workspace PostgreSQL regressions passed on PostgreSQL ${version}`);
+  } finally {
+    if (runtime) await runtime.end().catch(() => {});
+    if (owner) await owner.end().catch(() => {});
+    await onAdmin(async admin => {
+      await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`).catch(() => {});
+      await admin.query(`DROP ROLE IF EXISTS ${RUNTIME}`).catch(() => {});
+      await admin.query(`DROP ROLE IF EXISTS ${OWNER}`).catch(() => {});
+    });
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

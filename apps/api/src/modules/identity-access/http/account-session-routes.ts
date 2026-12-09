@@ -1,0 +1,161 @@
+/*
+ * An account's sign-in, its session and its workspace, over HTTP (G1a).
+ *
+ * Registered only when the deployment signs accounts in with an identity
+ * provider (NV_IDENTITY_PROVIDER=clerk); otherwise none of these routes
+ * exists. They stand behind the API pipeline like every other: same-origin,
+ * rate admission and the JSON body limit apply before any of them runs.
+ *
+ *   POST   /api/account/session         a provider session token for a session
+ *   GET    /api/account                 who the session is, and its workspace
+ *   DELETE /api/account/session         signs out
+ *   GET    /api/workspaces/current      the session's workspace
+ *   GET    /api/workspaces/:workspaceId a workspace the account is a member of
+ *
+ * The session is a random value in an HTTP-only, same-site Strict cookie of
+ * its own; the provider's token is never kept. A session whose provider
+ * session was not shown alive within the window answers ACCOUNT_REVERIFY, and
+ * the page exchanges a fresh token for the same session. A workspace the
+ * account is not a member of answers exactly as one that does not exist.
+ */
+import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
+import { member } from '../../../platform/values/fields.ts';
+import { readCookie } from '../../../platform/authorization/session-cookie.ts';
+import type { VerifiedClerkToken } from '../domain/clerk-session-token.ts';
+import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
+
+export const ACCOUNT_COOKIE = 'nv_account';
+/* Where the guard leaves the session it admitted on the request. */
+export const ACCOUNT_SESSION = Symbol('account session');
+
+export interface AccountSessionRouteDeps {
+  readonly verifier: { verify(token: unknown): VerifiedClerkToken };
+  readonly sessions: Pick<AccountSessions, 'signIn' | 'session' | 'signOut' | 'account' | 'workspace' | 'sessionSeconds'>;
+  readonly fail: (res: Response, error: unknown) => unknown;
+  /* Whether cookies are marked Secure: asked on every write, as the environment is. */
+  readonly production: () => boolean;
+  /* What a refused sign-in is recorded as; the person is told only that it did not verify. */
+  readonly record?: (event: string, detail: Readonly<Record<string, unknown>>) => void;
+}
+
+type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState };
+
+const refusal = (status: number, code: string, message: string) => Object.assign(new Error(message), { status, code });
+const SIGNED_OUT = () => refusal(401, 'ACCOUNT_SIGNED_OUT', 'Sign in to continue.');
+const REVERIFY = () => refusal(401, 'ACCOUNT_REVERIFY', 'Confirm your sign-in to continue.');
+const NOT_FOUND = () => refusal(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
+
+function workspaceBody(workspace: AccountWorkspace) {
+  return { id: workspace.workspaceId, kind: workspace.kind, role: workspace.role, createdAt: workspace.createdAt };
+}
+
+function accountBody(account: AccountView, session: { readonly expiresAt: string; readonly verifiedUntil: string }) {
+  return {
+    account: { provider: account.provider, subject: account.subject },
+    workspace: workspaceBody(account.workspace),
+    session: { expiresAt: session.expiresAt, verifiedUntil: session.verifiedUntil }
+  };
+}
+
+export function registerAccountSessionRoutes(app: Application, deps: AccountSessionRouteDeps): void {
+  function writeCookie(res: Response, value: string, maxAge: number): void {
+    const secure = deps.production() ? '; Secure' : '';
+    res.append('Set-Cookie', `${ACCOUNT_COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
+  }
+  const clearCookie = (res: Response) => writeCookie(res, '', 0);
+
+  /* The session the request's cookie opens: signed out, asked to verify again, or admitted. */
+  const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const value = readCookie(req, ACCOUNT_COOKIE);
+      const state = value ? await deps.sessions.session(value) : null;
+      if (!state) {
+        if (value) clearCookie(res);
+        deps.fail(res, SIGNED_OUT());
+        return;
+      }
+      if (!state.verified) {
+        deps.fail(res, REVERIFY());
+        return;
+      }
+      (req as AccountRequest)[ACCOUNT_SESSION] = state;
+      next();
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  };
+  const admitted = (req: Request): AccountSessionState => {
+    const state = (req as AccountRequest)[ACCOUNT_SESSION];
+    if (!state) throw SIGNED_OUT();
+    return state;
+  };
+
+  app.post('/api/account/session', async (req: Request, res: Response) => {
+    try {
+      const supplied = req.body === null || req.body === undefined ? undefined : member(req.body, 'token');
+      if (typeof supplied !== 'string' || supplied.length === 0) {
+        deps.fail(res, refusal(400, 'ACCOUNT_TOKEN_REQUIRED', 'A sign-in token is required.'));
+        return;
+      }
+      let verified: VerifiedClerkToken;
+      try {
+        verified = deps.verifier.verify(supplied);
+      } catch (error) {
+        deps.record?.('account.sign-in.refused', { reason: String(member(error, 'reason') || 'invalid') });
+        deps.fail(res, error);
+        return;
+      }
+      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: readCookie(req, ACCOUNT_COOKIE) });
+      if (signedIn.sessionValue) writeCookie(res, signedIn.sessionValue, deps.sessions.sessionSeconds);
+      res.json(accountBody(signedIn.account, signedIn));
+    } catch (error) {
+      const code = String(member(error, 'code') || '');
+      if (code) deps.record?.('account.sign-in.refused', { reason: code });
+      deps.fail(res, error);
+    }
+  });
+
+  app.get('/api/account', accountSession, async (req: Request, res: Response) => {
+    try {
+      const state = admitted(req);
+      const account = await deps.sessions.account(state);
+      if (!account) throw SIGNED_OUT();
+      res.json(accountBody(account, state));
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  });
+
+  /* Signing out needs no live session: a stale or lapsed one is ended all the same, and the cookie goes either way. */
+  app.delete('/api/account/session', async (req: Request, res: Response) => {
+    try {
+      await deps.sessions.signOut(readCookie(req, ACCOUNT_COOKIE));
+      clearCookie(res);
+      res.status(204).end();
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  });
+
+  app.get('/api/workspaces/current', accountSession, async (req: Request, res: Response) => {
+    try {
+      const state = admitted(req);
+      const workspace = await deps.sessions.workspace(state.principalId, state.workspaceId);
+      if (!workspace) throw NOT_FOUND();
+      res.json({ workspace: workspaceBody(workspace) });
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  });
+
+  app.get('/api/workspaces/:workspaceId', accountSession, async (req: Request, res: Response) => {
+    try {
+      const state = admitted(req);
+      const workspace = await deps.sessions.workspace(state.principalId, req.params.workspaceId);
+      if (!workspace) throw NOT_FOUND();
+      res.json({ workspace: workspaceBody(workspace) });
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  });
+}

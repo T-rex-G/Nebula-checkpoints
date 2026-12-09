@@ -18,7 +18,7 @@ import { createEvidenceChain, createRecovery, createSafetyState } from '../modul
 import { GithubAppBroker, createGithubRestClient, githubTokenKind, resolveProviderAccount } from '../modules/github-provider/index.ts';
 import {
   AlphaAccessStore, AlphaPrivacyStore, createAlphaPrivacyRetention, createGithubAppRecords, createIdentityDirectory, createProviderSessions,
-  createSessionSecurity, identityKey, inviteUnbound, providerAuthority, repositoryAllowed
+  createSessionSecurity, identityKey, inviteUnbound, providerAuthority, repositoryAllowed, createAccountSessions, createClerkTokenVerifier
 } from '../modules/identity-access/index.ts';
 import { createGovernanceHost } from '../modules/kepler/index.ts';
 import { createLiveHub } from '../modules/pulsar/index.ts';
@@ -89,6 +89,19 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
    * and none in the alpha, whose accounts are their testers' and whose tables keep no login and no provider id.
    */
   const identityDirectory = databaseConfigured && !alphaConfig.enabled ? createIdentityDirectory({ pool: () => storePool }) : null;
+  /*
+   * An account's sign-in with the identity provider, its workspace and its session (G1a): only where the deployment
+   * names a provider, which it may only with a database and without the invitation alpha (configuration refuses
+   * anything else). The token is verified against the configured keys, never fetched ones, and spent once.
+   */
+  const accountIdentity = env.accountIdentity;
+  const accountVerifier = accountIdentity.enabled ? createClerkTokenVerifier({
+    issuer: accountIdentity.issuer, authorizedParties: accountIdentity.authorizedParties, keys: accountIdentity.keys
+  }) : null;
+  if (accountIdentity.enabled && !identityDirectory) throw new Error('Accounts signed in with an identity provider need the identity directory: a database, without the invitation alpha');
+  const accountSessions = accountIdentity.enabled && identityDirectory ? createAccountSessions({
+    pool: () => storePool, directory: identityDirectory, guards: { consumeOnce: claim => durableSingleUseStore().consumeOnce(claim) }
+  }) : null;
   const writeCookie = createSessionCookieWriter(() => process.env.NODE_ENV === 'production');
   /* Ends the live streams the sessions named hold open. */
   const closeLiveSessions = (sessionIds: readonly unknown[], reason = 'session-revoked') => liveHub.closeSessions(sessionIds, reason);
@@ -181,7 +194,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
 
   return {
     database, pool, background, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore, identityDirectory,
-    writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
+    accountVerifier, accountSessions, writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
     shutdown, governance, mutationGateway, github, authorizationResolver, exposure, capabilities, recovery, codeAudit
   };
 }

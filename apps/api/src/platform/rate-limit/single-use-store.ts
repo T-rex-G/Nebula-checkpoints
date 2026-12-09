@@ -21,7 +21,7 @@ import { errorCode, type Queryable, type QueryOutcome } from '../persistence/que
  * clock they share is the one attached to the table.
  */
 
-export const GUARD_KINDS: readonly string[] = Object.freeze(['step-up', 'github-app-state', 'restore-authorization']);
+export const GUARD_KINDS: readonly string[] = Object.freeze(['step-up', 'github-app-state', 'restore-authorization', 'account-token']);
 export const DEFAULT_SWEEP_BATCH = 500;
 export const MAX_SWEEP_BATCH = 5000;
 

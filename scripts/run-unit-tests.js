@@ -28,6 +28,8 @@ const PROGRAM_TIMEOUT_MS = 120_000;
 
 /* Each program the unit run leaves to another script, with that script; CI runs each of these scripts (test/package-contract.test.js). */
 const RUN_ELSEWHERE = Object.freeze({
+  'test/account-session-server.test.js': 'test:multi-instance',
+  'test/account-workspaces-postgres.test.js': 'test:multi-instance',
   'test/alpha-access-outage-server.test.js': 'test:multi-instance',
   'test/alpha-disconnect-replay-server.test.js': 'test:multi-instance',
   'test/code-audit-history.test.js': 'test:code-audit-history',

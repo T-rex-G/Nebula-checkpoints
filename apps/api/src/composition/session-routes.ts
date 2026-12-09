@@ -10,7 +10,7 @@ import type { Application } from 'express';
 import { projectCapabilities } from './commonjs.ts';
 import { GithubAppError, createGithubAppState, verifyGithubAppState } from '../modules/github-provider/index.ts';
 import {
-  CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
+  CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountRoutes, registerAccountSessionRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
   registerAlphaPrivacyRoutes, registerGithubAppRoutes, registerMeRoute, registerOAuthRoutes, registerSecurityRoutes, registerSignOutRoute
 } from '../modules/identity-access/index.ts';
 import { normalizePolicyScope } from '../modules/kepler/index.ts';
@@ -48,6 +48,13 @@ export function registerSessionSurface(app: Application, release: Release, setti
     destroySession: sessions.destroySession, ...disconnect
   };
   registerAccountRoutes(app, accountDeps);
+  /* An account's sign-in with the identity provider, its session and its workspace: registered only where the deployment names a provider. */
+  if (core.accountSessions && core.accountVerifier) {
+    registerAccountSessionRoutes(app, {
+      verifier: core.accountVerifier, sessions: core.accountSessions, fail: sendFailure, production: () => process.env.NODE_ENV === 'production',
+      record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail }))
+    });
+  }
   registerConfigRoutes(app, {
     providerSessionAccess: guards.providerSessionAccess,
     hostedConfig: () => ({

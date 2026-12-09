@@ -33,6 +33,7 @@ const GROUPS = Object.freeze({
   oauth: 'GitHub OAuth (personal access)',
   'github-app': 'GitHub App installation',
   'alpha-access': 'Invite-only alpha access',
+  accounts: 'Accounts signed in with an identity provider',
   limits: 'Bounded runtime limits',
   governance: 'Governance runtime',
   snapshots: 'Snapshot signing',
@@ -154,6 +155,23 @@ const ENTRIES = Object.freeze([
   { name: 'NV_ALPHA_TERMS_VERSION', group: 'alpha-access', requirement: 'group', fallback: null,
     format: 'YYYY-MM-DD, optionally .N',
     summary: 'Which terms a tester accepted. Bumping it requires testers to accept again.' },
+
+  /* ---------------- Accounts signed in with an identity provider (ADR-102) ---------------- */
+  { name: 'NV_IDENTITY_PROVIDER', group: 'accounts', requirement: 'optional', fallback: "'off'",
+    format: "'off' or 'clerk'",
+    summary: 'Signs accounts in with Clerk and gives each a personal workspace. clerk requires PostgreSQL, the invitation alpha off, and the values below.' },
+  { name: 'NV_CLERK_ISSUER', group: 'accounts', requirement: 'group', fallback: null,
+    format: 'https://<instance>.clerk.accounts.dev',
+    summary: 'The development instance whose session tokens are accepted, exactly as their issuer names it.' },
+  { name: 'NV_CLERK_AUTHORIZED_PARTIES', group: 'accounts', requirement: 'group', fallback: null,
+    format: 'comma-separated origins',
+    summary: 'The deployment\'s own origins: a token minted for any other site is refused.' },
+  { name: 'NV_CLERK_JWKS', group: 'accounts', requirement: 'group', fallback: null,
+    format: 'JSON Web Key Set',
+    summary: 'The instance\'s public signing keys. Nothing is fetched; a key rotation is a change of this value.' },
+  { name: 'NV_CLERK_PUBLISHABLE_KEY', group: 'accounts', requirement: 'optional', fallback: null,
+    format: 'pk_test_…',
+    summary: 'The instance\'s publishable key, for the sign-in page. Public by design; it must name the same instance.' },
 
   /* ---------------- Bounded runtime limits ---------------- */
   { name: 'NV_UPLOAD_MAX_MB', group: 'limits', requirement: 'optional', fallback: '2048',

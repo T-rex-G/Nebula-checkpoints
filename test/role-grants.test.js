@@ -34,6 +34,8 @@ const path = require('node:path');
     'REVOKE DELETE ON "public"."nv_external_identities" FROM "nv_runtime"',
     'REVOKE DELETE ON "public"."nv_identity_scopes" FROM "nv_runtime"',
     'REVOKE DELETE ON "public"."nv_identity_scope_claims" FROM "nv_runtime"',
+    'REVOKE UPDATE, DELETE ON "public"."nv_account_workspaces" FROM "nv_runtime"',
+    'REVOKE UPDATE, DELETE ON "public"."nv_account_workspace_members" FROM "nv_runtime"',
     'REVOKE ALL ON FUNCTION "public".nv_identity_scope_purge(text) FROM PUBLIC, "nv_runtime"',
     'REVOKE ALL ON ALL SEQUENCES IN SCHEMA "public" FROM "nv_runtime"',
     'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "public" TO "nv_runtime"',
@@ -70,7 +72,7 @@ const path = require('node:path');
   assert.deepEqual(RUNTIME_REFUSED_PRIVILEGES, ['TRUNCATE', 'REFERENCES', 'TRIGGER']);
   assert.deepEqual(runtimePrivilegesOf('nv_sessions'), RUNTIME_TABLE_PRIVILEGES);
   assert.deepEqual(runtimePrivilegesOf('nv_schema_migrations'), ['SELECT']);
-  assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims']);
+  assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims', 'nv_account_workspaces', 'nv_account_workspace_members']);
   for (const kept of Object.values(RUNTIME_RESTRICTED_TABLES)) assert(kept.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)) && kept.includes('SELECT'));
 
   /* What is read back, and the account given of it. */

@@ -20,7 +20,6 @@
  */
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { member } from '../../../platform/values/fields.ts';
-import { readCookie } from '../../../platform/authorization/session-cookie.ts';
 import type { VerifiedClerkToken } from '../domain/clerk-session-token.ts';
 import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
 
@@ -32,6 +31,8 @@ export interface AccountSessionRouteDeps {
   readonly verifier: { verify(token: unknown): VerifiedClerkToken };
   readonly sessions: Pick<AccountSessions, 'signIn' | 'session' | 'signOut' | 'account' | 'workspace' | 'sessionSeconds'>;
   readonly fail: (res: Response, error: unknown) => unknown;
+  /* The server's cookie reader: a cookie's value as the request sent it, or null. */
+  readonly readCookie: (req: Request, name: string) => string | null;
   /* Whether cookies are marked Secure: asked on every write, as the environment is. */
   readonly production: () => boolean;
   /* What a refused sign-in is recorded as; the person is told only that it did not verify. */
@@ -67,7 +68,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   /* The session the request's cookie opens: signed out, asked to verify again, or admitted. */
   const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const value = readCookie(req, ACCOUNT_COOKIE);
+      const value = deps.readCookie(req, ACCOUNT_COOKIE);
       const state = value ? await deps.sessions.session(value) : null;
       if (!state) {
         if (value) clearCookie(res);
@@ -105,7 +106,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
         deps.fail(res, error);
         return;
       }
-      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: readCookie(req, ACCOUNT_COOKIE) });
+      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, ACCOUNT_COOKIE) });
       if (signedIn.sessionValue) writeCookie(res, signedIn.sessionValue, deps.sessions.sessionSeconds);
       res.json(accountBody(signedIn.account, signedIn));
     } catch (error) {
@@ -129,7 +130,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   /* Signing out needs no live session: a stale or lapsed one is ended all the same, and the cookie goes either way. */
   app.delete('/api/account/session', async (req: Request, res: Response) => {
     try {
-      await deps.sessions.signOut(readCookie(req, ACCOUNT_COOKIE));
+      await deps.sessions.signOut(deps.readCookie(req, ACCOUNT_COOKIE));
       clearCookie(res);
       res.status(204).end();
     } catch (error) {

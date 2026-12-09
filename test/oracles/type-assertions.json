@@ -1,5 +1,5 @@
 {
- "total": 458,
+ "total": 464,
  "files": {
   "apps/api/src/composition/access.ts": 3,
   "apps/api/src/composition/core.ts": 2,
@@ -25,10 +25,12 @@
   "apps/api/src/modules/identity-access/domain/account-identity.ts": 4,
   "apps/api/src/modules/identity-access/domain/alpha-access.ts": 2,
   "apps/api/src/modules/identity-access/domain/alpha-privacy.ts": 3,
+  "apps/api/src/modules/identity-access/domain/clerk-session-token.ts": 4,
   "apps/api/src/modules/identity-access/domain/github-app-audit.ts": 1,
   "apps/api/src/modules/identity-access/domain/hosted-session-merge.ts": 2,
   "apps/api/src/modules/identity-access/domain/provider-disconnect.ts": 6,
   "apps/api/src/modules/identity-access/http/account-routes.ts": 10,
+  "apps/api/src/modules/identity-access/http/account-session-routes.ts": 2,
   "apps/api/src/modules/identity-access/http/alpha-lifecycle-routes.ts": 3,
   "apps/api/src/modules/identity-access/http/alpha-sessions.ts": 5,
   "apps/api/src/modules/identity-access/http/disconnect-answers.ts": 1,

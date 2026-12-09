@@ -29,7 +29,7 @@
  * (../persistence/account-sessions.ts), so a token copied in transit is no
  * use the second time.
  */
-import { createPublicKey, verify, type KeyObject } from 'node:crypto';
+import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { ACCOUNT_PROVIDER_SESSION, ACCOUNT_SUBJECT, type AccountSignIn } from './account-binding.ts';
 
 export const CLERK_TOKEN_ALGORITHM = 'RS256';
@@ -117,7 +117,8 @@ export function clerkKeyset(source: unknown): ReadonlyMap<string, KeyObject> {
     if (jwk.use !== undefined && jwk.use !== 'sig') throw new TypeError(`Key ${kid} is not a signing key`);
     if ('d' in jwk || 'p' in jwk || 'q' in jwk) throw new TypeError(`Key ${kid} is a private key; the server is given public keys only`);
     let key: KeyObject;
-    try { key = createPublicKey({ key: { kty: 'RSA', n: jwk.n, e: jwk.e } as never, format: 'jwk' }); } catch { throw new TypeError(`Key ${kid} is not a usable RSA public key`); }
+    const material: JsonWebKey = { kty: 'RSA', n: String(jwk.n), e: String(jwk.e) };
+    try { key = createPublicKey({ key: material, format: 'jwk' }); } catch { throw new TypeError(`Key ${kid} is not a usable RSA public key`); }
     const bits = Number(key.asymmetricKeyDetails?.modulusLength);
     if (!(bits >= MIN_RSA_BITS)) throw new TypeError(`Key ${kid} is ${bits} bits; at least ${MIN_RSA_BITS} are required`);
     keys.set(kid, key);

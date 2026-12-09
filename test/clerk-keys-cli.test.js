@@ -98,8 +98,76 @@ process.exitCode = 1;
   await assert.rejects(main(['print'], { NV_CLERK_ISSUER: ISSUER }, { fetch: async () => ({ ok: false, status: 503, text: async () => '' }) }), /503/);
   await assert.rejects(main(['print'], { NV_CLERK_ISSUER: ISSUER }, { fetch: serving([{ ...current, d: 'private' }]) }), /private key/);
   await assert.rejects(main(['print'], { NV_CLERK_ISSUER: ISSUER }, { fetch: async () => ({ ok: true, status: 200, text: async () => 'x'.repeat(70 * 1024) }) }), /larger/);
-  await assert.rejects(main(['rotate'], { NV_CLERK_ISSUER: ISSUER }), /print or check/);
+  await assert.rejects(main(['rotate'], { NV_CLERK_ISSUER: ISSUER }), /print, check or monitor/);
   await assert.rejects(main(['check', '--overlap'], env([current]), { fetch: serving([current]), ...clock }), /Unknown argument/);
+
+  /*
+   * The daily monitor: the trust set the deployment says it runs with, against what the instance serves. Both sides
+   * are read; the deployment's answer is checked for shape; the public line names no key, instance or host.
+   */
+  const TARGET = 'https://deployment.example';
+  const trustOf = keys => keys.map(key => ({ kid: key.kid, thumbprint: thumbprint(key) }));
+  const sides = (trusted, published, { deployment } = {}) => {
+    const asked = [];
+    const fetch = async (url, options) => {
+      asked.push(url);
+      assert.equal(options.redirect, 'error', 'neither side is followed to another host');
+      if (url === `${TARGET}/api/account/keys`) {
+        if (deployment) return deployment();
+        return { ok: true, status: 200, text: async () => JSON.stringify({ keys: trusted }) };
+      }
+      return serving(published)(url, options);
+    };
+    return { fetch, asked, wait: async () => undefined, ...clock };
+  };
+  const watch = { NV_CLERK_ISSUER: ISSUER, NV_KEY_MONITOR_TARGET: TARGET };
+  const secretsIn = line => [ISSUER, TARGET, 'deployment.example', 'fixture-instance-12', 'ins_current', 'ins_next', canonical, thumbprint(next)].filter(each => line.includes(each));
+
+  const steady = sides(trustOf([current]), [current]);
+  const fine = await main(['monitor'], watch, steady);
+  assert.deepEqual([fine.ok, fine.status, fine.exit], [true, 'current', EXIT.ok]);
+  assert.deepEqual(steady.asked.sort(), [`${ISSUER}/.well-known/jwks.json`, `${TARGET}/api/account/keys`].sort(), 'both sides are read');
+  assert.deepEqual(fine.deployed, [{ kid: 'ins_current', thumbprint: canonical }]);
+  assert.equal((await main(['monitor'], { ...watch, NV_CLERK_JWKS: JSON.stringify({ keys: [next] }) }, sides(trustOf([current]), [current]))).status, 'current',
+    'what is compared is what the deployment runs with, not a copy the operator holds');
+
+  const cases = [
+    ['missing', sides(trustOf([current]), [current, next]), EXIT.unhealthy, { missing: ['ins_next'] }],
+    ['retired', sides(trustOf([current, next]), [next]), EXIT.unhealthy, { retired: ['ins_current'] }],
+    ['mismatch', sides(trustOf([current]), [impostor]), EXIT.unhealthy, { mismatched: ['ins_current'] }],
+    ['unreachable', { ...sides(trustOf([current]), [current]), fetch: async url => (url.startsWith(TARGET) ? { ok: true, status: 200, text: async () => JSON.stringify({ keys: trustOf([current]) }) } : { ok: false, status: 503, text: async () => '' }) }, EXIT.unknown, {}],
+    ['invalid', sides(trustOf([current]), [current, current]), EXIT.unknown, {}],
+    ['deployment-unreachable', sides(null, [current], { deployment: () => ({ ok: false, status: 503, text: async () => '' }) }), EXIT.unknown, {}],
+    ['deployment-unreachable', sides(null, [current], { deployment: () => ({ ok: false, status: 404, text: async () => '' }) }), EXIT.unknown, {}],
+    ['deployment-unreachable', sides(null, [current], { deployment: () => ({ ok: true, status: 200, text: async () => JSON.stringify({ keys: [{ kid: 'ins_current', thumbprint: 'short' }] }) }) }), EXIT.unknown, {}],
+    ['deployment-unreachable', sides(null, [current], { deployment: () => ({ ok: true, status: 200, text: async () => JSON.stringify({ keys: [...trustOf([current]), ...trustOf([current])] }) }) }), EXIT.unknown, {}],
+    ['deployment-unreachable', sides(null, [current], { deployment: () => ({ ok: true, status: 200, text: async () => JSON.stringify({ keys: [{ ...trustOf([current])[0], n: current.n }] }) }) }), EXIT.ok, {}]
+  ];
+  for (const [status, dependencies, exit, detail] of cases) {
+    const result = await main(['monitor'], watch, dependencies);
+    if (exit === EXIT.ok) { assert.equal(result.status, 'current', 'a member it does not use is no reason to refuse the set'); continue; }
+    assert.deepEqual([result.ok, result.status, result.exit], [false, status, exit], `${status}: ${JSON.stringify(result).slice(0, 160)}`);
+    for (const [name, value] of Object.entries(detail)) assert.deepEqual(result[name], value);
+    const line = (await main(['monitor', '--public'], watch, dependencies)).line;
+    assert.match(line, new RegExp(`^identity keys: ${status}( |$)`));
+    assert.deepEqual(secretsIn(line), [], `the public line names nothing: ${line}`);
+  }
+  /* A sleeping host gets one more try before the deployment counts as not answering. */
+  let tries = 0;
+  const waking = sides(null, [current], { deployment: () => (tries++ === 0 ? Promise.reject(new TypeError('fetch failed')) : { ok: true, status: 200, text: async () => JSON.stringify({ keys: trustOf([current]) }) }) });
+  assert.deepEqual([(await main(['monitor'], watch, waking)).status, tries], ['current', 2]);
+  /* An overlap the owner approved excuses a retired key in the monitor as in the check. */
+  assert.equal((await main(['monitor', '--overlap-until', until], watch, sides(trustOf([current, next]), [next]))).status, 'overlap');
+  /* Without its target or its issuer the monitor fails, so a missing secret is seen. */
+  for (const partial of [{ NV_CLERK_ISSUER: ISSUER }, { NV_KEY_MONITOR_TARGET: TARGET }, { ...watch, NV_KEY_MONITOR_TARGET: 'http://deployment.example' },
+    { ...watch, NV_KEY_MONITOR_TARGET: `${TARGET}/path` }, { ...watch, NV_KEY_MONITOR_TARGET: 'https://user:pass@deployment.example' }, { ...watch, NV_CLERK_ISSUER: 'https://clerk.nebula.example' }]) {
+    const result = await main(['monitor', '--public'], partial, sides(trustOf([current]), [current]));
+    assert.deepEqual([result.ok, result.status, result.exit, result.line], [false, 'unconfigured', EXIT.unknown, 'identity keys: unconfigured']);
+  }
+  assert.equal((await main(['monitor'], { ...watch, NV_KEY_MONITOR_TARGET: 'http://localhost:4317' }, { ...sides(trustOf([current]), [current]), fetch: async (url, options) => (url.startsWith('http://localhost') ? { ok: true, status: 200, text: async () => JSON.stringify({ keys: trustOf([current]) }) } : serving([current])(url, options)) })).status, 'current', 'a local rehearsal target is allowed over http');
+  const healthyLine = (await main(['monitor', '--public'], watch, sides(trustOf([current]), [current]))).line;
+  assert.equal(healthyLine, 'identity keys: current (deployed 1, served 1, missing 0, mismatched 0, retired 0)');
+  await assert.rejects(main(['check', '--public'], env([current]), { fetch: serving([current]), ...clock }), /Unknown argument/, 'only the monitor prints for a public log');
 
   console.log('Clerk key-set tool checks passed');
   process.exitCode = 0;

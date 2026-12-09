@@ -11,6 +11,7 @@
  *   DELETE /api/account/session         signs out
  *   GET    /api/workspaces/current      the session's workspace
  *   GET    /api/workspaces/:workspaceId a workspace the account is a member of
+ *   GET    /api/account/keys            the keys the deployment trusts, by kid and thumbprint
  *
  * The session is a random value in an HTTP-only, same-site Strict cookie of
  * its own; the provider's token is never kept. A session whose provider
@@ -25,7 +26,7 @@
  */
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { member } from '../../../platform/values/fields.ts';
-import type { VerifiedClerkToken } from '../domain/clerk-session-token.ts';
+import type { ClerkTrustedKey, VerifiedClerkToken } from '../domain/clerk-session-token.ts';
 import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
 
 /*
@@ -39,7 +40,7 @@ export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 export const ACCOUNT_SESSION = Symbol('account session');
 
 export interface AccountSessionRouteDeps {
-  readonly verifier: { verify(token: unknown): VerifiedClerkToken };
+  readonly verifier: { verify(token: unknown): VerifiedClerkToken; readonly trustSet: readonly ClerkTrustedKey[] };
   readonly sessions: Pick<AccountSessions, 'signIn' | 'session' | 'signOut' | 'account' | 'workspace' | 'sessionSeconds'>;
   readonly fail: (res: Response, error: unknown) => unknown;
   /* The server's cookie reader: a cookie's value as the request sent it, or null. */
@@ -148,6 +149,18 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
     } catch (error) {
       deps.fail(res, error);
     }
+  });
+
+  /*
+   * The keys this deployment accepts session tokens under, by kid and RFC 7638
+   * thumbprint: public metadata of public keys the provider publishes itself,
+   * no key material and no secret. The operator's daily monitor reads it to
+   * compare the trust set actually deployed with what the provider serves
+   * (ADR-102, key monitoring), so a rotation, a retired key still trusted or a
+   * key swapped under its kid is seen before a sign-in depends on it.
+   */
+  app.get('/api/account/keys', (req: Request, res: Response) => {
+    res.json({ keys: deps.verifier.trustSet.map(key => ({ kid: key.kid, thumbprint: key.thumbprint })) });
   });
 
   app.get('/api/workspaces/current', accountSession, async (req: Request, res: Response) => {

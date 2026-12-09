@@ -29,23 +29,37 @@
  *     An overlap is approved per rotation, ends at the time given, and is at
  *     most 30 days long. Emergency retirement does not wait for it: removing
  *     a key from NV_CLERK_JWKS and redeploying refuses every token it signed.
+ *
+ *   node scripts/clerk-keys.js monitor [--overlap-until <time>] [--public]
+ *     The daily monitor. Compares the trust set the deployment at
+ *     NV_KEY_MONITOR_TARGET actually runs with (its GET /api/account/keys:
+ *     kids and thumbprints, no key material) with what NV_CLERK_ISSUER
+ *     serves, with the statuses above, and two more of its own:
+ *       unconfigured            the target or the issuer is not given   exit 2
+ *       deployment-unreachable  the deployment did not answer with a set exit 2
+ *     It reports and never changes anything: a key is trusted only by a
+ *     redeploy the operator makes. With --public it prints one line naming
+ *     the status and counts only -- no kid, thumbprint, issuer or address --
+ *     as a public workflow log may carry.
  */
 
 const crypto = require('node:crypto');
-const { clerkKeyset } = require('../apps/api/src/modules/identity-access/domain/clerk-session-token.ts');
+const { clerkKeyset, clerkKeyThumbprint } = require('../apps/api/src/modules/identity-access/domain/clerk-session-token.ts');
 const { loadAccountIdentityConfig } = require('../apps/api/src/platform/config/config.ts');
 
 const FETCH_TIMEOUT_MS = 10_000;
+/* A deployment on a host that sleeps when idle takes most of a minute to wake. */
+const DEPLOYMENT_TIMEOUT_MS = 90_000;
+const DEPLOYMENT_RETRY_MS = 15_000;
+const KID = /^[A-Za-z0-9_.-]{1,128}$/;
+const THUMBPRINT = /^[A-Za-z0-9_-]{43}$/;
 const MAX_BYTES = 64 * 1024;
 const MAX_OVERLAP_MS = 30 * 24 * 60 * 60 * 1000;
 const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const EXIT = Object.freeze({ ok: 0, unhealthy: 1, unknown: 2, usage: 64 });
 
-/* RFC 7638 section 3: SHA-256 over the required members in lexicographic order, from the key itself so its spelling cannot matter. */
-function keyThumbprint(key) {
-  const { e, kty, n } = key.export({ format: 'jwk' });
-  return crypto.createHash('sha256').update(JSON.stringify({ e, kty, n })).digest('base64url');
-}
+/* RFC 7638 section 3: the server's own thumbprint, so the monitor and the deployment cannot disagree on how a key is named. */
+const keyThumbprint = clerkKeyThumbprint;
 
 function thumbprint(jwk) {
   if (!jwk || jwk.kty !== 'RSA') throw new TypeError('Only RSA keys have a thumbprint here');
@@ -81,22 +95,85 @@ async function served(issuer, fetchImpl) {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (command !== 'print' && command !== 'check') throw new TypeError('Command must be print or check');
+  if (command !== 'print' && command !== 'check' && command !== 'monitor') throw new TypeError('Command must be print, check or monitor');
   let overlapUntil = null;
+  let publicOutput = false;
   for (let index = 0; index < rest.length; index += 1) {
-    if (command === 'check' && rest[index] === '--overlap-until' && overlapUntil === null && index + 1 < rest.length) {
+    if (command === 'monitor' && rest[index] === '--public' && !publicOutput) {
+      publicOutput = true;
+    } else if (command !== 'print' && rest[index] === '--overlap-until' && overlapUntil === null && index + 1 < rest.length) {
       overlapUntil = rest[index += 1];
       if (!ISO_8601.test(overlapUntil) || !Number.isFinite(Date.parse(overlapUntil))) throw new TypeError('--overlap-until takes an ISO 8601 time with its offset');
     } else throw new TypeError(`Unknown argument ${rest[index]}`);
   }
-  return { command, overlapUntil };
+  return { command, overlapUntil, publicOutput };
+}
+
+/* The deployment's own HTTPS origin, or a local one for a rehearsal; nothing with a path, credentials or a query. */
+function targetOf(value) {
+  let url = null;
+  try { url = new URL(String(value || '')); } catch { url = null; }
+  if (!url || url.origin !== String(value) || url.username || url.password) return null;
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return url.origin;
+  return null;
+}
+
+/* The trust set the deployment runs with, as it says it: kids and thumbprints, checked for shape; or why it is unknown. */
+async function deployed(target, fetchImpl, wait) {
+  let last = 'no answer';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt) await wait(DEPLOYMENT_RETRY_MS);
+    try {
+      const response = await fetchImpl(`${target}/api/account/keys`, { redirect: 'error', signal: AbortSignal.timeout(DEPLOYMENT_TIMEOUT_MS), headers: { accept: 'application/json', 'x-nv': '1' } });
+      if (response.status === 404) return { status: 'deployment-unreachable', reason: 'The deployment does not sign accounts in with Clerk (no key route)' };
+      if (!response.ok) { last = `The deployment answered ${response.status}`; continue; }
+      const text = await response.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_BYTES) return { status: 'deployment-unreachable', reason: 'The deployment\'s answer is larger than any trust set' };
+      const keys = JSON.parse(text).keys;
+      if (!Array.isArray(keys) || keys.length === 0 || keys.length > 8
+        || !keys.every(key => key && KID.test(String(key.kid)) && THUMBPRINT.test(String(key.thumbprint)))
+        || new Set(keys.map(key => key.kid)).size !== keys.length) {
+        return { status: 'deployment-unreachable', reason: 'The deployment\'s answer is not a trust set' };
+      }
+      return { status: 'served', keys: keys.map(key => ({ kid: String(key.kid), thumbprint: String(key.thumbprint) })) };
+    } catch (error) {
+      last = String(error && error.message || error);
+    }
+  }
+  return { status: 'deployment-unreachable', reason: last };
+}
+
+/* Trusted against served, key for key by thumbprint, worst first. */
+function compare(trusted, servedKeys, overlapUntil, now) {
+  const trustedBy = new Map(trusted.map(key => [key.kid, key.thumbprint]));
+  const servedBy = new Map(servedKeys.map(key => [key.kid, key.thumbprint]));
+  const missing = servedKeys.filter(key => !trustedBy.has(key.kid)).map(key => key.kid);
+  const mismatched = servedKeys.filter(key => trustedBy.has(key.kid) && trustedBy.get(key.kid) !== key.thumbprint).map(key => key.kid);
+  const retired = trusted.filter(key => !servedBy.has(key.kid)).map(key => key.kid);
+  const overlapOpen = overlapUntil !== null && now < Date.parse(overlapUntil);
+  const status = mismatched.length ? 'mismatch'
+    : missing.length ? 'missing'
+    : retired.length && overlapUntil === null ? 'retired'
+    : retired.length && !overlapOpen ? 'overlap-expired'
+    : retired.length ? 'overlap'
+    : 'current';
+  return { status, ok: status === 'current' || status === 'overlap', missing, mismatched, retired };
+}
+
+/* One line a public log may carry: the status and counts, nothing that names a key, an instance or a host. */
+function publicLine(result) {
+  const counts = ['deployed', 'served', 'missing', 'mismatched', 'retired']
+    .filter(name => Array.isArray(result[name]))
+    .map(name => `${name} ${result[name].length}`);
+  return `identity keys: ${result.status}${counts.length ? ` (${counts.join(', ')})` : ''}`;
 }
 
 async function main(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
-  const { command, overlapUntil } = parseArgs(argv);
+  const { command, overlapUntil, publicOutput } = parseArgs(argv);
   const fetchImpl = dependencies.fetch || fetch;
   const now = (dependencies.now || Date.now)();
   if (overlapUntil !== null && Date.parse(overlapUntil) - now > MAX_OVERLAP_MS) throw new RangeError('An overlap is at most 30 days long');
+  if (command === 'monitor') return monitor(env, { fetchImpl, now, overlapUntil, publicOutput, wait: dependencies.wait || (ms => new Promise(resolve => setTimeout(resolve, ms))) });
   const issuer = issuerOf(env);
   const configuredKeys = command === 'check' ? clerkKeyset(String(env.NV_CLERK_JWKS || '')) : null;
   const instance = await served(issuer, fetchImpl);
@@ -108,19 +185,7 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
   const configured = described(configuredKeys);
   if (instance.status !== 'served') return { ok: false, status: instance.status, exit: EXIT.unknown, issuer, reason: instance.reason, configured };
   const servedKeys = described(instance.keys);
-  const configuredBy = new Map(configured.map(key => [key.kid, key.thumbprint]));
-  const servedBy = new Map(servedKeys.map(key => [key.kid, key.thumbprint]));
-  const missing = servedKeys.filter(key => !configuredBy.has(key.kid)).map(key => key.kid);
-  const mismatched = servedKeys.filter(key => configuredBy.has(key.kid) && configuredBy.get(key.kid) !== key.thumbprint).map(key => key.kid);
-  const retired = configured.filter(key => !servedBy.has(key.kid)).map(key => key.kid);
-  const overlapOpen = overlapUntil !== null && now < Date.parse(overlapUntil);
-  const status = mismatched.length ? 'mismatch'
-    : missing.length ? 'missing'
-    : retired.length && overlapUntil === null ? 'retired'
-    : retired.length && !overlapOpen ? 'overlap-expired'
-    : retired.length ? 'overlap'
-    : 'current';
-  const ok = status === 'current' || status === 'overlap';
+  const { status, ok, missing, mismatched, retired } = compare(configured, servedKeys, overlapUntil, now);
   return {
     ok, status, exit: ok ? EXIT.ok : EXIT.unhealthy, issuer,
     served: servedKeys, configured, missing, mismatched, retired,
@@ -128,10 +193,35 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
   };
 }
 
+/* The deployed trust set against the provider's, read from both sides; reports only. */
+async function monitor(env, { fetchImpl, now, overlapUntil, publicOutput, wait }) {
+  const finish = result => (publicOutput ? { ...result, line: publicLine(result) } : result);
+  const target = targetOf(env.NV_KEY_MONITOR_TARGET);
+  let issuer = null;
+  try { issuer = issuerOf(env); } catch { issuer = null; }
+  if (!target || !issuer) {
+    return finish({ ok: false, status: 'unconfigured', exit: EXIT.unknown, reason: !target ? 'NV_KEY_MONITOR_TARGET names no deployment origin' : 'NV_CLERK_ISSUER names no instance' });
+  }
+  const [trust, instance] = await Promise.all([deployed(target, fetchImpl, wait), served(issuer, fetchImpl)]);
+  if (trust.status !== 'served') return finish({ ok: false, status: trust.status, exit: EXIT.unknown, target, issuer, reason: trust.reason });
+  if (instance.status !== 'served') return finish({ ok: false, status: instance.status, exit: EXIT.unknown, target, issuer, reason: instance.reason, deployed: trust.keys });
+  const servedKeys = described(instance.keys);
+  const { status, ok, missing, mismatched, retired } = compare(trust.keys, servedKeys, overlapUntil, now);
+  return finish({
+    ok, status, exit: ok ? EXIT.ok : EXIT.unhealthy, target, issuer,
+    deployed: trust.keys, served: servedKeys, missing, mismatched, retired,
+    ...(overlapUntil !== null ? { overlapUntil: new Date(Date.parse(overlapUntil)).toISOString() } : {}),
+  });
+}
+
 if (require.main === module) {
   main().then(result => {
     if (result.value) process.stdout.write(`${result.value}\n`);
-    else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    else if (result.line) {
+      /* A public log: the one line, and for a failure an annotation that says where the runbook is, not what was found. */
+      process.stdout.write(`${result.line}\n`);
+      if (!result.ok) process.stdout.write(`::error title=Identity key monitor::${result.status}; run 'node scripts/clerk-keys.js monitor' as the operator and see docs/operations/DEPLOY_RENDER_NEON.md, identity key monitor\n`);
+    } else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = result.exit;
   }).catch(error => {
     process.stderr.write(`${String(error && error.message || error)}\n`);
@@ -139,4 +229,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, thumbprint, parseArgs, EXIT };
+module.exports = { main, thumbprint, parseArgs, publicLine, EXIT };

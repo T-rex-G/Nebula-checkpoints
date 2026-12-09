@@ -381,6 +381,15 @@ address, it checks the certificate against `localhost`, and the event says
 
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
 
+### Identity key monitor
+
+A deployment that signs accounts in with Clerk trusts the keys `NV_CLERK_JWKS` holds and fetches none (ADR-102). Once a day `.github/workflows/identity-key-monitor.yml` compares the trust set the deployment actually runs with -- its `GET /api/account/keys`, keys by `kid` and thumbprint -- with the keys the instance publishes, and fails when they differ or either side does not answer. GitHub notifies the owner of a failed scheduled run.
+
+- **Set up once (owner):** two repository secrets, `NV_KEY_MONITOR_TARGET` (the deployment's origin) and `NV_KEY_MONITOR_ISSUER` (the instance's Frontend API URL, as `NV_CLERK_ISSUER`). Neither is a credential; they are secrets so the public log never names them. The schedule runs from the default branch only: it starts once the workflow is on `main`. Until then, or to see the details, run it by hand.
+- **By hand (operator):** `NV_KEY_MONITOR_TARGET=<origin> NV_CLERK_ISSUER=<issuer> node scripts/clerk-keys.js monitor` prints the full report: each side's keys by `kid` and thumbprint and what differs. `--public` prints the one line the workflow prints.
+- **What a failure means:** `missing` -- the instance signs with a key the deployment does not trust yet: add it (`clerk-keys.js print`) and redeploy before sign-ins fail. `retired` -- the deployment still trusts a key the instance no longer serves: remove it and redeploy, or record the owner's overlap for this rotation (`--overlap-until`). `mismatch` -- a `kid` the deployment trusts names other key material at the instance: treat as a possible compromise, remove the key and redeploy, and sign the affected accounts out. `deployment-unreachable` -- the deployment did not answer with its set (asleep beyond the wait, suspended, or not in accounts mode). `unreachable`/`invalid` -- the instance's key set could not be read. `unconfigured` -- a secret is missing.
+- **It never changes anything:** no key is added, removed or trusted by the monitor; every change is a redeploy the operator makes.
+
 ## 5. Connect GitHub live events
 
 Live events are Supported: the hosted gate proves GitHub delivers a push to a

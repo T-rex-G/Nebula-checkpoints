@@ -108,7 +108,7 @@ async function main() {
 
     /* 1. Without a provider named, none of the routes exists, and GitHub sign-in is the deployment's own. */
     const plain = await startServer(await freePort(), { DATABASE_URL: urlAs(RUNTIME, runtimePassword), SESSION_SECRET: SHARED_SECRET }, ['./test/fixtures/identity-isolation-fetch.js']);
-    for (const [method, route] of [['POST', '/api/account/session'], ['GET', '/api/account'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current']]) {
+    for (const [method, route] of [['POST', '/api/account/session'], ['GET', '/api/account'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current'], ['GET', '/api/account/keys']]) {
       assert.equal((await plain(route, { method, body: method === 'POST' ? { token: 'x' } : undefined })).status, 404, `${method} ${route} does not exist without a provider`);
     }
     /* Nor does its page: /account is the application's own route there, under the application's policy, and the built file is not served by its name. */
@@ -141,6 +141,17 @@ async function main() {
       assert(['SCRAM-SHA-256', 'md5', 'cleartext', 'none'].includes(said.authentication), said.authentication);
       for (const secret of [runtimePassword, ownerPassword, RUNTIME, DATABASE]) assert(!JSON.stringify(said).includes(secret), 'nothing of the connection string is said');
     }
+
+    /*
+     * The trust set the deployment runs with, for the operator's daily monitor: each configured key by kid and RFC 7638
+     * thumbprint, to anyone, with no key material, no-store like every account answer.
+     */
+    const trust = await ask('/api/account/keys');
+    const fixtureKey = JSON.parse(KEYS).keys[0];
+    const expected = crypto.createHash('sha256').update(JSON.stringify({ e: fixtureKey.e, kty: 'RSA', n: fixtureKey.n })).digest('base64url');
+    assert.deepEqual([trust.status, trust.body], [200, { keys: [{ kid: 'ins_fixture', thumbprint: expected }] }]);
+    assert.equal(trust.headers.get('cache-control'), 'no-store');
+    assert(!JSON.stringify(trust.body).includes(fixtureKey.n), 'no key material is served');
 
     /* The account page: the instance's key written in, and a policy that admits the instance's Frontend API and nothing wider. */
     const page = await ask('/account');

@@ -21,6 +21,7 @@ const INTENDED_CHANGES = Object.freeze({
     ['POST /api/account/session', []],
     ['GET /api/account', ['accountSession']],
     ['DELETE /api/account/session', []],
+    ['GET /api/account/keys', []],
     ['GET /api/workspaces/current', ['accountSession']],
     ['GET /api/workspaces/:workspaceId', ['accountSession']],
     ['GET /account', []]

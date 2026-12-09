@@ -36,7 +36,7 @@
  * (../persistence/account-sessions.ts), so a token copied in transit is no
  * use the second time.
  */
-import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { createHash, createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { ACCOUNT_PROVIDER_SESSION, ACCOUNT_SUBJECT, type AccountSignIn } from './account-binding.ts';
 
 export const CLERK_TOKEN_ALGORITHM = 'RS256';
@@ -135,6 +135,24 @@ export function clerkKeyset(source: unknown): ReadonlyMap<string, KeyObject> {
   return keys;
 }
 
+/*
+ * A key's RFC 7638 thumbprint: SHA-256 over its required members in
+ * lexicographic order, taken from the key itself so that how it was spelled
+ * (member order, metadata, a leading zero byte) cannot change it. Keys are
+ * compared by this, never by kid alone: the same kid with other material is
+ * another key.
+ */
+export function clerkKeyThumbprint(key: KeyObject): string {
+  const { e, kty, n } = key.export({ format: 'jwk' });
+  return createHash('sha256').update(JSON.stringify({ e, kty, n })).digest('base64url');
+}
+
+/* A key the deployment trusts, as the operator's monitor compares it with what the provider serves: public metadata only. */
+export interface ClerkTrustedKey {
+  readonly kid: string;
+  readonly thumbprint: string;
+}
+
 export function createClerkTokenVerifier(options: ClerkVerifierOptions) {
   const issuer = String(options.issuer || '');
   let issuerUrl: URL;
@@ -194,7 +212,12 @@ export function createClerkTokenVerifier(options: ClerkVerifierOptions) {
     return { authority, subject: claims.sub, providerSession: claims.sid, tokenExpiresAt: exp, issuedAt: iat, authorizedParty: party };
   }
 
-  return Object.freeze({ verify: verifyToken, authority, issuer, keyIds: Object.freeze([...keys.keys()]) });
+  /* The trust set by kid and thumbprint, in kid order: what this deployment accepts tokens under, with no key material. */
+  const trustSet: readonly ClerkTrustedKey[] = Object.freeze([...keys.entries()]
+    .map(([kid, key]) => Object.freeze({ kid, thumbprint: clerkKeyThumbprint(key) }))
+    .sort((a, b) => (a.kid < b.kid ? -1 : a.kid > b.kid ? 1 : 0)));
+
+  return Object.freeze({ verify: verifyToken, authority, issuer, keyIds: Object.freeze([...keys.keys()]), trustSet });
 }
 
 export type ClerkTokenVerifier = ReturnType<typeof createClerkTokenVerifier>;

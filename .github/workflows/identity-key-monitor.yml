@@ -1,0 +1,45 @@
+name: Identity key monitor
+
+# Once a day, the trust set the deployment actually runs with -- the keys it
+# accepts Clerk session tokens under, by kid and thumbprint -- is compared with
+# the keys the identity provider publishes (ADR-102, key monitoring). A
+# rotation not yet deployed, a retired key still trusted, a key swapped under
+# its kid, or either side not answering fails the run, and GitHub notifies the
+# owner of a failed scheduled run. It reports only: a key is trusted or
+# dropped by a redeploy the operator makes, never by this job.
+#
+# GitHub runs scheduled workflows from the default branch only: this file
+# takes effect once it is on main. The repository is public, so its logs are
+# too: the target and the issuer come from repository secrets (masked), and
+# the job prints one line of status and counts -- no kid, thumbprint, issuer
+# or address. Neither value is a credential; no credential is used.
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: identity-key-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.5'
+      # The tool reads only Node's own modules and the server's verifier
+      # source: nothing is installed.
+      - run: node scripts/clerk-keys.js monitor --public
+        env:
+          NV_KEY_MONITOR_TARGET: ${{ secrets.NV_KEY_MONITOR_TARGET }}
+          NV_CLERK_ISSUER: ${{ secrets.NV_KEY_MONITOR_ISSUER }}

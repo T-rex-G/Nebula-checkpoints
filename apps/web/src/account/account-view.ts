@@ -28,6 +28,17 @@ const REFUSED: Readonly<Record<Refusal, Copy>> = Object.freeze({
   unverified: { title: 'Your sign-in could not be verified', lead: 'Sign in again. If this keeps happening, the deployment\'s identity settings need attention.' }
 });
 
+/* A sign-out that did not finish, by which session was not confirmed ended. The workspace stays hidden either way. */
+function signOutFailed(server: boolean, provider: boolean): Copy {
+  if (!server && !provider) {
+    return { title: 'Sign-out did not finish', lead: 'Neither NebulaVisory nor Clerk confirmed that your sign-in ended. Your workspace stays hidden here. Try again.' };
+  }
+  if (!server) {
+    return { title: 'Sign-out did not finish', lead: 'Your Clerk sign-in ended, but NebulaVisory could not confirm that your session here ended. Your workspace stays hidden. Try again.' };
+  }
+  return { title: 'Sign-out did not finish', lead: 'Your NebulaVisory session ended, but Clerk could not be reached to end your sign-in there. Try again before leaving this device.' };
+}
+
 const UNAVAILABLE: Readonly<Record<'configuration' | 'provider' | 'service', Copy>> = Object.freeze({
   configuration: { title: 'Sign-in is not set up here', lead: 'This deployment does not sign accounts in yet. Nothing was sent anywhere.' },
   provider: { title: 'Sign-in could not reach the identity provider', lead: 'Check your connection and try again. Your workspace is unaffected.' },
@@ -163,6 +174,14 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
         const again = state.refusal === 'unverified';
         const actions = element(doc, 'div', 'acct-actions');
         actions.append(button(again ? 'Sign in again' : 'Sign out', again ? 'primary' : 'secondary', handlers.signOut));
+        body.replaceChildren(actions);
+        return;
+      }
+      case 'sign-out-failed': {
+        signInForm(false);
+        heading(signOutFailed(state.server, state.provider), true);
+        const actions = element(doc, 'div', 'acct-actions');
+        actions.append(button('Try again', 'primary', handlers.signOut));
         body.replaceChildren(actions);
         return;
       }

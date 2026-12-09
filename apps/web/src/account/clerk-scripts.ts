@@ -48,7 +48,8 @@ export interface ClerkLike {
   mountSignIn(node: HTMLElement, props?: unknown): void;
   unmountSignIn(node: HTMLElement): void;
   addListener(listener: (resources: { readonly session?: ClerkSessionLike | null }) => void): unknown;
-  signOut(): Promise<unknown>;
+  /* With a callback, Clerk calls it instead of navigating away, so the page can report what happened. */
+  signOut(callback?: () => void | Promise<void>): Promise<unknown>;
 }
 
 /* Whether what the script left on the window is Clerk, as far as the page uses it. */

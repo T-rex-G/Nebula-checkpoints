@@ -109,6 +109,15 @@ refused(sign(claims({ sid: 'session_1' })), 'session');
 refused(sign(claims({ sts: 'pending' })), 'status', 'a session pending a step at the provider');
 refused(sign(claims({ act: { sub: 'user_2operator', iss: 'https://dashboard.clerk.com' } })), 'actor', 'an impersonated session');
 
+/* 8a. Explicit typing (RFC 8725 sections 3.11-3.12): only a session token of version 2 is one; another kind the instance signs with the same key is refused. */
+refused(sign(claims({ v: undefined })), 'token-class', 'a token that does not say it is a session token');
+refused(sign(claims({ v: 1 })), 'token-class', 'a session token of the retired version');
+refused(sign(claims({ v: '2' })), 'token-class', 'a version as text');
+refused(sign(claims({ aud: 'https://api.example' })), 'token-class', 'a token addressed to an audience, as an access token is');
+refused(sign(claims({ client_id: 'client_fixture', scope: 'profile' })), 'token-class', 'an OAuth access token');
+refused(sign(claims({ sid: undefined, v: undefined, jti: 'template' })), 'session', 'a JWT template\'s token, which carries no session');
+refused(sign(claims(), { header: { alg: 'RS256', typ: 'at+jwt', kid: 'ins_current' } }), 'header', 'a token typed as an access token');
+
 /* 8b. One token, one spelling: a signature whose last character carries unused bits is refused in any other spelling. */
 {
   const small = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });

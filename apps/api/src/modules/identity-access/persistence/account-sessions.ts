@@ -8,10 +8,24 @@
  * time. The directory then binds the provider's subject to a principal and
  * refuses a principal that is suspended or closed. The principal's personal
  * workspace is made the first time and found every time after, one however
- * many sign-ins race to make it. The session is a new row with a new random
- * value. When the browser already holds a live session of the same principal
- * and provider session, that session is confirmed under a new value and
- * keeps its start and end; the old value stops working at once.
+ * many sign-ins race to make it.
+ *
+ * A session is one sign-in of one provider session: a principal has at most
+ * one live session for each of its provider sessions (ADR-102, the logical
+ * session). A sign-in for a provider session that already has one confirms
+ * it under a new value, keeping its start and its end, so no confirmation --
+ * not a second one racing the first, not a retry presenting a value already
+ * replaced, not a second tab with no cookie yet -- starts a fresh lifetime or
+ * leaves a second session open. Only when the provider session has no live
+ * session does a sign-in start one. A principal's sign-ins and sign-outs are
+ * taken one at a time on every instance (a transaction-scoped advisory lock),
+ * so each is decided against what the last one left.
+ *
+ * Signing out ends the logical session: every row of its provider session.
+ * It also marks the provider session signed out here at that moment, and a
+ * token of that provider session issued before the mark is refused while it
+ * could still be accepted: an exchange already on its way when the person
+ * signed out cannot open the session again.
  *
  * A session is used while three things hold: its principal is active in the
  * epoch the session was issued in, it has not reached its end, and the
@@ -26,12 +40,13 @@
  * a query that forgot.
  */
 import { randomUUID } from 'node:crypto';
-import type { PoolClient, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import type { PoolClient, Queryable, Row } from '../../../platform/persistence/queryable.ts';
 import { read } from '../../../platform/values/fields.ts';
 import { PRINCIPAL_ID } from '../domain/account-identity.ts';
 import {
   ACCOUNT_PROVIDER, ACCOUNT_PROVIDER_SESSION, accountScopeKey, accountSessionHash, accountSubject, newAccountSessionValue, type AccountSignIn
 } from '../domain/account-binding.ts';
+import { guardKeyFor } from '../../../platform/rate-limit/single-use-store.ts';
 import type { Admission, AdmissionRequest } from './identity-directory.ts';
 
 /* How long a provider session is taken as alive after it was shown so, and the longest a session is ever used. */
@@ -41,9 +56,34 @@ export const ACCOUNT_SESSION_SECONDS = 12 * 60 * 60;
 const TOKEN_GUARD_GRACE_SECONDS = 120;
 /* A session's last use is written at most this often. */
 const SEEN_EVERY_SECONDS = 60;
+/*
+ * A principal's sign-ins and sign-outs are serialized by a transaction-scoped
+ * advisory lock in this space, keyed by the principal. Two principals that
+ * share a key wait on each other and nothing else.
+ */
+const SESSION_LOCK_SPACE = 1853252979;
+/*
+ * How long a sign-out's mark is kept: past the longest a token of the provider
+ * session issued before it could still be accepted (the verifier's lifetime
+ * bound and clock allowance), with the guard's own grace on top.
+ */
+const SIGNED_OUT_MARK_SECONDS = 300 + 5 + TOKEN_GUARD_GRACE_SECONDS;
+/* A token issued this close after a sign-out is taken as issued before it: the provider's clock and the database's may disagree. */
+const SIGNED_OUT_SKEW_SECONDS = 5;
+/* The single-use guard's key for a provider session's sign-out mark. A token never holds a unit separator, so no token's key is one of these. */
+const signedOutKey = (principalId: string, providerSession: string) => guardKeyFor('account-token', `signed-out\u001f${principalId}\u001f${providerSession}`);
+
+/* A connection of the pool that can be closed instead of given back, as the driver's release(destroy) does. */
+export interface AccountSessionClient extends PoolClient {
+  release(destroy?: boolean): void;
+}
+
+export interface AccountSessionPool extends Queryable {
+  connect(): Promise<AccountSessionClient>;
+}
 
 export interface AccountSessionDeps {
-  readonly pool: () => TransactionalPool;
+  readonly pool: () => AccountSessionPool;
   readonly directory: { admit(request: AdmissionRequest): Promise<Admission> };
   readonly guards: { consumeOnce(claim: { readonly kind: string; readonly key: string; readonly expiresAt: number }): Promise<boolean> };
   readonly verifiedSeconds?: number;
@@ -113,18 +153,31 @@ export function createAccountSessions(deps: AccountSessionDeps) {
 
   /* One transaction acting for one principal: the database's row-level rule reads the same principal the queries name. */
   async function actingFor<T>(principalId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
+    return inTransaction(async client => {
+      await client.query(`SELECT set_config('nv.request_principal', $1, true)`, [principalId]);
+      return work(client);
+    });
+  }
+
+  /*
+   * One transaction on one connection. The principal is set for the
+   * transaction alone, so a commit or a rollback clears it. A connection
+   * whose rollback failed may still be inside the transaction, its principal
+   * set: it is closed rather than given back to the pool.
+   */
+  async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await deps.pool().connect();
+    let unsettled = false;
     try {
       await client.query('BEGIN');
-      await client.query(`SELECT set_config('nv.request_principal', $1, true)`, [principalId]);
       const value = await work(client);
       await client.query('COMMIT');
       return value;
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
+      try { await client.query('ROLLBACK'); } catch { unsettled = true; }
       throw error;
     } finally {
-      client.release();
+      client.release(unsettled);
     }
   }
 
@@ -165,46 +218,55 @@ export function createAccountSessions(deps: AccountSessionDeps) {
     }
     const admitted = await deps.directory.admit({ subject, issuedKey: accountScopeKey(verified), legacyKeys: [] });
     const presented = accountSessionHash(input.presented);
-    return actingFor(admitted.principalId, async client => {
-      /* The principal's sessions past their end go with its next sign-in, so what one account leaves behind stays bounded. */
-      await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND expires_at <= now()', [admitted.principalId]);
-      const workspace = await personalWorkspace(client, admitted.principalId);
-      const account: AccountView = {
-        principalId: admitted.principalId, provider: subject.provider, authority: subject.authority, subject: subject.subject, workspace
-      };
-      if (presented) {
-        /*
-         * The browser's own live session of this principal and provider session is verified again under a new value,
-         * keeping its start and its end: a copy of the old value stops working now, not when the session ends.
-         */
-        const held = rowsOf(await client.query(
-          `SELECT 1 FROM nv_account_sessions
-            WHERE session_hash = $1 AND principal_id = $2 AND session_epoch = $3 AND provider_session = $4 AND expires_at > now()
-            FOR UPDATE`,
-          [presented, admitted.principalId, admitted.sessionEpoch, verified.providerSession]))[0];
-        if (held) {
-          const sessionValue = newAccountSessionValue();
-          const renewed = rowsOf(await client.query(
-            `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
-                                             created_at, verified_until, expires_at)
-             SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
-                    created_at, least(now() + make_interval(secs => $3), expires_at), expires_at
-               FROM nv_account_sessions WHERE session_hash = $1
-             RETURNING expires_at, verified_until`,
-            [presented, accountSessionHash(sessionValue), verifiedSeconds]))[0];
-          await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
-          return { account, sessionValue, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
-        }
-        /* Any other session the browser held ends: a sign-in as someone else does not leave the last one open behind it. */
-        await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
+    const principalId = admitted.principalId;
+    const providerSession = verified.providerSession;
+    return actingFor(principalId, async client => {
+      await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [SESSION_LOCK_SPACE, principalId]);
+      /* A token issued before its provider session was signed out here opens nothing, on any instance. */
+      const mark = rowsOf(await client.query(
+        `SELECT extract(epoch FROM consumed_at)::float8 AS at FROM nv_single_use_guards
+          WHERE guard_kind = 'account-token' AND guard_key = $1 AND expires_at > now()`, [signedOutKey(principalId, providerSession)]))[0];
+      if (mark && !(Number(verified.issuedAt) > Number(read(mark, 'at')) + SIGNED_OUT_SKEW_SECONDS)) {
+        throw refusal(401, 'ACCOUNT_SIGNED_OUT', 'This sign-in ended. Sign in again.');
       }
+      /* The principal's sessions past their end go with its next sign-in, so what one account leaves behind stays bounded. */
+      await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND expires_at <= now()', [principalId]);
+      const workspace = await personalWorkspace(client, principalId);
+      const account: AccountView = {
+        principalId, provider: subject.provider, authority: subject.authority, subject: subject.subject, workspace
+      };
+      /* The provider session's live logical session, if it has one. */
+      const live = text(rowsOf(await client.query(
+        `SELECT session_hash FROM nv_account_sessions
+          WHERE principal_id = $1 AND session_epoch = $2 AND provider_session = $3 AND expires_at > now()
+          ORDER BY created_at LIMIT 1 FOR UPDATE`,
+        [principalId, admitted.sessionEpoch, providerSession]))[0], 'session_hash');
+      /* Any other session the browser held ends: a sign-in as someone else, or in another provider session, leaves nothing open behind it. */
+      if (presented && presented !== live) await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [presented]);
       const sessionValue = newAccountSessionValue();
+      const sessionHash = accountSessionHash(sessionValue);
+      if (live) {
+        /* Confirmed under a new value, keeping its start and its end: every earlier value stops working now, not when the session ends. */
+        const renewed = rowsOf(await client.query(
+          `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+                                           created_at, verified_until, expires_at)
+           SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+                  created_at, least(now() + make_interval(secs => $3), expires_at), expires_at
+             FROM nv_account_sessions WHERE session_hash = $1
+           RETURNING expires_at, verified_until`,
+          [live, sessionHash, verifiedSeconds]))[0];
+        await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 AND session_hash <> $3',
+          [principalId, providerSession, sessionHash]);
+        return { account, sessionValue, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
+      }
+      /* A new logical session; whatever the provider session left behind (an ended one, one of an earlier epoch) goes first. */
+      await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2', [principalId, providerSession]);
       const created = rowsOf(await client.query(
         `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8), now() + make_interval(secs => $9))
          RETURNING expires_at, verified_until`,
-        [accountSessionHash(sessionValue), admitted.principalId, admitted.sessionEpoch, workspace.workspaceId, ACCOUNT_PROVIDER, subject.authority,
-          verified.providerSession, verifiedSeconds, sessionSeconds]))[0];
+        [sessionHash, principalId, admitted.sessionEpoch, workspace.workspaceId, ACCOUNT_PROVIDER, subject.authority,
+          providerSession, verifiedSeconds, sessionSeconds]))[0];
       return { account, sessionValue, expiresAt: iso(created, 'expires_at'), verifiedUntil: iso(created, 'verified_until') };
     }).catch((error: unknown) => {
       /* The principal was suspended or signed out between its admission and its session: the sign-in is refused, and may be tried again. */
@@ -239,12 +301,29 @@ export function createAccountSessions(deps: AccountSessionDeps) {
     };
   }
 
-  /* Ends the session a browser's value opens. Ending one that is gone already is not an error. */
+  /*
+   * Ends the logical session a browser's value belongs to: every row of its
+   * provider session, under the principal's lock, so a confirmation of the
+   * same session on another instance either finished before (and its row is
+   * ended here) or waits and then meets the mark. Ending one that is gone
+   * already is not an error.
+   */
   async function signOut(value: unknown): Promise<boolean> {
     const hash = accountSessionHash(value);
     if (!hash) return false;
-    const outcome = await deps.pool().query('DELETE FROM nv_account_sessions WHERE session_hash = $1', [hash]);
-    return Number(outcome.rowCount) > 0;
+    return inTransaction(async client => {
+      const held = rowsOf(await client.query('SELECT principal_id, provider_session FROM nv_account_sessions WHERE session_hash = $1', [hash]))[0];
+      if (!held) return false;
+      const principalId = text(held, 'principal_id');
+      const providerSession = text(held, 'provider_session');
+      await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [SESSION_LOCK_SPACE, principalId]);
+      const outcome = await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2', [principalId, providerSession]);
+      await client.query(
+        `INSERT INTO nv_single_use_guards(guard_kind, guard_key, expires_at) VALUES ('account-token', $1, now() + make_interval(secs => $2))
+         ON CONFLICT (guard_kind, guard_key) DO UPDATE SET consumed_at = now(), expires_at = excluded.expires_at`,
+        [signedOutKey(principalId, providerSession), SIGNED_OUT_MARK_SECONDS]);
+      return Number(outcome.rowCount) > 0;
+    });
   }
 
   /* What the account is, as the session's principal sees it. */

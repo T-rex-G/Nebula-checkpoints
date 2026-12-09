@@ -1,0 +1,254 @@
+'use strict';
+
+/*
+ * The account page's lifecycle under interleavings (ADR-102), against a
+ * stand-in for Clerk and the
+ * server whose every answer the test releases by hand, so each ordering is
+ * forced rather than hoped for.
+ *
+ *   - Signing out reports what actually happened: the server's session ended
+ *     and Clerk's, or which of the two did not, with a way to try again. The
+ *     workspace is hidden from the moment sign-out starts, and nothing signs
+ *     the page in again while a sign-out is unresolved -- not a Clerk event,
+ *     not a confirmation, not a reload.
+ *   - An exchange answers for the Clerk session and user it was started for.
+ *     A switch while it is on its way makes it obsolete: its answer is not
+ *     shown, and the page exchanges again for the session that is current.
+ *   - Signing out waits for an exchange already on its way to settle before
+ *     ending the server's session, so the session that exchange may have set
+ *     is the one that ends; and the exchange's answer is never shown.
+ */
+const assert = require('node:assert/strict');
+const { loadPageModule } = require('./helpers/page-module');
+
+const { createAccountFlow } = loadPageModule('apps/web/src/account/account-flow.ts', {});
+const NOW = Date.parse('2026-12-09T12:00:00Z');
+const at = minutes => new Date(NOW + minutes * 60_000).toISOString();
+const body = (subject, workspace) => ({
+  account: { provider: 'clerk', subject },
+  workspace: { id: workspace, kind: 'personal', role: 'owner', createdAt: at(-60) },
+  session: { expiresAt: at(720), verifiedUntil: at(10) }
+});
+const A = body('user_fixtureAlpha', 'aaaaaaaa-0000-4000-8000-000000000001');
+const B = body('user_fixtureBeta', 'bbbbbbbb-0000-4000-8000-000000000002');
+const tick = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+const deferred = () => { let resolve; let reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
+
+function fixture({ session = null, intent = false } = {}) {
+  const calls = [];
+  const states = [];
+  const pending = [];
+  const listeners = [];
+  const users = { sess_a: 'user_fixtureAlpha', sess_b: 'user_fixtureBeta' };
+  const sessionOf = id => ({
+    id,
+    getToken(options) {
+      calls.push(['token', id, options && options.skipCache]);
+      const gate = deferred();
+      pending.push({ kind: 'token', id, gate });
+      return gate.promise;
+    }
+  });
+  const clerk = {
+    session: session ? sessionOf(session) : null,
+    get user() { return this.session ? { id: users[this.session.id], primaryEmailAddress: { emailAddress: `${users[this.session.id]}@example.com` } } : null; },
+    signOutFails: false,
+    /* clerk-js swallows a network failure while it removes the session: the call resolves and the session is still there. */
+    signOutSwallows: false,
+    async load() {},
+    mountSignIn() {},
+    unmountSignIn() {},
+    addListener(listener) { listeners.push(listener); },
+    async signOut(callback) {
+      calls.push(['clerk.signOut', typeof callback === 'function' ? 'no-navigation' : 'navigates']);
+      if (clerk.signOutFails) throw new Error('provider unreachable');
+      if (clerk.signOutSwallows) return;
+      clerk.session = null;
+      if (typeof callback === 'function') await callback();
+    },
+    emit(id) { clerk.session = id ? sessionOf(id) : null; for (const listener of listeners) listener({ session: clerk.session }); }
+  };
+  const api = (method, path, payload) => {
+    calls.push([method, path, payload && payload.token]);
+    const gate = deferred();
+    pending.push({ kind: 'api', method, path, gate });
+    return gate.promise;
+  };
+  const marks = { set: intent };
+  const flow = createAccountFlow({
+    clerk, api,
+    onState: state => states.push(state.kind === 'signed-in' ? `signed-in:${state.body.account.subject}`
+      : state.kind === 'sign-out-failed' ? `sign-out-failed:${state.server ? 'server-ok' : 'server-failed'}/${state.provider ? 'clerk-ok' : 'clerk-failed'}`
+        : state.kind === 'refused' ? `refused:${state.refusal}` : state.kind === 'unavailable' ? `unavailable:${state.reason}` : state.kind),
+    now: () => NOW,
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    intent: { read: () => marks.set, set: () => { marks.set = true; }, clear: () => { marks.set = false; } }
+  });
+  /* Release the oldest outstanding call of a kind with an answer. */
+  const release = async (kind, answer, match = () => true) => {
+    const index = pending.findIndex(each => each.kind === kind && match(each));
+    assert(index >= 0, `no outstanding ${kind} call to release`);
+    const [entry] = pending.splice(index, 1);
+    if (answer instanceof Error) entry.gate.reject(answer); else entry.gate.resolve(answer);
+    await tick();
+  };
+  const token = (id = undefined) => release('token', `token-${Math.random().toString(36).slice(2)}`, each => !id || each.id === id);
+  const post = answer => release('api', answer, each => each.method === 'POST');
+  const del = answer => release('api', answer, each => each.method === 'DELETE');
+  const get = answer => release('api', answer, each => each.method === 'GET');
+  return { flow, clerk, calls, states, pending, marks, token, post, del, get };
+}
+const ok = value => ({ status: 200, body: value });
+const NO_CONTENT = { status: 204, body: null };
+
+process.exitCode = 1;
+(async () => {
+  /* T04. Signing out: every outcome named for what it is. */
+  for (const [label, server, provider, expected] of [
+    ['both end', NO_CONTENT, true, 'signed-out'],
+    ['server refuses (500)', { status: 500, body: { code: 'INTERNAL' } }, true, 'sign-out-failed:server-failed/clerk-ok'],
+    ['server throttled (429)', { status: 429, body: { code: 'RATE_LIMITED' } }, true, 'sign-out-failed:server-failed/clerk-ok'],
+    ['server unavailable (503)', { status: 503, body: { code: 'DATABASE_UNAVAILABLE' } }, true, 'sign-out-failed:server-failed/clerk-ok'],
+    ['server unreachable', new TypeError('Failed to fetch'), true, 'sign-out-failed:server-failed/clerk-ok'],
+    ['Clerk refuses', NO_CONTENT, false, 'sign-out-failed:server-ok/clerk-failed'],
+    ['Clerk resolves but keeps its session', NO_CONTENT, 'swallows', 'sign-out-failed:server-ok/clerk-failed'],
+    ['both fail', new TypeError('Failed to fetch'), false, 'sign-out-failed:server-failed/clerk-failed']
+  ]) {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    assert.deepEqual(f.states, ['opening', 'signed-in:user_fixtureAlpha'], label);
+    f.clerk.signOutFails = provider === false;
+    f.clerk.signOutSwallows = provider === 'swallows';
+    f.states.length = 0;
+    const out = f.flow.signOut();
+    await tick();
+    assert.deepEqual(f.states, ['signing-out'], `${label}: the workspace is hidden at once`);
+    await f.del(server); await out;
+    assert.deepEqual(f.states, ['signing-out', expected], label);
+    assert.deepEqual(f.calls.filter(call => call[0] === 'clerk.signOut'), [['clerk.signOut', 'no-navigation']],
+      `${label}: Clerk is asked once, without leaving the page, so its outcome can be reported`);
+    assert.equal(f.marks.set, expected !== 'signed-out', `${label}: the intent to sign out is kept until both ended`);
+    if (expected !== 'signed-out') {
+      /* Nothing signs the page in again while the sign-out is unresolved: not a Clerk event, not a confirmation. */
+      f.calls.length = 0;
+      f.clerk.emit('sess_a');
+      f.flow.confirm();
+      f.flow.resumed();
+      await tick();
+      assert.deepEqual(f.calls.filter(call => call[0] === 'POST' || call[0] === 'token'), [], `${label}: no exchange while the sign-out is unresolved`);
+      /* Trying again finishes it. */
+      f.clerk.signOutFails = false;
+      f.clerk.signOutSwallows = false;
+      const retry = f.flow.signOut();
+      await f.del(NO_CONTENT); await retry;
+      assert.equal(f.states.at(-1), 'signed-out', `${label}: trying again finishes the sign-out`);
+      assert.equal(f.marks.set, false);
+    }
+  }
+
+  /* T04. A reload with a sign-out unresolved finishes the sign-out rather than signing in. */
+  {
+    const f = fixture({ session: 'sess_a', intent: true });
+    const started = f.flow.start();
+    await tick();
+    assert.deepEqual(f.calls.filter(call => call[0] === 'token' || call[0] === 'POST'), [], 'no exchange on a page that was signing out');
+    await f.del(NO_CONTENT); await started;
+    assert.deepEqual(f.states, ['signing-out', 'signed-out']);
+    assert.equal(f.marks.set, false);
+    /* After it, the person may sign in again on purpose: a Clerk session that appears now is a new sign-in. */
+    f.clerk.emit('sess_b');
+    await f.token(); await f.post(ok(B));
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureBeta');
+  }
+
+  /* A switch while the token is being minted: the obsolete token is never sent, and the current session is exchanged. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await tick();
+    f.clerk.emit('sess_b');
+    await f.token('sess_a');
+    assert(!f.calls.some(call => call[0] === 'POST'), 'the token minted for alpha\'s session, no longer current, is never sent');
+    await f.token('sess_b'); await f.post(ok(B)); await started; await tick();
+    assert(!f.states.includes('signed-in:user_fixtureAlpha'), 'alpha\'s workspace is never shown once beta is signed in to Clerk');
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureBeta');
+    assert.equal(f.flow.state().body.account.subject, 'user_fixtureBeta');
+    assert.equal(f.calls.filter(call => call[0] === 'POST').length, 1, 'one exchange, for beta, so beta\'s is the cookie set');
+  }
+
+  /* A switch while the exchange is on its way to the server: the same. A -> B -> A ends on A. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token('sess_a');
+    f.clerk.emit('sess_b');
+    f.clerk.emit('sess_a');
+    await f.post(ok(A));
+    /* The answer was for sess_a, which is current again, but it was started before two switches: it is exchanged afresh. */
+    for (let rounds = 0; rounds < 3 && f.pending.length; rounds += 1) {
+      if (f.pending.some(each => each.kind === 'token')) await f.token();
+      if (f.pending.some(each => each.kind === 'api' && each.method === 'POST')) await f.post(ok(f.clerk.session.id === 'sess_a' ? A : B));
+    }
+    await started; await tick();
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha');
+    assert.equal(f.flow.state().body.account.subject, f.clerk.user.id, 'what is shown is who Clerk says is signed in');
+  }
+
+  /* T05. An answer for another subject than Clerk's current user is never shown. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(B)); await started; await tick();
+    assert(!f.states.some(state => state.startsWith('signed-in')), 'a workspace is shown only for the user Clerk says is signed in');
+  }
+
+  /* T05. Clerk signs out while the exchange is on its way: the answer is not shown and the server's session is ended after it settles. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token();
+    f.clerk.emit(null);
+    await tick();
+    assert(!f.calls.some(call => call[0] === 'DELETE'), 'the server\'s session is not ended before the exchange that may set it has settled');
+    await f.post(ok(A));
+    assert(f.calls.some(call => call[0] === 'DELETE'), 'and then it is');
+    await f.del(NO_CONTENT); await started; await tick();
+    assert(!f.states.includes('signed-in:user_fixtureAlpha'));
+    assert.equal(f.states.at(-1), 'signed-out');
+  }
+
+  /* Signing out while an exchange is on its way: DELETE follows the exchange, its answer is never shown, and no confirmation reopens it. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token();
+    const out = f.flow.signOut();
+    await tick();
+    assert.deepEqual(f.states, ['opening', 'signing-out']);
+    assert(!f.calls.some(call => call[0] === 'DELETE'), 'the sign-out waits for the exchange already on its way');
+    await f.post(ok(A));
+    const order = f.calls.filter(call => call[0] === 'POST' || call[0] === 'DELETE').map(call => call[0]);
+    assert.deepEqual(order, ['POST', 'DELETE'], 'the server\'s session is ended after the exchange that may have set it');
+    await f.del(NO_CONTENT); await out; await started; await tick();
+    assert(!f.states.includes('signed-in:user_fixtureAlpha'), 'the exchange\'s answer is never shown');
+    assert.equal(f.states.at(-1), 'signed-out');
+    f.calls.length = 0;
+    f.flow.confirm(); f.flow.resumed(); await tick();
+    assert.deepEqual(f.calls, [], 'no confirmation reopens it');
+  }
+
+  /* A sign-out started twice is one sign-out. */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    const [first, second] = [f.flow.signOut(), f.flow.signOut()];
+    await f.del(NO_CONTENT); await Promise.all([first, second]);
+    assert.equal(f.calls.filter(call => call[0] === 'DELETE').length, 1);
+  }
+
+  process.exitCode = 0;
+  console.log('account flow lifecycle tests passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });

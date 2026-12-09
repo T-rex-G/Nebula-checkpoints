@@ -23,6 +23,10 @@
  *   - Every segment is in its one canonical spelling, so a token is a single
  *     string and spending it once spends it (a second spelling of the same
  *     signature would otherwise pass as a new token).
+ *   - It is a session token and no other kind (RFC 8725, explicit typing):
+ *     its header is typed JWT or not at all, it says it is version 2 of the
+ *     session token, and it carries no audience, client or scope, as access
+ *     tokens do. A JWT template's token has no session, so is refused too.
  *   - It names a user and a session. A session still pending a step at the
  *     provider is not signed in. A session one person acts in as another
  *     (an actor claim) is refused: an operator acting as somebody is a
@@ -36,6 +40,8 @@ import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:c
 import { ACCOUNT_PROVIDER_SESSION, ACCOUNT_SUBJECT, type AccountSignIn } from './account-binding.ts';
 
 export const CLERK_TOKEN_ALGORITHM = 'RS256';
+/* The session token's own version claim (v). JWT templates cannot carry it, nor sid. */
+export const CLERK_SESSION_TOKEN_VERSION = 2;
 /* How far the two clocks may disagree, in seconds. */
 export const CLERK_CLOCK_SKEW_SECONDS = 5;
 /* The longest a session token may claim to live. Clerk's are a minute; a template that issues longer ones is not a session token. */
@@ -48,7 +54,7 @@ const SEGMENT = /^[A-Za-z0-9_-]+$/;
 /* Why a token was refused, for the record; the person is told only that the sign-in did not verify. */
 export type ClerkTokenRefusal =
   | 'malformed' | 'algorithm' | 'header' | 'unknown-key' | 'signature' | 'issuer' | 'authorized-party'
-  | 'expired' | 'not-yet-valid' | 'lifetime' | 'subject' | 'session' | 'status' | 'actor';
+  | 'expired' | 'not-yet-valid' | 'lifetime' | 'subject' | 'session' | 'status' | 'actor' | 'token-class';
 
 export class ClerkTokenError extends Error {
   override readonly name = 'ClerkTokenError';
@@ -183,6 +189,8 @@ export function createClerkTokenVerifier(options: ClerkVerifierOptions) {
     if (typeof claims.sid !== 'string' || !ACCOUNT_PROVIDER_SESSION.test(claims.sid)) throw new ClerkTokenError('session');
     if (claims.sts !== undefined && claims.sts !== 'active') throw new ClerkTokenError('status');
     if (claims.act !== undefined) throw new ClerkTokenError('actor');
+    /* The instance signs other kinds of token with the same key: only a session token of version 2 is one, and nothing addressed to an audience or a client is. */
+    if (claims.v !== CLERK_SESSION_TOKEN_VERSION || 'aud' in claims || 'client_id' in claims || 'scope' in claims) throw new ClerkTokenError('token-class');
     return { authority, subject: claims.sub, providerSession: claims.sid, tokenExpiresAt: exp, issuedAt: iat, authorizedParty: party };
   }
 

@@ -61,7 +61,9 @@ for (const path of [
   '/api/repo/acme/demo/raw?path=a.bin', '/api/repo/acme/demo/zip',
   '/api/security/sessions', '/api/repo/acme/demo/evidence',
   '/api/repo/acme/demo/restore-preview', '/api/repo/acme/demo/live-events/stream',
-  '/api/repo/acme/demo/governance/digital-twin', '/api/repo/acme/demo/governance/policies'
+  '/api/repo/acme/demo/governance/digital-twin', '/api/repo/acme/demo/governance/policies',
+  /* An account and its workspaces are never kept, with an offline binding sent or not. */
+  '/api/account', '/api/account/session', '/api/workspaces/current', '/api/workspaces/2b0e8a52-6f0c-4c1e-9d8f-3a0c7f1e5b21'
 ]) assert.strictEqual(classify(path).mode, 'network-only', path);
 
 assert.strictEqual(classify('/api/repo/acme/demo/tree', 'POST').mode, 'bypass');

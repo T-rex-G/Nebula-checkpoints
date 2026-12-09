@@ -33,6 +33,8 @@ export interface AccountSignIn {
   readonly providerSession: string;
   /* When the token itself expires, in epoch seconds. */
   readonly tokenExpiresAt: number;
+  /* When the provider issued the token, in epoch seconds: a token issued before its provider session was signed out here opens nothing. */
+  readonly issuedAt?: number;
 }
 
 /* The directory's subject for an account: its connection is the account itself. */

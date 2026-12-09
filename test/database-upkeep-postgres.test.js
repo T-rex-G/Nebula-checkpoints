@@ -51,8 +51,12 @@ async function scratchDatabase() {
 
 const count = async (db, table, where = 'true') => (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`)).rows[0].n;
 
-/* Events, sessions and idempotency keys of the ages given, written in one statement each. */
-async function seed(db, { events = [], sessions = [], keys = [] }) {
+/* Events, sessions and idempotency keys of the ages given, and single-use guards ending at the offsets given, written in one statement each. */
+async function seed(db, { events = [], sessions = [], keys = [], guards = [] }) {
+  for (const [label, rows, end] of guards) {
+    await db.query(`INSERT INTO nv_single_use_guards (guard_kind, guard_key, expires_at, consumed_at)
+      SELECT 'account-token', encode(sha256(($1 || '-' || n)::bytea), 'hex'), now() + $2::interval, now() - interval '10 minutes' FROM generate_series(1, $3::int) AS n`, [label, end, rows]);
+  }
   for (const [label, rows, age] of events) {
     await db.query(`INSERT INTO nv_intelligence_events (event_id, provider, owner, repo, identity_key, event_type, created_at)
       SELECT $1 || '-' || n, 'github', 'acme', 'api', $2, 'push', now() - $3::interval FROM generate_series(1, $4::int) AS n`, [label, hex('identity', 1), age, rows]);
@@ -82,7 +86,8 @@ async function removesWhatIsPastItsKeepingAndNothingElse() {
     await seed(pool, {
       events: [['old', 2500, '120 days'], ['edge-out', 7, '90 days 1 hour'], ['edge-in', 40, '89 days 23 hours'], ['new', 10, '1 minute']],
       sessions: [['old', 300, '40 days'], ['edge-out', 3, '35 days 1 hour'], ['edge-in', 5, '34 days 23 hours'], ['undated', 2, null]],
-      keys: [['old', 120, '25 hours'], ['edge-in', 3, '23 hours']]
+      keys: [['old', 120, '25 hours'], ['edge-in', 3, '23 hours']],
+      guards: [['ended', 40, '-1 second'], ['live', 6, '5 minutes']]
     });
     const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
 
@@ -99,8 +104,11 @@ async function removesWhatIsPastItsKeepingAndNothingElse() {
     assert.deepStrictEqual(outcomes, [
       { table: 'nv_intelligence_events', removed: 2507, statements: 3 },
       { table: 'nv_sessions', removed: 302, statements: 1 },
-      { table: 'nv_governance_idempotency', removed: 120, statements: 1 }
+      { table: 'nv_governance_idempotency', removed: 120, statements: 1 },
+      { table: 'nv_account_sessions', removed: 0, statements: 1 },
+      { table: 'nv_single_use_guards', removed: 40, statements: 1 }
     ]);
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 6, 'a guard still guarding was removed, or one past its end kept');
     assert.strictEqual(await count(pool, 'nv_intelligence_events'), 50, 'an event inside its retention was removed, or one past it kept');
     assert.strictEqual(await count(pool, 'nv_intelligence_events', `event_id LIKE 'edge-in-%' OR event_id LIKE 'new-%'`), 50);
     assert.strictEqual(await count(pool, 'nv_sessions'), 8, 'the sessions kept are the five inside, the two undated and the one held');
@@ -216,17 +224,19 @@ async function theLifecycleSweepsItsBacklog() {
   });
   try {
     await withClient(scratch.url, client => seed(client, {
-      events: [['old', RETENTION_BATCH * 2 + 500, '400 days'], ['kept', 30, '2 days']], sessions: [['old', 40, '50 days'], ['kept', 4, '2 days']], keys: [['old', 12, '2 days'], ['kept', 2, '1 hour']]
+      events: [['old', RETENTION_BATCH * 2 + 500, '400 days'], ['kept', 30, '2 days']], sessions: [['old', 40, '50 days'], ['kept', 4, '2 days']], keys: [['old', 12, '2 days'], ['kept', 2, '1 hour']],
+      guards: [['ended', 9, '-1 minute'], ['kept', 3, '1 hour']]
     }));
     assert.strictEqual(await lifecycle.ready(), true);
     const pool = lifecycle.pool();
     for (const until = Date.now() + 30000; Date.now() < until;) {
-      if (await count(pool, 'nv_governance_idempotency') === 2) break;
+      if (await count(pool, 'nv_governance_idempotency') === 2 && await count(pool, 'nv_single_use_guards') === 3) break;
       await sleep(100);
     }
     assert.strictEqual(await count(pool, 'nv_intelligence_events'), 30);
     assert.strictEqual(await count(pool, 'nv_sessions'), 4);
     assert.strictEqual(await count(pool, 'nv_governance_idempotency'), 2);
+    assert.strictEqual(await count(pool, 'nv_single_use_guards'), 3);
     assert.deepStrictEqual(logs.filter(entry => entry[0] === 'error'), []);
     const backlog = logs.filter(entry => entry[0] === 'log').map(entry => JSON.parse(entry[1])).filter(entry => entry.event === 'database-retention-backlog');
     assert.deepStrictEqual(backlog.map(entry => [entry.table, entry.removed, entry.statements]), [['nv_intelligence_events', RETENTION_BATCH * 2 + 500, 3]]);

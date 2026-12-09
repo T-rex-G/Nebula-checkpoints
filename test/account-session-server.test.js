@@ -47,8 +47,8 @@ let logs = '';
 
 async function onAdmin(work) { const admin = new Client({ connectionString: ADMIN }); await admin.connect(); try { return await work(admin); } finally { await admin.end(); } }
 
-async function startServer(port, env) {
-  const child = spawn(process.execPath, [serverEntry()], {
+async function startServer(port, env, preload = []) {
+  const child = spawn(process.execPath, [...preload.flatMap(file => ['-r', file]), serverEntry()], {
     cwd: root,
     env: {
       ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
@@ -115,7 +115,7 @@ async function main() {
     const ask = await startServer(port, {
       DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER,
       NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
-    });
+    }, ['./test/fixtures/identity-isolation-fetch.js']);
 
     /* The account page: the instance's key written in, and a policy that admits the instance's Frontend API and nothing wider. */
     const page = await ask('/account');
@@ -173,7 +173,63 @@ async function main() {
     const A = alpha.cookie;
     const me = await ask('/api/account', { cookie: A });
     assert.deepEqual([me.status, me.body.account.subject, me.body.workspace.id], [200, 'user_fixtureAlpha', alpha.body.workspace.id]);
+    /* Nothing of an account is kept by the browser or anything between: every answer, a sign-in's and a refusal's included, is no-store. */
+    const unsigned = await ask('/api/account');
+    for (const answer of [alpha, me, unsigned, replay, await ask('/api/workspaces/current', { cookie: A }), await ask(`/api/workspaces/${alpha.body.workspace.id}`, { cookie: A })]) {
+      assert.equal(answer.headers.get('cache-control'), 'no-store', `${answer.status} ${JSON.stringify(answer.body).slice(0, 80)}`);
+    }
     assert.equal((await ask('/api/me', { cookie: A })).status, 401, 'an account session is not a GitHub session');
+
+    /*
+     * The two sign-ins are two surfaces. A GitHub session, made
+     * as the application makes one, opens nothing of an account, and an
+     * account session nothing of GitHub's; each reads its own cookie only,
+     * with both sent at once, or with one's value under the other's name;
+     * and ending one does not end the other.
+     */
+    {
+      const github = await ask('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
+      assert.equal(github.status, 200, JSON.stringify(github.body));
+      assert.match(github.cookie, /^nv_session=/);
+      const G = github.cookie;
+      assert.equal((await ask('/api/me', { cookie: G })).body.login, 'isolation-third');
+      for (const [method, route] of [['GET', '/api/account'], ['GET', '/api/workspaces/current'], ['GET', `/api/workspaces/${alpha.body.workspace.id}`]]) {
+        const answer = await ask(route, { method, cookie: G });
+        assert.deepEqual([answer.status, answer.body.code], [401, 'ACCOUNT_SIGNED_OUT'], `a GitHub session opens nothing of an account: ${route}`);
+      }
+      const noToken = await ask('/api/account/session', { method: 'POST', cookie: G, body: {} });
+      assert.deepEqual([noToken.status, noToken.setCookie], [400, ''], 'nor signs one in without a token');
+      for (const route of ['/api/me', '/api/safety', '/api/security/sessions', '/api/security/csrf']) {
+        assert.equal((await ask(route, { cookie: A })).status, 401, `an account session opens nothing of GitHub's: ${route}`);
+      }
+      const both = `${G}; ${A}`;
+      assert.equal((await ask('/api/me', { cookie: both })).body.login, 'isolation-third', 'each surface reads its own cookie, with both sent');
+      assert.equal((await ask('/api/account', { cookie: both })).body.account.subject, 'user_fixtureAlpha');
+      const valueOf = cookie => cookie.slice(cookie.indexOf('=') + 1);
+      assert.equal((await ask('/api/me', { cookie: `nv_session=${valueOf(A)}` })).status, 401, 'an account value under the GitHub cookie\'s name opens nothing');
+      assert.equal((await ask('/api/account', { cookie: `nv_account=${valueOf(G)}` })).status, 401, 'a GitHub value under the account cookie\'s name opens nothing');
+      const accountOut = await ask('/api/account/session', { method: 'DELETE', cookie: G });
+      assert.equal(accountOut.status, 204);
+      assert.doesNotMatch(accountOut.setCookie, /nv_session=/, 'an account sign-out does not touch the GitHub cookie');
+      assert.equal((await ask('/api/me', { cookie: G })).status, 200, 'and the GitHub session goes on');
+      const csrf = (await ask('/api/security/csrf', { cookie: G })).body.token;
+      assert.equal((await ask('/api/logout', { method: 'POST', cookie: both, headers: { 'x-nv-csrf': csrf } })).status, 200);
+      assert.equal((await ask('/api/me', { cookie: G })).status, 401, 'the GitHub sign-out ended its own session');
+      assert.equal((await ask('/api/account', { cookie: A })).status, 200, 'and not the account\'s');
+    }
+
+    /*
+     * The interim rate identity (until the gate ADR-102 names): an account session draws on its network address's allowance.
+     * An account cookie, valid or invented, never makes an allowance of its own.
+     */
+    {
+      const keys = async () => (await owner.query(`SELECT bucket_key FROM nv_rate_limit_buckets WHERE bucket_namespace = 'api' ORDER BY bucket_key`)).rows.map(row => row.bucket_key);
+      const before = await keys();
+      assert(before.length > 0, 'the shared counter holds the allowances this server has drawn on');
+      for (let n = 0; n < 12; n += 1) assert.equal((await ask('/api/account', { cookie: `nv_account=${crypto.randomBytes(32).toString('base64url')}` })).status, 401);
+      assert.equal((await ask('/api/account', { cookie: A })).status, 200);
+      assert.deepEqual(await keys(), before, 'no account cookie, invented or genuine, made a bucket of its own');
+    }
 
     /* 3. Two accounts, two workspaces, and neither reads the other's. */
     const beta = await ask('/api/account/session', { method: 'POST', body: { token: token('user_fixtureBeta', 'sess_b1') } });

@@ -37,13 +37,19 @@ function fixture({ session = null, answers = [] } = {}) {
   });
   const clerk = {
     session: session ? sessionOf(session) : null,
-    user: { id: 'user_fixtureAlpha', primaryEmailAddress: { emailAddress: 'alpha+clerk_test@example.com' } },
+    /* Clerk's user is the session's: a session id starting sess_b belongs to beta, any other to alpha. */
+    get user() {
+      if (!this.session) return null;
+      return this.session.id.startsWith('sess_b')
+        ? { id: 'user_fixtureBeta', primaryEmailAddress: { emailAddress: 'beta+clerk_test@example.com' } }
+        : { id: 'user_fixtureAlpha', primaryEmailAddress: { emailAddress: 'alpha+clerk_test@example.com' } };
+    },
     tokenFails: '',
     async load() {},
     mountSignIn() {},
     unmountSignIn() {},
     addListener(listener) { listeners.push(listener); },
-    async signOut() { calls.push(['clerk.signOut']); clerk.session = null; },
+    async signOut(callback) { calls.push(['clerk.signOut']); clerk.session = null; if (typeof callback === 'function') await callback(); },
     emit(id) { clerk.session = id ? sessionOf(id) : null; for (const listener of listeners) listener({ session: clerk.session }); }
   };
   const queue = [...answers];

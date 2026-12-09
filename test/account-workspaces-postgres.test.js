@@ -44,7 +44,7 @@ const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `
 const decided = { actor: 'fixture-operator', reason: 'decided in the account workspace regression' };
 const refusedAs = (code, pattern) => error => { assert.equal(error.code, code, error.message); if (pattern) assert.match(String(error.message), pattern); return true; };
 const token = () => `fixture.${crypto.randomBytes(24).toString('base64url')}.token`;
-const signInOf = (subject, providerSession) => ({ authority: AUTHORITY, subject, providerSession, tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 });
+const signInOf = (subject, providerSession) => ({ authority: AUTHORITY, subject, providerSession, issuedAt: Math.floor(Date.now() / 1000), tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 });
 
 async function onAdmin(work) { const admin = new Client({ connectionString: ADMIN }); await admin.connect(); try { return await work(admin); } finally { await admin.end(); } }
 
@@ -186,13 +186,20 @@ async function main() {
     const after = (await owner.query('SELECT created_at, expires_at FROM nv_account_sessions WHERE session_hash = $1', [hashOf(renewed.sessionValue)])).rows[0];
     assert.deepEqual([after.created_at.getTime(), after.expires_at.getTime()], [before.created_at.getTime(), before.expires_at.getTime()], 'it keeps its start and its end');
     assert.equal(renewed.expiresAt, before.expires_at.toISOString());
-    /* Two confirmations of one value at once: one confirms it, the other finds it gone and starts a session of its own. */
+    /*
+     * Two confirmations of one value at once confirm one logical session: each gets a new value, the one taken last is the live
+     * one, and both keep the session's end. (Before this, the second started a session of its own
+     * with a fresh lifetime; test/account-session-lifecycle-postgres.test.js forces both orders on two instances.)
+     */
     await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [hashOf(renewed.sessionValue)]);
     const confirmations = await Promise.all([1, 2].map(() => store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: renewed.sessionValue })));
     assert.equal(new Set(confirmations.map(each => each.sessionValue)).size, 2);
     assert.equal(await store.session(renewed.sessionValue), null);
-    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = ANY($1)', [confirmations.map(each => hashOf(each.sessionValue))])).rows[0].n, 2);
-    const current = confirmations[0];
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = ANY($1)', [confirmations.map(each => hashOf(each.sessionValue))])).rows[0].n, 1);
+    assert.deepEqual(confirmations.map(each => each.expiresAt), [renewed.expiresAt, renewed.expiresAt]);
+    const opened2 = await Promise.all(confirmations.map(each => store.session(each.sessionValue)));
+    const current = confirmations[opened2.findIndex(Boolean)];
+    const replaced = confirmations[opened2.findIndex(each => !each)];
     /* A presented session of another provider session, or another principal, is not renewed: it ends and a new one is made. */
     const switched = await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta2'), token: token(), presented: again.sessionValue });
     assert.match(switched.sessionValue, /^[A-Za-z0-9_-]{43}$/);
@@ -219,7 +226,7 @@ async function main() {
     await operator.setPrincipalStatus({ principalId: A.principalId, status: 'suspended', ...decided });
     assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [A.principalId])).rows[0].n, 0);
     assert.equal(await store.session(current.sessionValue), null);
-    assert.equal(await store.session(confirmations[1].sessionValue), null);
+    assert.equal(await store.session(replaced.sessionValue), null);
     assert(await store.session(elsewhere.sessionValue), 'another principal\'s sessions are untouched');
     await assert.rejects(store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha4'), token: token() }), refusedAs('ACCOUNT_SUSPENDED'));
     await operator.setPrincipalStatus({ principalId: A.principalId, status: 'active', ...decided });
@@ -242,6 +249,47 @@ async function main() {
 
     /* 9. The guard kind is the database's, and nothing else is: a typo is a failed insert. */
     await assert.rejects(runtime.query(`INSERT INTO nv_single_use_guards(guard_kind, guard_key, expires_at) VALUES ('account-tokens', repeat('0', 64), now())`), refusedAs('23514'));
+
+    /*
+     * 10. The request's principal does not outlive its transaction on a pooled
+     * connection: after a commit, after a rollback, and when
+     * the rollback itself fails -- then the connection is not given back to
+     * the pool at all, since what it still holds cannot be known.
+     */
+    {
+      const single = new Pool({ connectionString: urlAs(RUNTIME, runtimePassword), max: 1 });
+      single.on('error', () => {});
+      try {
+        const nobody = async label => {
+          const row = (await single.query(`SELECT nv_request_principal() AS principal, (SELECT count(*)::int FROM nv_account_workspaces) AS seen,
+            now() = statement_timestamp() AS own, pg_backend_pid() AS pid`)).rows[0];
+          assert.deepEqual([row.principal, row.seen, row.own], [null, 0, true], `${label}: the next use of the connection is nobody's, in a transaction of its own`);
+          return row.pid;
+        };
+        /* A store whose connections fail where the test says, and are otherwise the pool's own. */
+        const failingAt = (pattern, rollbackFails = false) => createAccountSessions({ directory, guards, pool: () => ({
+          query: (...args) => single.query(...args),
+          connect: async () => {
+            const client = await single.connect();
+            const [query, release] = [client.query, client.release];
+            client.query = (text, ...rest) => {
+              if (pattern.test(String(text))) return Promise.reject(new Error('injected failure'));
+              if (rollbackFails && String(text) === 'ROLLBACK') return Promise.reject(new Error('the rollback did not reach the server'));
+              return query.call(client, text, ...rest);
+            };
+            client.release = destroy => { client.query = query; client.release = release; return release.call(client, destroy); };
+            return client;
+          }
+        }) });
+        const sole = createAccountSessions({ pool: () => single, directory, guards });
+        assert.deepEqual(await sole.workspace(A.principalId, A.workspace.workspaceId), A.workspace);
+        const first = await nobody('after a commit');
+        await assert.rejects(failingAt(/JOIN nv_account_workspace_members m/).workspace(A.principalId, A.workspace.workspaceId), /injected failure/);
+        assert.equal(await nobody('after a rollback'), first, 'a connection rolled back is reused');
+        await assert.rejects(failingAt(/JOIN nv_account_workspace_members m/, true).workspace(A.principalId, A.workspace.workspaceId), /injected failure/);
+        assert.notEqual(await nobody('after a rollback that failed'), first, 'a connection whose rollback failed is closed, not reused');
+      } finally { await single.end().catch(() => {}); }
+    }
 
     console.log(`account workspace PostgreSQL regressions passed on PostgreSQL ${version}`);
   } finally {

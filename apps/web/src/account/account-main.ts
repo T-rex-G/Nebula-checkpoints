@@ -7,7 +7,7 @@
 import '../styles/account.css';
 import { APP_HEADER, APP_HEADER_VALUE } from '../../../../packages/contracts/src/api-envelope.ts';
 import { clerkInstanceHost, loadClerk } from './clerk-scripts.ts';
-import { createAccountFlow, type ApiAnswer } from './account-flow.ts';
+import { createAccountFlow, type ApiAnswer, type SignOutIntent } from './account-flow.ts';
 import { createAccountView } from './account-view.ts';
 
 /* Clerk's form drawn in the design system's own tokens, so it follows the page between light and dark. */
@@ -41,16 +41,36 @@ export const CLERK_APPEARANCE = Object.freeze({
   }
 });
 
+/* A request that has not answered in this long is a failure the page reports, not a wait it hides behind. */
+const REQUEST_TIMEOUT_MS = 15_000;
+
 async function api(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<ApiAnswer> {
   const headers: Record<string, string> = { [APP_HEADER]: APP_HEADER_VALUE };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(path, {
     method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   });
   let parsed: unknown = null;
   try { parsed = await response.json(); } catch { parsed = null; }
   return { status: response.status, body: parsed };
+}
+
+/*
+ * That a sign-out was started in this tab and has not finished, kept across a
+ * reload so the page finishes it rather than signing in again. A store that
+ * cannot be read or written answers 'not started' and keeps nothing: the
+ * page still reports the sign-out's outcome and fences itself until it ends.
+ */
+const SIGN_OUT_INTENT = 'nv-account-signing-out';
+function tabIntent(): SignOutIntent {
+  const store = (): Storage | null => { try { return window.sessionStorage; } catch { return null; } };
+  return {
+    read: () => { try { return store()?.getItem(SIGN_OUT_INTENT) === '1'; } catch { return false; } },
+    set: () => { try { store()?.setItem(SIGN_OUT_INTENT, '1'); } catch { /* kept in memory only */ } },
+    clear: () => { try { store()?.removeItem(SIGN_OUT_INTENT); } catch { /* nothing kept */ } }
+  };
 }
 
 async function boot(): Promise<void> {
@@ -68,7 +88,7 @@ async function boot(): Promise<void> {
     return;
   }
   view.attach(clerk);
-  const flow = createAccountFlow({ clerk, api, onState: state => view.render(state) });
+  const flow = createAccountFlow({ clerk, api, onState: state => view.render(state), intent: tabIntent() });
   flowSignOut = () => flow.signOut();
   retry = () => { void flow.refresh(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flow.resumed(); });

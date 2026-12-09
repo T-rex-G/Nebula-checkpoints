@@ -179,7 +179,21 @@ async function run(options, deps = {}) {
         const response = await outsider.get(path, { headers: { cookie: `${cookieName}=${value}` }, maxRedirects: 0 });
         return response.status();
       };
-      return { context, page, call, cookie, signIn, freshToken, withCookie };
+      /* A confirmation sent as another tab would send it, with the value given: what it answered and the value it set, read from its own answer. */
+      const confirmWith = async (value, token) => {
+        const tab = await request.newContext({ baseURL: options.origin, ...(proxy ? { proxy } : {}), extraHTTPHeaders: APP_HEADER });
+        try {
+          const response = await tab.post('/api/account/session', { headers: { cookie: `${cookieName}=${value}`, 'content-type': 'application/json' }, data: { token }, maxRedirects: 0 });
+          const set = response.headersArray().filter(header => header.name.toLowerCase() === 'set-cookie').map(header => header.value)
+            .find(line => line.startsWith(`${cookieName}=`));
+          let body = null;
+          try { body = await response.json(); } catch { body = null; }
+          return { status: response.status(), body, value: set ? set.slice(cookieName.length + 1).split(';')[0] : '' };
+        } finally { await tab.dispose().catch(() => {}); }
+      };
+      /* The browser holds the value given, as it would had it set it. */
+      const holdValue = value => context.addCookies([{ name: cookieName, value, url: options.origin, httpOnly: true, sameSite: 'Strict', secure: Boolean(options.secure) }]);
+      return { context, page, call, cookie, signIn, freshToken, withCookie, confirmWith, holdValue };
     }
 
     /* Alpha signs in: its workspace, as the page shows it and as the server names it. */
@@ -208,6 +222,24 @@ async function run(options, deps = {}) {
     check('rotation: the confirmation issues a new session value and the old one stops working', Boolean(after) && after.value !== before && oldStatus === 401 && newStatus === 200,
       `old ${oldStatus}, new ${newStatus}`);
 
+    /* The provider's token is the class the server accepts: only the names of its claims are reported. */
+    const sample = JSON.parse(Buffer.from(String(await alpha.freshToken()).split('.')[1] || '', 'base64url').toString('utf8'));
+    check('token class: the provider issues version-2 session tokens, bound to a session, with no audience or actor',
+      sample.v === 2 && /^sess_/.test(String(sample.sid)) && !('aud' in sample) && !('client_id' in sample) && !('scope' in sample) && !('act' in sample),
+      `claims ${Object.keys(sample).sort().join(',')}`);
+
+    /* Two confirmations of one session at once, as two tabs send them, leave one live value and one end. */
+    const racing = await alpha.cookie();
+    const tokens = [await alpha.freshToken(), await alpha.freshToken()];
+    const raced = racing ? await Promise.all(tokens.map(value => alpha.confirmWith(racing.value, value))) : [];
+    const opens = await Promise.all(raced.map(answer => (answer.value ? alpha.withCookie(answer.value, '/api/account') : 0)));
+    const ends = new Set(raced.map(answer => answer.body && answer.body.session && answer.body.session.expiresAt));
+    check('renewal: two confirmations at once leave one live session value, and the session keeps its one end',
+      raced.length === 2 && raced.every(answer => answer.status === 200) && opens.filter(status => status === 200).length === 1 && ends.size === 1,
+      `answers ${raced.map(answer => answer.status).join('/')}, values that open ${opens.filter(status => status === 200).length}, ends ${ends.size}`);
+    const survivor = raced[opens.indexOf(200)];
+    if (survivor) await alpha.holdValue(survivor.value);
+
     /* Beta: its own workspace, and nothing of alpha's. */
     const beta = await session(options.beta);
     const betaWorkspace = await beta.signIn();
@@ -220,11 +252,16 @@ async function run(options, deps = {}) {
 
     /* Signing out ends the server's session and Clerk's; a copy of the cookie taken before is refused. */
     const held = await alpha.cookie();
+    const early = await alpha.freshToken();
     await alpha.page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await alpha.page.locator('#acctTitle', { hasText: 'Sign in to' }).waitFor({ timeout: STEP_TIMEOUT_MS });
     const copied = held ? await alpha.withCookie(held.value, '/api/account') : 0;
     const clerkSession = await alpha.page.evaluate(() => Boolean(globalThis.Clerk && globalThis.Clerk.session));
     check('sign-out: a copy of the cookie taken before is refused, and Clerk\'s session is gone', Boolean(held) && copied === 401 && !clerkSession, `copy ${copied}, clerk session ${clerkSession}`);
+    /* A token issued before the sign-out -- an exchange on its way as the person signed out -- opens nothing. */
+    const late = await alpha.confirmWith('', early);
+    check('sign-out: a token issued before it opens nothing afterwards', late.status === 401 && late.body && late.body.code === 'ACCOUNT_SIGNED_OUT' && !late.value,
+      `status ${late.status} ${late.body && late.body.code}`);
 
     /* Signing in again opens the same workspace: the account is bound to its provider subject, not to a session. */
     const again2 = await alpha.signIn();

@@ -165,6 +165,8 @@ export function createAccountSessions(deps: AccountSessionDeps) {
     const admitted = await deps.directory.admit({ subject, issuedKey: accountScopeKey(verified), legacyKeys: [] });
     const presented = accountSessionHash(input.presented);
     return actingFor(admitted.principalId, async client => {
+      /* The principal's sessions past their end go with its next sign-in, so what one account leaves behind stays bounded. */
+      await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND expires_at <= now()', [admitted.principalId]);
       const workspace = await personalWorkspace(client, admitted.principalId);
       const account: AccountView = {
         principalId: admitted.principalId, provider: subject.provider, authority: subject.authority, subject: subject.subject, workspace

@@ -194,6 +194,13 @@ async function main() {
     assert.equal(await brief.session(ending.sessionValue), null);
     assert.equal(await store.sweepEnded(), 1);
     assert(await store.session(switched.sessionValue), 'and only that one');
+    /* A principal's ended sessions also go with its next sign-in. */
+    await brief.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta4'), token: token() });
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const endedRows = () => owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1 AND expires_at <= now()', [B.principalId]).then(result => result.rows[0].n);
+    assert.equal(await endedRows(), 1);
+    await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta5'), token: token() });
+    assert.equal(await endedRows(), 0, 'the next sign-in took the ended session with it');
     assert.throws(() => createAccountSessions({ pool: () => runtime, directory, guards, verifiedSeconds: 3, sessionSeconds: 2 }), RangeError);
 
     /* 7. Suspension and an operator's sign-out end the sessions in the same transaction; restoring brings none back. */

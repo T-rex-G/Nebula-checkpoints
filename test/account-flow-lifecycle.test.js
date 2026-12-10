@@ -437,8 +437,13 @@ process.exitCode = 1;
   }
   /* The browser's record of its last mint, as tabs share it: which tab made it is told apart. */
   const sharedClock = () => {
-    const last = { at: 0, by: '' };
-    return tab => ({ read: () => last.at, byAnotherTab: () => last.at > 0 && last.by !== tab, write: value => { last.at = value; last.by = tab; } });
+    const last = { at: 0, by: '', session: '' };
+    return tab => ({
+      read: () => last.at,
+      byAnotherTab: () => last.at > 0 && last.by !== tab,
+      session: () => last.session,
+      write: (value, session) => { last.at = value; last.by = tab; last.session = session; }
+    });
   };
   {
     /*
@@ -479,6 +484,47 @@ process.exitCode = 1;
     await two.token(); await two.post(ok(A)); await Promise.all(started); await tick();
     assert.equal(two.states.at(-1), 'signed-in:user_fixtureAlpha', `${label}: the tab confirms for itself`);
     assert.equal(two.calls.filter(call => call[0] === 'POST').length, 1, label);
+  }
+
+  {
+    /* The mint a tab records names the Clerk session it minted for. */
+    const clock = sharedClock();
+    const own = clock('one');
+    const f = fixture({ session: 'sess_a', lastExchange: own });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    assert.equal(own.session(), 'sess_a', 'the shared record names the session minted for');
+  }
+  {
+    /*
+     * A tab whose Clerk read an empty client while another tab of this browser has just minted for the session the
+     * server holds: this tab's Clerk speaks for itself alone, so the session every tab shares is not ended from here.
+     * The page says the provider is unavailable; the server's verification window still bounds the session.
+     */
+    const clock = sharedClock();
+    clock('one').write(NOW - 1000, 'sess_a');
+    const f = fixture({ session: null, lastExchange: clock('two') });
+    f.flow.start(); await tick();
+    await f.get(ok(A)); await tick(6);
+    assert.deepEqual(f.calls.filter(call => ['DELETE', 'clerk.signOut'].includes(call[0])), [], 'no sign-out for a session another tab holds');
+    assert.equal(f.states.at(-1), 'unavailable:provider');
+    assert.equal(f.marks.set, false, 'and no intent to sign out is kept');
+  }
+  for (const [label, mint] of [
+    ['for another Clerk session', { by: 'one', session: 'sess_other', ago: 1000 }],
+    ['by this very tab', { by: 'two', session: 'sess_a', ago: 1000 }],
+    ['longer ago than the verification window', { by: 'one', session: 'sess_a', ago: 600_001 }],
+    ['naming no session', { by: 'one', session: '', ago: 1000 }]
+  ]) {
+    /* Otherwise a server session that outlived Clerk's ends with it, as before. */
+    const clock = sharedClock();
+    clock(mint.by).write(NOW - mint.ago, mint.session);
+    const f = fixture({ session: null, lastExchange: clock('two') });
+    f.flow.start(); await tick();
+    await f.get(ok(A)); await tick(6);
+    assert(f.calls.some(call => call[0] === 'DELETE'), `a mint ${label} does not hold the session: it ends`);
+    await f.del(NO_CONTENT); await tick();
+    assert.equal(f.states.at(-1), 'signed-out', label);
   }
 
   process.exitCode = 0;

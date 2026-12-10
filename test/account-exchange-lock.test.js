@@ -131,28 +131,36 @@ process.exitCode = 1;
     const clock = createMintClock(() => storage, MINT_CLOCK_KEY, 'tab-a');
     const other = createMintClock(() => storage, MINT_CLOCK_KEY, 'tab-b');
     assert.deepEqual([clock.read(), clock.byAnotherTab()], [0, false]);
-    clock.write(1000);
-    assert.equal(store.get(MINT_CLOCK_KEY), '1000:tab-a', 'only a time and the tab\'s random name are kept');
+    clock.write(1000, 'sess_a1');
+    assert.equal(store.get(MINT_CLOCK_KEY), '1000:tab-a:sess_a1', 'only a time, the tab\'s random name and the Clerk session id are kept');
     assert.deepEqual([clock.byAnotherTab(), other.byAnotherTab()], [false, true], 'each tab knows whether the last mint was its own');
-    other.write(5000);
-    assert.deepEqual([clock.read(), clock.byAnotherTab(), other.byAnotherTab()], [5000, true, false], 'another tab minted later');
-    clock.write(6000);
+    assert.deepEqual([clock.session(), other.session()], ['sess_a1', 'sess_a1'], 'and every tab knows for which session');
+    other.write(5000, 'sess_b2');
+    assert.deepEqual([clock.read(), clock.byAnotherTab(), other.byAnotherTab(), clock.session()], [5000, true, false, 'sess_b2'], 'another tab minted later');
+    clock.write(6000, 'sess_a1');
     assert.deepEqual([clock.byAnotherTab(), other.byAnotherTab()], [false, true]);
+    for (const odd of ['', 'sess_', 'sess_a:b', 'session-a', `sess_${'a'.repeat(65)}`]) {
+      clock.write(6500, odd);
+      assert.deepEqual([other.read(), other.byAnotherTab(), other.session()], [6500, true, ''], `a mint for "${odd}" still paces the tabs, and names no session`);
+    }
+    store.set(MINT_CLOCK_KEY, '6600:tab-b');
+    assert.deepEqual([clock.read(), clock.byAnotherTab(), clock.session()], [6600, true, ''], 'a record naming no session paces, and says no session');
+    clock.write(6000, 'sess_a1');
     store.set(MINT_CLOCK_KEY, 'not a time');
     assert.deepEqual([clock.read(), clock.byAnotherTab()], [6000, false], 'what cannot be read is this page\'s own record');
     store.set(MINT_CLOCK_KEY, '9000');
     assert.deepEqual([clock.read(), clock.byAnotherTab()], [6000, false], 'nor is a record that names no tab');
     const named = createMintClock(() => storage);
-    named.write(7000);
-    assert.match(store.get(MINT_CLOCK_KEY), /^7000:[0-9a-f]{16}$/, 'a page names itself at random');
+    named.write(7000, 'sess_a1');
+    assert.match(store.get(MINT_CLOCK_KEY), /^7000:[0-9a-f]{16}:sess_a1$/, 'a page names itself at random');
     const failing = createMintClock(() => ({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } }));
-    failing.write(7000);
-    assert.equal(failing.read(), 7000);
+    failing.write(7000, 'sess_a1');
+    assert.deepEqual([failing.read(), failing.byAnotherTab(), failing.session()], [7000, false, 'sess_a1']);
     const absent = createMintClock(() => null);
-    absent.write(3000);
+    absent.write(3000, 'sess_a1');
     assert.equal(absent.read(), 3000);
     const thrower = createMintClock(() => { throw new Error('no storage'); });
-    thrower.write(9000);
+    thrower.write(9000, 'sess_a1');
     assert.equal(thrower.read(), 9000);
   }
 

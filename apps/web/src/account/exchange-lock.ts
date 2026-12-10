@@ -26,11 +26,12 @@ export interface LockManagerLike {
   request(name: string, options: { readonly signal?: AbortSignal }, callback: () => Promise<unknown>): Promise<unknown>;
 }
 
-/* When this browser last minted a token, as every tab of it reads it, and whether another tab made that mint. */
+/* When this browser last minted a token, as every tab of it reads it: whether another tab made that mint, and for which Clerk session. */
 export interface MintClock {
   read(): number;
   byAnotherTab(): boolean;
-  write(at: number): void;
+  session(): string;
+  write(at: number, session: string): void;
 }
 
 export const EXCHANGE_LOCK = 'nv-account-exchange';
@@ -81,27 +82,32 @@ export function browserLocks(nav: unknown): LockManagerLike | null {
 /*
  * When this browser last minted a token: the later of what this page last
  * did and what any tab recorded, with the tab that recorded it (a random name
- * each page gives itself). Storage that cannot be read or written is this
- * page's own record alone. Only a time and that name are kept, nothing of a
- * session.
+ * each page gives itself) and the Clerk session it minted for (its id, which
+ * the page holds anyway). Storage that cannot be read or written is this
+ * page's own record alone. No token and no value of a session is kept.
  */
+const CLERK_SESSION_ID = /^sess_[A-Za-z0-9]{1,64}$/;
 export function createMintClock(storage: () => Storage | null, key = MINT_CLOCK_KEY, tab = randomTabName()): MintClock {
-  let own = 0;
-  const recorded = (): { readonly at: number; readonly by: string } => {
+  let own = { at: 0, session: '' };
+  const recorded = (): { readonly at: number; readonly by: string; readonly session: string } => {
     try {
-      const [at, by] = String(storage()?.getItem(key) || '').split(':');
+      const [at, by, named = ''] = String(storage()?.getItem(key) || '').split(':');
       const value = Number(at);
-      return Number.isFinite(value) && value > 0 && by ? { at: value, by } : { at: 0, by: '' };
+      /* A record naming no session still paces the mints; only one naming a well-formed Clerk session id says which session. */
+      const session = CLERK_SESSION_ID.test(named) ? named : '';
+      return Number.isFinite(value) && value > 0 && by ? { at: value, by, session } : { at: 0, by: '', session: '' };
     } catch {
-      return { at: 0, by: '' };
+      return { at: 0, by: '', session: '' };
     }
   };
+  const latest = () => { const last = recorded(); return last.at > own.at ? last : { ...own, by: tab }; };
   return {
-    read: () => Math.max(own, recorded().at),
-    byAnotherTab: () => { const last = recorded(); return last.at > own && last.by !== tab; },
-    write: at => {
-      own = at;
-      try { storage()?.setItem(key, `${at}:${tab}`); } catch { /* this page's own record only */ }
+    read: () => latest().at,
+    byAnotherTab: () => latest().by !== tab,
+    session: () => latest().session,
+    write: (at, session) => {
+      own = { at, session: CLERK_SESSION_ID.test(session) ? session : '' };
+      try { storage()?.setItem(key, `${at}:${tab}:${own.session}`); } catch { /* this page's own record only */ }
     }
   };
 }

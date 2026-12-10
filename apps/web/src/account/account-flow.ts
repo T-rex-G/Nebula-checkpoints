@@ -169,7 +169,8 @@ export function providerStanding(clerk: ClerkLike): ProviderStanding {
 /* This page's own record of its last mint, where no shared one is given. */
 function ownMintClock(): MintClock {
   let at = 0;
-  return { read: () => at, byAnotherTab: () => false, write: value => { at = value; } };
+  let minted = '';
+  return { read: () => at, byAnotherTab: () => false, session: () => minted, write: (value, session) => { at = value; minted = session; } };
 }
 
 export function createAccountFlow(deps: AccountFlowDeps) {
@@ -234,6 +235,8 @@ export function createAccountFlow(deps: AccountFlowDeps) {
    * page confirms for itself.
    */
   const mintedByAnotherTab = () => lastMint.byAnotherTab() && now() - lastMint.read() < ADOPT_WINDOW_MS;
+  /* Another tab of this browser minted for this Clerk session within the window: it holds the session, whatever this tab's Clerk says. */
+  const heldByAnotherTab = (providerSession: string) => mintedByAnotherTab() && lastMint.session() === providerSession;
   async function confirmedByAnotherTab(sid: string, current: () => boolean): Promise<'done' | 'stale' | null> {
     let answer: ApiAnswer;
     try { answer = await deps.api('GET', '/api/account'); } catch { return null; }
@@ -270,7 +273,7 @@ export function createAccountFlow(deps: AccountFlowDeps) {
         const wait = untilPastLastMint();
         if (wait) { await wait; if (!current()) return 'stale'; }
         const token = await freshToken(session);
-        lastMint.write(now());
+        lastMint.write(now(), sid);
         /* A token minted for a session that is no longer current is never sent. */
         if (!current()) return 'stale';
         if (!token) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
@@ -381,8 +384,12 @@ export function createAccountFlow(deps: AccountFlowDeps) {
    * person's workspace under another's sign-in. Without one, a server session
    * that outlived Clerk's ends with it -- but only when Clerk could say
    * nobody is signed in: a Clerk that could not read its client decides
-   * nothing, and the page says the provider is unavailable. A sign-out that
-   * has not finished is finished first.
+   * nothing, and the page says the provider is unavailable. Nor does it when
+   * another tab of this browser minted for that very provider session within
+   * the verification window: that tab holds the session, so this tab's Clerk
+   * speaks for itself alone (a client it read afresh, empty), and one tab's
+   * view does not sign every tab out. A sign-out that has not finished is
+   * finished first.
    */
   async function refresh(): Promise<void> {
     if (fenced || intent.read()) { await signOut(); return; }
@@ -390,7 +397,9 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     if (providerStanding(deps.clerk) !== 'signed-out') { show({ kind: 'unavailable', reason: 'provider' }); return; }
     let answer: ApiAnswer;
     try { answer = await deps.api('GET', '/api/account'); } catch { show({ kind: 'unavailable', reason: 'service' }); return; }
-    if (answer.status === 200 && accountBody(answer.body)) { await signOut(); return; }
+    const held = answer.status === 200 ? accountBody(answer.body) : null;
+    if (held && heldByAnotherTab(held.session.providerSession)) { show({ kind: 'unavailable', reason: 'provider' }); return; }
+    if (held) { await signOut(); return; }
     if (answer.status === 401) { show({ kind: 'signed-out' }); return; }
     show({ kind: 'unavailable', reason: 'service' });
   }

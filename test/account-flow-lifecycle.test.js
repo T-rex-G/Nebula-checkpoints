@@ -99,6 +99,13 @@ function fixture({ session = null, intent = false, coordinate = undefined, lastE
       clerk.client = null;
       for (const listener of listeners) listener({ session: null });
     },
+    /* Clerk loaded degraded: its client could not be read, and it holds a fresh one that lists no session -- which proves nothing. */
+    degradeEmpty() {
+      clerk.status = 'degraded';
+      clerk.session = null;
+      client.signedInSessions = [];
+      for (const listener of listeners) listener({ session: null });
+    },
     /* It reads its client again: the provider's own state, whatever it is. */
     recover(id) {
       clerk.status = 'ready';
@@ -139,10 +146,12 @@ function fixture({ session = null, intent = false, coordinate = undefined, lastE
     await tick();
   };
   const token = (id = undefined) => release('token', `token-${Math.random().toString(36).slice(2)}`, each => !id || each.id === id);
+  /* Clerk's answer to a mint, as given: within one second it gives the same token again. */
+  const tokenAs = value => release('token', value);
   const post = answer => release('api', answer, each => each.method === 'POST');
   const del = answer => release('api', answer, each => each.method === 'DELETE');
   const get = answer => release('api', answer, each => each.method === 'GET');
-  return { flow, clerk, calls, states, pending, marks, token, post, del, get, slept };
+  return { flow, clerk, calls, states, pending, marks, token, tokenAs, post, del, get, slept };
 }
 
 /* One browser's exchange lock, as two tabs share it: whoever holds it runs; the next waits its turn. */
@@ -365,6 +374,22 @@ process.exitCode = 1;
     assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha');
   }
   {
+    /* Degraded rather than failed: a fresh client listing nobody is still not the provider saying nobody is signed in. */
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    f.calls.length = 0;
+    f.clerk.degradeEmpty();
+    await tick();
+    assert.deepEqual(f.calls.filter(call => ['DELETE', 'clerk.signOut', 'GET'].includes(call[0])), [], 'a degraded Clerk is not a sign-out');
+    assert.deepEqual([f.states.at(-1), f.marks.set], ['unavailable:provider', false]);
+    const reloaded = fixture({ session: null });
+    reloaded.clerk.status = 'degraded';
+    reloaded.flow.start(); await tick();
+    assert.deepEqual(reloaded.calls.filter(call => ['GET', 'DELETE', 'clerk.signOut'].includes(call[0])), [], 'nor, on a reload, a reason to end the server\'s session');
+    assert.equal(reloaded.states.at(-1), 'unavailable:provider');
+  }
+  {
     /* A sign-out the person asked for still runs while Clerk is unknown, and says Clerk's part did not finish. */
     const f = fixture({ session: 'sess_a' });
     const started = f.flow.start();
@@ -391,6 +416,16 @@ process.exitCode = 1;
     assert(f.slept.length >= 2 && f.slept.every(ms => ms >= 1100), `each new mint waits past the second of the spent one: ${f.slept}`);
     const sent = f.calls.filter(call => call[0] === 'POST').map(call => call[2]);
     assert.equal(new Set(sent).size, sent.length, 'no token is sent twice');
+  }
+  {
+    /* Clerk gives the spent token again (the same second): it is not sent; the next mint, a second later, is. */
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.tokenAs('token-same'); await f.post(USED);
+    await tick(); await f.tokenAs('token-same');
+    await tick(); await f.tokenAs('token-next'); await f.post(ok(A)); await started; await tick();
+    assert.deepEqual(f.calls.filter(call => call[0] === 'POST').map(call => call[2]), ['token-same', 'token-next'], 'the spent token is never sent again');
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha');
   }
   {
     const f = fixture({ session: 'sess_a' });

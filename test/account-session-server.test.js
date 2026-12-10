@@ -228,6 +228,7 @@ async function main() {
       for (const body of [{ provider: 'github', token: 'fixture-third' }, { provider: 'github', token: 'fixture-first-holder' }, {}, { provider: 'gitlab', token: 'x' }]) {
         const login = await ask('/api/login', { method: 'POST', body });
         assert.deepEqual([login.status, login.body.code, login.setCookie], [403, 'LEGACY_SIGN_IN_CLOSED', ''], `GitHub sign-in begins nothing here: ${JSON.stringify(body)}`);
+        assert.deepEqual([login.body.providerChanged, login.body.nextAction], ['no', 'Sign in with your account at /account.'], 'and says so, with the way forward');
       }
       for (const route of ['/api/oauth/login', '/api/github-app/setup?installation_id=1&state=fixture', '/api/github-app/oauth/callback?code=fixture&state=fixture']) {
         const answer = await ask(route, { cookie: 'nv_oauth=fixture' });

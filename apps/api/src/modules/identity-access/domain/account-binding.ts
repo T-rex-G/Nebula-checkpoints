@@ -72,7 +72,10 @@ export function accountScopeKey(signIn: Pick<AccountSignIn, 'authority' | 'subje
  * is refused before GitHub is asked anything, and no GitHub session is read.
  */
 export function githubSignInClosedRefusal(): Error {
-  return Object.assign(new Error('GitHub sign-in is not offered here. Sign in with your account.'), { status: 403, code: 'LEGACY_SIGN_IN_CLOSED' });
+  return Object.assign(new Error('GitHub sign-in is not offered here. Sign in with your account.'), {
+    status: 403, code: 'LEGACY_SIGN_IN_CLOSED', providerChanged: false,
+    safeState: 'Nothing was signed in, and GitHub was not asked.', nextAction: 'Sign in with your account at /account.'
+  });
 }
 
 /* A new logical session's lineage. */

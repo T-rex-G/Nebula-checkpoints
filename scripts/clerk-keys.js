@@ -39,6 +39,26 @@
  *       deployment-unreachable  the deployment did not answer with a set exit 2
  *       issuer-mismatch         the deployment trusts keys for another   exit 1
  *                               instance than the one the monitor names
+ *       deployment-refused      the deployment's staging access boundary exit 2
+ *                               refused the monitor's credential: it is
+ *                               missing, expired, revoked or of a scope
+ *                               that does not reach the trust set
+ *       suspended               a planned suspension is declared and the exit 0
+ *                               deployment does not answer; the provider's
+ *                               set is still read and must be valid
+ *       suspension-contradicted the deployment answers with a trust set  exit 1
+ *                               while a suspension is declared
+ *     Behind the staging access boundary (ADR-103) the deployment is asked
+ *     with NV_KEY_MONITOR_STAGING_CREDENTIAL in the x-nv-staging-token
+ *     header: a monitor-scoped credential, which reaches the trust set and
+ *     nothing else. It is sent to the target only, never to the provider,
+ *     never along a redirect, and never printed.
+ *     NV_KEY_MONITOR_SUSPENDED_UNTIL (an ISO 8601 time, at most 35 days
+ *     ahead) declares a planned suspension of the deployment. Until it ends
+ *     a deployment that does not answer is reported as suspended, not as a
+ *     failure; once it ends, a deployment that does not answer fails again.
+ *     A key rotated meanwhile is caught by the first run after it ends, and
+ *     until a redeploy follows, the deployment refuses the new key's tokens.
  *     It reports and never changes anything: a key is trusted only by a
  *     redeploy the operator makes. With --public it prints one line naming
  *     the status and counts only -- no kid, thumbprint, issuer or address --
@@ -57,6 +77,8 @@ const KID = /^[A-Za-z0-9_.-]{1,128}$/;
 const THUMBPRINT = /^[A-Za-z0-9_-]{43}$/;
 const MAX_BYTES = 64 * 1024;
 const MAX_OVERLAP_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SUSPENSION_MS = 35 * 24 * 60 * 60 * 1000;
+const STAGING_TOKEN_HEADER = 'x-nv-staging-token';
 const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const EXIT = Object.freeze({ ok: 0, unhealthy: 1, unknown: 2, usage: 64 });
 
@@ -121,13 +143,19 @@ function targetOf(value) {
 }
 
 /* The trust set the deployment runs with, as it says it: kids and thumbprints, checked for shape; or why it is unknown. */
-async function deployed(target, fetchImpl, wait) {
+async function deployed(target, fetchImpl, wait, credential) {
   let last = 'no answer';
+  const headers = { accept: 'application/json', 'x-nv': '1', ...(credential ? { [STAGING_TOKEN_HEADER]: credential } : {}) };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt) await wait(DEPLOYMENT_RETRY_MS);
     try {
-      const response = await fetchImpl(`${target}/api/account/keys`, { redirect: 'error', signal: AbortSignal.timeout(DEPLOYMENT_TIMEOUT_MS), headers: { accept: 'application/json', 'x-nv': '1' } });
+      const response = await fetchImpl(`${target}/api/account/keys`, { redirect: 'error', signal: AbortSignal.timeout(DEPLOYMENT_TIMEOUT_MS), headers });
       if (response.status === 404) return { status: 'deployment-unreachable', reason: 'The deployment does not sign accounts in with Clerk (no key route)' };
+      if (response.status === 401 || response.status === 403) {
+        return { status: 'deployment-refused', reason: credential
+          ? 'The deployment refused the monitor\'s staging access credential: it is expired, revoked or not monitor-scoped; issue a new one'
+          : 'The deployment is behind a staging access boundary and the monitor has no credential (NV_KEY_MONITOR_STAGING_CREDENTIAL)' };
+      }
       if (!response.ok) { last = `The deployment answered ${response.status}`; continue; }
       const text = await response.text();
       if (Buffer.byteLength(text, 'utf8') > MAX_BYTES) return { status: 'deployment-unreachable', reason: 'The deployment\'s answer is larger than any trust set' };
@@ -205,7 +233,18 @@ async function monitor(env, { fetchImpl, now, overlapUntil, publicOutput, wait }
   if (!target || !issuer) {
     return finish({ ok: false, status: 'unconfigured', exit: EXIT.unknown, reason: !target ? 'NV_KEY_MONITOR_TARGET names no deployment origin' : 'NV_CLERK_ISSUER names no instance' });
   }
-  const [trust, instance] = await Promise.all([deployed(target, fetchImpl, wait), served(issuer, fetchImpl)]);
+  const declared = String(env.NV_KEY_MONITOR_SUSPENDED_UNTIL || '').trim();
+  if (declared && (!ISO_8601.test(declared) || !Number.isFinite(Date.parse(declared)) || Date.parse(declared) - now > MAX_SUSPENSION_MS)) {
+    return finish({ ok: false, status: 'unconfigured', exit: EXIT.unknown, reason: 'NV_KEY_MONITOR_SUSPENDED_UNTIL is not an ISO 8601 time at most 35 days ahead' });
+  }
+  const suspendedUntil = declared && now < Date.parse(declared) ? new Date(Date.parse(declared)).toISOString() : null;
+  const credential = String(env.NV_KEY_MONITOR_STAGING_CREDENTIAL || '').trim();
+  const [trust, instance] = await Promise.all([deployed(target, fetchImpl, wait, credential), served(issuer, fetchImpl)]);
+  if (suspendedUntil && trust.status !== 'served') {
+    /* Planned: the deployment is not expected to answer. The provider still is, and its set must be one. */
+    if (instance.status !== 'served') return finish({ ok: false, status: instance.status, exit: EXIT.unknown, target, issuer, suspendedUntil, reason: instance.reason });
+    return finish({ ok: true, status: 'suspended', exit: EXIT.ok, target, issuer, suspendedUntil, served: described(instance.keys), deploymentAnswer: trust.status });
+  }
   if (trust.status !== 'served') return finish({ ok: false, status: trust.status, exit: EXIT.unknown, target, issuer, reason: trust.reason });
   /* Keys trusted for another instance cannot be compared with this one's: the deployment, or the monitor, names the wrong instance. */
   if (trust.issuer !== issuer) {
@@ -213,9 +252,13 @@ async function monitor(env, { fetchImpl, now, overlapUntil, publicOutput, wait }
   }
   if (instance.status !== 'served') return finish({ ok: false, status: instance.status, exit: EXIT.unknown, target, issuer, reason: instance.reason, deployed: trust.keys });
   const servedKeys = described(instance.keys);
-  const { status, ok, missing, mismatched, retired } = compare(trust.keys, servedKeys, overlapUntil, now);
+  const compared = compare(trust.keys, servedKeys, overlapUntil, now);
+  const { missing, mismatched, retired } = compared;
+  /* Answering while declared suspended: the declaration is stale or the deployment is running when it should not be. */
+  const status = suspendedUntil && compared.ok ? 'suspension-contradicted' : compared.status;
+  const ok = compared.ok && !suspendedUntil;
   return finish({
-    ok, status, exit: ok ? EXIT.ok : EXIT.unhealthy, target, issuer,
+    ok, status, exit: ok ? EXIT.ok : EXIT.unhealthy, target, issuer, ...(suspendedUntil ? { suspendedUntil } : {}),
     deployed: trust.keys, served: servedKeys, missing, mismatched, retired,
     ...(overlapUntil !== null ? { overlapUntil: new Date(Date.parse(overlapUntil)).toISOString() } : {}),
   });
@@ -228,6 +271,8 @@ if (require.main === module) {
       /* A public log: the one line, and for a failure an annotation that says where the runbook is, not what was found. */
       process.stdout.write(`${result.line}\n`);
       if (!result.ok) process.stdout.write(`::error title=Identity key monitor::${result.status}; run 'node scripts/clerk-keys.js monitor' as the operator and see docs/operations/DEPLOY_RENDER_NEON.md, identity key monitor\n`);
+      /* A planned suspension passes, and says so on every run: it is never silence. */
+      if (result.status === 'suspended') process.stdout.write('::warning title=Identity key monitor::the deployment is suspended as planned; its trust set is compared again once the declared suspension ends\n');
     } else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = result.exit;
   }).catch(error => {

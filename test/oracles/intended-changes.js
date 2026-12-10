@@ -33,6 +33,24 @@ const INTENDED_CHANGES = Object.freeze({
   removedMiddleware: Object.freeze({
     'stripped-public-assets': 'The browser build removes source comments and names every file by its content; ' +
       'the run-time stripper served files that no longer exist (Phase B2).'
+  }),
+  /*
+   * A step added to the pipeline: present once, on its mount, directly after
+   * the step named here. It is off or open in the recorded server's matrix
+   * (no staging credential is configured and no database is), so its own
+   * refusals are held by the test named with it.
+   */
+  addedMiddleware: Object.freeze({
+    'staging-access': Object.freeze({
+      mount: '/', after: 'security-headers', heldBy: 'test/staging-access-server.test.js',
+      reason: 'A development deployment that runs accounts is reachable only with an operator-issued credential, ' +
+        'enforced before every route, probe, file and page except liveness (ADR-103). Off unless configured; required where accounts run hosted.'
+    }),
+    'api-database-readiness': Object.freeze({
+      mount: '/api', after: 'api-maintenance', heldBy: 'test/database-readiness-server.test.js',
+      reason: 'The API refuses with 503 while the database is not ready or its schema does not match the release, ' +
+        'instead of serving against it (ADR-103). Open where no database is configured.'
+    })
   })
 });
 

@@ -38,6 +38,8 @@ const MIDDLEWARE_SIGNATURES = Object.freeze([
   ['api-rate-admission', /rateLimitIdentity|^apiRateAdmission\(/],
   ['json-body', /^express\.json\(|^jsonBody\(/],
   ['api-maintenance', /SERVICE_IN_MAINTENANCE|^apiMaintenance\(/],
+  ['staging-access', /^stagingAccess\(/],
+  ['api-database-readiness', /^apiDatabaseReadiness\(/],
   ['stripped-public-assets', /PUBLIC_ASSETS/],
   ['static-files', /^express\.static\(|^staticFiles\(/],
   ['alpha-access-boundary', /^alphaAccessBoundary$/]

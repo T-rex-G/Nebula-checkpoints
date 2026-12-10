@@ -98,6 +98,12 @@ const ENTRIES = Object.freeze([
   { name: 'NV_KEY_MONITOR_TARGET', group: 'operator', requirement: 'optional', fallback: null,
     format: 'https://<deployment origin>',
     summary: 'The deployment whose trust set clerk-keys.js monitor compares, daily, with the keys NV_CLERK_ISSUER serves. The scheduled workflow reads it from a repository secret so the public log never names it; it is not a credential.' },
+  { name: 'NV_KEY_MONITOR_STAGING_CREDENTIAL', group: 'operator', requirement: 'optional', fallback: null,
+    format: 'nvst.<key id>.<43 base64url>, monitor scope',
+    summary: 'The monitor-scoped staging access credential (ADR-103) clerk-keys.js monitor presents to NV_KEY_MONITOR_TARGET in x-nv-staging-token. It reaches only the trust set, is sent to the target only and never printed; a repository secret in the scheduled workflow.' },
+  { name: 'NV_KEY_MONITOR_SUSPENDED_UNTIL', group: 'operator', requirement: 'optional', fallback: "'' (no suspension)",
+    format: 'ISO 8601 time, at most 35 days ahead',
+    summary: 'A planned suspension of the monitored deployment. Until it ends, a deployment that does not answer passes with a warning while the provider is still checked, and one that answers fails; afterwards, silence fails again.' },
   { name: 'NV_DEPLOYMENT_CHECK_PURPOSE', group: 'operator', requirement: 'optional', fallback: "'cohort'",
     format: "'cohort', 'operator-verification' or 'maintenance'",
     summary: 'The readiness gate requires invitation mode for cohort admission. Operator verification may inspect gate-off deployments but does not qualify cohort admission. Maintenance holds a deployment behind the maintenance switch to its candidate and requires it to serve no account; it is the check made before the switch is lifted.' },
@@ -175,6 +181,9 @@ const ENTRIES = Object.freeze([
   { name: 'NV_CLERK_PUBLISHABLE_KEY', group: 'accounts', requirement: 'optional', fallback: null,
     format: 'pk_test_…',
     summary: 'The instance\'s publishable key, for the sign-in page. Public by design; it must name the same instance.' },
+  { name: 'NV_STAGING_ACCESS', group: 'accounts', requirement: 'optional', fallback: "'' (off where accounts are not hosted)",
+    format: "'closed', or up to four comma-separated <key id>/<full|monitor>/<sha-256 hex>/<YYYY-MM-DDTHH:MM:SSZ>",
+    summary: 'The staging access boundary (ADR-103): every request needs an operator-issued credential except GET/HEAD /healthz. Required, or startup is refused, wherever accounts run on a hosted deployment; closed admits no one. Holds digests only, never a credential; scripts/staging-access.js issues entries.' },
 
   /* ---------------- Bounded runtime limits ---------------- */
   { name: 'NV_UPLOAD_MAX_MB', group: 'limits', requirement: 'optional', fallback: '2048',

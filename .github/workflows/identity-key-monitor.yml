@@ -14,7 +14,15 @@ name: Identity key monitor
 # takes effect once it is on main. The repository is public, so its logs are
 # too: the target and the issuer come from repository secrets (masked), and
 # the job prints one line of status and counts -- no kid, thumbprint, issuer
-# or address. Neither value is a credential; no credential is used.
+# or address. Neither value is a credential.
+#
+# A deployment behind the staging access boundary (ADR-103) is asked with a
+# monitor-scoped credential from the NV_KEY_MONITOR_STAGING_CREDENTIAL
+# secret: it reaches the trust set and nothing else, goes to the target only,
+# and is never printed. A planned suspension of the deployment is declared
+# in the NV_KEY_MONITOR_SUSPENDED_UNTIL repository variable (at most 35 days
+# ahead): until then a deployment that does not answer passes with a warning
+# while the provider is still checked, and one that answers fails.
 
 on:
   schedule:
@@ -45,3 +53,5 @@ jobs:
         env:
           NV_KEY_MONITOR_TARGET: ${{ secrets.NV_KEY_MONITOR_TARGET }}
           NV_CLERK_ISSUER: ${{ secrets.NV_KEY_MONITOR_ISSUER }}
+          NV_KEY_MONITOR_STAGING_CREDENTIAL: ${{ secrets.NV_KEY_MONITOR_STAGING_CREDENTIAL }}
+          NV_KEY_MONITOR_SUSPENDED_UNTIL: ${{ vars.NV_KEY_MONITOR_SUSPENDED_UNTIL }}

@@ -174,6 +174,58 @@ process.exitCode = 1;
   assert.equal(healthyLine, 'identity keys: current (deployed 1, served 1, missing 0, mismatched 0, retired 0)');
   await assert.rejects(main(['check', '--public'], env([current]), { fetch: serving([current]), ...clock }), /Unknown argument/, 'only the monitor prints for a public log');
 
+  /*
+   * Behind the staging access boundary (ADR-103): the monitor-scoped credential goes to the target only, in its own
+   * header, never to the provider and never into a result; a refusal names what to do. A planned suspension is
+   * bounded, still reads the provider, and alerts if the deployment answers meanwhile.
+   */
+  const CREDENTIAL = `nvst.mon1.${'A'.repeat(43)}`;
+  const gated = { ...watch, NV_KEY_MONITOR_STAGING_CREDENTIAL: CREDENTIAL };
+  const headersSeen = [];
+  const recording = sides(trustOf([current]), [current]);
+  const withHeaders = { ...recording, fetch: async (url, options) => { headersSeen.push([url, options.headers || {}]); return recording.fetch(url, options); } };
+  const through = await main(['monitor'], gated, withHeaders);
+  assert.equal(through.status, 'current');
+  for (const [url, headers] of headersSeen) {
+    assert.equal(headers['x-nv-staging-token'], url.startsWith(TARGET) ? CREDENTIAL : undefined, `the credential goes to the deployment only: ${url}`);
+  }
+  assert(!JSON.stringify(through).includes(CREDENTIAL), 'the credential is never in a result');
+  const answering = status => sides(null, [current], { deployment: () => ({ ok: false, status, text: async () => '{"code":"STAGING_ACCESS_REQUIRED"}' }) });
+  for (const [environment, status, reason] of [[watch, 401, /has no credential/], [gated, 401, /expired, revoked or not monitor-scoped/], [gated, 403, /expired, revoked or not monitor-scoped/]]) {
+    const refused = await main(['monitor'], environment, answering(status));
+    assert.deepEqual([refused.ok, refused.status, refused.exit], [false, 'deployment-refused', EXIT.unknown]);
+    assert.match(refused.reason, reason);
+    assert.equal((await main(['monitor', '--public'], environment, answering(status))).line, 'identity keys: deployment-refused');
+  }
+  const SUSPENDED = new Date(NOW + 7 * DAY).toISOString();
+  const paused = { ...gated, NV_KEY_MONITOR_SUSPENDED_UNTIL: SUSPENDED };
+  const asleep = sides(null, [current], { deployment: () => ({ ok: false, status: 503, text: async () => '' }) });
+  const suspended = await main(['monitor'], paused, asleep);
+  assert.deepEqual([suspended.ok, suspended.status, suspended.exit, suspended.suspendedUntil], [true, 'suspended', EXIT.ok, SUSPENDED]);
+  assert.deepEqual(asleep.asked.filter(url => url.startsWith(ISSUER)), [`${ISSUER}/.well-known/jwks.json`], 'the provider is still read');
+  const pausedLine = (await main(['monitor', '--public'], paused, asleep)).line;
+  assert.equal(pausedLine, 'identity keys: suspended (served 1)');
+  assert(!pausedLine.includes(SUSPENDED.slice(0, 10)), 'the public line does not publish the schedule');
+  const providerDown = await main(['monitor'], paused, { ...asleep, fetch: async url => (url.startsWith(TARGET) ? { ok: false, status: 503, text: async () => '' } : { ok: false, status: 502, text: async () => '' }) });
+  assert.deepEqual([providerDown.ok, providerDown.exit], [false, EXIT.unknown], 'suspension does not excuse the provider');
+  const contradicted = await main(['monitor'], paused, sides(trustOf([current]), [current]));
+  assert.deepEqual([contradicted.ok, contradicted.status, contradicted.exit], [false, 'suspension-contradicted', EXIT.unhealthy]);
+  const drifted = await main(['monitor'], paused, sides(trustOf([current]), [current, next]));
+  assert.deepEqual([drifted.status, drifted.exit], ['missing', EXIT.unhealthy], 'a key finding outranks the contradiction');
+  const ended = await main(['monitor'], { ...gated, NV_KEY_MONITOR_SUSPENDED_UNTIL: new Date(NOW - 1000).toISOString() }, asleep);
+  assert.deepEqual([ended.ok, ended.status, ended.exit], [false, 'deployment-unreachable', EXIT.unknown], 'once the suspension ends, silence is a failure again');
+  for (const bad of [new Date(NOW + 36 * DAY).toISOString(), 'next week', '2026-13-01']) {
+    const refused = await main(['monitor'], { ...gated, NV_KEY_MONITOR_SUSPENDED_UNTIL: bad }, asleep);
+    assert.deepEqual([refused.ok, refused.status, refused.exit], [false, 'unconfigured', EXIT.unknown], `refused suspension: ${bad}`);
+  }
+  /* The scheduled workflow: the credential from a secret, the suspension from a variable, only the public line printed. */
+  const workflow = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '.github', 'workflows', 'identity-key-monitor.yml'), 'utf8');
+  assert.match(workflow, /NV_KEY_MONITOR_STAGING_CREDENTIAL: \$\{\{ secrets\.NV_KEY_MONITOR_STAGING_CREDENTIAL \}\}/);
+  assert.match(workflow, /NV_KEY_MONITOR_SUSPENDED_UNTIL: \$\{\{ vars\.NV_KEY_MONITOR_SUSPENDED_UNTIL \}\}/);
+  assert.match(workflow, /- run: node scripts\/clerk-keys\.js monitor --public\n/);
+  assert.equal((workflow.match(/STAGING_CREDENTIAL/g) || []).length, 3, 'named in the comment and the env line only, never echoed');
+  console.log('  ok  the monitor passes the boundary with its own credential, names a refusal, and bounds a planned suspension');
+
   console.log('Clerk key-set tool checks passed');
   process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });

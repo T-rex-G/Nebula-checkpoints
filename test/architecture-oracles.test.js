@@ -25,9 +25,11 @@ const POLICY_FILE = path.join(__dirname, 'oracles', 'route-policy.json');
 const MATRIX_FILE = path.join(__dirname, 'oracles', 'negative-matrix.json');
 const WRITE = process.argv.includes('--write');
 
-/* The current policy without the routes intentionally added since the record: each is held to its own entry instead. */
+/* The current policy without the routes and steps intentionally added since the record: each is held to its own entry instead. */
 function withoutAdded(policy) {
-  const sequence = policy.sequence.filter(entry => !(entry.kind === 'route' && INTENDED_CHANGES.addedRoutes[`${entry.method} ${entry.path}`]));
+  const sequence = policy.sequence.filter(entry =>
+    !(entry.kind === 'route' && INTENDED_CHANGES.addedRoutes[`${entry.method} ${entry.path}`]) &&
+    !(entry.kind === 'middleware' && INTENDED_CHANGES.addedMiddleware[entry.label]));
   return { ...policy, routes: sequence.filter(entry => entry.kind === 'route').length, sequence };
 }
 
@@ -50,6 +52,16 @@ process.exitCode = 1;
     assert.deepStrictEqual({ guards: found[0].guards, publicByPosition: found[0].publicByPosition }, { guards: [...added.guards], publicByPosition: added.publicByPosition },
       `${route} keeps the guard chain and place it was added with`);
     assert(fs.existsSync(path.join(root, added.heldBy)), `${route} names the test that holds its refusals`);
+  }
+  for (const [label, added] of Object.entries(INTENDED_CHANGES.addedMiddleware)) {
+    const at = current.sequence.flatMap((entry, index) => (entry.kind === 'middleware' && entry.label === label ? [index] : []));
+    assert.equal(at.length, 1, `${label} is added once`);
+    const step = current.sequence[at[0]];
+    const before = current.sequence[at[0] - 1];
+    assert.equal(step.mount, added.mount, `${label} keeps the mount it was added on`);
+    assert.deepStrictEqual(before && { kind: before.kind, label: before.label }, { kind: 'middleware', label: added.after },
+      `${label} stands directly after ${added.after}`);
+    assert(fs.existsSync(path.join(root, added.heldBy)), `${label} names the test that holds its refusals`);
   }
   const policy = withoutAdded(current);
   if (WRITE) {

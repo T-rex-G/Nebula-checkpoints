@@ -10,10 +10,14 @@
  *
  * The browser holds a random session value. The database keeps only its
  * digest, under a domain of its own, so a value is never a key of anything
- * else and a copy of the table opens no session.
+ * else and a copy of the table opens no session. A value names the lineage
+ * of its logical session in the open, before its secret (037): the lineage
+ * finds the session to sign out with any value it was ever confirmed under,
+ * and opens nothing.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { hashJson } from '../../../platform/values/stable-hash.ts';
+import { SHA256_HEX } from '../../../../../../packages/contracts/src/ids.ts';
 import type { ProviderSubject } from './account-identity.ts';
 
 /* The identity provider an account signs in with. One for now: Clerk. */
@@ -23,8 +27,15 @@ export const ACCOUNT_PROVIDER = 'clerk';
 export const ACCOUNT_SUBJECT = /^user_[A-Za-z0-9]{1,64}$/;
 export const ACCOUNT_PROVIDER_SESSION = /^sess_[A-Za-z0-9]{1,64}$/;
 
-/* A session value as the browser holds it: 32 random bytes, base64url. */
-export const ACCOUNT_SESSION_VALUE = /^[A-Za-z0-9_-]{43}$/;
+/*
+ * A session value as the browser holds it: its logical session's lineage (32
+ * random bytes, lower-case hex), a full stop, and a secret of its own (32
+ * random bytes, base64url). A release before lineage wrote the secret alone;
+ * such a value is still read, and has no lineage.
+ */
+export const ACCOUNT_SESSION_VALUE = /^(?:[0-9a-f]{64}\.)?[A-Za-z0-9_-]{43}$/;
+export const ACCOUNT_SESSION_LINEAGE = SHA256_HEX;
+const LINEAGE_OF_VALUE = /^([0-9a-f]{64})\.[A-Za-z0-9_-]{43}$/;
 
 /* A verified sign-in: who the provider says it is, the provider's session it came from, and when the token stops. */
 export interface AccountSignIn {
@@ -55,8 +66,31 @@ export function accountScopeKey(signIn: Pick<AccountSignIn, 'authority' | 'subje
   return hashJson({ domain: 'nv-account-scope/v1', provider: subject.provider, authority: subject.authority, subject: subject.subject });
 }
 
-export function newAccountSessionValue(): string {
-  return randomBytes(32).toString('base64url');
+/*
+ * Where accounts sign in with the identity provider they are the only
+ * sign-in: a GitHub sign-in -- a token, GitHub's OAuth app, the GitHub App --
+ * is refused before GitHub is asked anything, and no GitHub session is read.
+ */
+export function githubSignInClosedRefusal(): Error {
+  return Object.assign(new Error('GitHub sign-in is not offered here. Sign in with your account.'), { status: 403, code: 'LEGACY_SIGN_IN_CLOSED' });
+}
+
+/* A new logical session's lineage. */
+export function newAccountSessionLineage(): string {
+  return randomBytes(32).toString('hex');
+}
+
+/* A new value of the logical session the lineage names. */
+export function newAccountSessionValue(lineage: string): string {
+  if (!ACCOUNT_SESSION_LINEAGE.test(lineage)) throw new TypeError('A session value names its session\'s lineage');
+  return `${lineage}.${randomBytes(32).toString('base64url')}`;
+}
+
+/* The lineage a session value names; null for a value written before lineage, and for anything that is not a value. */
+export function accountSessionLineage(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const named = LINEAGE_OF_VALUE.exec(value);
+  return named ? named[1] ?? null : null;
 }
 
 /* The digest the database keeps of a session value; null for anything that is not one. */

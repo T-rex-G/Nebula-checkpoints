@@ -16,6 +16,9 @@
  *     an operator's sign-out end it in the same transaction.
  *   - The service changes and ends no workspace, and keeps no session past
  *     its end.
+ *   - Every session row carries its logical session's lineage (037), which
+ *     no update changes; rows written before 037, and rows a release before
+ *     it writes after, are given one.
  *
  * Run once against each PostgreSQL version the service supports; it names the
  * version it ran on. Every account, token and credential here is synthetic.
@@ -23,12 +26,14 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Client, Pool } = require('pg');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
-const { createIdentityDirectory, createAccountSessions, accountScopeKey } = require('../apps/api/src/modules/identity-access/index.ts');
+const { createIdentityDirectory, createAccountSessions, accountScopeKey, accountSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 
 const root = path.join(__dirname, '..');
@@ -45,6 +50,15 @@ const decided = { actor: 'fixture-operator', reason: 'decided in the account wor
 const refusedAs = (code, pattern) => error => { assert.equal(error.code, code, error.message); if (pattern) assert.match(String(error.message), pattern); return true; };
 const token = () => `fixture.${crypto.randomBytes(24).toString('base64url')}.token`;
 const signInOf = (subject, providerSession) => ({ authority: AUTHORITY, subject, providerSession, issuedAt: Math.floor(Date.now() / 1000), tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 });
+const VALUE = /^[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/;
+const hashOf = value => (crypto.createHash('sha256').update(`nv-account-session/v1\u001f${value}`, 'utf8').digest('hex'));
+const MIGRATIONS = path.join(__dirname, '..', 'db', 'migrations');
+/* The migrations a release before 037 shipped. */
+function before037() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-before-037-'));
+  for (const file of fs.readdirSync(MIGRATIONS).filter(name => name.endsWith('.sql') && name < '037')) fs.copyFileSync(path.join(MIGRATIONS, file), path.join(directory, file));
+  return directory;
+}
 
 async function onAdmin(work) { const admin = new Client({ connectionString: ADMIN }); await admin.connect(); try { return await work(admin); } finally { await admin.end(); } }
 
@@ -60,9 +74,34 @@ async function main() {
   try {
     owner = new Pool({ connectionString: urlAs(OWNER, ownerPassword), max: 3 });
     owner.on('error', () => {});
+    /*
+     * 0. Sessions a release before 037 wrote: a live value and one it replaced, of one provider session. 037 gives each row a
+     * lineage; the live value still opens its session and the replaced one still signs it out.
+     */
     const migrator = await owner.connect();
-    await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null });
+    const earlier = before037();
+    await runMigrations(migrator, { directory: earlier, logger: null });
+    fs.rmSync(earlier, { recursive: true, force: true });
+    const seeded = await createIdentityDirectory({ pool: () => owner }).admit({
+      subject: accountSubject(signInOf('user_fixtureEarlier', 'sess_earlier1')), issuedKey: accountScopeKey({ authority: AUTHORITY, subject: 'user_fixtureEarlier' }), legacyKeys: []
+    });
+    const earlierWorkspace = crypto.randomUUID();
+    await owner.query(`INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) VALUES ($1, 'personal', $2)`, [earlierWorkspace, seeded.principalId]);
+    await owner.query(`INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role) VALUES ($1, $2, 'owner')`, [earlierWorkspace, seeded.principalId]);
+    const [earlierLive, earlierReplaced] = [crypto.randomBytes(32).toString('base64url'), crypto.randomBytes(32).toString('base64url')];
+    await owner.query(`INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+      VALUES ($1, $3, $4, $5, 'clerk', $6, 'sess_earlier1', now() + interval '10 minutes', now() + interval '1 hour'),
+             ($2, $3, $4, $5, 'clerk', $6, 'sess_earlier1', '-infinity', now() + interval '1 hour')`,
+    [hashOf(earlierLive), hashOf(earlierReplaced), seeded.principalId, seeded.sessionEpoch, earlierWorkspace, AUTHORITY]);
+    assert.deepEqual((await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null })).applied, ['037_account_session_lineage']);
     migrator.release();
+    const lineages = (await owner.query(`SELECT lineage FROM nv_account_sessions WHERE principal_id = $1`, [seeded.principalId])).rows.map(row => row.lineage);
+    assert.equal(lineages.length, 2);
+    for (const lineage of lineages) assert.match(lineage, /^[0-9a-f]{64}$/, 'every row written before 037 has a lineage');
+    assert.deepEqual((await owner.query(`SELECT is_nullable, column_default IS NOT NULL AS defaulted FROM information_schema.columns
+      WHERE table_name = 'nv_account_sessions' AND column_name = 'lineage'`)).rows, [{ is_nullable: 'NO', defaulted: true }]);
+    assert.equal((await owner.query(`SELECT count(*)::int AS n FROM pg_indexes WHERE tablename = 'nv_account_sessions' AND indexdef LIKE '%(lineage)%'`)).rows[0].n, 1,
+      'a lineage is found by index');
     await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
     for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
     runtime = new Pool({ connectionString: urlAs(RUNTIME, runtimePassword), max: 10 });
@@ -85,10 +124,17 @@ async function main() {
     const guards = new SingleUseStore({ pool: runtime });
     const store = createAccountSessions({ pool: () => runtime, directory, guards });
 
+    /* What a release before 037 wrote, read by this one: the live value opens its session; the replaced value opens nothing and signs the session out. */
+    assert.equal((await store.session(earlierLive)).principalId, seeded.principalId);
+    assert.equal(await store.session(earlierReplaced), null);
+    assert.equal(await store.signOut(earlierReplaced), true);
+    assert.equal(await store.session(earlierLive), null);
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE principal_id = $1', [seeded.principalId])).rows[0].n, 0);
+
     /* 2. A sign-in is exchanged once, and binds the provider's subject to one principal with one personal workspace. */
     const firstToken = token();
     const alpha = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: firstToken });
-    assert.match(alpha.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.match(alpha.sessionValue, VALUE);
     assert.deepEqual([alpha.account.provider, alpha.account.authority, alpha.account.subject, alpha.account.workspace.kind, alpha.account.workspace.role],
       ['clerk', AUTHORITY, 'user_fixtureAlpha', 'personal', 'owner']);
     await assert.rejects(store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: firstToken }), refusedAs('ACCOUNT_TOKEN_USED'));
@@ -133,7 +179,7 @@ async function main() {
     assert.deepEqual(await as(A.principalId, async client => (await client.query('SELECT workspace_id FROM nv_account_workspaces')).rows.map(row => row.workspace_id)),
       [A.workspace.workspaceId], 'a query that forgets whose workspace it wants reads only the request\'s own');
     assert.equal(await as(A.principalId, async client => (await client.query('SELECT count(*)::int AS n FROM nv_account_workspaces WHERE workspace_id = $1', [B.workspace.workspaceId])).rows[0].n), 0);
-    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_workspaces')).rows[0].n, 4, 'the owner\'s role is not subject to the rule');
+    assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_workspaces')).rows[0].n, 5, 'the owner\'s role is not subject to the rule (four here and the one written before 037)');
     await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) VALUES ($1, 'personal', $2)`, [crypto.randomUUID(), B.principalId])),
       refusedAs('42501', /row-level security/), 'no workspace is made in another\'s name');
     await assert.rejects(as(A.principalId, client => client.query(`INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role) VALUES ($1, $2, 'owner')`, [B.workspace.workspaceId, A.principalId])),
@@ -158,7 +204,6 @@ async function main() {
     assert.deepEqual([opened.principalId, opened.workspaceId, opened.providerSession, opened.verified], [A.principalId, A.workspace.workspaceId, 'sess_alpha1', true]);
     assert.equal(await store.session('x'.repeat(43)), null);
     assert.equal(await store.session('not a session'), null);
-    const hashOf = value => (crypto.createHash('sha256').update(`nv-account-session/v1\u001f${value}`, 'utf8').digest('hex'));
     const alphaHash = hashOf(alpha.sessionValue);
     assert.equal((await owner.query('SELECT count(*)::int AS n FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].n, 1, 'the row keeps the value\'s digest, under the session\'s own domain');
     await assert.rejects(runtime.query('UPDATE nv_account_sessions SET principal_id = $2 WHERE session_hash = $1', [alphaHash, B.principalId]), refusedAs('23000', /NV_ACCOUNT_SESSION_IMMUTABLE/));
@@ -173,15 +218,34 @@ async function main() {
       `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
        VALUES (repeat('b', 64), $1, 0, $2, 'clerk', $3, 'sess_forged', now() + interval '1 minute', now() + interval '1 hour')`, [A.principalId, B.workspace.workspaceId, AUTHORITY]),
     refusedAs('23503'), 'no session in a workspace the principal is not a member of');
+    /* A session keeps the lineage it was issued in; a row written without one (as a release before 037 writes it) is given its own; none is malformed. */
+    assert.equal((await owner.query('SELECT lineage FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0].lineage, alpha.sessionValue.split('.')[0],
+      'the row keeps the lineage the value carries');
+    await assert.rejects(runtime.query(`UPDATE nv_account_sessions SET lineage = repeat('0', 64) WHERE session_hash = $1`, [alphaHash]), refusedAs('23000', /NV_ACCOUNT_SESSION_LINEAGE/));
+    await assert.rejects(owner.query(`UPDATE nv_account_sessions SET lineage = repeat('0', 64) WHERE session_hash = $1`, [alphaHash]), refusedAs('23000', /NV_ACCOUNT_SESSION_LINEAGE/),
+      'whoever writes it');
+    const unnamed = crypto.randomBytes(32).toString('base64url');
+    await runtime.query(`INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+      SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, 'sess_unnamed', verified_until, expires_at FROM nv_account_sessions WHERE session_hash = $1`, [alphaHash, hashOf(unnamed)]);
+    const given = (await owner.query('SELECT lineage FROM nv_account_sessions WHERE session_hash = $1', [hashOf(unnamed)])).rows[0].lineage;
+    assert.match(given, /^[0-9a-f]{64}$/);
+    assert.notEqual(given, alpha.sessionValue.split('.')[0], 'its own, not another session\'s');
+    assert.equal(await store.signOut(unnamed), true);
+    for (const malformed of ['', 'A'.repeat(64), '0'.repeat(63), `${'0'.repeat(64)}0`]) {
+      await assert.rejects(runtime.query(`INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+        SELECT repeat('e', 64), $2, principal_id, session_epoch, workspace_id, provider, authority, 'sess_malformed', verified_until, expires_at FROM nv_account_sessions WHERE session_hash = $1`,
+      [alphaHash, malformed]), refusedAs('23514'), `a lineage is 64 lower-case hex digits: ${malformed.length}`);
+    }
 
     /* The provider's session not shown alive within the window: the session asks for a fresh token, and one confirms it under a new value. */
     await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [alphaHash]);
     assert.equal((await store.session(alpha.sessionValue)).verified, false);
     const before = (await owner.query('SELECT created_at, expires_at FROM nv_account_sessions WHERE session_hash = $1', [alphaHash])).rows[0];
     const renewed = await store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: alpha.sessionValue });
-    assert.match(renewed.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.match(renewed.sessionValue, VALUE);
     assert.notEqual(renewed.sessionValue, alpha.sessionValue, 'the confirmed session has a new value');
-    assert.equal(await store.session(alpha.sessionValue), null, 'and a copy of the old value opens nothing from now on');
+    assert.equal(renewed.sessionValue.split('.')[0], alpha.sessionValue.split('.')[0], 'of the same lineage');
+    assert.deepEqual(await store.session(alpha.sessionValue), { superseded: true }, 'and a copy of the old value opens nothing from now on');
     assert.equal((await store.session(renewed.sessionValue)).verified, true);
     const after = (await owner.query('SELECT created_at, expires_at FROM nv_account_sessions WHERE session_hash = $1', [hashOf(renewed.sessionValue)])).rows[0];
     assert.deepEqual([after.created_at.getTime(), after.expires_at.getTime()], [before.created_at.getTime(), before.expires_at.getTime()], 'it keeps its start and its end');
@@ -194,17 +258,17 @@ async function main() {
     await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE session_hash = $1`, [hashOf(renewed.sessionValue)]);
     const confirmations = await Promise.all([1, 2].map(() => store.signIn({ signIn: signInOf('user_fixtureAlpha', 'sess_alpha1'), token: token(), presented: renewed.sessionValue })));
     assert.equal(new Set(confirmations.map(each => each.sessionValue)).size, 2);
-    assert.equal(await store.session(renewed.sessionValue), null);
-    assert.deepEqual((await owner.query(`SELECT count(*) FILTER (WHERE verified_until <> '-infinity')::int AS opens, count(*)::int AS kept
-      FROM nv_account_sessions WHERE session_hash = ANY($1)`, [confirmations.map(each => hashOf(each.sessionValue))])).rows[0], { opens: 1, kept: 2 },
-    'one of the two opens the session; the other is kept, replaced, to sign it out with');
+    assert.deepEqual(await store.session(renewed.sessionValue), { superseded: true });
+    assert.deepEqual((await owner.query(`SELECT count(*)::int AS kept FROM nv_account_sessions WHERE provider_session = 'sess_alpha1'`)).rows[0], { kept: 1 },
+      'one of the two opens the session, and nothing else of it is kept: every value carries the lineage that signs it out');
     assert.deepEqual(confirmations.map(each => each.expiresAt), [renewed.expiresAt, renewed.expiresAt]);
     const opened2 = await Promise.all(confirmations.map(each => store.session(each.sessionValue)));
-    const current = confirmations[opened2.findIndex(Boolean)];
-    const replaced = confirmations[opened2.findIndex(each => !each)];
+    const current = confirmations[opened2.findIndex(each => each && !each.superseded)];
+    const replaced = confirmations[opened2.findIndex(each => each && each.superseded)];
+    assert(current && replaced, 'one value is the live one and the other was replaced');
     /* A presented session of another provider session, or another principal, is not renewed: it ends and a new one is made. */
     const switched = await store.signIn({ signIn: signInOf('user_fixtureBeta', 'sess_beta2'), token: token(), presented: again.sessionValue });
-    assert.match(switched.sessionValue, /^[A-Za-z0-9_-]{43}$/);
+    assert.match(switched.sessionValue, VALUE);
     assert.equal(await store.session(again.sessionValue), null, 'a sign-in as someone else ends the session the browser held');
     /* Past its end, a session opens nothing and the sweep takes it. */
     const brief = createAccountSessions({ pool: () => runtime, directory, guards, verifiedSeconds: 1, sessionSeconds: 1 });

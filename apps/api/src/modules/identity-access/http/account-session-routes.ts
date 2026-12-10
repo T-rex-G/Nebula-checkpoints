@@ -15,8 +15,13 @@
  * The session is a random value in an HTTP-only, same-site Strict cookie of
  * its own; the provider's token is never kept. A session whose provider
  * session was not shown alive within the window answers ACCOUNT_REVERIFY, and
- * the page exchanges a fresh token for the same session. A workspace the
- * account is not a member of answers exactly as one that does not exist.
+ * the page exchanges a fresh token for the same session. So does a value a
+ * confirmation replaced while its session lives -- another tab's request,
+ * sent before the confirmation's answer reached the browser -- and its answer
+ * leaves the cookie alone, so it never makes the browser forget the value
+ * that replaced it. Only a value that opens nothing at all is cleared. A
+ * workspace the account is not a member of answers exactly as one that does
+ * not exist.
  */
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { member } from '../../../platform/values/fields.ts';
@@ -82,7 +87,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
         deps.fail(res, SIGNED_OUT());
         return;
       }
-      if (!state.verified) {
+      if ('superseded' in state || !state.verified) {
         deps.fail(res, REVERIFY());
         return;
       }

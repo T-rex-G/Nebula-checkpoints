@@ -15,6 +15,12 @@
  *     it and refuses the next sign-in; signing out ends it.
  *   - An account session is not a GitHub session, and the API pipeline's
  *     same-origin rule stands in front of the routes.
+ *   - Where accounts sign in, GitHub sign-in is closed on the server: no
+ *     GitHub session is begun, by a token, GitHub's OAuth app or the GitHub
+ *     App, and GitHub is not asked; a GitHub session begun where GitHub
+ *     sign-in is the deployment's own opens nothing.
+ *   - A value a confirmation replaced opens nothing, and its answer does not
+ *     make the browser forget the value that replaced it.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -42,6 +48,10 @@ const decided = { actor: 'fixture-operator', reason: 'decided in the account ses
 const signing = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const KEYS = JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), kid: 'ins_fixture', alg: 'RS256', use: 'sig' }] });
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+/* A session cookie as the server sets it: the logical session's lineage, then the value's own secret. */
+const SESSION_COOKIE = /^nv_account=[0-9a-f]{64}\.[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=(\d+)$/;
+/* The GitHub session's secret, shared by the two deployments below as they share the database. */
+const SHARED_SECRET = crypto.randomBytes(40).toString('hex');
 let children = [];
 let logs = '';
 
@@ -62,7 +72,7 @@ async function startServer(port, env, preload = []) {
   const ask = async (route, { cookie, method = 'GET', body, headers: extra = {} } = {}) => {
     const headers = { 'x-nv': '1', 'content-type': 'application/json', ...extra };
     if (cookie) headers.cookie = cookie;
-    const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: AbortSignal.timeout(15000) });
     const text = await response.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = text; }
@@ -96,8 +106,8 @@ async function main() {
     for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
     const operator = createIdentityDirectory({ pool: () => owner });
 
-    /* 1. Without a provider named, none of the routes exists. */
-    const plain = await startServer(await freePort(), { DATABASE_URL: urlAs(RUNTIME, runtimePassword) });
+    /* 1. Without a provider named, none of the routes exists, and GitHub sign-in is the deployment's own. */
+    const plain = await startServer(await freePort(), { DATABASE_URL: urlAs(RUNTIME, runtimePassword), SESSION_SECRET: SHARED_SECRET }, ['./test/fixtures/identity-isolation-fetch.js']);
     for (const [method, route] of [['POST', '/api/account/session'], ['GET', '/api/account'], ['DELETE', '/api/account/session'], ['GET', '/api/workspaces/current']]) {
       assert.equal((await plain(route, { method, body: method === 'POST' ? { token: 'x' } : undefined })).status, 404, `${method} ${route} does not exist without a provider`);
     }
@@ -107,6 +117,11 @@ async function main() {
     assert.doesNotMatch(String(plainPage.body), /nv-clerk-publishable-key/, 'without a provider, /account is the application, not the account page');
     assert.doesNotMatch(plainPage.headers.get('content-security-policy'), /clerk/);
     assert.equal((await plain('/account.html')).status, 404);
+    const github = await plain('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
+    assert.equal(github.status, 200, JSON.stringify(github.body));
+    assert.match(github.cookie, /^nv_session=/);
+    const G = github.cookie;
+    assert.equal((await plain('/api/me', { cookie: G })).body.login, 'isolation-third', 'a GitHub session, begun where GitHub sign-in is the deployment\'s own');
     children[0].kill('SIGTERM');
 
     /* 2. With Clerk named, as the runtime role. */
@@ -114,7 +129,8 @@ async function main() {
     const ORIGIN = `http://127.0.0.1:${port}`;
     const ask = await startServer(port, {
       DATABASE_URL: urlAs(RUNTIME, runtimePassword), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER,
-      NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
+      NV_CLERK_AUTHORIZED_PARTIES: ORIGIN, NV_CLERK_JWKS: KEYS, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE,
+      SESSION_SECRET: SHARED_SECRET, GITHUB_CLIENT_ID: 'fixture-oauth-client', GITHUB_CLIENT_SECRET: 'fixture-oauth-secret', NV_FIXTURE_RECORD_PROVIDER: '1'
     }, ['./test/fixtures/identity-isolation-fetch.js']);
 
     /* How the server's connection reached the database is said once it is ready, with no address, role or secret: here plain, as the test service is. */
@@ -165,7 +181,8 @@ async function main() {
     const alphaToken = token('user_fixtureAlpha', 'sess_a1');
     const alpha = await ask('/api/account/session', { method: 'POST', body: { token: alphaToken } });
     assert.equal(alpha.status, 200, JSON.stringify(alpha.body));
-    assert.match(alpha.setCookie, /^nv_account=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=(43199|43200)$/);
+    assert.match(alpha.setCookie, SESSION_COOKIE);
+    assert(['43199', '43200'].includes(SESSION_COOKIE.exec(alpha.setCookie)[1]), alpha.setCookie);
     assert.deepEqual([alpha.body.account, alpha.body.workspace.kind, alpha.body.workspace.role], [{ provider: 'clerk', subject: 'user_fixtureAlpha' }, 'personal', 'owner']);
     const replay = await ask('/api/account/session', { method: 'POST', body: { token: alphaToken } });
     assert.deepEqual([replay.status, replay.body.code, replay.setCookie], [409, 'ACCOUNT_TOKEN_USED', ''], 'the same token is not exchanged twice');
@@ -190,18 +207,39 @@ async function main() {
     assert.equal((await ask('/api/me', { cookie: A })).status, 401, 'an account session is not a GitHub session');
 
     /*
-     * The two sign-ins are two surfaces. A GitHub session, made
-     * as the application makes one, opens nothing of an account, and an
-     * account session nothing of GitHub's; each reads its own cookie only,
-     * with both sent at once, or with one's value under the other's name;
-     * and ending one does not end the other.
+     * The two sign-ins are two surfaces, and here only the account's is open. GitHub sign-in is closed on the server: no GitHub
+     * session is begun -- by a token, GitHub's OAuth app or the GitHub App, though the deployment names an OAuth client -- and
+     * GitHub is not asked. A GitHub session begun where GitHub sign-in is the deployment's own, on the same database with the
+     * same secret, opens nothing here. An account session opens nothing of GitHub's; each surface reads its own cookie only,
+     * with both sent at once, or with one's value under the other's name; and an account sign-out leaves the GitHub cookie alone.
      */
     {
-      const github = await ask('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
-      assert.equal(github.status, 200, JSON.stringify(github.body));
-      assert.match(github.cookie, /^nv_session=/);
-      const G = github.cookie;
-      assert.equal((await ask('/api/me', { cookie: G })).body.login, 'isolation-third');
+      for (const body of [{ provider: 'github', token: 'fixture-third' }, { provider: 'github', token: 'fixture-first-holder' }, {}, { provider: 'gitlab', token: 'x' }]) {
+        const login = await ask('/api/login', { method: 'POST', body });
+        assert.deepEqual([login.status, login.body.code, login.setCookie], [403, 'LEGACY_SIGN_IN_CLOSED', ''], `GitHub sign-in begins nothing here: ${JSON.stringify(body)}`);
+      }
+      for (const route of ['/api/oauth/login', '/api/github-app/setup?installation_id=1&state=fixture', '/api/github-app/oauth/callback?code=fixture&state=fixture']) {
+        const answer = await ask(route, { cookie: 'nv_oauth=fixture' });
+        assert.deepEqual([answer.status, answer.setCookie], [404, ''], `${route}: GitHub's OAuth app and the GitHub App sign nobody in here`);
+      }
+      /* An OAuth callback whose state matches returns to the application saying sign-in is unavailable, and exchanges nothing. */
+      const callback = await ask('/api/oauth/callback?code=fixture&state=fixture', { cookie: 'nv_oauth=fixture' });
+      assert.deepEqual([callback.status, callback.headers.get('location')], [302, '/?oauth=sign_in_unavailable']);
+      assert.match(callback.setCookie, /^nv_oauth=; /, 'and forgets the state');
+      assert.doesNotMatch(callback.setCookie, /nv_session=/);
+      assert.doesNotMatch(logs, /"event":"fixture.provider.request"/, 'and GitHub was not asked');
+      const config = (await ask('/api/config')).body;
+      assert.deepEqual([config.oauth, config.githubApp.enabled], [false, false], 'as the configuration says');
+      for (const route of ['/api/me', '/api/accounts', '/api/repos', '/api/notifications', '/api/safety', '/api/security/sessions', '/api/security/csrf',
+        '/api/rate', '/api/workspace/posture', '/api/workspace/findings', '/api/github-app/status']) {
+        const answer = await ask(route, { cookie: G });
+        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `a GitHub session begun elsewhere opens nothing here: ${route}`);
+      }
+      for (const [method, route] of [['POST', '/api/logout'], ['POST', '/api/accounts/switch'], ['POST', '/api/security/step-up'], ['POST', '/api/repos']]) {
+        const answer = await ask(route, { method, cookie: G, body: {} });
+        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `nor changes anything: ${method} ${route}`);
+      }
+      assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions`)).rows[0].n, 1, 'and no GitHub session was begun here');
       for (const [method, route] of [['GET', '/api/account'], ['GET', '/api/workspaces/current'], ['GET', `/api/workspaces/${alpha.body.workspace.id}`]]) {
         const answer = await ask(route, { method, cookie: G });
         assert.deepEqual([answer.status, answer.body.code], [401, 'ACCOUNT_SIGNED_OUT'], `a GitHub session opens nothing of an account: ${route}`);
@@ -212,7 +250,7 @@ async function main() {
         assert.equal((await ask(route, { cookie: A })).status, 401, `an account session opens nothing of GitHub's: ${route}`);
       }
       const both = `${G}; ${A}`;
-      assert.equal((await ask('/api/me', { cookie: both })).body.login, 'isolation-third', 'each surface reads its own cookie, with both sent');
+      assert.equal((await ask('/api/me', { cookie: both })).status, 401, 'each surface reads its own cookie, with both sent');
       assert.equal((await ask('/api/account', { cookie: both })).body.account.subject, 'user_fixtureAlpha');
       const valueOf = cookie => cookie.slice(cookie.indexOf('=') + 1);
       assert.equal((await ask('/api/me', { cookie: `nv_session=${valueOf(A)}` })).status, 401, 'an account value under the GitHub cookie\'s name opens nothing');
@@ -220,11 +258,7 @@ async function main() {
       const accountOut = await ask('/api/account/session', { method: 'DELETE', cookie: G });
       assert.equal(accountOut.status, 204);
       assert.doesNotMatch(accountOut.setCookie, /nv_session=/, 'an account sign-out does not touch the GitHub cookie');
-      assert.equal((await ask('/api/me', { cookie: G })).status, 200, 'and the GitHub session goes on');
-      const csrf = (await ask('/api/security/csrf', { cookie: G })).body.token;
-      assert.equal((await ask('/api/logout', { method: 'POST', cookie: both, headers: { 'x-nv-csrf': csrf } })).status, 200);
-      assert.equal((await ask('/api/me', { cookie: G })).status, 401, 'the GitHub sign-out ended its own session');
-      assert.equal((await ask('/api/account', { cookie: A })).status, 200, 'and not the account\'s');
+      assert.equal((await ask('/api/account', { cookie: A })).status, 200, 'and the account session goes on');
     }
 
     /*
@@ -263,10 +297,17 @@ async function main() {
     assert.deepEqual([lapsed.status, lapsed.body.code], [401, 'ACCOUNT_REVERIFY']);
     const confirmed = await ask('/api/account/session', { method: 'POST', cookie: A, body: { token: token('user_fixtureAlpha', 'sess_a1') } });
     assert.equal(confirmed.status, 200);
-    assert.match(confirmed.setCookie, /^nv_account=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=\d+$/, 'the session is confirmed under a new value');
-    assert(Number(/Max-Age=(\d+)/.exec(confirmed.setCookie)[1]) <= 43200, 'whose cookie lasts no longer than the session');
+    assert.match(confirmed.setCookie, SESSION_COOKIE, 'the session is confirmed under a new value');
+    assert(Number(SESSION_COOKIE.exec(confirmed.setCookie)[1]) <= 43200, 'whose cookie lasts no longer than the session');
     assert.notEqual(confirmed.cookie, A);
-    assert.equal((await ask('/api/account', { cookie: A })).status, 401, 'the old value opens nothing from now on');
+    /*
+     * The old value opens nothing from now on. A request that carried it -- another tab's, sent before this confirmation's answer
+     * reached the browser -- is asked to confirm, and its answer does not tell the browser to forget the value that replaced it.
+     */
+    for (const route of ['/api/account', '/api/workspaces/current']) {
+      const stale = await ask(route, { cookie: A });
+      assert.deepEqual([stale.status, stale.body.code, stale.setCookie], [401, 'ACCOUNT_REVERIFY', ''], `${route}: the old value opens nothing, and clears nothing`);
+    }
     const A2 = confirmed.cookie;
     assert.equal((await ask('/api/account', { cookie: A2 })).status, 200);
 

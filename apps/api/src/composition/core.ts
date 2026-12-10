@@ -106,8 +106,9 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   const writeCookie = createSessionCookieWriter(() => process.env.NODE_ENV === 'production');
   /* Ends the live streams the sessions named hold open. */
   const closeLiveSessions = (sessionIds: readonly unknown[], reason = 'session-revoked') => liveHub.closeSessions(sessionIds, reason);
+  /* Where accounts sign in with the identity provider, GitHub sign-in is closed: no provider session is read or written (G1a). */
   const sessions = createProviderSessions({
-    databaseConfigured, ready, pool, config: alphaConfig, privacyStore: alphaPrivacyStore,
+    databaseConfigured, ready, pool, config: alphaConfig, githubSignInClosed: accountIdentity.enabled, privacyStore: alphaPrivacyStore,
     seal, unseal, readCookie, writeCookie, localSessionPolicy, closeLiveSessions
   });
   const security = createSessionSecurity({

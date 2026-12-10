@@ -34,7 +34,7 @@ const B = body('user_fixtureBeta', 'bbbbbbbb-0000-4000-8000-000000000002');
 const tick = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 const deferred = () => { let resolve; let reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
 
-function fixture({ session = null, intent = false } = {}) {
+function fixture({ session = null, intent = false, coordinate = undefined, lastExchange = undefined } = {}) {
   const calls = [];
   const states = [];
   const pending = [];
@@ -58,9 +58,12 @@ function fixture({ session = null, intent = false } = {}) {
     listMissing: false,
     async reload() { calls.push(['clerk.reload']); if (!client.reloadUnreachable) client.signedInSessions = client.listMissing ? undefined : [...provider]; }
   };
+  const slept = [];
   const clerk = {
     session: session ? sessionOf(session) : null,
     client,
+    /* clerk-js's own word for how far it got: 'ready' once its client was read. */
+    status: 'ready',
     get user() { return this.session ? { id: users[this.session.id], primaryEmailAddress: { emailAddress: `${users[this.session.id]}@example.com` } } : null; },
     signOutFails: false,
     /* clerk-js swallows a network failure while it removes the session: the call resolves and the session is still there. */
@@ -82,9 +85,27 @@ function fixture({ session = null, intent = false } = {}) {
       if (clerk.signsInElsewhere) provider.add('sess_b');
       if (typeof callback === 'function') await callback();
     },
+    /* A session appears, or the provider confirms this browser holds none (signed out here or in another tab). */
     emit(id) {
       clerk.session = id ? sessionOf(id) : null;
-      if (id) { provider.add(id); client.signedInSessions = [...provider]; }
+      if (id) provider.add(id); else provider.clear();
+      client.signedInSessions = [...provider];
+      for (const listener of listeners) listener({ session: clerk.session });
+    },
+    /* Clerk could not read its client (its Frontend API failed or was throttled): no session, and no word on whether there is one. */
+    degrade() {
+      clerk.status = 'loading';
+      clerk.session = null;
+      clerk.client = null;
+      for (const listener of listeners) listener({ session: null });
+    },
+    /* It reads its client again: the provider's own state, whatever it is. */
+    recover(id) {
+      clerk.status = 'ready';
+      clerk.client = client;
+      if (id) provider.add(id); else provider.clear();
+      client.signedInSessions = [...provider];
+      clerk.session = id ? sessionOf(id) : null;
       for (const listener of listeners) listener({ session: clerk.session });
     }
   };
@@ -103,7 +124,11 @@ function fixture({ session = null, intent = false } = {}) {
     now: () => NOW,
     setTimer: () => ({}),
     clearTimer: () => {},
-    intent: { read: () => marks.set, set: () => { marks.set = true; }, clear: () => { marks.set = false; } }
+    intent: { read: () => marks.set, set: () => { marks.set = true; }, clear: () => { marks.set = false; } },
+    sleep: async ms => { slept.push(ms); await tick(1); },
+    random: () => 0,
+    ...(coordinate ? { coordinate } : {}),
+    ...(lastExchange ? { lastExchange } : {})
   });
   /* Release the oldest outstanding call of a kind with an answer. */
   const release = async (kind, answer, match = () => true) => {
@@ -117,8 +142,21 @@ function fixture({ session = null, intent = false } = {}) {
   const post = answer => release('api', answer, each => each.method === 'POST');
   const del = answer => release('api', answer, each => each.method === 'DELETE');
   const get = answer => release('api', answer, each => each.method === 'GET');
-  return { flow, clerk, calls, states, pending, marks, token, post, del, get };
+  return { flow, clerk, calls, states, pending, marks, token, post, del, get, slept };
 }
+
+/* One browser's exchange lock, as two tabs share it: whoever holds it runs; the next waits its turn. */
+function sharedLock() {
+  let tail = Promise.resolve();
+  const held = { count: 0 };
+  const coordinate = work => {
+    const turn = tail.then(async () => { held.count += 1; try { return await work(); } finally { held.count -= 1; } });
+    tail = turn.catch(() => undefined);
+    return turn;
+  };
+  return { coordinate, held };
+}
+const USED = { status: 409, body: { code: 'ACCOUNT_TOKEN_USED', error: 'This sign-in was already used. Sign in again.' } };
 const ok = value => ({ status: 200, body: value });
 const NO_CONTENT = { status: 204, body: null };
 
@@ -279,6 +317,105 @@ process.exitCode = 1;
     const [first, second] = [f.flow.signOut(), f.flow.signOut()];
     await f.del(NO_CONTENT); await Promise.all([first, second]);
     assert.equal(f.calls.filter(call => call[0] === 'DELETE').length, 1);
+  }
+
+  /*
+   * Clerk loaded without reading its client: whether anyone is signed in is unknown, and nothing about the
+   * server's session is decided from it -- no sign-out, no intent kept. When Clerk reads its client again the page acts on
+   * the provider's own answer.
+   */
+  {
+    const f = fixture({ session: null });
+    f.clerk.degrade();
+    f.flow.start(); await tick();
+    assert.deepEqual(f.calls.filter(call => ['GET', 'DELETE', 'clerk.signOut'].includes(call[0])), [], 'no server call and no sign-out while the provider is unknown');
+    assert.equal(f.states.at(-1), 'unavailable:provider');
+    assert.equal(f.marks.set, false, 'no intent to sign out is kept');
+    f.clerk.recover('sess_a');
+    await f.token(); await f.post(ok(A)); await tick();
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha', 'Clerk read its client again: the session it holds is exchanged');
+  }
+  {
+    const f = fixture({ session: null });
+    f.clerk.degrade();
+    f.flow.start(); await tick();
+    assert(!f.calls.some(call => call[0] === 'GET'), 'nothing is asked of the server while the provider is unknown');
+    f.clerk.recover(null);
+    await tick();
+    await f.get(ok(A));
+    assert(f.calls.some(call => call[0] === 'DELETE'), 'the provider confirms nobody is signed in: a server session that outlived Clerk\'s ends');
+    await f.del(NO_CONTENT); await tick();
+    assert.equal(f.states.at(-1), 'signed-out');
+  }
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    f.calls.length = 0;
+    f.clerk.degrade();
+    await tick();
+    assert.deepEqual(f.calls.filter(call => ['DELETE', 'clerk.signOut', 'GET'].includes(call[0])), [], 'losing the provider is not signing out');
+    assert.equal(f.marks.set, false);
+    assert.equal(f.states.at(-1), 'unavailable:provider');
+    f.clerk.recover('sess_a');
+    /* Its last mint was this very moment (the fixture's clock stands still): the page waits out Clerk's second before the next. */
+    await tick();
+    assert.deepEqual(f.slept, [1100]);
+    await f.token(); await f.post(ok(A)); await tick();
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha');
+  }
+  {
+    /* A sign-out the person asked for still runs while Clerk is unknown, and says Clerk's part did not finish. */
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(ok(A)); await started;
+    f.clerk.degrade();
+    const out = f.flow.signOut();
+    await f.del(NO_CONTENT); await out;
+    assert.equal(f.states.at(-1), 'sign-out-failed:server-ok/clerk-failed');
+    assert.equal(f.marks.set, true);
+  }
+
+  /*
+   * A token the server already spent -- another tab of this browser confirmed in the same second and Clerk
+   * gave both the same token -- is not the end: the page waits past that second and mints again, a few times, and only
+   * then says the provider is unavailable. Single use is never relaxed: no token is sent twice.
+   */
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    await f.token(); await f.post(USED);
+    await f.token(); await f.post(USED);
+    await f.token(); await f.post(ok(A)); await started; await tick();
+    assert.equal(f.states.at(-1), 'signed-in:user_fixtureAlpha', 'a third mint in a later second is exchanged');
+    assert(f.slept.length >= 2 && f.slept.every(ms => ms >= 1100), `each new mint waits past the second of the spent one: ${f.slept}`);
+    const sent = f.calls.filter(call => call[0] === 'POST').map(call => call[2]);
+    assert.equal(new Set(sent).size, sent.length, 'no token is sent twice');
+  }
+  {
+    const f = fixture({ session: 'sess_a' });
+    const started = f.flow.start();
+    for (let n = 0; n < 3; n += 1) { await f.token(); await f.post(USED); }
+    await started; await tick();
+    assert.equal(f.states.at(-1), 'unavailable:provider', 'after its attempts the page says so');
+    assert.equal(f.calls.filter(call => call[0] === 'POST').length, 3);
+  }
+  {
+    /* Two tabs of one browser take turns: the second mints only once the first has settled, and past the first's second. */
+    const lock = sharedLock();
+    const last = { at: 0 };
+    const shared = { read: () => last.at, write: value => { last.at = value; } };
+    const one = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: shared });
+    const two = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: shared });
+    const started = [one.flow.start(), two.flow.start()];
+    await tick();
+    assert.equal(one.pending.filter(each => each.kind === 'token').length, 1, 'the first tab mints');
+    assert.equal(two.pending.length, 0, 'the second waits its turn: it has not even minted');
+    await one.token(); await one.post(ok(A)); await tick(6);
+    assert(two.slept.some(ms => ms >= 1100), 'the second waits past the first one\'s second before it mints');
+    await two.token(); await two.post(ok(A)); await Promise.all(started); await tick();
+    assert.deepEqual([one.states.at(-1), two.states.at(-1)], ['signed-in:user_fixtureAlpha', 'signed-in:user_fixtureAlpha']);
+    assert.equal(lock.held.count, 0, 'the lock is let go');
   }
 
   process.exitCode = 0;

@@ -8,6 +8,7 @@ import '../styles/account.css';
 import { APP_HEADER, APP_HEADER_VALUE } from '../../../../packages/contracts/src/api-envelope.ts';
 import { clerkInstanceHost, loadClerk } from './clerk-scripts.ts';
 import { createAccountFlow, type ApiAnswer, type SignOutIntent } from './account-flow.ts';
+import { browserLocks, createExchangeCoordinator, createMintClock } from './exchange-lock.ts';
 import { createAccountView } from './account-view.ts';
 
 /* Clerk's form drawn in the design system's own tokens, so it follows the page between light and dark. */
@@ -88,7 +89,12 @@ async function boot(): Promise<void> {
     return;
   }
   view.attach(clerk);
-  const flow = createAccountFlow({ clerk, api, onState: state => view.render(state), intent: tabIntent() });
+  /* The browser's tabs take turns to exchange, each a second after the last mint any of them made. */
+  const flow = createAccountFlow({
+    clerk, api, onState: state => view.render(state), intent: tabIntent(),
+    coordinate: createExchangeCoordinator({ locks: browserLocks(window.navigator) }),
+    lastExchange: createMintClock(() => { try { return window.localStorage; } catch { return null; } })
+  });
   flowSignOut = () => flow.signOut();
   retry = () => { void flow.refresh(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flow.resumed(); });

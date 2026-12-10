@@ -21,11 +21,18 @@
  * taken one at a time on every instance (a transaction-scoped advisory lock),
  * so each is decided against what the last one left.
  *
- * A value a confirmation replaced opens nothing from then on, but it still
- * names its logical session: the browser that held it -- a tab whose cookie
- * was sent before another tab's confirmation reached it, a confirmation whose
- * answer was lost -- can still sign that session out. Its row stays, marked
- * replaced, until the session's own end, the newest few of each session only.
+ * Every value of a logical session names its lineage (037), and the
+ * session's one row carries the same lineage: a confirmation keeps the
+ * lineage, writes the session under the new value and removes the row of the
+ * value it replaced. A value a confirmation replaced opens nothing from then
+ * on, but it still names its logical session, however many confirmations
+ * ago it was replaced: the browser that held it -- a tab whose cookie was
+ * sent before another tab's confirmation reached it, a confirmation whose
+ * answer was lost -- can still sign that session out, and a request that
+ * carried it is told to confirm rather than that it is signed out, so its
+ * answer does not make the browser forget the value that replaced it.
+ * Nothing is kept per confirmation, so a logical session is one row however
+ * long it lives and however often it is confirmed.
  *
  * Signing out ends the logical session: every row of its provider session,
  * whichever of its values, live or replaced, the browser sent. It also marks
@@ -51,7 +58,8 @@ import type { PoolClient, Queryable, Row } from '../../../platform/persistence/q
 import { read } from '../../../platform/values/fields.ts';
 import { PRINCIPAL_ID } from '../domain/account-identity.ts';
 import {
-  ACCOUNT_PROVIDER, ACCOUNT_PROVIDER_SESSION, accountScopeKey, accountSessionHash, accountSubject, newAccountSessionValue, type AccountSignIn
+  ACCOUNT_PROVIDER, ACCOUNT_PROVIDER_SESSION, accountScopeKey, accountSessionHash, accountSessionLineage, accountSubject, newAccountSessionLineage,
+  newAccountSessionValue, type AccountSignIn
 } from '../domain/account-binding.ts';
 import { guardKeyFor } from '../../../platform/rate-limit/single-use-store.ts';
 import type { Admission, AdmissionRequest } from './identity-directory.ts';
@@ -78,13 +86,13 @@ const SIGNED_OUT_MARK_SECONDS = 300 + 5 + TOKEN_GUARD_GRACE_SECONDS;
 /* A token issued this close after a sign-out is taken as issued before it: the provider's clock and the database's may disagree. */
 const SIGNED_OUT_SKEW_SECONDS = 5;
 /*
- * A value a confirmation replaced is kept with this verification time, which
- * no session ever has: it opens nothing and is never confirmed, and it still
- * names its logical session to a sign-out. Its last use is when it was
- * replaced; the newest REPLACED_KEPT of a logical session are kept.
+ * A release before lineage kept a value a confirmation replaced as a row of
+ * its own, with this verification time, which no session ever has: such a
+ * row opens nothing and is never confirmed, and it names its logical session
+ * to a sign-out until the session's next confirmation or its end. None is
+ * written now.
  */
 const REPLACED = `'-infinity'::timestamptz`;
-export const REPLACED_KEPT = 16;
 /* The single-use guard's key for a provider session's sign-out mark. A token never holds a unit separator, so no token's key is one of these. */
 const signedOutKey = (principalId: string, providerSession: string) => guardKeyFor('account-token', `signed-out\u001f${principalId}\u001f${providerSession}`);
 
@@ -127,6 +135,12 @@ export interface SignedIn {
   readonly expiresAt: string;
   readonly verifiedUntil: string;
 }
+
+/* What a value a confirmation replaced reads as while its logical session lives: it opens nothing, and the session is not ended. */
+export interface SupersededSession {
+  readonly superseded: true;
+}
+const SUPERSEDED: SupersededSession = Object.freeze({ superseded: true });
 
 export interface AccountSessionState {
   readonly principalId: string;
@@ -233,6 +247,7 @@ export function createAccountSessions(deps: AccountSessionDeps) {
     }
     const admitted = await deps.directory.admit({ subject, issuedKey: accountScopeKey(verified), legacyKeys: [] });
     const presented = accountSessionHash(input.presented);
+    const presentedLineage = accountSessionLineage(input.presented);
     const principalId = admitted.principalId;
     const providerSession = verified.providerSession;
     return actingFor(principalId, async client => {
@@ -250,51 +265,56 @@ export function createAccountSessions(deps: AccountSessionDeps) {
       const account: AccountView = {
         principalId, provider: subject.provider, authority: subject.authority, subject: subject.subject, workspace
       };
-      /* The provider session's live logical session, if it has one. */
-      const live = text(rowsOf(await client.query(
-        `SELECT session_hash FROM nv_account_sessions
+      /* The provider session's live logical session, if it has one, and its lineage. */
+      const liveRow = rowsOf(await client.query(
+        `SELECT session_hash, lineage FROM nv_account_sessions
           WHERE principal_id = $1 AND session_epoch = $2 AND provider_session = $3 AND expires_at > now() AND verified_until <> ${REPLACED}
           ORDER BY created_at LIMIT 1 FOR UPDATE`,
-        [principalId, admitted.sessionEpoch, providerSession]))[0], 'session_hash');
+        [principalId, admitted.sessionEpoch, providerSession]))[0];
+      const live = text(liveRow, 'session_hash');
       /*
-       * Any other session the browser held ends: a sign-in as someone else, or in another provider session, leaves nothing open behind it.
-       * A value of this provider session is this session's own, replaced below or before, and kept to sign it out.
+       * Any other session the browser held ends, whole: a sign-in as someone else, or in another provider session, leaves nothing
+       * of it open behind it, whichever of its values the browser sent. A value of this provider session is this session's own.
        */
-      if (presented && presented !== live) {
-        await client.query('DELETE FROM nv_account_sessions WHERE session_hash = $1 AND NOT (principal_id = $2 AND provider_session = $3)',
+      if (presentedLineage) {
+        await client.query('DELETE FROM nv_account_sessions WHERE lineage = $1 AND NOT (principal_id = $2 AND provider_session = $3)',
+          [presentedLineage, principalId, providerSession]);
+      } else if (presented && presented !== live) {
+        await client.query(
+          `DELETE FROM nv_account_sessions ended USING nv_account_sessions held
+            WHERE held.session_hash = $1 AND NOT (held.principal_id = $2 AND held.provider_session = $3)
+              AND ended.principal_id = held.principal_id AND ended.provider_session = held.provider_session`,
           [presented, principalId, providerSession]);
       }
-      const sessionValue = newAccountSessionValue();
-      const sessionHash = accountSessionHash(sessionValue);
       if (live) {
-        /* Confirmed under a new value, keeping its start and its end: every earlier value stops opening it now, not when the session ends. */
+        /*
+         * Confirmed under a new value of the same lineage, keeping its start and its end. The row of the value it replaces goes:
+         * every earlier value stops opening the session now, and still names it by its lineage. The session stays one row.
+         */
+        const sessionValue = newAccountSessionValue(text(liveRow, 'lineage'));
+        const sessionHash = accountSessionHash(sessionValue);
         const renewed = rowsOf(await client.query(
-          `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+          `INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
                                            created_at, verified_until, expires_at)
-           SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+           SELECT $2, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
                   created_at, least(now() + make_interval(secs => $3), expires_at), expires_at
              FROM nv_account_sessions WHERE session_hash = $1
            RETURNING expires_at, verified_until`,
           [live, sessionHash, verifiedSeconds]))[0];
-        /* The values it replaces are kept, opening nothing, to sign it out with: the newest few, until the session's end. */
-        await client.query(
-          `UPDATE nv_account_sessions SET verified_until = ${REPLACED}, last_seen_at = now()
-            WHERE principal_id = $1 AND provider_session = $2 AND session_hash <> $3 AND verified_until <> ${REPLACED}`,
+        await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 AND session_hash <> $3',
           [principalId, providerSession, sessionHash]);
-        await client.query(
-          `DELETE FROM nv_account_sessions WHERE session_hash IN (
-             SELECT session_hash FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 AND verified_until = ${REPLACED}
-              ORDER BY last_seen_at DESC, session_hash OFFSET $3)`,
-          [principalId, providerSession, REPLACED_KEPT]);
         return { account, sessionValue, expiresAt: iso(renewed, 'expires_at'), verifiedUntil: iso(renewed, 'verified_until') };
       }
-      /* A new logical session; whatever the provider session left behind (an ended one, one of an earlier epoch) goes first. */
+      /* A new logical session, of a new lineage; whatever the provider session left behind (an ended one, one of an earlier epoch) goes first. */
       await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2', [principalId, providerSession]);
+      const lineage = newAccountSessionLineage();
+      const sessionValue = newAccountSessionValue(lineage);
       const created = rowsOf(await client.query(
-        `INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8), now() + make_interval(secs => $9))
+        `INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
+                                         verified_until, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9), now() + make_interval(secs => $10))
          RETURNING expires_at, verified_until`,
-        [sessionHash, principalId, admitted.sessionEpoch, workspace.workspaceId, ACCOUNT_PROVIDER, subject.authority,
+        [accountSessionHash(sessionValue), lineage, principalId, admitted.sessionEpoch, workspace.workspaceId, ACCOUNT_PROVIDER, subject.authority,
           providerSession, verifiedSeconds, sessionSeconds]))[0];
       return { account, sessionValue, expiresAt: iso(created, 'expires_at'), verifiedUntil: iso(created, 'verified_until') };
     }).catch((error: unknown) => {
@@ -304,8 +324,11 @@ export function createAccountSessions(deps: AccountSessionDeps) {
     });
   }
 
-  /* The session a browser's value opens, or null. The principal's standing is read in the same statement. */
-  async function session(value: unknown): Promise<AccountSessionState | null> {
+  /*
+   * The session a browser's value opens; SUPERSEDED for a value a confirmation replaced while its logical session lives; or null.
+   * The principal's standing is read in the same statement.
+   */
+  async function session(value: unknown): Promise<AccountSessionState | SupersededSession | null> {
     const hash = accountSessionHash(value);
     if (!hash) return null;
     const row = rowsOf(await deps.pool().query(
@@ -314,7 +337,15 @@ export function createAccountSessions(deps: AccountSessionDeps) {
          FROM nv_account_sessions s
          JOIN nv_identity_principals p ON p.principal_id = s.principal_id AND p.status = 'active' AND p.session_epoch = s.session_epoch
         WHERE s.session_hash = $1 AND s.expires_at > now() AND s.verified_until <> ${REPLACED}`, [hash, SEEN_EVERY_SECONDS]))[0];
-    if (!row) return null;
+    if (!row) {
+      const lineage = accountSessionLineage(value);
+      if (!lineage) return null;
+      const lives = rowsOf(await deps.pool().query(
+        `SELECT 1 FROM nv_account_sessions s
+           JOIN nv_identity_principals p ON p.principal_id = s.principal_id AND p.status = 'active' AND p.session_epoch = s.session_epoch
+          WHERE s.lineage = $1 AND s.expires_at > now() AND s.verified_until <> ${REPLACED} LIMIT 1`, [lineage])).length > 0;
+      return lives ? SUPERSEDED : null;
+    }
     if (read(row, 'stale') === true) {
       try {
         await deps.pool().query('UPDATE nv_account_sessions SET last_seen_at = now() WHERE session_hash = $1', [hash]);
@@ -332,16 +363,20 @@ export function createAccountSessions(deps: AccountSessionDeps) {
 
   /*
    * Ends the logical session a browser's value belongs to, the value live or
-   * replaced: every row of its provider session, under the principal's lock,
-   * so a confirmation of the same session on another instance either finished
-   * before (and the value it set is ended here) or waits and then meets the
-   * mark. Ending one that is gone already is not an error.
+   * replaced, found by its digest or by the lineage it names: every row of its
+   * provider session, under the principal's lock, so a confirmation of the
+   * same session on another instance either finished before (and the value it
+   * set is ended here) or waits and then meets the mark. Ending one that is
+   * gone already is not an error.
    */
   async function signOut(value: unknown): Promise<boolean> {
     const hash = accountSessionHash(value);
     if (!hash) return false;
+    const lineage = accountSessionLineage(value);
     return inTransaction(async client => {
-      const held = rowsOf(await client.query('SELECT principal_id, provider_session FROM nv_account_sessions WHERE session_hash = $1', [hash]))[0];
+      const held = rowsOf(await client.query(
+        `SELECT principal_id, provider_session FROM nv_account_sessions WHERE session_hash = $1 OR lineage = $2
+          ORDER BY session_hash = $1 DESC LIMIT 1`, [hash, lineage]))[0];
       if (!held) return false;
       const principalId = text(held, 'principal_id');
       const providerSession = text(held, 'provider_session');

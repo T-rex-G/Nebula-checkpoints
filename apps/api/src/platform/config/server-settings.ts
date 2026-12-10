@@ -154,7 +154,7 @@ export interface ServerSettings {
 
 export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets, 'secret' | 'hostingProfile'>): ServerSettings {
   const production = env.NODE_ENV === 'production';
-  const githubApp = loadGithubAppConfig(env, { production });
+  const githubAppSettings = loadGithubAppConfig(env, { production });
   const governanceRuntimeFailureMode = normalizeGovernanceRuntimeFailureMode(env.NV_GOVERNANCE_RUNTIME_FAILURE_MODE);
   const hostedLimits = secrets.hostingProfile === 'hosted-alpha' ? loadHostedAlphaLimits(env) : null;
   const publicAlphaLimits = hostedLimits || loadHostedAlphaLimits({});
@@ -167,6 +167,15 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   const databaseUrl = normalizeDatabaseUrl(env.DATABASE_URL || '', { production, insecure: env.NV_DB_INSECURE === '1' });
   const alphaAccess = loadAlphaAccessConfig(env, { databaseUrl });
   const accountIdentity = loadAccountIdentityConfig(env, { databaseUrl, alphaMode: alphaAccess.mode });
+  /*
+   * Where accounts sign in with the identity provider, they are the only sign-in: GitHub's OAuth app and the GitHub App sign
+   * nobody in, whatever the environment names for them, and the configuration says so (the provider session refuses the rest).
+   */
+  const githubSignInClosed = accountIdentity.enabled;
+  const githubApp = githubSignInClosed ? Object.freeze({ ...githubAppSettings, enabled: false }) : githubAppSettings;
+  const oauth = githubSignInClosed
+    ? Object.freeze({ clientId: '', clientSecret: '' })
+    : Object.freeze({ clientId: (env.GITHUB_CLIENT_ID || '').trim(), clientSecret: (env.GITHUB_CLIENT_SECRET || '').trim() });
   const eventRetentionDays = hostedLimits?.eventRetentionDays ?? clamped(env.NV_EVENT_RETENTION_DAYS, 90, 7, 730);
   const sessionRetentionDays = hostedLimits?.sessionRetentionDays ?? clamped(env.NV_SESSION_RETENTION_DAYS, 35, 7, 365);
   const auditSecret = env.NV_GOVERNANCE_AUDIT_SECRET;
@@ -180,7 +189,7 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
     databaseUrl, alphaAccess, accountIdentity, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
     liveClientsPerRepo: hostedLimits?.liveClientsPerRepo ?? clamped(env.NV_LIVE_CLIENTS_PER_REPO, 5, 1, 20),
     liveClientsTotal: hostedLimits?.liveClientsTotal ?? clamped(env.NV_LIVE_CLIENTS_TOTAL, 100, 10, 500),
-    oauth: Object.freeze({ clientId: (env.GITHUB_CLIENT_ID || '').trim(), clientSecret: (env.GITHUB_CLIENT_SECRET || '').trim() }),
+    oauth,
     snapshotManifestMax: hostedLimits?.snapshotManifestMax ?? clamped(env.NV_SNAPSHOT_MANIFEST_MAX, 10000, 1000, 50000),
     snapshotRetentionCount: hostedLimits?.snapshotRetentionCount ?? clamped(env.NV_SNAPSHOT_RETENTION_COUNT, 50, 5, 200)
   });

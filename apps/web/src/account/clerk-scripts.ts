@@ -49,6 +49,9 @@ export interface ClerkClientLike {
 
 export interface ClerkLike {
   load(options?: unknown): Promise<unknown>;
+  /* How far Clerk got: 'ready' once it read its client; 'loading', 'degraded' or 'error' otherwise. */
+  readonly status?: string;
+  readonly loaded?: boolean;
   readonly session?: ClerkSessionLike | null;
   readonly client?: ClerkClientLike | null;
   readonly user?: ClerkUserLike | null;

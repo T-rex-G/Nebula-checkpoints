@@ -10,8 +10,11 @@
  * and keeps its start and its end; a second confirmation racing the first,
  * a retry presenting a value already replaced, or a second tab signing in
  * with no cookie at all joins that same logical session rather than starting
- * another with a fresh lifetime. A replaced value opens nothing but still
- * signs its session out. Signing out ends it, and no value issued before opens
+ * another with a fresh lifetime. Every value of a logical session carries its
+ * lineage, and the session is one row whatever the number of confirmations: a
+ * replaced value opens nothing but still signs its session out, however many
+ * confirmations ago it was replaced, with nothing kept per confirmation and so
+ * nothing to exhaust. Signing out ends it, and no value issued before opens
  * anything afterwards.
  *
  * The interleavings are forced, not hoped for: a third connection holds the
@@ -27,7 +30,6 @@ const { Client, Pool } = require('pg');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
 const { createIdentityDirectory, createAccountSessions } = require('../apps/api/src/modules/identity-access/index.ts');
-const { REPLACED_KEPT } = require('../apps/api/src/modules/identity-access/persistence/account-sessions.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { retentionRules, sweep } = require('../apps/api/src/platform/persistence/retention.ts');
 
@@ -45,6 +47,11 @@ const token = () => `fixture.${crypto.randomBytes(24).toString('base64url')}.tok
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const signInOf = (subject, providerSession, issuedAt = nowSeconds()) => ({ authority: AUTHORITY, subject, providerSession, issuedAt, tokenExpiresAt: issuedAt + 60 });
 const hashOf = value => crypto.createHash('sha256').update(`nv-account-session/v1\u001f${value}`, 'utf8').digest('hex');
+/* A session value: the logical session's lineage, then the value's own secret. */
+const VALUE = /^[0-9a-f]{64}\.[A-Za-z0-9_-]{43}$/;
+const lineageOf = value => value.split('.')[0];
+/* Whether what the store answered for a value opens a session: a replaced value is answered as replaced, and opens nothing. */
+const opens = state => Boolean(state && !state.superseded);
 
 async function onAdmin(work) { const admin = new Client({ connectionString: ADMIN }); await admin.connect(); try { return await work(admin); } finally { await admin.end(); } }
 
@@ -74,9 +81,9 @@ async function main() {
     };
     const [one, two] = [instance(), instance()];
 
-    /* Every row of a provider session: the live one opens it; a replaced one opens nothing and only names it to a sign-out. */
+    /* Every row of a provider session. A release before lineage kept replaced values as rows of their own, marked '-infinity'; none is written now. */
     const rowsOf = async (principalId, providerSession) => (await owner.query(
-      `SELECT session_hash, created_at, expires_at, verified_until = '-infinity' AS replaced, expires_at > now() AND verified_until <> '-infinity' AS live
+      `SELECT session_hash, lineage, created_at, expires_at, verified_until = '-infinity' AS replaced, expires_at > now() AND verified_until <> '-infinity' AS live
          FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2 ORDER BY created_at, last_seen_at`, [principalId, providerSession])).rows;
     const liveOf = async (principalId, providerSession) => (await rowsOf(principalId, providerSession)).filter(row => row.live);
     /* Only a superuser sees another role's wait events: the test service's own connection watches. */
@@ -121,14 +128,16 @@ async function main() {
       const all = await rowsOf(first.account.principalId, 'sess_race1');
       const rows = all.filter(row => row.live);
       assert.equal(rows.length, 1, `${label}: one live row for the provider session, not one per confirmation`);
-      assert.deepEqual(all.map(row => row.live || row.replaced), all.map(() => true), `${label}: every other row is a replaced value, which opens nothing`);
+      assert.equal(all.length, 1, `${label}: and no other: nothing is kept per confirmation`);
+      assert.equal(rows[0].lineage, lineageOf(first.sessionValue), `${label}: the confirmations kept the logical session's lineage`);
+      for (const result of results) assert.match(result.sessionValue, VALUE);
       for (const row of all) {
         assert.deepEqual([row.created_at.getTime(), row.expires_at.getTime()], [original.created_at.getTime(), original.expires_at.getTime()],
           `${label}: the logical session keeps its start and its end; no confirmation starts a fresh lifetime`);
       }
       for (const result of results) assert.equal(result.expiresAt, original.expires_at.toISOString(), `${label}: every answer names the same end`);
-      assert.equal(await one.session(first.sessionValue), null, `${label}: the value both presented opens nothing`);
-      const open = (await Promise.all(results.map(result => two.session(result.sessionValue)))).filter(Boolean);
+      assert.equal(opens(await one.session(first.sessionValue)), false, `${label}: the value both presented opens nothing`);
+      const open = (await Promise.all(results.map(result => two.session(result.sessionValue)))).filter(opens);
       assert.equal(open.length, 1, `${label}: exactly one of the two answers is the live value`);
       assert.equal(rows[0].session_hash, hashOf(results.find((_, n) => n === results.length - 1).sessionValue),
         `${label}: the confirmation that went last holds the live value`);
@@ -143,7 +152,9 @@ async function main() {
       assert.equal(rows.length, 1);
       assert.equal(rows[0].session_hash, hashOf(retried.sessionValue));
       assert.equal(retried.expiresAt, first.expiresAt, 'the retry does not lengthen the session');
-      assert.equal(await one.session(lost.sessionValue), null, 'the answer that never arrived opens nothing');
+      assert.equal(opens(await one.session(lost.sessionValue)), false, 'the answer that never arrived opens nothing');
+      assert.equal(await two.signOut(lost.sessionValue), true, 'and still names its session to a sign-out');
+      assert.equal(await one.session(retried.sessionValue), null);
     }
 
     /* 3. Two tabs signing in at once with no cookie: one logical session, not two. */
@@ -183,7 +194,7 @@ async function main() {
        */
       const second = await one.signIn({ signIn: signInOf('user_fixtureOut', 'sess_out2'), token: token() });
       const newest = await two.signIn({ signIn: signInOf('user_fixtureOut', 'sess_out2'), token: token(), presented: second.sessionValue });
-      assert.equal(await one.session(second.sessionValue), null, 'a replaced value opens nothing');
+      assert.deepEqual(await one.session(second.sessionValue), { superseded: true }, 'a replaced value opens nothing, and is told apart from an ended one');
       assert(await two.session(newest.sessionValue), 'the newest value opens the session until the sign-out');
       assert.equal(await one.signOut(second.sessionValue), true, 'the replaced value names its logical session');
       for (const value of [second.sessionValue, newest.sessionValue]) assert.equal(await two.session(value), null, 'no value of the logical session opens anything');
@@ -206,15 +217,15 @@ async function main() {
      * 4b. Values a confirmation replaced. A retry whose answer was lost keeps
      * the value it presented able to sign out; a sign-out and a confirmation
      * of the same value racing on two instances, in either order, leave
-     * nothing open; and a logical session keeps at most REPLACED_KEPT of its
-     * replaced values, the newest.
+     * nothing open; and any value of a logical session, however many
+     * confirmations replaced it, still signs it out.
      */
     {
       /* The lost answer: the browser still holds the first value after its retry joined the session; signing out with it ends the session. */
       const first = await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_stale1'), token: token() });
       const lost = await two.signIn({ signIn: signInOf('user_fixtureStale', 'sess_stale1'), token: token(), presented: first.sessionValue });
       const retried = await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_stale1'), token: token(), presented: first.sessionValue });
-      assert.deepEqual(await Promise.all([first, lost, retried].map(each => two.session(each.sessionValue).then(Boolean))), [false, false, true]);
+      assert.deepEqual(await Promise.all([first, lost, retried].map(each => two.session(each.sessionValue).then(opens))), [false, false, true]);
       assert.equal(await two.signOut(first.sessionValue), true, 'the value the retry presented still names the session');
       assert.equal(await one.session(retried.sessionValue), null);
       assert.equal((await rowsOf(first.account.principalId, 'sess_stale1')).length, 0);
@@ -253,36 +264,79 @@ async function main() {
       }
 
       /*
-       * A sign-in as someone else in the same browser ends the session's live value. Its replaced values open nothing and confirm
-       * nothing: the provider session's next sign-in is a new logical session, with a lifetime of its own, and they go with it.
+       * A sign-in as someone else in the same browser ends the logical session the browser held, whichever of its values it sent,
+       * a replaced one included: the provider session's next sign-in is a new logical session, with a lifetime and a lineage of its own.
        */
       const own = await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleD'), token: token() });
       const ownNext = await two.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleD'), token: token(), presented: own.sessionValue });
-      await one.signIn({ signIn: signInOf('user_fixtureStaleOther', 'sess_staleE'), token: token(), presented: ownNext.sessionValue });
-      assert.deepEqual((await rowsOf(principal, 'sess_staleD')).map(row => [row.live, row.replaced]), [[false, true]], 'only the replaced value is left');
+      await one.signIn({ signIn: signInOf('user_fixtureStaleOther', 'sess_staleE'), token: token(), presented: own.sessionValue });
+      assert.deepEqual(await rowsOf(principal, 'sess_staleD'), [], 'nothing of the session the browser held is left');
+      assert.equal(await one.session(ownNext.sessionValue), null);
       await new Promise(resolve => setTimeout(resolve, 20));
       const back = await two.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleD'), token: token() });
-      assert.notEqual(back.expiresAt, own.expiresAt, 'a replaced value is never taken for the live one');
-      assert.deepEqual((await rowsOf(principal, 'sess_staleD')).map(row => [row.live, row.replaced]), [[true, false]]);
+      assert.notEqual(back.expiresAt, own.expiresAt, 'a value of the ended session is never taken for the live one');
+      assert.notEqual(lineageOf(back.sessionValue), lineageOf(own.sessionValue));
+      assert.equal((await rowsOf(principal, 'sess_staleD')).length, 1);
 
-      /* At most REPLACED_KEPT replaced values a logical session, the newest; one older than those no longer names it. */
+      /*
+       * Forty confirmations on two instances, each presenting the value before: the logical session is one row throughout, every
+       * value carries its lineage, every replaced value opens nothing, and the first value still signs the session out.
+       */
       let value = (await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleC'), token: token() })).sessionValue;
       const values = [value];
-      for (let n = 0; n < REPLACED_KEPT + 3; n += 1) {
+      for (let n = 0; n < 40; n += 1) {
         value = (await (n % 2 ? one : two).signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleC'), token: token(), presented: value })).sessionValue;
         values.push(value);
+        if (n % 10 === 9) assert.equal((await rowsOf(principal, 'sess_staleC')).length, 1, 'one row, however many confirmations');
       }
-      const rows = await rowsOf(principal, 'sess_staleC');
-      assert.deepEqual([rows.filter(row => row.live).length, rows.filter(row => row.replaced).length, rows.length], [1, REPLACED_KEPT, REPLACED_KEPT + 1],
-        'one live value and the newest replaced ones, no more');
-      const kept = new Set(rows.map(row => row.session_hash));
-      assert.deepEqual(values.map(each => kept.has(hashOf(each))), values.map((_, n) => n >= values.length - REPLACED_KEPT - 1), 'the oldest replaced values went first');
-      for (const each of values.slice(0, -1)) assert.equal(await one.session(each), null, 'no replaced value opens anything');
-      assert.equal(await two.signOut(values[0]), false, 'a value older than the kept ones names nothing');
-      assert(await one.session(values.at(-1)), 'and ends nothing');
-      assert.equal(await two.signOut(values.at(-REPLACED_KEPT - 1)), true, 'the oldest kept value still names the session');
-      assert.equal(await one.session(values.at(-1)), null);
+      assert.equal(new Set(values.map(lineageOf)).size, 1, 'every value carries the logical session\'s lineage');
+      assert.equal(new Set(values).size, values.length, 'and a secret of its own');
+      for (const each of values.slice(0, -1)) assert.deepEqual(await one.session(each), { superseded: true }, 'no replaced value opens anything');
+      assert(opens(await two.session(values.at(-1))));
+      assert.equal(await two.signOut(values[0]), true, 'the first value names the session forty confirmations later');
+      for (const each of values) assert.equal(await one.session(each), null, 'and every value of it ends with it');
       assert.equal((await rowsOf(principal, 'sess_staleC')).length, 0);
+
+      /* Without a cookie, and from a cookie only shaped like a value of it, a confirmation joins the logical session and keeps its lineage. */
+      const tabA = await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleF'), token: token() });
+      const tabB = await two.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleF'), token: token() });
+      assert.equal(lineageOf(tabB.sessionValue), lineageOf(tabA.sessionValue), 'a second tab with no cookie joins the session and its lineage');
+      assert.equal((await rowsOf(principal, 'sess_staleF')).length, 1);
+      const guessed = `${lineageOf(tabA.sessionValue)}.${crypto.randomBytes(32).toString('base64url')}`;
+      assert.deepEqual(await one.session(guessed), { superseded: true }, 'a lineage with a secret it was never given opens nothing');
+      assert.equal(await two.signOut(tabA.sessionValue), true, 'the first tab\'s value signs the joined session out');
+      assert.equal(await one.session(tabB.sessionValue), null);
+      for (const shape of [`${'0'.repeat(64)}.${'A'.repeat(43)}`, `${lineageOf(tabA.sessionValue).toUpperCase()}.${'A'.repeat(43)}`, `${lineageOf(tabB.sessionValue)}.`, 'x'.repeat(108)]) {
+        assert.equal(await one.session(shape), null, `${shape.slice(0, 12)}…: opens nothing`);
+        assert.equal(await one.signOut(shape), false, `${shape.slice(0, 12)}…: names nothing`);
+      }
+
+      /*
+       * A value issued before lineage (a release before this one: 43 characters, no lineage) opens its session and signs it out as
+       * it did. Its first confirmation gives the session a lineage, and from then on only the values that carry it name the session.
+       */
+      const anchor = await one.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleH'), token: token() });
+      const legacyRow = async providerSession => {
+        const legacy = crypto.randomBytes(32).toString('base64url');
+        await owner.query(`INSERT INTO nv_account_sessions(session_hash, principal_id, session_epoch, workspace_id, provider, authority, provider_session, verified_until, expires_at)
+          SELECT $2, principal_id, session_epoch, workspace_id, provider, authority, $3, now() + interval '10 minutes', now() + interval '1 hour'
+            FROM nv_account_sessions WHERE session_hash = $1`, [hashOf(anchor.sessionValue), hashOf(legacy), providerSession]);
+        return legacy;
+      };
+      const legacy = await legacyRow('sess_staleG');
+      const [before] = await rowsOf(principal, 'sess_staleG');
+      assert(opens(await one.session(legacy)), 'a value issued before lineage opens its session');
+      const rekeyed = await two.signIn({ signIn: signInOf('user_fixtureStale', 'sess_staleG'), token: token(), presented: legacy });
+      assert.match(rekeyed.sessionValue, VALUE);
+      assert.equal(rekeyed.expiresAt, before.expires_at.toISOString(), 'the confirmation keeps the session\'s end');
+      assert.deepEqual((await rowsOf(principal, 'sess_staleG')).map(row => row.lineage), [lineageOf(rekeyed.sessionValue)], 'and gives it the lineage of its new value');
+      assert.equal(await one.session(legacy), null, 'the value issued before opens nothing from then on');
+      assert.equal(await one.signOut(rekeyed.sessionValue), true);
+      assert.equal((await rowsOf(principal, 'sess_staleG')).length, 0);
+      const live = await legacyRow('sess_staleI');
+      assert.equal(await two.signOut(live), true, 'a value issued before lineage signs its session out');
+      assert.equal((await rowsOf(principal, 'sess_staleI')).length, 0);
+      assert(opens(await one.session(anchor.sessionValue)), 'and only its own');
     }
 
     /* 5. The same token at once on both instances is exchanged once. */

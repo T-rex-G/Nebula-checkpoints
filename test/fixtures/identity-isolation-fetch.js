@@ -16,9 +16,12 @@ const PEOPLE = {
   'fixture-no-id': { login: 'isolation-nameless', avatar_url: '' }
 };
 const originalFetch = global.fetch;
+/* Asked for, every request that would leave the machine is said on standard output, so a test can show the provider was not asked at all. */
+const RECORD = process.env.NV_FIXTURE_RECORD_PROVIDER === '1';
 global.fetch = async (input, options = {}) => {
   const url = new URL(String(input));
   if (url.hostname === '127.0.0.1') return originalFetch(input, options);
+  if (RECORD) process.stdout.write(`${JSON.stringify({ event: 'fixture.provider.request', origin: url.origin, path: url.pathname })}\n`);
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'x-oauth-scopes': 'repo' } });
   if (url.origin === 'https://api.github.com' && url.pathname === '/user') {
     const credential = (new Headers(options.headers || {}).get('authorization') || '').replace(/^(token|Bearer)\s+/i, '');

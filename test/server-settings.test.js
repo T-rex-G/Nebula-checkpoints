@@ -154,6 +154,17 @@ const refuses = (fn, message) => assert.throws(fn, error => error instanceof Err
   };
   assert.equal(loadServerSettings(app, { secret: SECRET, hostingProfile: 'local' }).githubApp.enabled, true, 'development accepts a plain HTTP App callback');
   assert.throws(() => loadServerSettings({ ...app, NODE_ENV: 'production' }, { secret: SECRET, hostingProfile: 'local' }), /PUBLIC_BASE_URL/, 'production does not');
+  /* Where accounts sign in with the identity provider, GitHub's OAuth app and the GitHub App sign nobody in, whatever is named for them. */
+  const accounts = {
+    DATABASE_URL: 'postgresql://fixture@localhost/fixture', NV_DB_INSECURE: '1', NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: 'https://fixture-instance-12.clerk.accounts.dev',
+    NV_CLERK_AUTHORIZED_PARTIES: 'http://localhost:3000', NV_CLERK_JWKS: '{"keys":[]}'
+  };
+  const closed = loadServerSettings({ ...app, ...accounts, GITHUB_CLIENT_ID: 'client', GITHUB_CLIENT_SECRET: 'secret' }, { secret: SECRET, hostingProfile: 'local' });
+  assert.equal(closed.accountIdentity.enabled, true);
+  assert.deepEqual(closed.oauth, { clientId: '', clientSecret: '' });
+  assert.equal(closed.githubApp.enabled, false);
+  assert(Object.isFrozen(closed.oauth) && Object.isFrozen(closed.githubApp));
+  assert.equal(loadServerSettings({ ...app, ...accounts, NV_IDENTITY_PROVIDER: 'off' }, { secret: SECRET, hostingProfile: 'local' }).githubApp.enabled, true, 'and only there');
   /* The first thing wrong is the one named: the App before the governance mode, the limits before the database. */
   refuses(() => loadServerSettings({ NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'ignore', DATABASE_URL: 'mysql://db' }, { secret: SECRET, hostingProfile: 'local' }), 'NV_GOVERNANCE_RUNTIME_FAILURE_MODE');
   refuses(() => loadServerSettings({ NV_UPLOAD_MAX_MB: 'x', DATABASE_URL: 'mysql://db' }, { secret: SECRET, hostingProfile: 'hosted-alpha' }), 'NV_UPLOAD_MAX_MB must be an integer');

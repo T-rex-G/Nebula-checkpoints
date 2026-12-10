@@ -8,7 +8,7 @@
  * reader sees; a client branches on the code alone.
  */
 
-export const CODES_CONTRACT_VERSION = 5;
+export const CODES_CONTRACT_VERSION = 6;
 
 export const CODES = Object.freeze([
   'ACCESS_INVENTORY_PARTIAL',
@@ -378,6 +378,7 @@ export const CODES = Object.freeze([
   'INVALID_EXPECTED_HEAD',
   'INVALID_REPOSITORY_PATH',
   'INVALID_SNAPSHOT',
+  'LEGACY_SIGN_IN_CLOSED',
   'MALWARE_DETECTED',
   'MUTATION_ACTION_MISMATCH',
   'MUTATION_ACTION_UNKNOWN',

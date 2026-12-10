@@ -10,6 +10,22 @@
  * Clerk has actually answered: a workspace is shown only once the server has
  * named it, and a refusal is shown in the words the server's code means.
  *
+ * What Clerk says decides the server's session only when Clerk could say it.
+ * A Clerk that loaded without reading its client -- its Frontend API failed,
+ * was throttled or timed out -- has no session and no word on whether there
+ * is one: that is the provider unavailable, never a sign-out, and the page
+ * neither ends the server's session nor keeps an intent to. The server's own
+ * verification window bounds that session meanwhile. Only a Clerk that read
+ * its client and lists no session signed in on this browser confirms a
+ * sign-out.
+ *
+ * The tabs of one browser take turns to exchange (exchange-lock.ts), and each
+ * mints a token only once a second has passed since the browser's last mint:
+ * Clerk gives one token a second for a session, and the server spends each
+ * once. A token the server says was spent is not sent again; the page mints
+ * another after that second, a few times, and then says the provider is
+ * unavailable.
+ *
  * Three rules hold under any ordering of answers:
  *
  *   - An exchange answers for the Clerk session it was started for. Every
@@ -29,6 +45,7 @@
  *     tab, and the page finishes the sign-out when it next loads.
  */
 import type { ClerkLike, ClerkSessionLike } from './clerk-scripts.ts';
+import type { MintClock } from './exchange-lock.ts';
 
 export interface AccountWorkspaceView {
   readonly id: string;
@@ -77,13 +94,27 @@ export interface AccountFlowDeps {
   readonly setTimer?: (callback: () => void, ms: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
   readonly intent?: SignOutIntent;
+  /* Runs one exchange while no other tab of this browser runs one (exchange-lock.ts); without it, at once. */
+  readonly coordinate?: <T>(work: () => Promise<T>) => Promise<T>;
+  /* When this browser last minted a token; without it, this page's own record. */
+  readonly lastExchange?: MintClock;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly random?: () => number;
 }
+
+/* Whether the provider says someone is signed in on this browser, says nobody is, or could not say. */
+export type ProviderStanding = 'signed-in' | 'signed-out' | 'unknown';
 
 /* The session is confirmed this long before the server would ask for it, so a request never meets the lapse. */
 const CONFIRM_MARGIN_MS = 90_000;
 const CONFIRM_FLOOR_MS = 15_000;
 /* Exchanges overtaken by a newer Clerk session are retried this many times in a row before the page stops and says so. */
 const MAX_ROUNDS = 4;
+/* Clerk gives one token a second for a session: a mint this soon after the browser's last one would be the same token. */
+const TOKEN_SECOND_MS = 1_100;
+const TOKEN_JITTER_MS = 300;
+/* Tokens the server says were spent are replaced this many times in one exchange before the page says so. */
+const MAX_TOKEN_ATTEMPTS = 3;
 
 const REFUSALS: Readonly<Record<string, Refusal>> = Object.freeze({
   ACCOUNT_SUSPENDED: 'suspended',
@@ -114,11 +145,36 @@ export function accountBody(body: unknown): AccountBody | null {
   return { account: { provider, subject }, workspace: { id, kind, role, createdAt }, session: { expiresAt, verifiedUntil } };
 }
 
+/*
+ * What the provider says of this browser. A session in the page is someone
+ * signed in. Nobody is signed in only when Clerk read its client -- its status
+ * is ready -- and the client lists no session signed in on this browser.
+ * Anything else, a Clerk still loading, degraded or failed, a client it could
+ * not read, or one listing a session the page does not hold, is unknown.
+ */
+export function providerStanding(clerk: ClerkLike): ProviderStanding {
+  if (clerk.session) return 'signed-in';
+  const ready = clerk.status === undefined ? clerk.loaded === true : clerk.status === 'ready';
+  if (!ready) return 'unknown';
+  const listed = clerk.client?.signedInSessions;
+  return Array.isArray(listed) && listed.length === 0 ? 'signed-out' : 'unknown';
+}
+
+/* This page's own record of its last mint, where no shared one is given. */
+function ownMintClock(): MintClock {
+  let at = 0;
+  return { read: () => at, write: value => { at = value; } };
+}
+
 export function createAccountFlow(deps: AccountFlowDeps) {
   const now = deps.now || (() => Date.now());
   const setTimer = deps.setTimer || ((callback: () => void, ms: number) => setTimeout(callback, ms));
   const clearTimer = deps.clearTimer || ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const intent = deps.intent || NO_INTENT;
+  const coordinate = deps.coordinate || (<T>(work: () => Promise<T>) => work());
+  const lastMint = deps.lastExchange || ownMintClock();
+  const sleep = deps.sleep || ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
+  const random = deps.random || Math.random;
   let state: AccountState = { kind: 'loading' };
   let timer: unknown = null;
   /* Moved on by every change of Clerk session and every sign-out: an exchange started under an earlier one is obsolete. */
@@ -158,44 +214,69 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     try { return await session.getToken({ skipCache: true }); } catch { return null; }
   }
 
+  /* The wait until a second has passed since this browser's last mint, so Clerk does not give the same token again; null when it has. */
+  function untilPastLastMint(): Promise<void> | null {
+    const since = now() - lastMint.read();
+    if (since >= TOKEN_SECOND_MS) return null;
+    return sleep(TOKEN_SECOND_MS - Math.min(TOKEN_SECOND_MS, Math.max(0, since)) + Math.floor(random() * TOKEN_JITTER_MS));
+  }
+
   /* One exchange for the Clerk session current when it starts: 'done' when it settled for that session, 'stale' when a later one overtook it. */
-  async function exchangeOnce(attempt = 0): Promise<'done' | 'stale'> {
+  async function exchangeOnce(): Promise<'done' | 'stale'> {
     const session = deps.clerk.session;
-    if (!session) { show({ kind: 'signed-out' }); return 'done'; }
+    if (!session) {
+      show(providerStanding(deps.clerk) === 'signed-out' ? { kind: 'signed-out' } : { kind: 'unavailable', reason: 'provider' });
+      return 'done';
+    }
     const sid = session.id;
     const started = generation;
     const current = () => !fenced && started === generation && deps.clerk.session?.id === sid;
     exchangingFor = sid;
     if (state.kind !== 'signed-in' && state.kind !== 'opening') show({ kind: 'opening' });
-    const token = await freshToken(session);
-    /* A token minted for a session that is no longer current is never sent. */
-    if (!current()) return 'stale';
-    if (!token) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
-    let answer: ApiAnswer;
-    try {
-      answer = await deps.api('POST', '/api/account/session', { token });
-    } catch {
-      if (!current()) return 'stale';
-      show({ kind: 'unavailable', reason: 'service' });
-      return 'done';
-    }
-    if (!current()) return 'stale';
-    const body = answer.status === 200 ? accountBody(answer.body) : null;
-    if (body) {
-      /* Shown only for the user Clerk says is signed in: never one person's workspace under another's name. */
-      if (body.account.subject !== deps.clerk.user?.id) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
-      exchangedFor = sid;
-      show({ kind: 'signed-in', body, email: email() });
-      schedule(body);
-      return 'done';
-    }
-    const code = codeOf(answer.body);
-    /* The token was spent already (a retried request): one more fresh one. */
-    if (code === 'ACCOUNT_TOKEN_USED' && attempt === 0) return exchangeOnce(1);
-    const refusal = REFUSALS[code];
-    if (refusal) { show({ kind: 'refused', refusal }); return 'done'; }
-    show({ kind: 'unavailable', reason: answer.status >= 500 || answer.status === 429 ? 'service' : 'provider' });
-    return 'done';
+    /* One tab of the browser at a time; a token the server spent already is replaced, after its second, never sent again. */
+    return coordinate(async (): Promise<'done' | 'stale'> => {
+      const sent = new Set<string>();
+      for (let attempt = 1; ; attempt += 1) {
+        const wait = untilPastLastMint();
+        if (wait) { await wait; if (!current()) return 'stale'; }
+        const token = await freshToken(session);
+        lastMint.write(now());
+        /* A token minted for a session that is no longer current is never sent. */
+        if (!current()) return 'stale';
+        if (!token) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
+        if (sent.has(token)) {
+          if (attempt >= MAX_TOKEN_ATTEMPTS) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
+          continue;
+        }
+        sent.add(token);
+        let answer: ApiAnswer;
+        try {
+          answer = await deps.api('POST', '/api/account/session', { token });
+        } catch {
+          if (!current()) return 'stale';
+          show({ kind: 'unavailable', reason: 'service' });
+          return 'done';
+        }
+        if (!current()) return 'stale';
+        const body = answer.status === 200 ? accountBody(answer.body) : null;
+        if (body) {
+          /* Shown only for the user Clerk says is signed in: never one person's workspace under another's name. */
+          if (body.account.subject !== deps.clerk.user?.id) { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
+          exchangedFor = sid;
+          show({ kind: 'signed-in', body, email: email() });
+          schedule(body);
+          return 'done';
+        }
+        const code = codeOf(answer.body);
+        /* Spent already: another tab sent Clerk's token for this second, or a retried request did. Another, after the second. */
+        if (code === 'ACCOUNT_TOKEN_USED' && attempt < MAX_TOKEN_ATTEMPTS) continue;
+        if (code === 'ACCOUNT_TOKEN_USED') { show({ kind: 'unavailable', reason: 'provider' }); return 'done'; }
+        const refusal = REFUSALS[code];
+        if (refusal) { show({ kind: 'refused', refusal }); return 'done'; }
+        show({ kind: 'unavailable', reason: answer.status >= 500 || answer.status === 429 ? 'service' : 'provider' });
+        return 'done';
+      }
+    });
   }
 
   /* Exchanges, one at a time, until one settles for the Clerk session that is current; nothing while a sign-out holds. */
@@ -226,8 +307,7 @@ export function createAccountFlow(deps: AccountFlowDeps) {
   async function providerEnded(): Promise<boolean> {
     if (!deps.clerk.client) return false;
     try { await deps.clerk.client.reload(); } catch { /* the list is then what the page last had */ }
-    const listed = deps.clerk.client?.signedInSessions;
-    return !deps.clerk.session && Array.isArray(listed) && listed.length === 0;
+    return providerStanding(deps.clerk) === 'signed-out';
   }
 
   /* Ends the server's session and then Clerk's, and says which did not end if either did not; one sign-out at a time. */
@@ -269,12 +349,15 @@ export function createAccountFlow(deps: AccountFlowDeps) {
    * exchanged for it afresh: the server confirms its own session for the
    * same Clerk session and ends it for any other, so the page never shows one
    * person's workspace under another's sign-in. Without one, a server session
-   * that outlived Clerk's ends with it. A sign-out that has not finished is
-   * finished first.
+   * that outlived Clerk's ends with it -- but only when Clerk could say
+   * nobody is signed in: a Clerk that could not read its client decides
+   * nothing, and the page says the provider is unavailable. A sign-out that
+   * has not finished is finished first.
    */
   async function refresh(): Promise<void> {
     if (fenced || intent.read()) { await signOut(); return; }
     if (deps.clerk.session) { await sync(); return; }
+    if (providerStanding(deps.clerk) !== 'signed-out') { show({ kind: 'unavailable', reason: 'provider' }); return; }
     let answer: ApiAnswer;
     try { answer = await deps.api('GET', '/api/account'); } catch { show({ kind: 'unavailable', reason: 'service' }); return; }
     if (answer.status === 200 && accountBody(answer.body)) { await signOut(); return; }
@@ -287,9 +370,13 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     if (state.kind === 'loading' || fenced) return;
     const session = resources.session || null;
     if (!session) {
+      /* Clerk lost its client, not its session: nothing is decided from that, and the server's own window bounds its session. */
+      if (providerStanding(deps.clerk) !== 'signed-out') { show({ kind: 'unavailable', reason: 'provider' }); return; }
       /* Signed out of Clerk, here or in another tab: the server's session ends with it, after any exchange on its way. */
       if (running || state.kind === 'signed-in' || state.kind === 'opening') { void signOut(); return; }
       if (state.kind === 'refused') show({ kind: 'signed-out' });
+      /* Clerk read its client again after it could not, and nobody is signed in: the server's session is looked at afresh. */
+      if (state.kind === 'unavailable' && state.reason === 'provider') void refresh();
       return;
     }
     /* The same session refreshing its token changes nothing; a finished sign-in, or another person's session, is exchanged afresh. */

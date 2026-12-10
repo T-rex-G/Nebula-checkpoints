@@ -45,13 +45,15 @@ function fixture({ session = null, answers = [] } = {}) {
         : { id: 'user_fixtureAlpha', primaryEmailAddress: { emailAddress: 'alpha+clerk_test@example.com' } };
     },
     tokenFails: '',
+    /* clerk-js's own word for how far it got: it read its client. */
+    status: 'ready',
     async load() {},
     mountSignIn() {},
     unmountSignIn() {},
     addListener(listener) { listeners.push(listener); },
     client: { signedInSessions: session ? [session] : [], async reload() {} },
     async signOut(callback) { calls.push(['clerk.signOut']); clerk.session = null; clerk.client.signedInSessions = []; if (typeof callback === 'function') await callback(); },
-    emit(id) { clerk.session = id ? sessionOf(id) : null; for (const listener of listeners) listener({ session: clerk.session }); }
+    emit(id) { clerk.session = id ? sessionOf(id) : null; clerk.client.signedInSessions = id ? [id] : []; for (const listener of listeners) listener({ session: clerk.session }); }
   };
   const queue = [...answers];
   const api = async (method, path, body) => {
@@ -65,7 +67,8 @@ function fixture({ session = null, answers = [] } = {}) {
     clerk, api, onState: state => states.push(state.kind === 'refused' ? `refused:${state.refusal}` : state.kind === 'unavailable' ? `unavailable:${state.reason}` : state.kind),
     now: () => NOW,
     setTimer: (callback, ms) => { const timer = { callback, ms, cleared: false }; timers.push(timer); return timer; },
-    clearTimer: timer => { timer.cleared = true; }
+    clearTimer: timer => { timer.cleared = true; },
+    sleep: async () => {}
   });
   return { flow, clerk, calls, states, timers, queue };
 }
@@ -125,16 +128,17 @@ process.exitCode = 1;
     assert.equal(timers[0].ms, 15_000);
   }
 
-  /* 5. A token the server has seen already (another tab): one more fresh token, and only one. */
+  /* 5. A token the server has seen already (another tab): another fresh token, a few times, never the same one twice. */
   {
     const { flow, states, calls } = fixture({ session: 'sess_a1', answers: [refused(409, 'ACCOUNT_TOKEN_USED'), ok()] });
     await flow.start();
     assert.deepEqual(states, ['opening', 'signed-in']);
     assert.deepEqual(calls.filter(call => call[0] === 'POST').map(call => call[2]), ['token-sess_a1-1', 'token-sess_a1-2']);
-    const twice = fixture({ session: 'sess_a1', answers: [refused(409, 'ACCOUNT_TOKEN_USED'), refused(409, 'ACCOUNT_TOKEN_USED')] });
-    await twice.flow.start();
-    assert.deepEqual(twice.states, ['opening', 'unavailable:provider']);
-    assert.equal(twice.calls.filter(call => call[0] === 'POST').length, 2);
+    const used = refused(409, 'ACCOUNT_TOKEN_USED');
+    const thrice = fixture({ session: 'sess_a1', answers: [used, used, used] });
+    await thrice.flow.start();
+    assert.deepEqual(thrice.states, ['opening', 'unavailable:provider']);
+    assert.equal(thrice.calls.filter(call => call[0] === 'POST').length, 3);
   }
 
   /* 6. Each refusal in the words its code means; a refusal never shows the sign-in form, which Clerk would skip while its session lives. */

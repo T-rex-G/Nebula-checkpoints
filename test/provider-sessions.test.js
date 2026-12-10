@@ -23,7 +23,7 @@ const alice = bound({ login: 'alice', token: 't-a' }, '00000000-0000-4000-8000-0
 const bob = bound({ login: 'bob', token: 't-b' }, '00000000-0000-4000-8000-000000000b0b');
 const retired = { login: 'old', provider: 'gitea', baseUrl: 'https://git.example', identityKey: 'e'.repeat(64) };
 
-function harness({ database = true, alpha = false, ready = true } = {}) {
+function harness({ database = true, alpha = false, ready = true, githubSignInClosed = false } = {}) {
   const calls = [];
   const rows = new Map();
   const owned = new Map();
@@ -89,7 +89,7 @@ function harness({ database = true, alpha = false, ready = true } = {}) {
   const sessions = createProviderSessions({
     databaseConfigured: database, /* As the lifecycle answers: never ready without a database. */
     ready: async () => { calls.push(['ready']); return database && state.ready; }, pool,
-    config: { enabled: alpha }, privacyStore: alpha ? privacyStore : null,
+    config: { enabled: alpha }, githubSignInClosed, privacyStore: alpha ? privacyStore : null,
     seal, unseal, readCookie, writeCookie: createSessionCookieWriter(() => false), localSessionPolicy,
     closeLiveSessions: (ids, reason) => calls.push(['closeLive', ids, reason])
   });
@@ -388,6 +388,30 @@ async function main() {
     });
     assert.strictEqual(alphaConnectionRefusal({ code: 'ALPHA_TESTER_REVOKED' }).code, 'ALPHA_ACCESS_REQUIRED', 'and otherwise the store\'s answers');
     assert.strictEqual(alphaConnectionRefusal(other), other);
+  }
+
+  /*
+   * Where accounts sign in with the identity provider, GitHub sign-in is closed: a session another deployment wrote on the same
+   * database opens nothing, a session carried in the cookie itself opens nothing, and no session is written -- each without the
+   * store being asked.
+   */
+  for (const database of [true, false]) {
+    const open = harness({ database });
+    const res = open.response();
+    await open.sessions.setSession(open.request(), res, { accounts: [alice], active: 0 });
+    const cookie = res.headers[0][1].split(';')[0];
+    const closed = harness({ database, githubSignInClosed: true });
+    for (const [sid, row] of open.rows) closed.rows.set(sid, row);
+    closed.setJar(cookie);
+    assert.strictEqual(await closed.sessions.sessionOf(closed.request()), null, `${database ? 'a row' : 'a cookie'} begun where GitHub sign-in was open opens nothing`);
+    assert.strictEqual(await closed.sessions.sessionOf(closed.request(), { retainRetiredAccounts: true }), null);
+    const before = closed.calls.length;
+    await assert.rejects(closed.sessions.setSession(closed.request(), closed.response(), { accounts: [alice], active: 0 }),
+      fails(403, 'LEGACY_SIGN_IN_CLOSED', 'GitHub sign-in is not offered here. Sign in with your account.'), 'and none is begun');
+    await assert.rejects(closed.sessions.setSession(closed.request(), closed.response(), { accounts: [alice], active: 0 }, { createNew: true }),
+      fails(403, 'LEGACY_SIGN_IN_CLOSED'));
+    assert.deepStrictEqual(closed.calls.slice(before), [], 'nothing was read or written');
+    assert.strictEqual(open.rows.size, closed.rows.size);
   }
 
   finished = true;

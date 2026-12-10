@@ -56,7 +56,7 @@ const OTHER_TESTER = '11111111-2222-4333-8444-555555555555';
 const GUIDE = { label: 'Revoke on GitLab', url: 'https://gitlab.example.com/-/profile/applications' };
 const done = (results = []) => ({ complete: true, supportedComplete: true, results, manualCleanup: [] });
 
-async function start({ alpha = false } = {}) {
+async function start({ alpha = false, githubSignInClosed = false } = {}) {
   const calls = [];
   const state = {
     session: { accounts: [TOKEN], active: 0 }, refuse: false, alpha: { testerId: TESTER }, reread: null,
@@ -75,7 +75,7 @@ async function start({ alpha = false } = {}) {
   };
   const fail = (res, error) => res.status(error.status || 500).json({ error: error.message, code: error.code });
   const deps = {
-    accountAuth, config, fail, isGithubAccount,
+    accountAuth, config, githubSignInClosed, fail, isGithubAccount,
     providerIdentity: async acct => { calls.push(['providerIdentity', acct]); if (state.user instanceof Error) throw state.user; return state.user; },
     addAccount: async (req, res, ...args) => { calls.push(['addAccount', ...args]); if (state.storeDown) throw state.storeDown; },
     signedOutWithoutGithub: (req, res) => {
@@ -156,6 +156,16 @@ process.exitCode = 1;
     t.state.user = Object.assign(new Error('Alpha access is required'), { status: 401, code: 'ALPHA_ACCESS_REQUIRED' });
     assert.equal((await t.send('POST', '/api/login', { token: 'x' })).body.code, 'ALPHA_ACCESS_REQUIRED', 'an alpha refusal is not a bad token');
     t.state.user = { login: 'alice', name: 'Alice', avatar_url: 'a.png' };
+  }
+  /* Where accounts sign in with the identity provider, a GitHub token begins nothing, whatever it carries, and GitHub is not asked. */
+  {
+    const closed = await start({ githubSignInClosed: true });
+    for (const body of [{ token: ' ghp_abc ', provider: 'github' }, { token: 'x', provider: 'gitlab' }, { token: '   ' }, {}]) {
+      const refused = await closed.send('POST', '/api/login', body);
+      assert.deepEqual([refused.status, refused.body, refused.cookies], [403, { error: 'GitHub sign-in is not offered here. Sign in with your account.', code: 'LEGACY_SIGN_IN_CLOSED' }, []]);
+      assert.deepEqual(closed.calls, [], 'neither GitHub nor the session was asked');
+    }
+    await closed.close();
   }
   {
     t.state.session = { accounts: [TOKEN, APP, RETIRED], active: 9 };

@@ -42,7 +42,8 @@ export function registerSessionSurface(app: Application, release: Release, setti
   registerAlphaAccessRoutes(app, { sessions: access.alphaSessions, config: alphaConfig, store: core.alphaStore, seal: core.seal, getCookie: readCookie });
   /* Accounts: sign-in with a token, the list, switching and removing one; signing out reads the same. */
   const accountDeps = {
-    accountAuth: guards.accountAuth, config: alphaConfig, fail: sendFailure, providerIdentity: lifecycle.providerIdentity, addAccount: lifecycle.addAccount,
+    accountAuth: guards.accountAuth, config: alphaConfig, githubSignInClosed: env.accountIdentity.enabled, fail: sendFailure,
+    providerIdentity: lifecycle.providerIdentity, addAccount: lifecycle.addAccount,
     signedOutWithoutGithub: guards.signedOutWithoutGithub, retainedActor: repositories.retainedActor, githubAppConnectionView: access.githubAppConnectionView,
     isGithubAccount, clearStepUpAuthorization: security.clearStepUpAuthorization, setSession: sessions.setSession, sessionOf: sessions.sessionOf,
     destroySession: sessions.destroySession, ...disconnect

@@ -142,9 +142,12 @@ process.exitCode = 1;
     for (const odd of ['', 'sess_', 'sess_a:b', 'session-a', `sess_${'a'.repeat(65)}`]) {
       clock.write(6500, odd);
       assert.deepEqual([other.read(), other.byAnotherTab(), other.session()], [6500, true, ''], `a mint for "${odd}" still paces the tabs, and names no session`);
+      assert.equal(clock.session(), '', `nor does the tab that minted for "${odd}"`);
     }
     store.set(MINT_CLOCK_KEY, '6600:tab-b');
     assert.deepEqual([clock.read(), clock.byAnotherTab(), clock.session()], [6600, true, ''], 'a record naming no session paces, and says no session');
+    store.set(MINT_CLOCK_KEY, '6700:tab-b:not-a-session');
+    assert.deepEqual([clock.read(), clock.byAnotherTab(), clock.session()], [6700, true, ''], 'what another tab wrote is read as a session id only when it is one');
     clock.write(6000, 'sess_a1');
     store.set(MINT_CLOCK_KEY, 'not a time');
     assert.deepEqual([clock.read(), clock.byAnotherTab()], [6000, false], 'what cannot be read is this page\'s own record');

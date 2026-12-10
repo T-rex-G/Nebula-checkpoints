@@ -72,6 +72,8 @@ function fixture({ session = null, intent = false, coordinate = undefined, lastE
     signOutForgets: false,
     /* Another tab of this browser signs in at the moment of the sign-out: the provider lists a session this page has not seen. */
     signsInElsewhere: false,
+    /* Clerk's sign-out call fails and Clerk is left degraded, holding a fresh client that lists no session, while the provider keeps it. */
+    signOutDegrades: false,
     async load() {},
     mountSignIn() {},
     unmountSignIn() {},
@@ -81,6 +83,7 @@ function fixture({ session = null, intent = false, coordinate = undefined, lastE
       if (clerk.signOutFails) throw new Error('provider unreachable');
       if (clerk.signOutSwallows) return;
       clerk.session = null;
+      if (clerk.signOutDegrades) { clerk.status = 'degraded'; client.signedInSessions = []; client.reloadUnreachable = true; return; }
       if (!clerk.signOutForgets) { provider.clear(); client.signedInSessions = []; }
       if (clerk.signsInElsewhere) provider.add('sess_b');
       if (typeof callback === 'function') await callback();
@@ -184,6 +187,7 @@ process.exitCode = 1;
     ['Clerk forgets its session and the provider cannot be read again', NO_CONTENT, 'forgets-unreachable', 'sign-out-failed:server-ok/clerk-failed'],
     ['the provider lists a session this page had not seen', NO_CONTENT, 'elsewhere', 'sign-out-failed:server-ok/clerk-failed'],
     ['Clerk\'s client no longer says which sessions it holds', NO_CONTENT, 'unlisted', 'sign-out-failed:server-ok/clerk-failed'],
+    ['Clerk is left degraded with an empty list it could not read', NO_CONTENT, 'degrades', 'sign-out-failed:server-ok/clerk-failed'],
     ['both fail', new TypeError('Failed to fetch'), false, 'sign-out-failed:server-failed/clerk-failed']
   ]) {
     const f = fixture({ session: 'sess_a' });
@@ -196,6 +200,7 @@ process.exitCode = 1;
     f.clerk.client.reloadUnreachable = provider === 'forgets-unreachable';
     f.clerk.signsInElsewhere = provider === 'elsewhere';
     f.clerk.client.listMissing = provider === 'unlisted';
+    f.clerk.signOutDegrades = provider === 'degrades';
     f.states.length = 0;
     const out = f.flow.signOut();
     await tick();
@@ -220,6 +225,8 @@ process.exitCode = 1;
       f.clerk.client.reloadUnreachable = false;
       f.clerk.signsInElsewhere = false;
       f.clerk.client.listMissing = false;
+      f.clerk.signOutDegrades = false;
+      f.clerk.status = 'ready';
       const retry = f.flow.signOut();
       await f.del(NO_CONTENT); await retry;
       assert.equal(f.states.at(-1), 'signed-out', `${label}: trying again finishes the sign-out`);

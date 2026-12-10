@@ -15,7 +15,7 @@ const at = minutes => new Date(NOW + minutes * 60_000).toISOString();
 const BODY = Object.freeze({
   account: { provider: 'clerk', subject: 'user_fixtureAlpha' },
   workspace: { id: 'f3c4a3a2-6f1b-4c1e-9d55-6a1f6f0e2b10', kind: 'personal', role: 'owner', createdAt: at(-60) },
-  session: { expiresAt: at(720), verifiedUntil: at(10) }
+  session: { expiresAt: at(720), verifiedUntil: at(10), providerSession: 'sess_a1' }
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 

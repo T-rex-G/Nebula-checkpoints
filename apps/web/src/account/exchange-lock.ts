@@ -8,7 +8,10 @@
  * the tabs avoid meeting it. Each exchange runs under a lock of the browser's
  * (the Web Locks API), so the tabs exchange one after another, and each
  * mints only once a second has passed since the last mint any tab of the
- * browser made, which they record where all of them can read it.
+ * browser made, which they record where all of them can read it. A tab whose
+ * turn comes after another tab confirmed the same Clerk session relies on
+ * that confirmation, which the server shows it, rather than confirming
+ * again (account-flow.ts): twenty tabs opened at once make one exchange.
  *
  * Neither is needed for safety, only for the second tab not to be refused: a
  * browser without the lock, a lock that cannot be had within its bound (a
@@ -23,9 +26,10 @@ export interface LockManagerLike {
   request(name: string, options: { readonly signal?: AbortSignal }, callback: () => Promise<unknown>): Promise<unknown>;
 }
 
-/* When this browser last minted a token, as every tab of it reads it. */
+/* When this browser last minted a token, as every tab of it reads it, and whether another tab made that mint. */
 export interface MintClock {
   read(): number;
+  byAnotherTab(): boolean;
   write(at: number): void;
 }
 
@@ -76,24 +80,34 @@ export function browserLocks(nav: unknown): LockManagerLike | null {
 
 /*
  * When this browser last minted a token: the later of what this page last
- * did and what any tab recorded. Storage that cannot be read or written is
- * this page's own record alone. Only a time is kept, nothing of a session.
+ * did and what any tab recorded, with the tab that recorded it (a random name
+ * each page gives itself). Storage that cannot be read or written is this
+ * page's own record alone. Only a time and that name are kept, nothing of a
+ * session.
  */
-export function createMintClock(storage: () => Storage | null, key = MINT_CLOCK_KEY): MintClock {
+export function createMintClock(storage: () => Storage | null, key = MINT_CLOCK_KEY, tab = randomTabName()): MintClock {
   let own = 0;
-  const recorded = (): number => {
+  const recorded = (): { readonly at: number; readonly by: string } => {
     try {
-      const value = Number(storage()?.getItem(key));
-      return Number.isFinite(value) && value > 0 ? value : 0;
+      const [at, by] = String(storage()?.getItem(key) || '').split(':');
+      const value = Number(at);
+      return Number.isFinite(value) && value > 0 && by ? { at: value, by } : { at: 0, by: '' };
     } catch {
-      return 0;
+      return { at: 0, by: '' };
     }
   };
   return {
-    read: () => Math.max(own, recorded()),
+    read: () => Math.max(own, recorded().at),
+    byAnotherTab: () => { const last = recorded(); return last.at > own && last.by !== tab; },
     write: at => {
       own = at;
-      try { storage()?.setItem(key, String(at)); } catch { /* this page's own record only */ }
+      try { storage()?.setItem(key, `${at}:${tab}`); } catch { /* this page's own record only */ }
     }
   };
+}
+
+function randomTabName(): string {
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }

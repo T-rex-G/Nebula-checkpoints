@@ -24,13 +24,13 @@ const { loadPageModule } = require('./helpers/page-module');
 const { createAccountFlow } = loadPageModule('apps/web/src/account/account-flow.ts', {});
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 const at = minutes => new Date(NOW + minutes * 60_000).toISOString();
-const body = (subject, workspace) => ({
+const body = (subject, workspace, providerSession) => ({
   account: { provider: 'clerk', subject },
   workspace: { id: workspace, kind: 'personal', role: 'owner', createdAt: at(-60) },
-  session: { expiresAt: at(720), verifiedUntil: at(10) }
+  session: { expiresAt: at(720), verifiedUntil: at(10), providerSession }
 });
-const A = body('user_fixtureAlpha', 'aaaaaaaa-0000-4000-8000-000000000001');
-const B = body('user_fixtureBeta', 'bbbbbbbb-0000-4000-8000-000000000002');
+const A = body('user_fixtureAlpha', 'aaaaaaaa-0000-4000-8000-000000000001', 'sess_a');
+const B = body('user_fixtureBeta', 'bbbbbbbb-0000-4000-8000-000000000002', 'sess_b');
 const tick = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 const deferred = () => { let resolve; let reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
 
@@ -435,22 +435,50 @@ process.exitCode = 1;
     assert.equal(f.states.at(-1), 'unavailable:provider', 'after its attempts the page says so');
     assert.equal(f.calls.filter(call => call[0] === 'POST').length, 3);
   }
+  /* The browser's record of its last mint, as tabs share it: which tab made it is told apart. */
+  const sharedClock = () => {
+    const last = { at: 0, by: '' };
+    return tab => ({ read: () => last.at, byAnotherTab: () => last.at > 0 && last.by !== tab, write: value => { last.at = value; last.by = tab; } });
+  };
   {
-    /* Two tabs of one browser take turns: the second mints only once the first has settled, and past the first's second. */
+    /*
+     * Two tabs of one browser take turns. The second asks for nothing until the first has settled, and then relies on
+     * the session the first confirmed -- the server shows it verified, for this very Clerk session -- without minting.
+     */
     const lock = sharedLock();
-    const last = { at: 0 };
-    const shared = { read: () => last.at, write: value => { last.at = value; } };
-    const one = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: shared });
-    const two = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: shared });
+    const clock = sharedClock();
+    const one = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: clock('one') });
+    const two = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: clock('two') });
     const started = [one.flow.start(), two.flow.start()];
     await tick();
     assert.equal(one.pending.filter(each => each.kind === 'token').length, 1, 'the first tab mints');
-    assert.equal(two.pending.length, 0, 'the second waits its turn: it has not even minted');
+    assert.equal(two.pending.length, 0, 'the second waits its turn: it has asked nothing');
     await one.token(); await one.post(ok(A)); await tick(6);
-    assert(two.slept.some(ms => ms >= 1100), 'the second waits past the first one\'s second before it mints');
-    await two.token(); await two.post(ok(A)); await Promise.all(started); await tick();
+    assert.deepEqual(two.pending.map(each => each.kind === 'api' ? each.method : each.kind), ['GET'], 'the second asks the server what the shared cookie holds');
+    await two.get(ok(A)); await Promise.all(started); await tick();
     assert.deepEqual([one.states.at(-1), two.states.at(-1)], ['signed-in:user_fixtureAlpha', 'signed-in:user_fixtureAlpha']);
+    assert.equal(two.calls.filter(call => call[0] === 'token' || call[0] === 'POST').length, 0, 'and mints nothing');
     assert.equal(lock.held.count, 0, 'the lock is let go');
+  }
+  for (const [label, shown] of [
+    ['another Clerk session', { ...A, session: { ...A.session, providerSession: 'sess_other' } }],
+    ['another person', B],
+    ['a session nearly due', { ...A, session: { ...A.session, verifiedUntil: at(1) } }],
+    ['no session', { status: 401, body: { code: 'ACCOUNT_REVERIFY' } }]
+  ]) {
+    /* What the other tab left is relied on only for this Clerk session and person, comfortably verified; otherwise the tab confirms for itself. */
+    const lock = sharedLock();
+    const clock = sharedClock();
+    const one = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: clock('one') });
+    const two = fixture({ session: 'sess_a', coordinate: lock.coordinate, lastExchange: clock('two') });
+    const started = [one.flow.start(), two.flow.start()];
+    await tick();
+    await one.token(); await one.post(ok(A)); await tick(6);
+    await two.get(shown.status ? shown : ok(shown)); await tick(6);
+    assert(two.slept.some(ms => ms >= 1100), `${label}: the tab waits out the first tab's second`);
+    await two.token(); await two.post(ok(A)); await Promise.all(started); await tick();
+    assert.equal(two.states.at(-1), 'signed-in:user_fixtureAlpha', `${label}: the tab confirms for itself`);
+    assert.equal(two.calls.filter(call => call[0] === 'POST').length, 1, label);
   }
 
   process.exitCode = 0;

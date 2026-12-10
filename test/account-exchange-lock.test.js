@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const { loadPageModule } = require('./helpers/page-module');
 
 const { createExchangeCoordinator, browserLocks, createMintClock, EXCHANGE_LOCK, EXCHANGE_LOCK_WAIT_MS, MINT_CLOCK_KEY } =
-  loadPageModule('apps/web/src/account/exchange-lock.ts', { AbortSignal, Promise, Error, Number, Math, Reflect, String });
+  loadPageModule('apps/web/src/account/exchange-lock.ts', { AbortSignal, Promise, Error, Number, Math, Reflect, String, Uint8Array, crypto: globalThis.crypto });
 const tick = async (n = 4) => { for (let i = 0; i < n; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
 /* A lock manager as a browser's: one holder of a name at a time, the rest waiting in order; a waiter's signal aborts its wait. */
@@ -124,18 +124,27 @@ process.exitCode = 1;
     for (const nav of [null, undefined, {}, { locks: null }, { locks: {} }, { locks: { request: 'no' } }]) assert.equal(browserLocks(nav), null);
   }
 
-  /* The last mint: the later of this page's record and the one every tab reads; failing storage leaves this page's own. */
+  /* The last mint: the later of this page's record and the one every tab reads, and whose; failing storage leaves this page's own. */
   {
     const store = new Map();
     const storage = { getItem: key => (store.has(key) ? store.get(key) : null), setItem: (key, value) => { store.set(key, value); } };
-    const clock = createMintClock(() => storage);
-    assert.equal(clock.read(), 0);
+    const clock = createMintClock(() => storage, MINT_CLOCK_KEY, 'tab-a');
+    const other = createMintClock(() => storage, MINT_CLOCK_KEY, 'tab-b');
+    assert.deepEqual([clock.read(), clock.byAnotherTab()], [0, false]);
     clock.write(1000);
-    assert.equal(store.get(MINT_CLOCK_KEY), '1000', 'only a time is kept');
-    store.set(MINT_CLOCK_KEY, '5000');
-    assert.equal(clock.read(), 5000, 'another tab minted later');
+    assert.equal(store.get(MINT_CLOCK_KEY), '1000:tab-a', 'only a time and the tab\'s random name are kept');
+    assert.deepEqual([clock.byAnotherTab(), other.byAnotherTab()], [false, true], 'each tab knows whether the last mint was its own');
+    other.write(5000);
+    assert.deepEqual([clock.read(), clock.byAnotherTab(), other.byAnotherTab()], [5000, true, false], 'another tab minted later');
+    clock.write(6000);
+    assert.deepEqual([clock.byAnotherTab(), other.byAnotherTab()], [false, true]);
     store.set(MINT_CLOCK_KEY, 'not a time');
-    assert.equal(clock.read(), 1000, 'what cannot be read is this page\'s own record');
+    assert.deepEqual([clock.read(), clock.byAnotherTab()], [6000, false], 'what cannot be read is this page\'s own record');
+    store.set(MINT_CLOCK_KEY, '9000');
+    assert.deepEqual([clock.read(), clock.byAnotherTab()], [6000, false], 'nor is a record that names no tab');
+    const named = createMintClock(() => storage);
+    named.write(7000);
+    assert.match(store.get(MINT_CLOCK_KEY), /^7000:[0-9a-f]{16}$/, 'a page names itself at random');
     const failing = createMintClock(() => ({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } }));
     failing.write(7000);
     assert.equal(failing.read(), 7000);

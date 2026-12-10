@@ -22,9 +22,12 @@
  * The tabs of one browser take turns to exchange (exchange-lock.ts), and each
  * mints a token only once a second has passed since the browser's last mint:
  * Clerk gives one token a second for a session, and the server spends each
- * once. A token the server says was spent is not sent again; the page mints
- * another after that second, a few times, and then says the provider is
- * unavailable.
+ * once. A tab whose turn comes after another tab of the browser minted first
+ * asks the server for the session the shared cookie now holds, and relies on
+ * it -- without minting -- when the server shows it verified, comfortably
+ * inside its window, for this very Clerk session and user. A token the server
+ * says was spent is not sent again; the page mints another after that
+ * second, a few times, and then says the provider is unavailable.
  *
  * Three rules hold under any ordering of answers:
  *
@@ -57,7 +60,8 @@ export interface AccountWorkspaceView {
 export interface AccountBody {
   readonly account: { readonly provider: string; readonly subject: string };
   readonly workspace: AccountWorkspaceView;
-  readonly session: { readonly expiresAt: string; readonly verifiedUntil: string };
+  /* The provider session the server's session was verified against. */
+  readonly session: { readonly expiresAt: string; readonly verifiedUntil: string; readonly providerSession: string };
 }
 
 export type Refusal = 'suspended' | 'closed' | 'held' | 'unverified';
@@ -115,6 +119,8 @@ const TOKEN_SECOND_MS = 1_100;
 const TOKEN_JITTER_MS = 300;
 /* Tokens the server says were spent are replaced this many times in one exchange before the page says so. */
 const MAX_TOKEN_ATTEMPTS = 3;
+/* Another tab's mint this recent may have left a confirmed session in the shared cookie: the verification window. */
+const ADOPT_WINDOW_MS = 600_000;
 
 const REFUSALS: Readonly<Record<string, Refusal>> = Object.freeze({
   ACCOUNT_SUSPENDED: 'suspended',
@@ -140,9 +146,9 @@ export function accountBody(body: unknown): AccountBody | null {
   const text = (value: unknown, key: string) => (value && typeof value === 'object' && typeof Reflect.get(value, key) === 'string' ? String(Reflect.get(value, key)) : null);
   const provider = text(account, 'provider'); const subject = text(account, 'subject');
   const id = text(workspace, 'id'); const kind = text(workspace, 'kind'); const role = text(workspace, 'role'); const createdAt = text(workspace, 'createdAt');
-  const expiresAt = text(session, 'expiresAt'); const verifiedUntil = text(session, 'verifiedUntil');
-  if (!provider || !subject || !id || !kind || !role || !createdAt || !expiresAt || !verifiedUntil) return null;
-  return { account: { provider, subject }, workspace: { id, kind, role, createdAt }, session: { expiresAt, verifiedUntil } };
+  const expiresAt = text(session, 'expiresAt'); const verifiedUntil = text(session, 'verifiedUntil'); const providerSession = text(session, 'providerSession');
+  if (!provider || !subject || !id || !kind || !role || !createdAt || !expiresAt || !verifiedUntil || !providerSession) return null;
+  return { account: { provider, subject }, workspace: { id, kind, role, createdAt }, session: { expiresAt, verifiedUntil, providerSession } };
 }
 
 /*
@@ -163,7 +169,7 @@ export function providerStanding(clerk: ClerkLike): ProviderStanding {
 /* This page's own record of its last mint, where no shared one is given. */
 function ownMintClock(): MintClock {
   let at = 0;
-  return { read: () => at, write: value => { at = value; } };
+  return { read: () => at, byAnotherTab: () => false, write: value => { at = value; } };
 }
 
 export function createAccountFlow(deps: AccountFlowDeps) {
@@ -221,6 +227,26 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     return sleep(TOKEN_SECOND_MS - Math.min(TOKEN_SECOND_MS, Math.max(0, since)) + Math.floor(random() * TOKEN_JITTER_MS));
   }
 
+  /*
+   * Another tab of this browser minted since this page last did, within the verification window: the shared cookie may
+   * already hold a session that tab confirmed for this same Clerk session. It is relied on only when the server shows it
+   * verified, for this Clerk session and this user, with more than the confirmation margin left; otherwise null, and the
+   * page confirms for itself.
+   */
+  const mintedByAnotherTab = () => lastMint.byAnotherTab() && now() - lastMint.read() < ADOPT_WINDOW_MS;
+  async function confirmedByAnotherTab(sid: string, current: () => boolean): Promise<'done' | 'stale' | null> {
+    let answer: ApiAnswer;
+    try { answer = await deps.api('GET', '/api/account'); } catch { return null; }
+    if (!current()) return 'stale';
+    const body = answer.status === 200 ? accountBody(answer.body) : null;
+    if (!body || body.session.providerSession !== sid || body.account.subject !== deps.clerk.user?.id) return null;
+    if (Date.parse(body.session.verifiedUntil) - now() <= CONFIRM_MARGIN_MS) return null;
+    exchangedFor = sid;
+    show({ kind: 'signed-in', body, email: email() });
+    schedule(body);
+    return 'done';
+  }
+
   /* One exchange for the Clerk session current when it starts: 'done' when it settled for that session, 'stale' when a later one overtook it. */
   async function exchangeOnce(): Promise<'done' | 'stale'> {
     const session = deps.clerk.session;
@@ -235,6 +261,10 @@ export function createAccountFlow(deps: AccountFlowDeps) {
     if (state.kind !== 'signed-in' && state.kind !== 'opening') show({ kind: 'opening' });
     /* One tab of the browser at a time; a token the server spent already is replaced, after its second, never sent again. */
     return coordinate(async (): Promise<'done' | 'stale'> => {
+      if (mintedByAnotherTab()) {
+        const adopted = await confirmedByAnotherTab(sid, current);
+        if (adopted) return adopted;
+      }
       const sent = new Set<string>();
       for (let attempt = 1; ; attempt += 1) {
         const wait = untilPastLastMint();

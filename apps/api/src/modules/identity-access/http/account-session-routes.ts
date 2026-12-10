@@ -62,11 +62,15 @@ function workspaceBody(workspace: AccountWorkspace) {
   return { id: workspace.workspaceId, kind: workspace.kind, role: workspace.role, createdAt: workspace.createdAt };
 }
 
-function accountBody(account: AccountView, session: { readonly expiresAt: string; readonly verifiedUntil: string }) {
+/*
+ * The provider session the account session was verified against is named, so a page can tell that a session another tab
+ * of its browser confirmed is its own Clerk session's before it relies on it rather than confirming again.
+ */
+function accountBody(account: AccountView, session: { readonly expiresAt: string; readonly verifiedUntil: string; readonly providerSession: string }) {
   return {
     account: { provider: account.provider, subject: account.subject },
     workspace: workspaceBody(account.workspace),
-    session: { expiresAt: session.expiresAt, verifiedUntil: session.verifiedUntil }
+    session: { expiresAt: session.expiresAt, verifiedUntil: session.verifiedUntil, providerSession: session.providerSession }
   };
 }
 
@@ -121,7 +125,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
       }
       const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, cookieName()) });
       writeCookie(res, signedIn.sessionValue, Math.max(1, Math.ceil((Date.parse(signedIn.expiresAt) - Date.now()) / 1000)));
-      res.json(accountBody(signedIn.account, signedIn));
+      res.json(accountBody(signedIn.account, { ...signedIn, providerSession: verified.providerSession }));
     } catch (error) {
       const code = String(member(error, 'code') || '');
       if (code) deps.record?.('account.sign-in.refused', { reason: code });

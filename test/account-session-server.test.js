@@ -210,6 +210,8 @@ async function main() {
     const A = alpha.cookie;
     const me = await ask('/api/account', { cookie: A });
     assert.deepEqual([me.status, me.body.account.subject, me.body.workspace.id], [200, 'user_fixtureAlpha', alpha.body.workspace.id]);
+    /* Both answers name the provider session the session was verified against, so another tab can tell it is its own. */
+    assert.deepEqual([alpha.body.session.providerSession, me.body.session.providerSession], ['sess_a1', 'sess_a1']);
     /* Nothing of an account is kept by the browser or anything between: every answer, a sign-in's and a refusal's included, is no-store. */
     const unsigned = await ask('/api/account');
     for (const answer of [alpha, me, unsigned, replay, await ask('/api/workspaces/current', { cookie: A }), await ask(`/api/workspaces/${alpha.body.workspace.id}`, { cookie: A })]) {

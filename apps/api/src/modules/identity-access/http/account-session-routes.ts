@@ -40,7 +40,7 @@ export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 export const ACCOUNT_SESSION = Symbol('account session');
 
 export interface AccountSessionRouteDeps {
-  readonly verifier: { verify(token: unknown): VerifiedClerkToken; readonly trustSet: readonly ClerkTrustedKey[] };
+  readonly verifier: { verify(token: unknown): VerifiedClerkToken; readonly issuer: string; readonly trustSet: readonly ClerkTrustedKey[] };
   readonly sessions: Pick<AccountSessions, 'signIn' | 'session' | 'signOut' | 'account' | 'workspace' | 'sessionSeconds'>;
   readonly fail: (res: Response, error: unknown) => unknown;
   /* The server's cookie reader: a cookie's value as the request sent it, or null. */
@@ -159,8 +159,9 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
    * (ADR-102, key monitoring), so a rotation, a retired key still trusted or a
    * key swapped under its kid is seen before a sign-in depends on it.
    */
+  /* With the issuer they are trusted for -- the instance the account page already names -- so the monitor compares like with like. */
   app.get('/api/account/keys', (req: Request, res: Response) => {
-    res.json({ keys: deps.verifier.trustSet.map(key => ({ kid: key.kid, thumbprint: key.thumbprint })) });
+    res.json({ issuer: deps.verifier.issuer, keys: deps.verifier.trustSet.map(key => ({ kid: key.kid, thumbprint: key.thumbprint })) });
   });
 
   app.get('/api/workspaces/current', accountSession, async (req: Request, res: Response) => {

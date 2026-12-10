@@ -149,7 +149,7 @@ async function main() {
     const trust = await ask('/api/account/keys');
     const fixtureKey = JSON.parse(KEYS).keys[0];
     const expected = crypto.createHash('sha256').update(JSON.stringify({ e: fixtureKey.e, kty: 'RSA', n: fixtureKey.n })).digest('base64url');
-    assert.deepEqual([trust.status, trust.body], [200, { keys: [{ kid: 'ins_fixture', thumbprint: expected }] }]);
+    assert.deepEqual([trust.status, trust.body], [200, { issuer: ISSUER, keys: [{ kid: 'ins_fixture', thumbprint: expected }] }], 'the keys, and the instance they are trusted for');
     assert.equal(trust.headers.get('cache-control'), 'no-store');
     assert(!JSON.stringify(trust.body).includes(fixtureKey.n), 'no key material is served');
 

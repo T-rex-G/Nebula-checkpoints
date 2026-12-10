@@ -1,11 +1,13 @@
 name: Identity key monitor
 
 # Once a day, the trust set the deployment actually runs with -- the keys it
-# accepts Clerk session tokens under, by kid and thumbprint -- is compared with
-# the keys the identity provider publishes (ADR-102, key monitoring). A
-# rotation not yet deployed, a retired key still trusted, a key swapped under
-# its kid, or either side not answering fails the run, and GitHub notifies the
-# owner of a failed scheduled run. It reports only: a key is trusted or
+# accepts Clerk session tokens under, by kid and thumbprint, and the instance
+# they are trusted for -- is compared with the keys that instance publishes
+# (ADR-102, key monitoring). A rotation not yet deployed, a retired key still
+# trusted, a key swapped under its kid, a deployment trusting another
+# instance, or either side not answering fails the run. GitHub sends a failed
+# scheduled run's notice to whoever last changed the cron line or re-enabled
+# the workflow (see the runbook). It reports only: a key is trusted or
 # dropped by a redeploy the operator makes, never by this job.
 #
 # GitHub runs scheduled workflows from the default branch only: this file

@@ -37,6 +37,8 @@
  *     serves, with the statuses above, and two more of its own:
  *       unconfigured            the target or the issuer is not given   exit 2
  *       deployment-unreachable  the deployment did not answer with a set exit 2
+ *       issuer-mismatch         the deployment trusts keys for another   exit 1
+ *                               instance than the one the monitor names
  *     It reports and never changes anything: a key is trusted only by a
  *     redeploy the operator makes. With --public it prints one line naming
  *     the status and counts only -- no kid, thumbprint, issuer or address --
@@ -129,13 +131,14 @@ async function deployed(target, fetchImpl, wait) {
       if (!response.ok) { last = `The deployment answered ${response.status}`; continue; }
       const text = await response.text();
       if (Buffer.byteLength(text, 'utf8') > MAX_BYTES) return { status: 'deployment-unreachable', reason: 'The deployment\'s answer is larger than any trust set' };
-      const keys = JSON.parse(text).keys;
-      if (!Array.isArray(keys) || keys.length === 0 || keys.length > 8
+      const answer = JSON.parse(text);
+      const keys = answer && answer.keys;
+      if (!answer || typeof answer.issuer !== 'string' || answer.issuer.length > 255 || !Array.isArray(keys) || keys.length === 0 || keys.length > 8
         || !keys.every(key => key && KID.test(String(key.kid)) && THUMBPRINT.test(String(key.thumbprint)))
         || new Set(keys.map(key => key.kid)).size !== keys.length) {
         return { status: 'deployment-unreachable', reason: 'The deployment\'s answer is not a trust set' };
       }
-      return { status: 'served', keys: keys.map(key => ({ kid: String(key.kid), thumbprint: String(key.thumbprint) })) };
+      return { status: 'served', issuer: answer.issuer, keys: keys.map(key => ({ kid: String(key.kid), thumbprint: String(key.thumbprint) })) };
     } catch (error) {
       last = String(error && error.message || error);
     }
@@ -204,6 +207,10 @@ async function monitor(env, { fetchImpl, now, overlapUntil, publicOutput, wait }
   }
   const [trust, instance] = await Promise.all([deployed(target, fetchImpl, wait), served(issuer, fetchImpl)]);
   if (trust.status !== 'served') return finish({ ok: false, status: trust.status, exit: EXIT.unknown, target, issuer, reason: trust.reason });
+  /* Keys trusted for another instance cannot be compared with this one's: the deployment, or the monitor, names the wrong instance. */
+  if (trust.issuer !== issuer) {
+    return finish({ ok: false, status: 'issuer-mismatch', exit: EXIT.unhealthy, target, issuer, deployedIssuer: trust.issuer, reason: 'The deployment trusts keys for another instance than the one the monitor names' });
+  }
   if (instance.status !== 'served') return finish({ ok: false, status: instance.status, exit: EXIT.unknown, target, issuer, reason: instance.reason, deployed: trust.keys });
   const servedKeys = described(instance.keys);
   const { status, ok, missing, mismatched, retired } = compare(trust.keys, servedKeys, overlapUntil, now);

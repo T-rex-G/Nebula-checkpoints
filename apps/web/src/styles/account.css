@@ -1,0 +1,87 @@
+/*
+ * The account page (ADR-102), in the design system's own tokens: ink on its
+ * ground, the product's mark on the black lens, hue only where it means a
+ * state or the keyboard. Two columns from 960px -- the lens beside the panel
+ * -- and one column below, the lens becoming a band above the panel.
+ */
+@import './tokens.css';
+
+@font-face{font-family:'Geist Variable';src:url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2-variations');
+  font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:'Geist Mono Variable';src:url('@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2') format('woff2-variations');
+  font-weight:100 900;font-style:normal;font-display:swap}
+
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body.acct{min-height:100dvh;background:var(--surface-canvas);background-image:var(--canvas-art);background-repeat:no-repeat;
+  color:var(--text-primary);font-family:var(--font-body);font-size:var(--font-size-md);line-height:1.55;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.acct-defs{position:absolute;width:0;height:0;overflow:hidden}
+:root .nvm-light-a{stop-color:var(--mark-light-a)}
+:root .nvm-light-b{stop-color:var(--mark-light-b)}
+:root .nvm-deep-a{stop-color:var(--mark-deep-a)}
+:root .nvm-deep-b{stop-color:var(--mark-deep-b)}
+
+.acct-shell{display:grid;grid-template-columns:1fr;min-height:100dvh}
+@media (min-width:960px){.acct-shell{grid-template-columns:minmax(380px,44%) 1fr}}
+
+/* -- The lens: the product on its black plate, in both appearances. The
+   .lens scope keeps the dark tokens inside it whatever the page's theme. -- */
+.acct-lens{position:relative;display:flex;flex-direction:column;gap:var(--space-8);padding:var(--space-6) var(--space-6) var(--space-6);
+  background:var(--lens);color:var(--lens-ink);border-bottom:1px solid var(--lens-edge);overflow:hidden}
+.acct-lens::before{content:"";position:absolute;inset:0;pointer-events:none;background:var(--canvas-art);background-repeat:no-repeat}
+@media (min-width:960px){.acct-lens{padding:var(--space-10) var(--space-12);border-bottom:0;border-right:1px solid var(--lens-edge);justify-content:space-between}}
+.acct-brand{display:inline-flex;align-items:center;gap:var(--space-3);color:var(--lens-ink);text-decoration:none;width:max-content;border-radius:var(--radius-sm)}
+.acct-mark{width:28px;height:28px;flex:0 0 28px}
+.acct-word{font-family:var(--font-display);font-weight:var(--font-weight-semibold);font-size:var(--font-size-lg);letter-spacing:-.01em}
+.acct-lens-body{position:relative;display:none;max-width:30rem}
+@media (min-width:960px){.acct-lens-body{display:block}}
+.acct-eyebrow{margin:0 0 var(--space-3);font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);letter-spacing:.08em;text-transform:uppercase;color:var(--text-secondary)}
+.acct-claim{margin:0 0 var(--space-8);font-family:var(--font-display);font-size:var(--font-size-4xl);line-height:1.15;font-weight:var(--font-weight-semibold);letter-spacing:-.025em}
+.acct-points{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-5)}
+.acct-points li{display:grid;gap:var(--space-1);padding-left:var(--space-5);border-left:1px solid var(--lens-line-strong)}
+.acct-point-title{font-weight:var(--font-weight-medium)}
+.acct-point-text{color:var(--text-secondary);font-size:var(--font-size-sm)}
+.acct-lens-foot{position:relative;display:none;margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary)}
+@media (min-width:960px){.acct-lens-foot{display:block}}
+
+/* -- The panel --------------------------------------------------------------- */
+.acct-main{display:flex;align-items:flex-start;justify-content:center;padding:var(--space-8) var(--space-4) var(--space-16)}
+@media (min-width:960px){.acct-main{align-items:center;padding:var(--space-12) var(--space-8)}}
+.acct-panel{width:100%;max-width:28rem;display:grid;gap:var(--space-6)}
+.acct-head{display:grid;gap:var(--space-2)}
+.acct-title{margin:0;font-family:var(--font-display);font-size:var(--font-size-3xl);line-height:1.2;font-weight:var(--font-weight-semibold);letter-spacing:-.02em;outline:none}
+.acct-lead{margin:0;color:var(--text-secondary)}
+.acct-status{display:flex;align-items:center;gap:var(--space-3);color:var(--text-secondary);font-size:var(--font-size-sm)}
+.acct-status[hidden],.acct-signin[hidden]{display:none}
+.acct-spinner{width:16px;height:16px;flex:0 0 16px;border-radius:var(--radius-full);border:2px solid var(--border-default);border-top-color:var(--ink);animation:acct-spin .9s linear infinite}
+@keyframes acct-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.acct-spinner{animation:none;border-top-color:var(--border-strong)}}
+.acct-signin{min-height:12rem}
+.acct-body{display:grid;gap:var(--space-4)}
+
+.acct-card{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);
+  border-radius:var(--radius-lg);box-shadow:var(--shadow-raised)}
+.acct-card-quiet{background:transparent;box-shadow:none;border-style:dashed}
+.acct-card-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3)}
+.acct-card-title{margin:0;font-size:var(--font-size-lg);font-weight:var(--font-weight-semibold)}
+.acct-badge{display:inline-flex;align-items:center;padding:2px var(--space-2);border:1px solid var(--border-strong);border-radius:var(--radius-full);
+  font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-primary)}
+.acct-facts{margin:0;display:grid;gap:var(--space-3)}
+.acct-fact{display:grid;gap:2px}
+@media (min-width:480px){.acct-fact{grid-template-columns:7rem 1fr;gap:var(--space-3)}}
+.acct-fact-label{color:var(--text-tertiary);font-size:var(--font-size-sm)}
+.acct-fact-value{margin:0;font-size:var(--font-size-sm);overflow-wrap:anywhere}
+.acct-mono{font-family:var(--font-mono);font-size:var(--font-size-sm)}
+.acct-note{margin:0;color:var(--text-secondary);font-size:var(--font-size-sm)}
+
+.acct-actions{display:flex;flex-wrap:wrap;gap:var(--space-3)}
+.acct-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 var(--space-5);
+  border-radius:var(--radius-md);font:inherit;font-weight:var(--font-weight-medium);cursor:pointer;
+  transition:background var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease),color var(--duration-fast) var(--ease)}
+.acct-btn-primary{background:var(--ink);color:var(--ink-contrast);border:1px solid var(--ink);box-shadow:var(--shadow-button)}
+.acct-btn-primary:hover{background:var(--ink-hover);border-color:var(--ink-hover)}
+.acct-btn-secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-control)}
+.acct-btn-secondary:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+.acct-btn:focus-visible,.acct-brand:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
+@media (prefers-reduced-motion:reduce){.acct-btn{transition:none}}

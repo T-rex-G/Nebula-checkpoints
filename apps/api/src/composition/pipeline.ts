@@ -11,9 +11,10 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody, maintenanceMode,
-  retireLegacyCookies, securityHeaders, staticFiles, structuredLogging
+  apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
+  maintenanceMode, retireLegacyCookies, securityHeaders, stagingAccess, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
+import { describeStagingAccess } from '../platform/config/staging-access.ts';
 import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
 import { rateLimitIdentity } from '../platform/rate-limit/rate-limit-identity.ts';
@@ -27,6 +28,17 @@ export function registerPipeline(app: Application, release: Release, settings: S
   app.use(correlationId());
   app.use(structuredLogging());
   app.use(securityHeaders(process.env));
+  /*
+   * The staging access boundary (ADR-103), before every route, probe, file
+   * and page: off unless configured, required where accounts run hosted.
+   */
+  if (settings.stagingAccess.config.mode !== 'off') {
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config) }));
+  }
+  app.use(stagingAccess({
+    config: settings.stagingAccess.config, cookieKey: settings.stagingAccess.cookieKey,
+    secureCookies: process.env.NODE_ENV === 'production'
+  }));
   app.use('/api', apiNoStore(core.security.offlineCacheResponseBinding));
   app.use('/api', apiSameOrigin(process.env));
   /*
@@ -76,6 +88,10 @@ export function registerPipeline(app: Application, release: Release, settings: S
   app.use(jsonBody());
   registerWebShellRoutes(app, { webBuild: release.webBuild });
   app.use('/api', apiMaintenance(maintenance));
+  /* The API answers only while the database it was verified against is ready (ADR-103). */
+  app.use('/api', apiDatabaseReadiness({
+    configured: databaseConfigured, ready: () => core.ready(), state: () => core.database.readiness().state
+  }));
   app.use(staticFiles(release.webRoot));
   return { maintenance };
 }

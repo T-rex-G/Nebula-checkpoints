@@ -10,7 +10,7 @@ import type { Application } from 'express';
 import { projectCapabilities } from './commonjs.ts';
 import { GithubAppError, createGithubAppState, verifyGithubAppState } from '../modules/github-provider/index.ts';
 import {
-  CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
+  CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountPageRoute, registerAccountRoutes, registerAccountSessionRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
   registerAlphaPrivacyRoutes, registerGithubAppRoutes, registerMeRoute, registerOAuthRoutes, registerSecurityRoutes, registerSignOutRoute
 } from '../modules/identity-access/index.ts';
 import { normalizePolicyScope } from '../modules/kepler/index.ts';
@@ -42,12 +42,24 @@ export function registerSessionSurface(app: Application, release: Release, setti
   registerAlphaAccessRoutes(app, { sessions: access.alphaSessions, config: alphaConfig, store: core.alphaStore, seal: core.seal, getCookie: readCookie });
   /* Accounts: sign-in with a token, the list, switching and removing one; signing out reads the same. */
   const accountDeps = {
-    accountAuth: guards.accountAuth, config: alphaConfig, fail: sendFailure, providerIdentity: lifecycle.providerIdentity, addAccount: lifecycle.addAccount,
+    accountAuth: guards.accountAuth, config: alphaConfig, githubSignInClosed: env.accountIdentity.enabled, fail: sendFailure,
+    providerIdentity: lifecycle.providerIdentity, addAccount: lifecycle.addAccount,
     signedOutWithoutGithub: guards.signedOutWithoutGithub, retainedActor: repositories.retainedActor, githubAppConnectionView: access.githubAppConnectionView,
     isGithubAccount, clearStepUpAuthorization: security.clearStepUpAuthorization, setSession: sessions.setSession, sessionOf: sessions.sessionOf,
     destroySession: sessions.destroySession, ...disconnect
   };
   registerAccountRoutes(app, accountDeps);
+  /* An account's sign-in with the identity provider, its session and its workspace: registered only where the deployment names a provider. */
+  if (core.accountSessions && core.accountVerifier) {
+    registerAccountSessionRoutes(app, {
+      verifier: core.accountVerifier, sessions: core.accountSessions, fail: sendFailure, readCookie, production: () => process.env.NODE_ENV === 'production',
+      record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail }))
+    });
+    registerAccountPageRoute(app, {
+      page: release.webBuild.accountPage, frontendApi: env.accountIdentity.issuer, publishableKey: env.accountIdentity.publishableKey,
+      production: () => process.env.NODE_ENV === 'production'
+    });
+  }
   registerConfigRoutes(app, {
     providerSessionAccess: guards.providerSessionAccess,
     hostedConfig: () => ({

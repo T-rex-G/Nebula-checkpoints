@@ -65,7 +65,8 @@ function harness(options = {}) {
     },
     migrations,
     onReady: () => { readyCalls += 1; },
-    ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {})
+    ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {}),
+    ...(options.transport ? { transport: client => { calls.push(['transport', client.id]); return options.transport(); } } : {})
   });
   const settle = async (label, answer, fail) => {
     const index = pending.findIndex(item => item.label === label);
@@ -145,7 +146,11 @@ async function main() {
       await h.settle('query', nothing);
       assert.deepStrictEqual(swept().slice(2), [['nv_governance_idempotency', [RETENTION_BATCH]]]);
       await h.settle('query', nothing);
-      assert.strictEqual(swept().length, 3, 'events and sessions past retention, and idempotency keys past their day');
+      assert.deepStrictEqual(swept().slice(3), [['nv_account_sessions', [RETENTION_BATCH]]]);
+      await h.settle('query', nothing);
+      assert.deepStrictEqual(swept().slice(4), [['nv_single_use_guards', [RETENTION_BATCH]]]);
+      await h.settle('query', nothing);
+      assert.strictEqual(swept().length, 5, 'events and sessions past retention, idempotency keys past their day, and account sessions and guards past their end');
       assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true]]);
       assert.strictEqual(h.readyCalls(), 1);
       assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
@@ -153,19 +158,18 @@ async function main() {
 
       /* The timer runs the upkeep again. A table with a backlog is swept until a statement finds less than a batch, and the log says so. */
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 4);
+      assert.strictEqual(swept().length, 6);
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 4, 'a round that finds the last one still running leaves it to finish');
+      assert.strictEqual(swept().length, 6, 'a round that finds the last one still running leaves it to finish');
       await h.settle('query', { rows: [{ found: RETENTION_BATCH, removed: RETENTION_BATCH }] });
-      assert.deepStrictEqual(swept().slice(4), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
+      assert.deepStrictEqual(swept().slice(6), [['nv_intelligence_events', [RETENTION_BATCH, 90]]], 'a full batch asks for the next');
       await h.settle('query', { rows: [{ found: 12, removed: 12 }] });
-      assert.deepStrictEqual(swept().slice(5), [['nv_sessions', [RETENTION_BATCH, 35]]]);
+      assert.deepStrictEqual(swept().slice(7), [['nv_sessions', [RETENTION_BATCH, 35]]]);
       const backlog = world.logs.filter(entry => entry[0] === 'log').map(json).at(-1);
       assert.deepStrictEqual({ ...backlog, t: undefined }, { t: undefined, event: 'database-retention-backlog', table: 'nv_intelligence_events', removed: RETENTION_BATCH + 12, statements: 2 });
-      await h.settle('query', nothing);
-      await h.settle('query', nothing);
+      for (let rest = 0; rest < 4; rest += 1) await h.settle('query', nothing);
       world.timers[0].callback();
-      assert.strictEqual(swept().length, 8, 'and the round after a finished one runs');
+      assert.strictEqual(swept().length, 12, 'and the round after a finished one runs');
       assert(!calls.some(call => call[0] === 'request-query'), 'a sweep took a connection from the pool requests use');
       assert.strictEqual(calls.filter(call => call[0] === 'open-background').length, 1, 'one background pool, however many rounds');
     }
@@ -184,7 +188,10 @@ async function main() {
       assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions'], 'the next table is swept');
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
       await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
-      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency']);
+      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions']);
+      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
+      assert.deepStrictEqual(tables(), ['nv_intelligence_events', 'nv_sessions', 'nv_governance_idempotency', 'nv_account_sessions', 'nv_single_use_guards']);
+      await h.settle('query', { rows: [{ found: 0, removed: 0 }] });
     }
 
     /* Verify mode checks the store and never migrates it; what it expects is what the probe reports. */
@@ -297,6 +304,22 @@ async function main() {
       assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-session-settings', ok: true, differing: [] }]);
       const order = matching.calls.map(call => call[0]).filter(name => ['settings', 'release'].includes(name));
       assert.deepStrictEqual(order.slice(0, 2), ['settings', 'release'], 'read on the client that made the store ready, before it goes back');
+
+      /* How the connection reached the store is said once, from the client that made it ready, and holds no address or secret. */
+      reset();
+      const transported = harness({ mode, transport: () => ({ tls: true, protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', verified: true, hostnameChecked: true, authentication: 'SCRAM-SHA-256-PLUS' }) });
+      const viaTls = transported.lifecycle.ready();
+      await settle(transported);
+      assert.strictEqual(await viaTls, true);
+      const transportSaid = world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-transport').map(entry => ({ ...entry, t: undefined }));
+      assert.deepStrictEqual(transportSaid, [{ t: undefined, event: 'database-transport', tls: true, protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', verified: true, hostnameChecked: true, authentication: 'SCRAM-SHA-256-PLUS' }]);
+      assert.deepStrictEqual(transported.calls.map(call => call[0]).filter(name => ['transport', 'release'].includes(name)).slice(0, 2), ['transport', 'release']);
+      assert(!JSON.stringify(world.logs).includes(URL), 'the database address never reaches the log');
+      reset();
+      const unknown = harness({ mode, transport: () => null });
+      await (async () => { const pending = unknown.lifecycle.ready(); await settle(unknown); assert.strictEqual(await pending, true); })();
+      assert.deepStrictEqual(world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-transport').map(entry => entry.known), [false],
+        'a connection whose transport cannot be read is said to be unknown');
 
       reset();
       const differing = [{ name: 'jit', expected: 'off', actual: 'on' }];
@@ -473,14 +496,15 @@ async function main() {
    */
   {
     const rules = retentionRules({ eventDays: 90, sessionDays: 35 });
-    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []]]);
+    assert.deepStrictEqual(rules.map(rule => [rule.table, rule.values]), [['nv_intelligence_events', [90]], ['nv_sessions', [35]], ['nv_governance_idempotency', []], ['nv_account_sessions', []], ['nv_single_use_guards', []]]);
     assert(Object.isFrozen(rules) && rules.every(Object.isFrozen));
     for (const rule of rules) {
       const text = rule.statement.replace(/\s+/g, ' ');
       assert.strictEqual(text.split(rule.table).length - 1, 2, `${rule.table}: the statement names another table`);
       assert.match(text, /LIMIT \$1 FOR UPDATE SKIP LOCKED/, `${rule.table}: a batch is not limited, or waits on a row that is held`);
       assert.match(text, new RegExp(`DELETE FROM ${rule.table} AS kept USING doomed WHERE kept\\.ctid = doomed\\.ctid`), `${rule.table}: removes more than it chose`);
-      assert.match(text, /< now\(\) - /, `${rule.table}: the age is not the database's own clock`);
+      /* A row with a retention is measured by its age; an account session or a guard by its own end. Either by the database's clock. */
+      assert.match(text, /^nv_(account_sessions|single_use_guards)$/.test(rule.table) ? /WHERE expires_at < now\(\) LIMIT/ : /< now\(\) - /, `${rule.table}: the age is not the database's own clock`);
       assert(!/;/.test(text), 'one statement');
     }
     const answers = [[5, 5], [5, 5], [3, 3]];

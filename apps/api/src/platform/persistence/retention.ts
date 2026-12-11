@@ -60,12 +60,30 @@ const IDEMPOTENCY = `WITH doomed AS (
   )
   SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
 
-/* Events and sessions past their retention, and idempotency keys past their day. */
+/* An account session past its end opens nothing (account-sessions.ts), so it is kept no longer. */
+const ACCOUNT_SESSIONS = `WITH doomed AS (
+    SELECT ctid FROM nv_account_sessions WHERE expires_at < now() LIMIT $1 FOR UPDATE SKIP LOCKED
+  ), gone AS (
+    DELETE FROM nv_account_sessions AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
+  )
+  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
+
+/* A single-use guard past its end guards nothing: what it was spent for has ended with it. */
+const SINGLE_USE_GUARDS = `WITH doomed AS (
+    SELECT ctid FROM nv_single_use_guards WHERE expires_at < now() LIMIT $1 FOR UPDATE SKIP LOCKED
+  ), gone AS (
+    DELETE FROM nv_single_use_guards AS kept USING doomed WHERE kept.ctid = doomed.ctid RETURNING 1
+  )
+  SELECT (SELECT count(*) FROM doomed)::int AS found, (SELECT count(*) FROM gone)::int AS removed`;
+
+/* Events and sessions past their retention, idempotency keys past their day, and account sessions and single-use guards past their end. */
 export function retentionRules(keep: { readonly eventDays: number; readonly sessionDays: number }): readonly RetentionRule[] {
   return Object.freeze([
     Object.freeze({ table: 'nv_intelligence_events', statement: EVENTS, values: Object.freeze([keep.eventDays]) }),
     Object.freeze({ table: 'nv_sessions', statement: SESSIONS, values: Object.freeze([keep.sessionDays]) }),
-    Object.freeze({ table: 'nv_governance_idempotency', statement: IDEMPOTENCY, values: Object.freeze([]) })
+    Object.freeze({ table: 'nv_governance_idempotency', statement: IDEMPOTENCY, values: Object.freeze([]) }),
+    Object.freeze({ table: 'nv_account_sessions', statement: ACCOUNT_SESSIONS, values: Object.freeze([]) }),
+    Object.freeze({ table: 'nv_single_use_guards', statement: SINGLE_USE_GUARDS, values: Object.freeze([]) })
   ]);
 }
 

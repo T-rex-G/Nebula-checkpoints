@@ -13,6 +13,8 @@ import { loadCapabilityDocument } from './commonjs.ts';
 import { loadQualificationCapabilities } from './commonjs.ts';
 import { createSnapshotSignatures, evidenceKeyrings, loadSnapshotSigningConfig } from '../modules/corona/index.ts';
 import { loadServerSecrets, loadServerSettings } from '../platform/config/server-settings.ts';
+import { loadStagingAccessConfig, stagingAccessRequired } from '../platform/config/staging-access.ts';
+import { KEY_PURPOSES, deriveKey } from '../platform/crypto/key-derivation.ts';
 import { computeReleaseFingerprint } from '../platform/release/release-fingerprint.ts';
 import { describeServerRuntime } from '../platform/release/server-runtime.ts';
 import { loadWebBuild } from '../platform/release/web-build.ts';
@@ -78,6 +80,13 @@ export function loadSettings(env: NodeJS.ProcessEnv) {
     sessionSecret: secrets.secret
   }));
   const settings = loadServerSettings(env, { secret: secrets.secret, hostingProfile: secrets.hostingProfile });
+  /* The staging access boundary (ADR-103): required where accounts run on a hosted deployment, refused at startup if malformed. */
+  const stagingAccess = Object.freeze({
+    config: loadStagingAccessConfig(env, {
+      required: stagingAccessRequired(env, { hostingProfile: secrets.hostingProfile, accountsEnabled: settings.accountIdentity.enabled })
+    }),
+    cookieKey: deriveKey(secrets.secret, KEY_PURPOSES.STAGING_ACCESS_COOKIE)
+  });
   /* The transfer limits, in bytes; a native push's is a memory-safe ceiling under GitHub's absolute 100 MB for a non-LFS object. */
   const limits = Object.freeze({
     contentsMax: 40 * MB,
@@ -86,7 +95,7 @@ export function loadSettings(env: NodeJS.ProcessEnv) {
     uploadMax: settings.uploadMaxMb * MB,
     uploadTimeoutMs: settings.uploadTimeoutMinutes * 60 * 1000
   });
-  return Object.freeze({ secrets, evidence, snapshotSignatures, settings, limits, databaseConfigured: Boolean(settings.databaseUrl) });
+  return Object.freeze({ secrets, evidence, snapshotSignatures, settings, limits, stagingAccess, databaseConfigured: Boolean(settings.databaseUrl) });
 }
 
 export type Release = ReturnType<typeof loadRelease>;

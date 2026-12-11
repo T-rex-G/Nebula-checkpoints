@@ -46,7 +46,10 @@ export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[
   nv_identity_principals: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
   nv_external_identities: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
   nv_identity_scopes: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
-  nv_identity_scope_claims: Object.freeze(['SELECT', 'INSERT', 'UPDATE'])
+  nv_identity_scope_claims: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
+  /* A workspace and its membership are made by a sign-in and changed or ended by nobody but the owner's role (036). */
+  nv_account_workspaces: Object.freeze(['SELECT', 'INSERT']),
+  nv_account_workspace_members: Object.freeze(['SELECT', 'INSERT'])
 });
 
 export interface RuntimeRoleNames {

@@ -1,0 +1,57 @@
+name: Identity key monitor
+
+# Once a day, the trust set the deployment actually runs with -- the keys it
+# accepts Clerk session tokens under, by kid and thumbprint, and the instance
+# they are trusted for -- is compared with the keys that instance publishes
+# (ADR-102, key monitoring). A rotation not yet deployed, a retired key still
+# trusted, a key swapped under its kid, a deployment trusting another
+# instance, or either side not answering fails the run. GitHub sends a failed
+# scheduled run's notice to whoever last changed the cron line or re-enabled
+# the workflow (see the runbook). It reports only: a key is trusted or
+# dropped by a redeploy the operator makes, never by this job.
+#
+# GitHub runs scheduled workflows from the default branch only: this file
+# takes effect once it is on main. The repository is public, so its logs are
+# too: the target and the issuer come from repository secrets (masked), and
+# the job prints one line of status and counts -- no kid, thumbprint, issuer
+# or address. Neither value is a credential.
+#
+# A deployment behind the staging access boundary (ADR-103) is asked with a
+# monitor-scoped credential from the NV_KEY_MONITOR_STAGING_CREDENTIAL
+# secret: it reaches the trust set and nothing else, goes to the target only,
+# and is never printed. A planned suspension of the deployment is declared
+# in the NV_KEY_MONITOR_SUSPENDED_UNTIL repository variable (at most 35 days
+# ahead): until then a deployment that does not answer passes with a warning
+# while the provider is still checked, and one that answers fails.
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: identity-key-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.5'
+      # The tool reads only Node's own modules and the server's verifier
+      # source: nothing is installed.
+      - run: node scripts/clerk-keys.js monitor --public
+        env:
+          NV_KEY_MONITOR_TARGET: ${{ secrets.NV_KEY_MONITOR_TARGET }}
+          NV_CLERK_ISSUER: ${{ secrets.NV_KEY_MONITOR_ISSUER }}
+          NV_KEY_MONITOR_STAGING_CREDENTIAL: ${{ secrets.NV_KEY_MONITOR_STAGING_CREDENTIAL }}
+          NV_KEY_MONITOR_SUSPENDED_UNTIL: ${{ vars.NV_KEY_MONITOR_SUSPENDED_UNTIL }}

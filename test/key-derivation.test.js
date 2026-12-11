@@ -94,12 +94,17 @@ for (const purpose of purposes) {
  * change to the salt, a label, the hash or the length.
  */
 assert.strictEqual(HKDF_SALT, 'nebulaverse-x/hkdf/v1');
-assert.strictEqual(purposes.length, 13);
+assert.strictEqual(purposes.length, 14);
 assert.strictEqual(deriveKey(SECRET, KEY_PURPOSES.SESSION_CONTENT).toString('hex'),
   '76ebbbfc5985b370520be6f3b6cf2c481c998fdccff9e949dd4a17fb7cc94384');
-const everyKey = purposes.map(purpose => `${purpose}:${deriveKey(SECRET, purpose).toString('hex')}`).join('\n');
+/* The thirteen purposes of the baseline derive exactly what they always have; a purpose added later is pinned on its own. */
+const baselinePurposes = purposes.filter(purpose => purpose !== KEY_PURPOSES.STAGING_ACCESS_COOKIE);
+assert.strictEqual(baselinePurposes.length, 13);
+const everyKey = baselinePurposes.map(purpose => `${purpose}:${deriveKey(SECRET, purpose).toString('hex')}`).join('\n');
 assert.strictEqual(crypto.createHash('sha256').update(everyKey).digest('hex'),
   '595cf04e5904bb7667c913871fe530d33622718fd543bcaccae356f1b8088c0a', 'every purpose derives the key it always has');
+assert.strictEqual(deriveKey(SECRET, KEY_PURPOSES.STAGING_ACCESS_COOKIE).toString('hex'),
+  'bfa12ced2061f65c4d57e7af7485e9cf385d882a94ae124b1ad9aeae9e187d80', 'the staging access cookie key (ADR-103)');
 
 /* Reject inputs that would silently produce a usable but wrong key. */
 assert.throws(() => deriveKey('', KEY_PURPOSES.CSRF_TOKEN), /non-empty secret/);

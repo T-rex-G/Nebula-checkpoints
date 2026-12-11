@@ -66,7 +66,15 @@ export const KEY_PURPOSES = Object.freeze({
    * relation and an exact column projection -- and a grant for one must
    * not verify as a grant for the other.
    */
-  EXPOSURE_READABILITY_AUTHORIZATION: 'exposure-readability-authorization-hmac'
+  EXPOSURE_READABILITY_AUTHORIZATION: 'exposure-readability-authorization-hmac',
+  /*
+   * The cookie a browser holds after it presented a staging access
+   * credential (ADR-103): a MAC over the key id, the cookie's expiry and the
+   * credential's digest, so removing the entry or letting it expire ends
+   * every cookie it unlocked. Its own label because nothing else this server
+   * signs may pass for it.
+   */
+  STAGING_ACCESS_COOKIE: 'staging-access-cookie-hmac'
 } as const);
 
 export type KeyPurpose = (typeof KEY_PURPOSES)[keyof typeof KEY_PURPOSES];

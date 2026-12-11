@@ -15,6 +15,7 @@
  */
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { member, type Fields } from '../../../platform/values/fields.ts';
+import { githubSignInClosedRefusal } from '../domain/account-binding.ts';
 import {
   providerDisconnectPending, uniqueGuidance, type DisconnectProviderAccounts, type ProviderSession
 } from './disconnect-answers.ts';
@@ -24,6 +25,8 @@ type Fail = (res: Response, error: unknown) => unknown;
 export interface AccountRouteDeps {
   readonly accountAuth: RequestHandler;
   readonly config: { readonly enabled: boolean };
+  /* Accounts sign in with the identity provider here: a GitHub token begins nothing, and GitHub is not asked about it. */
+  readonly githubSignInClosed: boolean;
   readonly fail: Fail;
   /* The provider's own account for a credential: GitHub's /user, or the installation an App connection names. */
   providerIdentity(account: Fields): Promise<unknown>;
@@ -73,6 +76,7 @@ export function registerAccountRoutes(app: Application, deps: AccountRouteDeps):
 
   app.post('/api/login', async (req: Request, res: Response) => {
     try {
+      if (deps.githubSignInClosed) return fail(res, githubSignInClosedRefusal());
       const provider = req.body && member(req.body, 'provider');
       if (provider !== undefined && provider !== 'github') {
         return res.status(400).json({ error: 'Only GitHub accounts are supported', code: 'PROVIDER_UNSUPPORTED' });

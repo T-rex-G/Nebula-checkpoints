@@ -155,11 +155,16 @@ hold a deployment to all of these.
 
 A hosted deployment verifies and never migrates. Verifying reads and creates
 nothing, so the service's role needs no right to create a table. Deployed
-against a database one migration behind, the service stays up, `/healthz`
-stays green, and `/readyz` answers 503 with `"database": "migration-mismatch"`
-until the migration is applied. The service looks again at the first readiness
-check or request that comes fifteen seconds after a mismatch, so it needs no
-restart. The order is:
+against a database whose migrations differ from its own -- one behind, or one
+ahead -- the service stays up, `/healthz` stays green, `/readyz` answers 503
+with `"database": "migration-mismatch"`, and every API request except
+`GET /api/version` and `GET /api/account/keys` is refused 503
+`DATABASE_SCHEMA_MISMATCH` before anything is read or written (ADR-103). The
+service looks again fifteen seconds after a mismatch, so it needs no restart:
+the same requests are served once the record matches. Releases before ADR-103
+only reported the mismatch on `/readyz` and went on serving the API against
+the database; do not leave one running against a database migrated past it.
+The order is:
 
 1. Take an encrypted backup and a database branch
    ([runbook 07](runbooks/07-database-backup-restore.md)).
@@ -168,8 +173,9 @@ restart. The order is:
 3. Deploy the release at once, if it is not deployed already.
 4. Read `/readyz`: 200, `connected`, and the new migration's name.
 
-The release that was running before step 2 is refused by the migrated
-database in the same way, as soon as it reconnects. An application therefore
+A release with ADR-103 that was running before step 2 refuses its API in the
+same way once it next verifies (a reconnect, or a restart); an earlier release
+does not, and is suspended or replaced before step 2. An application therefore
 cannot be rolled back across a migration
 ([runbook 06](runbooks/06-failed-deploy-rollback.md)).
 `test/migrations-postgres.test.js` holds all of this on a real server.
@@ -367,7 +373,63 @@ The service reads the same four back each time it becomes ready and logs
 difference stops nothing. On a direct connection before the role is set, the
 one difference is `jit`.
 
+It also logs `database-transport` for the connection that made it ready: whether
+TLS carried it, the protocol and cipher, whether the server's certificate chain
+was verified (`verified`) and checked against the host name the URL names
+(`hostnameChecked`), and how the password was proven (`authentication`). With
+`SCRAM-SHA-256-PLUS` the password proof is bound to that TLS channel, so a party
+that terminated TLS in between could not have completed it. The event names no
+host, role, database or secret. Behind Neon's proxy, `pg_stat_ssl` on the compute
+sees the proxy's own connection, not this one; this event is the service's side.
+The driver names the host to TLS only when the URL gives a host name: given an
+address, it checks the certificate against `localhost`, and the event says
+`hostnameChecked: false`. Use the host name Neon gives.
+
 `/readyz` reports `optional-not-configured` when `DATABASE_URL` is intentionally absent. Basic repository functions can then use encrypted cookie sessions. When `DATABASE_URL` is configured, session storage fails closed during a Neon outage; verified live events, cross-session policies, signed snapshots, and evidence persistence also remain unavailable until readiness recovers.
+
+### Staging access boundary
+
+A deployment that signs accounts in with a development instance on a public
+address admits only operators (ADR-103). Wherever accounts run hosted the
+service refuses to start without `NV_STAGING_ACCESS`; everything except
+`GET`/`HEAD /healthz` answers 401 without a credential.
+
+- **Issue (operator, on their own machine):** `node scripts/staging-access.js issue --key-id <id> --scope full --days <1-14> --out <file>`
+  writes the credential to a new 0600 file and prints the entry. Issue a
+  `monitor` credential the same way (`--scope monitor --days <1-35>`). Keep
+  each file in a secret store; never paste a credential into chat, a ticket,
+  a URL or a log.
+- **Configure (owner):** set `NV_STAGING_ACCESS` on the service to the printed
+  entries, comma-separated (at most four). The entries are digests, not
+  credentials. A `full` entry may expire at most 14 days after the service
+  starts and a `monitor` entry 35; a longer one refuses startup.
+- **Use:** a browser opens `/__staging/unlock` and submits a `full`
+  credential, which sets an eight-hour HTTP-only cookie for this host
+  (`POST /__staging/lock` ends it). A tool sends the `x-nv-staging-token`
+  header to this host only. The monitor uses the `monitor` credential
+  (identity key monitor, below). No credential is ever accepted in a URL.
+- **Rotate:** add the new entry, move every holder to the new credential,
+  remove the old entry. **Revoke:** remove the entry; its cookies end with it.
+  **Contain:** `NV_STAGING_ACCESS=closed` admits no one but liveness; suspend
+  the service for more. Every change of the variable redeploys the service.
+- **Retire:** when accounts run on a production instance with its own
+  controls and an inbound control the plan provides, or when the service is
+  deleted.
+- **Health check:** keep `/healthz`. `/readyz` cannot pass the boundary
+  without a credential, and the API already refuses while the database is
+  not ready; read `/readyz` with the header.
+
+### Identity key monitor
+
+A deployment that signs accounts in with Clerk trusts the keys `NV_CLERK_JWKS` holds and fetches none (ADR-102). Once a day `.github/workflows/identity-key-monitor.yml` compares the trust set the deployment actually runs with -- its `GET /api/account/keys`, keys by `kid` and thumbprint, and the instance they are trusted for -- with the keys that instance publishes, and fails when they differ, when the deployment trusts another instance than the one named, or when either side does not answer.
+
+- **Set up once (owner):** two repository secrets (Settings, Secrets and variables, Actions, New repository secret): `NV_KEY_MONITOR_TARGET`, the deployment's origin (`https://<host>`, no path), and `NV_KEY_MONITOR_ISSUER`, the instance's Frontend API URL, exactly as the deployment's `NV_CLERK_ISSUER`. Neither is a credential; they are secrets so the public log never names them. The schedule runs from the default branch only: it starts once the workflow is on `main`. Until then, or to see the details, run it by hand.
+- **Who is told (owner):** GitHub sends a failed scheduled run's notice to the user who last changed the workflow's cron line or last re-enabled the workflow, not to the repository's owner as such. Once the workflow is on `main`, disable and re-enable it once (Actions, Identity key monitor, the menu) so the notices are yours, keep Actions notices on for failed workflows (Settings, Notifications, System, Actions), and run it by hand once to see a run end as expected.
+- **Behind the staging access boundary (owner):** add a third repository secret, `NV_KEY_MONITOR_STAGING_CREDENTIAL`, holding a `monitor`-scoped credential (35 days at most; renew it before it expires, or the monitor fails with `deployment-refused`). It reaches the trust set and nothing else, is sent to the target only and is never printed. To suspend the deployment on purpose, set the repository variable `NV_KEY_MONITOR_SUSPENDED_UNTIL` to an ISO 8601 time at most 35 days ahead: until then a deployment that does not answer passes with a warning while the provider is still checked, one that answers fails (`suspension-contradicted`), and once it passes silence fails again. Remove the variable when the deployment is back.
+- **What it does not catch:** a run GitHub delays or skips under load, and a schedule GitHub disables because the public repository had no activity for 60 days (it says so on the workflow's page). Neither fails a run, so neither notifies anyone: the monitor is operational only while its runs keep appearing. Look at the workflow's page when you look at the deployment, and re-enable it if it was disabled.
+- **By hand (operator):** `NV_KEY_MONITOR_TARGET=<origin> NV_CLERK_ISSUER=<issuer> node scripts/clerk-keys.js monitor` prints the full report: each side's keys by `kid` and thumbprint and what differs. `--public` prints the one line the workflow prints.
+- **What a failure means:** `missing` -- the instance signs with a key the deployment does not trust yet: add it (`clerk-keys.js print`) and redeploy before sign-ins fail. `retired` -- the deployment still trusts a key the instance no longer serves: remove it and redeploy, or record the owner's overlap for this rotation (`--overlap-until`). `mismatch` -- a `kid` the deployment trusts names other key material at the instance: treat as a possible compromise, remove the key and redeploy, and sign the affected accounts out. `issuer-mismatch` -- the deployment trusts keys for another instance than the secret names: one of the two is wrong; until both name the same instance the trust set is not being watched. `deployment-unreachable` -- the deployment did not answer with its set (asleep beyond the wait, suspended, or not in accounts mode). `deployment-refused` -- the staging access boundary refused the monitor: its credential is missing, expired or revoked; issue a new `monitor` credential. `suspended` -- a declared suspension is in force (a warning, not a failure). `suspension-contradicted` -- the deployment answers while declared suspended: either it is running when it should not be, or the variable is stale. `unreachable`/`invalid` -- the instance's key set could not be read. `unconfigured` -- a secret is missing.
+- **It never changes anything:** no key is added, removed or trusted by the monitor; every change is a redeploy the operator makes.
 
 ## 5. Connect GitHub live events
 

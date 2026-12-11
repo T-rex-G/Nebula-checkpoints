@@ -67,6 +67,8 @@ export function registerOAuthRoutes(app: Application, deps: OAuthRouteDeps): voi
     try {
       const state = deps.getCookie(req, 'nv_oauth');
       if (!req.query.code || !state || req.query.state !== state) return abandon('state_mismatch');
+      /* Without a client there is no exchange to finish: nothing is sent to GitHub, and the reader returns to the application. */
+      if (!deps.oauth.clientId) return abandon('sign_in_unavailable');
       const tr = await deps.fetch('https://github.com/login/oauth/access_token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

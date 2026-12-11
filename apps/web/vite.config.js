@@ -42,7 +42,15 @@ export default defineConfig({
     cssMinify: false,
     reportCompressedSize: false,
     /* A bundled library's licence travels with its code; source commentary does not. */
-    rolldownOptions: { output: { comments: { legal: true, annotation: false, jsdoc: false } } }
+    /*
+     * Two pages: the application, and the account page (ADR-102), which the
+     * server serves at /account with a policy of its own and only where the
+     * deployment signs accounts in. The application's entry keeps its name.
+     */
+    rolldownOptions: {
+      input: { index: path.join(import.meta.dirname, 'index.html'), account: path.join(import.meta.dirname, 'account.html') },
+      output: { comments: { legal: true, annotation: false, jsdoc: false } }
+    }
   },
   plugins: [{
     /*

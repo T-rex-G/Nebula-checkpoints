@@ -24,6 +24,12 @@
  * ended session. Without a database there is no directory, and an account is
  * served only if its key is the one its provider ids derive. The alpha's
  * session is its tester's, through the alpha's own tables.
+ *
+ * Where accounts sign in with the identity provider (G1a), there is no
+ * provider session at all: none is read, whatever cookie the request
+ * carries -- one a deployment with GitHub sign-in wrote on the same database
+ * included -- and none is written, so no route behind these sessions opens
+ * for a GitHub credential. It is the server's refusal, not the page's.
  */
 import { randomBytes } from 'node:crypto';
 import { read, type Fields } from '../../../platform/values/fields.ts';
@@ -32,6 +38,7 @@ import {
   PRINCIPAL_ID, type AccountLike, type ScopeStanding, type SessionAccounts
 } from '../domain/account-identity.ts';
 import { recomputeHostedSessionMutation, type HostedSession } from '../domain/hosted-session-merge.ts';
+import { githubSignInClosedRefusal } from '../domain/account-binding.ts';
 
 /* The session the request read in the hosted alpha, and the store's revision of it, kept on the request for its write. */
 export const HOSTED_SESSION_BASE = Symbol('hosted provider session base');
@@ -66,6 +73,8 @@ export interface ProviderSessionDeps {
   readonly ready: () => Promise<boolean>;
   readonly pool: () => Queryable;
   readonly config: { readonly enabled: boolean };
+  /* Accounts sign in with the identity provider here, and GitHub sign-in is closed: no provider session is read or written. */
+  readonly githubSignInClosed: boolean;
   readonly privacyStore: {
     readHostedProviderSession(input: { testerId: string; sessionId: string }): Promise<OwnedSession>;
     mutateHostedProviderSession(input: { testerId: string; sessionId: string; mutate(current: Session): Session }): Promise<OwnedSession>;
@@ -151,6 +160,7 @@ export function createProviderSessions(deps: ProviderSessionDeps) {
   const cookieOf = (req: SessionRequest) => unseal(readCookie(req, 'nv_session') || '') as { sid?: unknown; [field: string]: unknown } | null;
 
   async function setSession(req: SessionRequest, res: SessionResponse, input: unknown, { createNew = false } = {}): Promise<void> {
+    if (deps.githubSignInClosed) throw githubSignInClosedRefusal();
     const data = persistedSession(input) as Session;
     if (databaseConfigured) {
       if (!(await deps.ready())) throw failure('Session database is temporarily unavailable', { status: 503 });
@@ -260,6 +270,7 @@ export function createProviderSessions(deps: ProviderSessionDeps) {
     const supported = (session: Session | null) => (retainRetiredAccounts && session && holdsAccounts(session) && session.accounts.length
       ? session
       : githubSession(session));
+    if (deps.githubSignInClosed) return null;
     const s = cookieOf(req);
     if (!s) return null;
     if (databaseConfigured && !s.sid) return null;

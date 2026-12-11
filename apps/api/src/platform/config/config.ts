@@ -183,3 +183,58 @@ export function loadGithubAppConfig(env: Environment = process.env, options: { r
   });
 }
 
+
+/*
+ * How accounts sign in: off, or with Clerk (G1a). Off is the default and
+ * registers nothing. With Clerk the deployment names its instance, the
+ * origins a token may be minted for and the instance's public keys, and keeps
+ * accounts in PostgreSQL. G1a signs in with a development instance only: a
+ * production instance is a later gate's decision, not a setting. Accounts
+ * and the invitation alpha are not run together.
+ */
+export interface AccountIdentityConfig {
+  readonly enabled: boolean;
+  readonly provider: 'clerk' | null;
+  readonly issuer: string;
+  readonly authorizedParties: readonly string[];
+  /* The instance's JSON Web Key Set, as JSON; the verifier refuses a set it could not verify safely with. */
+  readonly keys: string;
+  /* The instance's publishable key, for the sign-in page; public by design. */
+  readonly publishableKey: string;
+}
+
+export function loadAccountIdentityConfig(env: Environment = process.env, options: { readonly databaseUrl?: unknown; readonly alphaMode?: unknown } = {}): AccountIdentityConfig {
+  const provider = String(env.NV_IDENTITY_PROVIDER || 'off').trim().toLowerCase();
+  if (!['off', 'clerk'].includes(provider)) throw new Error('NV_IDENTITY_PROVIDER must be off or clerk');
+  if (provider === 'off') {
+    return Object.freeze({ enabled: false, provider: null, issuer: '', authorizedParties: Object.freeze([]), keys: '', publishableKey: '' });
+  }
+  if (!String(options.databaseUrl || '').trim()) throw new Error('Accounts signed in with Clerk require PostgreSQL DATABASE_URL');
+  if (options.alphaMode === 'invite') throw new Error('Accounts signed in with Clerk are not run with the invitation alpha: set NV_ALPHA_ACCESS_MODE=off');
+  const issuer = String(env.NV_CLERK_ISSUER || '').trim();
+  let issuerUrl: URL | null = null;
+  try { issuerUrl = new URL(issuer); } catch { issuerUrl = null; }
+  if (!issuerUrl || issuerUrl.protocol !== 'https:' || issuerUrl.origin !== issuer || !/^[a-z0-9-]+\.clerk\.accounts\.dev$/.test(issuerUrl.host)) {
+    throw new Error('NV_CLERK_ISSUER must be a Clerk development instance\'s Frontend API URL, https://<instance>.clerk.accounts.dev');
+  }
+  const authorizedParties = String(env.NV_CLERK_AUTHORIZED_PARTIES || '').split(',').map(part => part.trim()).filter(Boolean);
+  if (authorizedParties.length === 0 || authorizedParties.length > 8) {
+    throw new Error('NV_CLERK_AUTHORIZED_PARTIES must name the deployment\'s own origins, comma-separated');
+  }
+  for (const party of authorizedParties) {
+    let url: URL | null = null;
+    try { url = new URL(party); } catch { url = null; }
+    if (!url || url.origin !== party || !['https:', 'http:'].includes(url.protocol)) {
+      throw new Error(`NV_CLERK_AUTHORIZED_PARTIES names an origin, as a browser sends it: ${party}`);
+    }
+  }
+  const keys = String(env.NV_CLERK_JWKS || '').trim();
+  if (!keys) throw new Error('NV_CLERK_JWKS must hold the instance\'s JSON Web Key Set');
+  const publishableKey = String(env.NV_CLERK_PUBLISHABLE_KEY || '').trim();
+  if (publishableKey) {
+    const match = /^pk_test_([A-Za-z0-9+/=_-]+)$/.exec(publishableKey);
+    const host = match ? Buffer.from(match[1] ?? '', 'base64').toString('utf8').replace(/\$$/, '') : '';
+    if (host !== issuerUrl.host) throw new Error('NV_CLERK_PUBLISHABLE_KEY must be the development instance\'s own publishable key');
+  }
+  return Object.freeze({ enabled: true, provider: 'clerk', issuer, authorizedParties: Object.freeze(authorizedParties), keys, publishableKey });
+}

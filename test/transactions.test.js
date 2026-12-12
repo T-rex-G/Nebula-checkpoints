@@ -22,7 +22,7 @@
 const assert = require('node:assert/strict');
 const { serverModule } = require('./helpers/server-module');
 const {
-  withTransaction, withConnection, commitOutcomeUnknown, refusedByServer: commitRolledBack, failureCode
+  withTransaction, withConnection, commitOutcomeUnknown, commitRolledBack, failureCode
 } = serverModule('apps/api/src/platform/persistence/transactions.ts');
 
 /* An answer the server gave: a SQLSTATE at a severity. */

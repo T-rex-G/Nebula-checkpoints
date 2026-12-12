@@ -18,19 +18,24 @@ import { errorCode, type QueryOutcome, type Queryable } from './queryable.ts';
  * whatever it is given back unless release(true) tells it to close it.
  *
  * So a connection goes back to the pool only when its state is known: its
- * transaction ended by an answered COMMIT or ROLLBACK, and the driver's last
- * word from the server says the session is idle. Anything else closes it,
- * and the pool opens a fresh one. Closing loses nothing a caller can use and
- * costs one new connection; keeping a doubtful one can cost another tenant's
- * data. Nothing here retries: a COMMIT that went unanswered may have
- * committed, and only the caller knows whether doing the work again is safe.
+ * transaction ended by an answered COMMIT or ROLLBACK, nothing it was sent is
+ * still unanswered, and the server's last word says the session is idle.
+ * Anything else closes it, and the pool opens a fresh one. Closing loses
+ * nothing a caller can use and costs one new connection; keeping a doubtful
+ * one can cost another tenant's data. Nothing here retries: a COMMIT whose
+ * answer does not prove it rolled back may have committed, and only the
+ * caller knows whether doing the work again is safe.
  */
 
 /*
  * A client as it is checked out of the pool: pg-pool's release(destroy)
- * closes it instead of giving it back, and pg's status says whether its
- * session is idle ('I'), in a transaction ('T') or in a failed one ('E').
- * A store's own narrower type (queryable.ts) is one of these.
+ * closes it instead of giving it back, and getTransactionStatus() is the
+ * session's transaction status by the server's last answer -- idle ('I'), in
+ * a transaction ('T'), in a failed one ('E') -- or null where the client
+ * cannot say. Every client of the service's pools has it (pg 8.22). It is
+ * optional here only because a store's own narrower type (queryable.ts) is
+ * one of these: a client without it cannot show its session idle, so it is
+ * closed, never given back.
  */
 export interface CheckedOutClient extends Queryable {
   release(destroy?: boolean): void;
@@ -73,10 +78,12 @@ export type DiscardReason =
   | 'rollback-failed'
   /* The driver's last word from the server is that the session is in a transaction. */
   | 'transaction-open'
-  /* COMMIT got no answer: the transaction may or may not have committed. */
+  /* COMMIT's answer does not prove it rolled back: the transaction may or may not have committed. */
   | 'commit-outcome-unknown'
   /* Work on a plain checkout failed: whether a query of it is still running is unknown. */
-  | 'checkout-failed';
+  | 'checkout-failed'
+  /* The session's state cannot be read: a statement is still unanswered, or the client gives no status. */
+  | 'status-unknown';
 
 /* What is reported when a connection is closed for one of those reasons: a kind and a code, never a message, a value or a statement. */
 export interface ConnectionDiscard {
@@ -89,11 +96,11 @@ export interface ConnectionDiscard {
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const SYSTEM_CODE = /^E[A-Z0-9_]{2,30}$/;
 
-/* The failures whose COMMIT went unanswered: the write may have happened. */
+/* The COMMIT failures that do not prove the transaction rolled back: the write may have happened. */
 const unknownCommits = new WeakSet<object>();
 
 /*
- * Whether this failure is a COMMIT the server never answered: the work may
+ * Whether this failure is a COMMIT whose outcome is unknown: the work may
  * have committed. A caller must not treat it as proof that nothing was
  * written, and must not repeat non-idempotent work because of it.
  */
@@ -102,14 +109,27 @@ export function commitOutcomeUnknown(error: unknown): boolean {
 }
 
 /*
- * The server's own refusal of a statement, answered with an error the session
- * survives: a SQLSTATE at severity ERROR. A FATAL or PANIC answer ends the
- * session, and a failure with no SQLSTATE (a client-side timeout, a lost
- * connection) was never answered at all.
+ * The failures of COMMIT that prove it rolled back. PostgreSQL commits at the
+ * commit record (xact.c, CommitTransaction). What runs before it can fail the
+ * COMMIT, and then nothing was committed: deferred constraints and constraint
+ * triggers (class 23, and a trigger's own RAISE, P0001), the statements those
+ * triggers run (a deadlock, 40P01; a lock_timeout, 55P03) and the
+ * serializable check (40001). An error raised after the commit record is,
+ * in PostgreSQL's words, "too late to abort the transaction": the client is
+ * told ERROR about a transaction that committed. So an error answering
+ * COMMIT is read as a rollback only for these codes, which nothing after the
+ * commit record raises -- never for a code that says the outcome is unknown
+ * (08007, 40003), a connection or protocol failure (class 08), a session
+ * ended or cancelled (class 57), an internal or system error (XX, 58), a
+ * failure with no SQLSTATE (a client-side timeout, a lost connection), or a
+ * severity other than ERROR.
  */
-export function refusedByServer(error: unknown): boolean {
+const ROLLED_BACK = /^(?:23[0-9A-Z]{3}|40001|40P01|55P03|P0001)$/;
+
+/* Whether this failure of COMMIT proves the transaction rolled back (above). */
+export function commitRolledBack(error: unknown): boolean {
   const code = errorCode(error);
-  return typeof code === 'string' && SQLSTATE.test(code)
+  return typeof code === 'string' && ROLLED_BACK.test(code)
     && typeof error === 'object' && error !== null && Reflect.get(error, 'severity') === 'ERROR';
 }
 
@@ -130,18 +150,24 @@ function report(reason: DiscardReason, operation: string, error: unknown): void 
 }
 
 /*
- * The driver's last word from the server on the session's transaction: 'I'
- * idle, 'T' in one, 'E' in a failed one; null where it cannot say. It is
- * current once a statement has succeeded; a statement's failure is delivered
- * before the server's next word, so after one it may still be the last.
+ * The session's transaction status by the server's last answer -- 'I' idle,
+ * 'T' in a transaction, 'E' in a failed one -- or null where that answer is
+ * not the last word. pg (8.22) records the status at each ReadyForQuery and
+ * keeps it while a statement is outstanding: one whose query_timeout fired is
+ * still running on the server, a query queued behind it was never sent, and a
+ * statement's failure is delivered before the server's next word. pg's
+ * readyForQuery is false all that time, so a status read then is not
+ * trusted. A client that gives no status (a fake, a JavaScript caller) gives
+ * null.
  */
 function transactionStatus(client: CheckedOutClient): string | null {
+  if (Reflect.get(client, 'readyForQuery') === false) return null;
   return typeof client.getTransactionStatus === 'function' ? client.getTransactionStatus() : null;
 }
 
 /* A connection out of the pool, given back or closed exactly once. */
 interface Custody {
-  /* Gives it back if the driver says the session is idle; closes it otherwise. */
+  /* Gives it back if the session is shown idle with nothing outstanding; closes it otherwise. */
   keep(): void;
   /* Closes it, and says why. */
   discard(reason: DiscardReason, error?: unknown): void;
@@ -160,12 +186,12 @@ function custody(client: CheckedOutClient, operation: string): Custody {
     keep() {
       if (!settle()) return;
       const status = transactionStatus(client);
-      if (status !== null && status !== 'I') {
-        report('transaction-open', operation, undefined);
-        client.release(true);
+      if (status === 'I') {
+        client.release();
         return;
       }
-      client.release();
+      report(status === null ? 'status-unknown' : 'transaction-open', operation, undefined);
+      client.release(true);
     },
     discard(reason, error) {
       if (!settle()) return;
@@ -211,11 +237,13 @@ function abortedTransaction(operation: string): Error {
  *     swallowed a statement's error): PostgreSQL answers its COMMIT with
  *     ROLLBACK, not an error, so a 25P02 failure is thrown, never the work's
  *     value as if it had committed.
- *   - COMMIT is refused by the server (a serialization failure, a deferred
- *     constraint): it rolled back; the failure is thrown, and the connection
- *     is kept once a ROLLBACK is answered.
- *   - COMMIT goes unanswered: the outcome is unknown, the failure is marked
- *     so (commitOutcomeUnknown) and thrown, and the connection is closed.
+ *   - COMMIT fails in a way that proves it rolled back (commitRolledBack: a
+ *     deferred constraint, a serialization failure): the failure is thrown,
+ *     and the connection is kept once a ROLLBACK is answered.
+ *   - COMMIT fails any other way -- unanswered, or answered by an error that
+ *     does not prove a rollback: the outcome is unknown, the failure is
+ *     marked so (commitOutcomeUnknown) and thrown, and the connection is
+ *     closed.
  */
 export async function withTransaction<T, C extends CheckedOutClient = CheckedOutClient>(pool: Checkouts<C>, work: (client: C) => Promise<T>, options: TransactionOptions = {}): Promise<T> {
   const operation = options.operation ?? 'transaction';
@@ -241,7 +269,7 @@ export async function withTransaction<T, C extends CheckedOutClient = CheckedOut
   try {
     committed = await client.query('COMMIT');
   } catch (error) {
-    if (refusedByServer(error)) {
+    if (commitRolledBack(error)) {
       await abandon(client, held);
       throw error;
     }
@@ -258,8 +286,9 @@ export async function withTransaction<T, C extends CheckedOutClient = CheckedOut
 /*
  * Runs work that needs one connection for several statements but no
  * transaction of its own. The connection is given back only if the work
- * succeeded and the session is idle: a failure may have left a statement
- * running on it, so it is closed.
+ * succeeded and the session is idle with nothing outstanding: a failure, or
+ * a failure the work caught and let pass (a statement whose client-side
+ * timeout fired is still running on the server), closes it.
  */
 export async function withConnection<T, C extends CheckedOutClient = CheckedOutClient>(pool: Checkouts<C>, work: (client: C) => Promise<T>, options: CheckoutOptions = {}): Promise<T> {
   const operation = options.operation ?? 'checkout';

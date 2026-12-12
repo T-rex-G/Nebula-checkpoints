@@ -145,7 +145,7 @@ assert.deepEqual(violations, [], `transactions and checkouts outside transaction
 
 /* 3. The module the rule names is there, with what the stores use. */
 const contract = require(path.join(ROOT, TRANSACTIONS));
-for (const name of ['withTransaction', 'withConnection', 'commitOutcomeUnknown', 'refusedByServer', 'failureCode']) assert.equal(typeof contract[name], 'function', name);
+for (const name of ['withTransaction', 'withConnection', 'commitOutcomeUnknown', 'commitRolledBack', 'failureCode']) assert.equal(typeof contract[name], 'function', name);
 
 process.exitCode = 0;
 console.log(`transaction safety guard: ${files.length} server sources hold the rule; ${examples.length} examples caught as expected`);

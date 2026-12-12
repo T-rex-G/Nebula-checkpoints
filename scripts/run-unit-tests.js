@@ -56,6 +56,7 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/multi-instance-contract.test.js': 'test:multi-instance',
   'test/session-account-selection-server.test.js': 'test:multi-instance',
   'test/transaction-safety-postgres.test.js': 'test:multi-instance',
+  'test/transaction-outcome-postgres.test.js': 'test:multi-instance',
   'test/workspace-security-posture-postgres.test.js': 'test:code-audit-history'
 });
 

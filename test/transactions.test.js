@@ -7,10 +7,14 @@
  *
  * What is held, path by path:
  *   - the connection is given back or closed exactly once, and given back
- *     only when its transaction's end was answered and the session is idle;
+ *     only when its transaction's end was answered, nothing it was sent is
+ *     unanswered, and the session is shown idle -- a client that cannot show
+ *     it is closed;
  *   - the primary failure is thrown as it was, never a cleanup's;
- *   - a COMMIT the server refused is a failure that rolled back; one it never
- *     answered is marked as of unknown outcome, and nothing is retried;
+ *   - a COMMIT failure is read as a rollback only for the codes PostgreSQL
+ *     raises before the commit record; any other -- unanswered, or an ERROR
+ *     such as 08007 or 40003 -- is marked as of unknown outcome, and nothing
+ *     is retried;
  *   - what is reported about a closed connection names a kind and a code,
  *     never a message, a value or a statement.
  */
@@ -18,7 +22,7 @@
 const assert = require('node:assert/strict');
 const { serverModule } = require('./helpers/server-module');
 const {
-  withTransaction, withConnection, commitOutcomeUnknown, refusedByServer, failureCode
+  withTransaction, withConnection, commitOutcomeUnknown, refusedByServer: commitRolledBack, failureCode
 } = serverModule('apps/api/src/platform/persistence/transactions.ts');
 
 /* An answer the server gave: a SQLSTATE at a severity. */
@@ -27,15 +31,22 @@ const serverError = (code, severity = 'ERROR', message = 'refused') => Object.as
 /*
  * A pool of one connection that answers as the script says. Each statement
  * the script names is answered by its function: resolve, or throw. The
- * session's status follows what was answered, as the driver's does.
+ * session's status follows what was answered, as the driver's does, and
+ * readyForQuery is false while a statement is outstanding: once one is left
+ * unanswered (outstanding: true), each later statement waits behind it and
+ * times out unsent, as pg's queue does.
  */
 function scriptedPool(script = {}) {
   const sent = [];
   const releases = [];
   let status = 'I';
+  let outstanding = false;
   const client = {
+    get readyForQuery() { return !outstanding; },
     async query(text) {
+      if (outstanding) throw new Error('Query read timeout');
       sent.push(text);
+      if (script.leaveUnanswered === text) { outstanding = true; throw new Error('Query read timeout'); }
       const key = /^BEGIN/.test(text) ? 'BEGIN' : text;
       const answer = script[key];
       if (answer) {
@@ -159,6 +170,37 @@ process.exitCode = 1;
       assert.deepEqual(db.releases, ['closed']);
     }
 
+    /*
+     * 8b. COMMIT answered at severity ERROR with a code that does not prove a
+     * rollback: an error after the commit record ("too late to abort"), or
+     * one that says the outcome is unknown. Never read as "rolled back":
+     * marked unknown, closed, no ROLLBACK sent to make it look settled.
+     */
+    {
+      for (const code of ['08007', '40003', '08006', '08P01', 'XX000', '53200', '58030', '57014', '57P01', '42501']) {
+        const before = reports.records.length;
+        const ambiguous = serverError(code);
+        const db = scriptedPool({ COMMIT: async ({ set }) => { set('I'); throw ambiguous; } });
+        await assert.rejects(withTransaction(db.pool, async () => 'ok', { operation: 'fixture' }), error => error === ambiguous);
+        assert.equal(commitOutcomeUnknown(ambiguous), true, `${code} at COMMIT does not prove a rollback`);
+        assert.deepEqual(db.sent, ['BEGIN', 'COMMIT'], `${code}: nothing is sent after it`);
+        assert.deepEqual(db.releases, ['closed'], `${code}: the connection is closed`);
+        assert.deepEqual(reports.records.slice(before).map(({ reason, code: reported }) => ({ reason, code: reported })), [{ reason: 'commit-outcome-unknown', code }]);
+      }
+    }
+
+    /* 8c. The codes that prove it rolled back, each as PostgreSQL raises it before the commit record: thrown as they were, the connection kept. */
+    {
+      for (const code of ['23505', '23503', '23514', '23P01', '40001', '40P01', '55P03', 'P0001']) {
+        const refused = serverError(code);
+        const db = scriptedPool({ COMMIT: async () => { throw refused; } });
+        await assert.rejects(withTransaction(db.pool, async () => 'ok'), error => error === refused);
+        assert.equal(commitOutcomeUnknown(refused), false, `${code} at COMMIT rolled back`);
+        assert.deepEqual(db.sent, ['BEGIN', 'COMMIT', 'ROLLBACK']);
+        assert.deepEqual(db.releases, ['kept']);
+      }
+    }
+
     /* 9. The work swallowed a statement's error and returned: the transaction had failed; never reported committed. */
     {
       const db = scriptedPool({ failInside: true });
@@ -199,13 +241,47 @@ process.exitCode = 1;
       assert.deepEqual(db.sent, []);
     }
 
-    /* 12. A client that cannot report its status (a fake): an answered ROLLBACK or COMMIT is enough. */
+    /*
+     * 12. A client that cannot report its status, or reports none: an answered
+     * COMMIT or ROLLBACK does not show the session idle, so it is closed --
+     * the outcome stands, only the connection is not kept.
+     */
     {
+      const before = reports.records.length;
       const releases = [];
       const blind = { connect: async () => ({ query: async () => ({ rows: [] }), release: destroy => releases.push(destroy === true) }) };
       assert.equal(await withTransaction(blind, async () => 'ok'), 'ok');
-      await assert.rejects(withTransaction(blind, async () => { throw new Error('x'); }));
-      assert.deepEqual(releases, [false, false]);
+      await assert.rejects(withTransaction(blind, async () => { throw new Error('x'); }), /x/);
+      assert.equal(await withConnection(blind, async () => 'read'), 'read');
+      const silent = { connect: async () => ({ query: async () => ({ rows: [] }), release: destroy => releases.push(destroy === true), getTransactionStatus: () => null }) };
+      assert.equal(await withTransaction(silent, async () => 'ok'), 'ok');
+      assert.deepEqual(releases, [true, true, true, true]);
+      assert.deepEqual(reports.records.slice(before).map(record => record.reason), ['status-unknown', 'status-unknown', 'status-unknown', 'status-unknown']);
+    }
+
+    /*
+     * 12b. A statement left unanswered and let pass (its client-side timeout
+     * caught by the work): the server may still be running it, and anything
+     * sent after it waits behind it. The status the driver last heard is not
+     * the last word: closed, on a plain checkout as in a transaction.
+     */
+    {
+      const before = reports.records.length;
+      const read = scriptedPool({ leaveUnanswered: 'SELECT slow' });
+      assert.equal(await withConnection(read.pool, async client => {
+        await client.query('SELECT slow').catch(() => {});
+        return 'ready, settings unread';
+      }, { operation: 'fixture' }), 'ready, settings unread');
+      assert.deepEqual(read.releases, ['closed'], 'a checkout with a statement outstanding is never given back');
+      const written = scriptedPool({ leaveUnanswered: 'UPDATE slow' });
+      const failed = await withTransaction(written.pool, async client => {
+        await client.query('UPDATE slow').catch(() => {});
+        return 'looks fine';
+      }, { operation: 'fixture' }).then(() => null, error => error);
+      assert.ok(failed, 'a COMMIT queued behind an unanswered statement is not answered');
+      assert.equal(commitOutcomeUnknown(failed), true);
+      assert.deepEqual(written.releases, ['closed']);
+      assert.deepEqual(reports.records.slice(before).map(record => record.reason), ['status-unknown', 'commit-outcome-unknown']);
     }
 
     /* 13. A plain checkout: kept on success when idle; closed on failure; closed on purpose without a report. */
@@ -233,15 +309,21 @@ process.exitCode = 1;
       }
     }
 
-    /* 15. Classification: the server's refusal only at severity ERROR; codes, never messages. */
+    /* 15. Classification: a rollback only for the codes raised before the commit record, only at severity ERROR; codes, never messages. */
     {
-      assert.equal(refusedByServer(serverError('40001')), true);
-      assert.equal(refusedByServer(serverError('23505')), true);
-      assert.equal(refusedByServer(serverError('57P01', 'FATAL')), false);
-      assert.equal(refusedByServer(serverError('XX000', 'PANIC')), false);
-      assert.equal(refusedByServer(new Error('Query read timeout')), false);
-      assert.equal(refusedByServer(Object.assign(new Error('x'), { code: 'GOVERNANCE_DENIED', severity: 'ERROR' })), false);
-      assert.equal(refusedByServer(null), false);
+      for (const code of ['23505', '23503', '23514', '23P01', '23000', '40001', '40P01', '55P03', 'P0001']) assert.equal(commitRolledBack(serverError(code)), true, code);
+      for (const code of ['08007', '40003', '08000', '08003', '08006', '08P01', '40000', '40002', '57014', '57P01', '57P02', '57P05', '25P02', '25P03', 'XX000', 'XX001', '53100', '53200', '58030', '42501', '42P01', '0A000', 'P0004']) {
+        assert.equal(commitRolledBack(serverError(code)), false, code);
+      }
+      assert.equal(commitRolledBack(serverError('23505', 'FATAL')), false, 'a session that ended is not a refusal');
+      assert.equal(commitRolledBack(serverError('40001', 'FEHLER')), false, 'a severity the server localized is not read as ERROR');
+      assert.equal(commitRolledBack(serverError('57P01', 'FATAL')), false);
+      assert.equal(commitRolledBack(serverError('XX000', 'PANIC')), false);
+      assert.equal(commitRolledBack(Object.assign(new Error('x'), { code: '23505' })), false, 'no severity, no proof');
+      assert.equal(commitRolledBack(new Error('Query read timeout')), false);
+      assert.equal(commitRolledBack(Object.assign(new Error('x'), { code: 'GOVERNANCE_DENIED', severity: 'ERROR' })), false);
+      assert.equal(commitRolledBack(Object.assign(new Error('x'), { code: '23505x', severity: 'ERROR' })), false);
+      assert.equal(commitRolledBack(null), false);
       assert.equal(failureCode(serverError('40001')), '40001');
       assert.equal(failureCode(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })), 'ECONNRESET');
       assert.equal(failureCode(new Error('Query read timeout')), 'query-timeout');

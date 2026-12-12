@@ -270,6 +270,8 @@ try {
     'apps/api/src/modules/github-provider',
     'apps/api/src/modules/identity-access',
     'apps/api/src/platform/persistence/queryable.ts',
+    /* Its stores' transactions run through the one module that decides what becomes of a connection (ADR-104). */
+    'apps/api/src/platform/persistence/transactions.ts',
     /* GitHub's answers about references are read with the platform's field helpers. */
     'apps/api/src/platform/values/fields.ts',
     /* Identity and access's index also carries its HTTP routes, which read text, the single-use guard and the security foundation. */

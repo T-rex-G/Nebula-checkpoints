@@ -35,6 +35,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { IDENTITY_KEY } from '../../../../../../packages/contracts/src/ids.ts';
 import type { PoolClient, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import { read } from '../../../platform/values/fields.ts';
 import { PRINCIPAL_ID, type ProviderSubject, type ScopeStanding } from '../domain/account-identity.ts';
 
@@ -164,19 +165,9 @@ export function createIdentityDirectory(deps: IdentityDirectoryDeps) {
   const newPrincipalId = deps.newPrincipalId || randomUUID;
   const newScopeKey = deps.newScopeKey || (() => randomBytes(32).toString('hex'));
 
-  async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await deps.pool().connect();
-    try {
-      await client.query('BEGIN');
-      const value = await work(client);
-      await client.query('COMMIT');
-      return value;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+  /* A connection whose transaction cannot be shown ended is closed, never given back (transactions.ts). */
+  function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    return withTransaction(deps.pool(), work, { operation: 'identity-directory' });
   }
 
   function record(client: { query: PoolClient['query'] }, kind: string, actor: string, principalId: string | null, scopeKey: string | null, detail: Readonly<Record<string, unknown>> = {}) {

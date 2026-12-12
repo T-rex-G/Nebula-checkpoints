@@ -54,7 +54,8 @@
  * a query that forgot.
  */
 import { randomUUID } from 'node:crypto';
-import type { PoolClient, Queryable, Row } from '../../../platform/persistence/queryable.ts';
+import type { PoolClient, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import { read } from '../../../platform/values/fields.ts';
 import { PRINCIPAL_ID } from '../domain/account-identity.ts';
 import {
@@ -96,14 +97,10 @@ const REPLACED = `'-infinity'::timestamptz`;
 /* The single-use guard's key for a provider session's sign-out mark. A token never holds a unit separator, so no token's key is one of these. */
 const signedOutKey = (principalId: string, providerSession: string) => guardKeyFor('account-token', `signed-out\u001f${principalId}\u001f${providerSession}`);
 
-/* A connection of the pool that can be closed instead of given back, as the driver's release(destroy) does. */
-export interface AccountSessionClient extends PoolClient {
-  release(destroy?: boolean): void;
-}
+/* A connection of the pool, given back or closed by transactions.ts. */
+export type AccountSessionClient = PoolClient;
 
-export interface AccountSessionPool extends Queryable {
-  connect(): Promise<AccountSessionClient>;
-}
+export type AccountSessionPool = TransactionalPool;
 
 export interface AccountSessionDeps {
   readonly pool: () => AccountSessionPool;
@@ -191,23 +188,11 @@ export function createAccountSessions(deps: AccountSessionDeps) {
   /*
    * One transaction on one connection. The principal is set for the
    * transaction alone, so a commit or a rollback clears it. A connection
-   * whose rollback failed may still be inside the transaction, its principal
-   * set: it is closed rather than given back to the pool.
+   * whose transaction cannot be shown ended may still be inside it, its
+   * principal set: it is closed rather than given back (transactions.ts).
    */
-  async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await deps.pool().connect();
-    let unsettled = false;
-    try {
-      await client.query('BEGIN');
-      const value = await work(client);
-      await client.query('COMMIT');
-      return value;
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { unsettled = true; }
-      throw error;
-    } finally {
-      client.release(unsettled);
-    }
+  function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    return withTransaction(deps.pool(), work, { operation: 'account-sessions' });
   }
 
   const WORKSPACE_OF = `SELECT w.workspace_id, w.kind, m.role, w.created_at

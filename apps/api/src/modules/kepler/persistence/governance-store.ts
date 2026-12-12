@@ -5,6 +5,7 @@ import {
 } from '../domain/governance-model.ts';
 import { simulatePolicyImpact } from '../domain/governance-simulation.ts';
 import type { PoolClient, Queryable, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import type { RepositoryScope } from '../../../../../../packages/contracts/src/scope.ts';
 import {
   translateDatabaseError, normalizeIdempotencyKey, requiredText, sha256Stable, rowsOf, type GovernanceStoreOptions,
@@ -66,17 +67,10 @@ export class GovernanceStore {
   }
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
     try {
-      await client.query('BEGIN');
-      const value = await work(client);
-      await client.query('COMMIT');
-      return value;
+      return await withTransaction(this.pool, work, { operation: 'governance' });
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
       throw translateDatabaseError(error);
-    } finally {
-      client.release();
     }
   }
 

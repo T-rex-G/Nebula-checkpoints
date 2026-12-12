@@ -25,6 +25,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { fieldsOf, isFields, listOf, read } from '../../../platform/values/fields.ts';
 import type { QueryOutcome, Queryable, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import { DEFAULT_SLA, clockOf, slaOf } from '../../kepler/index.ts';
 import { assertAuditActive } from '../domain/audit-cancellation.ts';
 import { productionTier } from '../domain/uranus-reach.ts';
@@ -92,12 +93,11 @@ export class CodeAuditHistory {
     this.limits = Object.freeze({ ...LIMITS, ...(options.limits || {}) });
   }
 
-  async #transaction<T>(run: (client: Queryable) => Promise<T>, { signal }: { readonly signal?: AbortSignal | null } = {}): Promise<T> {
+  /* A cancelled audit stops between statements: what it wrote is rolled back, and its connection kept only if that ROLLBACK was answered. */
+  #transaction<T>(run: (client: Queryable) => Promise<T>, { signal }: { readonly signal?: AbortSignal | null } = {}): Promise<T> {
     assertAuditActive(signal);
-    const client = await this.pool.connect();
-    try {
+    return withTransaction(this.pool, async client => {
       assertAuditActive(signal);
-      await client.query('BEGIN');
       const activeClient: Queryable = { query: async (sql, values) => {
         assertAuditActive(signal);
         const answer = await client.query(sql, values);
@@ -106,14 +106,8 @@ export class CodeAuditHistory {
       } };
       const value = await run(activeClient);
       assertAuditActive(signal);
-      await client.query('COMMIT');
       return value;
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { /* the connection is going away anyway */ }
-      throw error;
-    } finally {
-      client.release();
-    }
+    }, { operation: 'audit-history' });
   }
 
   /*

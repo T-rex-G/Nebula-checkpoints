@@ -31,6 +31,7 @@ import type { Migration, MigrationOptions, MigrationVerification } from './migra
 import { retentionRules, sweep } from './retention.ts';
 import type { SettingDifference } from './role-settings.ts';
 import type { PoolClient, TransactionalPool } from './queryable.ts';
+import { withConnection } from './transactions.ts';
 
 export interface LifecyclePool extends TransactionalPool {
   end(): Promise<void>;
@@ -145,9 +146,16 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     console.log(JSON.stringify({ t: new Date().toISOString(), event: 'database-transport', ...(transport ?? { known: false }) }));
   }
 
+  /*
+   * Migrations run on a connection of the request pool before any request
+   * does, holding a session-level advisory lock while they run: that
+   * connection is closed afterwards, never given back, so nothing the
+   * session held -- the lock, a failed migration's transaction -- outlives
+   * it. A verification only reads, and its connection is kept if it is
+   * idle (transactions.ts).
+   */
   async function initialize(): Promise<boolean> {
-    const client = await pool().connect();
-    try {
+    return withConnection(pool(), async client => {
       if (migrationMode === 'verify') {
         const verification = await deps.migrations.verify(client, { directory: migrationsDirectory });
         migration = verification.expectedLatest;
@@ -189,7 +197,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
       reportTransport(client);
       await reportSettings(client);
       return true;
-    } finally { client.release(); }
+    }, { operation: 'database-initialize', afterwards: migrationMode === 'apply' ? 'close' : 'keep' });
   }
 
   /*

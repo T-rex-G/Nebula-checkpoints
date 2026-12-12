@@ -1,6 +1,7 @@
 import { GovernanceError, normalizeUuid, normalizePolicyScope } from '../domain/governance-model.ts';
 import { normalizeExceptionRequest, computeExceptionState } from '../domain/governance-exceptions.ts';
 import type { Queryable, Row } from '../../../platform/persistence/queryable.ts';
+import { withConnection } from '../../../platform/persistence/transactions.ts';
 import {
   requiredText, rowsOf, actorOf, onlyRow, boundedListLimit, REVIEW_SENSITIVE_TEXT_RX, activePolicySetLockKey,
   exceptionAuthorizationEvidenceOf, mapExceptionRequest, exceptionDecisionOf, mapExceptionEvent, dateOf, sameActor, type Fields
@@ -90,13 +91,13 @@ export async function createExceptionRequest(store: GovernanceStoreContext, inpu
   });
 }
 
+/* Two reads on one connection, no transaction: a connection a failed read leaves in doubt is closed (transactions.ts). */
 export async function getException(store: GovernanceStoreContext, input: Fields = {}) {
-  const client = await store.pool.connect();
-  try {
+  return withConnection(store.pool, async client => {
     const row = await store.exceptionRowInScope(client, input, false);
     const events = await store.exceptionEventRows(client, row.exception_id);
     return mapExceptionRequest(row, events, store.now());
-  } finally { client.release(); }
+  }, { operation: 'governance-exception' });
 }
 
 export async function listExceptions(store: GovernanceStoreContext, input: Fields = {}) {
@@ -104,8 +105,7 @@ export async function listExceptions(store: GovernanceStoreContext, input: Field
   const policyId = normalizeUuid(input.policyId, 'policy id');
   const versionId = normalizeUuid(input.versionId, 'policy version id');
   const limit = boundedListLimit(input.limit);
-  const client = await store.pool.connect();
-  try {
+  return withConnection(store.pool, async client => {
     const result = await client.query(
       `SELECT r.*,v.version_number,h.active_version_id,h.revision AS current_head_revision
        FROM nv_governance_exception_requests r
@@ -119,7 +119,7 @@ export async function listExceptions(store: GovernanceStoreContext, input: Field
     const output = [];
     for (const row of rowsOf(result)) output.push(mapExceptionRequest(row, await store.exceptionEventRows(client, row.exception_id), store.now()));
     return output;
-  } finally { client.release(); }
+  }, { operation: 'governance-exceptions' });
 }
 
 export async function decideException(store: GovernanceStoreContext, input: Fields = {}) {

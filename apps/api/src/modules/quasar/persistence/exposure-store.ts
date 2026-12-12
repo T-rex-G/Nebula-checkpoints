@@ -111,7 +111,7 @@ export class ExposureStore {
       return await withTransaction(pool, work, { operation: 'exposure' });
     } catch (error) {
       if (error instanceof ExposureStoreError || error instanceof TypeError) throw error;
-      if (commitOutcomeUnknown(error)) return fail(`Exposure storage could not confirm the outcome of the attempt to ${label}: ${String(errorCode(error) || 'commit unanswered')}`);
+      if (commitOutcomeUnknown(error)) return fail(`Exposure storage could not confirm the outcome of the attempt to ${label}: ${String(errorCode(error) || 'commit unanswered')}`, 'EXPOSURE_OUTCOME_UNKNOWN', 500);
       return fail(`Exposure storage could not ${label}: ${String(errorCode(error) || 'query failed')}`);
     }
   }

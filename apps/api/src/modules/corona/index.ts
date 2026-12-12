@@ -31,7 +31,7 @@ export {
 export type { GuardedRequest } from './domain/safety-guard.ts';
 export { repoKey, scopedEvidenceKey } from './domain/evidence-keys.ts';
 export type { SafetyControls, SafetyPatch } from './domain/safety-controls.ts';
-export { createSafetyState, safetyUnavailable } from './application/safety-state.ts';
+export { createSafetyState, safetyUnavailable, safetyUnconfirmed } from './application/safety-state.ts';
 export type { SafetyStateDeps, SafetyStore } from './application/safety-state.ts';
 export { EVIDENCE_GENESIS, EVIDENCE_VERIFY_LIMIT, createEvidenceChain } from './application/evidence-chain.ts';
 export type { EvidenceChain, EvidenceChainDeps } from './application/evidence-chain.ts';

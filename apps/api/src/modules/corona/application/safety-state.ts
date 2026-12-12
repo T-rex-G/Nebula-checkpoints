@@ -17,7 +17,7 @@
  */
 import { applySafetyPatch, defaultSafety, withRecordsHeld, type SafetyControls, type SafetyPatch } from '../domain/safety-controls.ts';
 import { protectedPatternsForRepository } from '../domain/safeguards.ts';
-import { withTransaction } from '../../../platform/persistence/transactions.ts';
+import { commitOutcomeUnknown, withTransaction } from '../../../platform/persistence/transactions.ts';
 
 interface Client {
   query(text: string, values?: readonly unknown[]): Promise<{ readonly rows: readonly Record<string, unknown>[] }>;
@@ -52,6 +52,21 @@ interface SessionResponse { setHeader(name: string, value: string): unknown }
 export function safetyUnavailable(): Error & { status: number; code: string; providerChanged: boolean } {
   return Object.assign(new Error('Safety controls could not be loaded or saved. Try again when the database is available.'), {
     status: 503, code: 'SAFETY_STATE_UNAVAILABLE', providerChanged: false
+  });
+}
+
+/*
+ * A change whose COMMIT went without an answer that proves it rolled back
+ * (transactions.ts, ADR-104): it may have been saved. Said so, with the
+ * controls to be read again before another change -- never "could not be
+ * saved", which a person could take to mean that the protection they turned
+ * off is still on.
+ */
+export function safetyUnconfirmed(): Error & { status: number; code: string; providerChanged: boolean; safeState: string; nextAction: string } {
+  return Object.assign(new Error('The safety change could not be confirmed: it may or may not have been saved.'), {
+    status: 500, code: 'SAFETY_STATE_UNCONFIRMED', providerChanged: false,
+    safeState: 'Whether the safety change was saved is not confirmed.',
+    nextAction: 'Reload the safety controls to see their current state before changing them again.'
   });
 }
 
@@ -96,6 +111,7 @@ export function createSafetyState(deps: SafetyStateDeps) {
       } catch (error) {
         /* A refused change says why; whatever the database did instead is "unavailable", never an unexplained failure. */
         if (error && Number((error as { readonly status?: unknown }).status) >= 400 && Number((error as { readonly status?: unknown }).status) < 500) throw error;
+        if (commitOutcomeUnknown(error)) throw safetyUnconfirmed();
         throw safetyUnavailable();
       }
     } else clean = applySafetyPatch(req.session!.safety, patch);

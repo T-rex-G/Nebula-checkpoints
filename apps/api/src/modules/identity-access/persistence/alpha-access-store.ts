@@ -7,6 +7,7 @@ import {
 } from '../domain/alpha-access.ts';
 import { isSha256Hex } from '../../../../../../packages/contracts/src/ids.ts';
 import type { PoolClient, QueryOutcome, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
@@ -286,19 +287,8 @@ export class AlphaAccessStore {
     return value;
   }
 
-  async withTransaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      const value = await callback(client);
-      await client.query('COMMIT');
-      return value;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+  withTransaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
+    return withTransaction(this.pool, callback, { operation: 'alpha-access' });
   }
 
   async operational<T>(callback: () => Promise<T>): Promise<T> {

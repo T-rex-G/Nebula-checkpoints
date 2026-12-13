@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient, Row, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import {
   requirePlainObject, toDate, rowsOf, AlphaPrivacyStoreError, requireHash, TESTER_ID_RX, type SessionCodec,
   type LifecycleOptions, type LifecycleContext, type ReadinessScope, type CleanupReadiness, type CleanupBlock,
@@ -64,27 +65,17 @@ export class AlphaPrivacyStore {
   }
 
   async withGlobalTransaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    return withTransaction(this.pool, async client => {
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended('nv-alpha-privacy-lifecycle',0))"
       );
       const value = await callback(client);
-      await client.query('COMMIT');
       return value;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    }, { operation: 'alpha-privacy' });
   }
 
   async withLifecycleTransaction<T>(testerId: string, options: LifecycleOptions, callback: (client: PoolClient, context: LifecycleContext) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    return withTransaction(this.pool, async client => {
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended('nv-alpha-privacy-lifecycle',0))"
       );
@@ -116,14 +107,8 @@ export class AlphaPrivacyStore {
         );
       }
       const value = await callback(client, { tester, deletion });
-      await client.query('COMMIT');
       return value;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    }, { operation: 'alpha-privacy-lifecycle' });
   }
 
   bindProviderIdentity(input: unknown): Promise<Readonly<{ created: boolean; connectedAt: string }>> {

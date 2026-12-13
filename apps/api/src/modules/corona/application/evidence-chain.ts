@@ -18,6 +18,7 @@
  * chain is unavailable.
  */
 import { hashJson } from '../../../platform/values/stable-hash.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import { evidenceRecordHash, verifyEvidenceRecord, type Keyring } from '../domain/evidence-ledger.ts';
 
 export const EVIDENCE_GENESIS = 'NEBULAVERSE-EVIDENCE-GENESIS-V2';
@@ -49,9 +50,7 @@ export interface EvidenceChainDeps {
 export function createEvidenceChain(deps: EvidenceChainDeps) {
   async function appendEvidence(repoK: string, kind: string, recordId: string, payload: unknown) {
     if (!(await deps.ready())) return null;
-    const client = await deps.pool().connect();
-    try {
-      await client.query('BEGIN');
+    return withTransaction(deps.pool(), async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [repoK]);
       const existing = await client.query(
         `SELECT seq,created_at,previous_hash,record_hash,payload_hash FROM nv_evidence_chain
@@ -59,7 +58,6 @@ export function createEvidenceChain(deps: EvidenceChainDeps) {
         [repoK, kind, recordId]
       );
       if (existing.rows[0]) {
-        await client.query('COMMIT');
         return { ...existing.rows[0], deduplicated: true };
       }
       const prev = await client.query('SELECT record_hash FROM nv_evidence_chain WHERE repo_key=$1 ORDER BY seq DESC LIMIT 1', [repoK]);
@@ -71,12 +69,8 @@ export function createEvidenceChain(deps: EvidenceChainDeps) {
        VALUES($1,$2,$3,$4,$5,$6) RETURNING seq,created_at`,
         [repoK, kind, recordId, previousHash, recordHash, payloadHash]
       );
-      await client.query('COMMIT');
       return { ...out.rows[0], previousHash, recordHash, payloadHash };
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally { client.release(); }
+    }, { operation: 'evidence-chain' });
   }
 
   async function verifyEvidenceChain(repoK: string, limit = 1000) {

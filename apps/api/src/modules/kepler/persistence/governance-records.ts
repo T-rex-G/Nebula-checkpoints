@@ -11,6 +11,7 @@ import { isSha256Hex } from '../../../../../../packages/contracts/src/ids.ts';
 import type { PoolClient, Queryable, QueryOutcome, Row } from '../../../platform/persistence/queryable.ts';
 import type { RepositoryScope } from '../../../../../../packages/contracts/src/scope.ts';
 import { property } from '../../../platform/values/fields.ts';
+import { commitOutcomeUnknown } from '../../../platform/persistence/transactions.ts';
 
 /*
  * The governance store's vocabulary and its records.
@@ -588,6 +589,15 @@ export function exportRowEnvelope(row: Row) {
 
 export function translateDatabaseError(error: unknown): unknown {
   if (error instanceof GovernanceError) return error;
+  /*
+   * A COMMIT of unknown outcome may have saved the change (transactions.ts,
+   * ADR-104): it is said so, never answered as a failure that saved nothing,
+   * and nothing here repeats it. A request repeated with the same
+   * Idempotency-Key is answered from the first if it committed.
+   */
+  if (commitOutcomeUnknown(error)) {
+    return new GovernanceError('The governance change could not be confirmed: it may or may not have been saved. Reload to see the current state before repeating it.', 'GOVERNANCE_OUTCOME_UNKNOWN', 500);
+  }
   const code = property(error, 'code');
   if (error && code === '23505') {
     const constraint = String(property(error, 'constraint') || '');

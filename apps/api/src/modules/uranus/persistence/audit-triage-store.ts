@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { fieldsOf } from '../../../platform/values/fields.ts';
 import type { PoolClient, QueryOutcome, Queryable, TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 import {
   CodeAuditTriageError, DISPOSITIONS, EVENTS, SHAPE, fits, normalizeDecision, type Decision, type Disposition, type TriageEvent
 } from '../domain/audit-triage.ts';
@@ -133,19 +134,8 @@ export class CodeAuditTriage {
     this.limits = Object.freeze({ ...LIMITS, ...(options.limits || {}) });
   }
 
-  async #transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      const value = await run(client);
-      await client.query('COMMIT');
-      return value;
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { /* the connection is going away anyway */ }
-      throw error;
-    } finally {
-      client.release();
-    }
+  #transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+    return withTransaction(this.pool, run, { operation: 'audit-triage' });
   }
 
   /* Every decision of a repository, the lapsed ones included: the page says when an acceptance ran out. */

@@ -17,10 +17,12 @@
  */
 import { applySafetyPatch, defaultSafety, withRecordsHeld, type SafetyControls, type SafetyPatch } from '../domain/safety-controls.ts';
 import { protectedPatternsForRepository } from '../domain/safeguards.ts';
+import { commitOutcomeUnknown, withTransaction } from '../../../platform/persistence/transactions.ts';
 
 interface Client {
   query(text: string, values?: readonly unknown[]): Promise<{ readonly rows: readonly Record<string, unknown>[] }>;
-  release(): void;
+  release(destroy?: boolean): void;
+  getTransactionStatus?(): string | null;
 }
 
 /* An account as the session holds it, read only for whose controls these are. */
@@ -53,6 +55,21 @@ export function safetyUnavailable(): Error & { status: number; code: string; pro
   });
 }
 
+/*
+ * A change whose COMMIT went without an answer that proves it rolled back
+ * (transactions.ts, ADR-104): it may have been saved. Said so, with the
+ * controls to be read again before another change -- never "could not be
+ * saved", which a person could take to mean that the protection they turned
+ * off is still on.
+ */
+export function safetyUnconfirmed(): Error & { status: number; code: string; providerChanged: boolean; safeState: string; nextAction: string } {
+  return Object.assign(new Error('The safety change could not be confirmed: it may or may not have been saved.'), {
+    status: 500, code: 'SAFETY_STATE_UNCONFIRMED', providerChanged: false,
+    safeState: 'Whether the safety change was saved is not confirmed.',
+    nextAction: 'Reload the safety controls to see their current state before changing them again.'
+  });
+}
+
 export function createSafetyState(deps: SafetyStateDeps) {
   const setSession = deps.setSession as (req: SafetyRequest, res: SessionResponse, data: unknown) => Promise<void>;
 
@@ -76,28 +93,27 @@ export function createSafetyState(deps: SafetyStateDeps) {
     let clean: SafetyControls;
     if (deps.databaseConfigured && !(await deps.ready())) throw safetyUnavailable();
     if (deps.databaseConfigured) {
-      let client: Client;
-      try { client = await deps.pool().connect(); } catch { throw safetyUnavailable(); }
       try {
-        await client.query('BEGIN');
-        const key = deps.identityKey(req.gh);
-        // Serialize absent rows too. Apply only the requested changes to the
-        // latest controls, never the snapshot captured by request middleware.
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`safety:${key}`]);
-        const current = await client.query('SELECT state FROM nv_security_state WHERE identity_key=$1 FOR UPDATE', [key]);
-        clean = applySafetyPatch(current.rows.length ? current.rows[0]!.state : req.session!.safety, patch);
-        await client.query(
-          `INSERT INTO nv_security_state(identity_key,state,updated) VALUES($1,$2::jsonb,now())
-         ON CONFLICT(identity_key) DO UPDATE SET state=EXCLUDED.state, updated=now()`,
-          [key, JSON.stringify(clean)]
-        );
-        await client.query('COMMIT');
+        clean = await withTransaction(deps.pool(), async client => {
+          const key = deps.identityKey(req.gh);
+          // Serialize absent rows too. Apply only the requested changes to the
+          // latest controls, never the snapshot captured by request middleware.
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`safety:${key}`]);
+          const current = await client.query('SELECT state FROM nv_security_state WHERE identity_key=$1 FOR UPDATE', [key]);
+          const next = applySafetyPatch(current.rows.length ? current.rows[0]!.state : req.session!.safety, patch);
+          await client.query(
+            `INSERT INTO nv_security_state(identity_key,state,updated) VALUES($1,$2::jsonb,now())
+           ON CONFLICT(identity_key) DO UPDATE SET state=EXCLUDED.state, updated=now()`,
+            [key, JSON.stringify(next)]
+          );
+          return next;
+        }, { operation: 'safety-state' });
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => {});
         /* A refused change says why; whatever the database did instead is "unavailable", never an unexplained failure. */
         if (error && Number((error as { readonly status?: unknown }).status) >= 400 && Number((error as { readonly status?: unknown }).status) < 500) throw error;
+        if (commitOutcomeUnknown(error)) throw safetyUnconfirmed();
         throw safetyUnavailable();
-      } finally { client.release(); }
+      }
     } else clean = applySafetyPatch(req.session!.safety, patch);
     req.session!.safety = clean;
     return clean;

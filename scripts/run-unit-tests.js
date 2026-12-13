@@ -40,6 +40,7 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/composition-governance.test.js': 'test:composition-postgres',
   'test/composition-lifecycle.test.js': 'test:composition-postgres',
   'test/composition-postgres.test.js': 'test:composition-postgres',
+  'test/connection-isolation-postgres.test.js': 'test:multi-instance',
   'test/corona-safety-persistence-server.test.js': 'test:multi-instance',
   'test/database-readiness-server.test.js': 'test:multi-instance',
   'test/database-upkeep-postgres.test.js': 'test:database-resilience',
@@ -54,6 +55,8 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/migrations-postgres.test.js': 'test:migrations',
   'test/multi-instance-contract.test.js': 'test:multi-instance',
   'test/session-account-selection-server.test.js': 'test:multi-instance',
+  'test/transaction-safety-postgres.test.js': 'test:multi-instance',
+  'test/transaction-outcome-postgres.test.js': 'test:multi-instance',
   'test/workspace-security-posture-postgres.test.js': 'test:code-audit-history'
 });
 

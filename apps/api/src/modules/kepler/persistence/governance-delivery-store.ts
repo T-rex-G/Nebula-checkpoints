@@ -13,6 +13,7 @@ import {
   eventCursor, eventLimit, eventFromJoinedRow, mapWebhook, mapWebhookDelivery, exportRowEnvelope, type Fields
 } from './governance-records.ts';
 import type { GovernanceStoreContext } from './governance-store.ts';
+import { withTransaction } from '../../../platform/persistence/transactions.ts';
 
 /*
  * What governance tells others: its events, a reader's notifications and
@@ -334,39 +335,36 @@ export async function createEvidenceExport(store: GovernanceStoreContext, input:
   if (!idempotencyKey) throw new GovernanceError('Evidence export requires an Idempotency-Key', 'GOVERNANCE_IDEMPOTENCY_KEY_REQUIRED', 400);
   const keyHash = createHash('sha256').update(idempotencyKey).digest('hex');
   const requestHash = sha256Stable({ format, afterSeq, requestedThrough, limit });
-  const client = await store.pool.connect();
   try {
-    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`nv-governance-export:${scope.scopeKey}:${actor.identityKey}:${keyHash}`]);
-    const existing = await client.query(
-      `SELECT * FROM nv_governance_exports WHERE scope_key=$1 AND actor_identity_key=$2 AND idempotency_key_hash=$3`,
-      [scope.scopeKey, actor.identityKey, keyHash]
-    );
-    if (rowsOf(existing)[0]) {
-      if (onlyRow(existing).request_hash !== requestHash) throw new GovernanceError('Idempotency-Key was already used for a different evidence export', 'GOVERNANCE_IDEMPOTENCY_CONFLICT', 409);
-      await client.query('COMMIT');
-      return exportRowEnvelope(onlyRow(existing));
-    }
-    const maxResult = await client.query('SELECT COALESCE(max(event_seq),0)::bigint AS max_seq FROM nv_governance_event_outbox WHERE scope_key=$1', [scope.scopeKey]);
-    const maximum = Number(rowsOf(maxResult)[0]?.max_seq || 0);
-    const throughSeq = requestedThrough == null ? maximum : Math.min(requestedThrough, maximum);
-    if (throughSeq && throughSeq <= afterSeq) throw new GovernanceError('Evidence export range is empty or invalid', 'GOVERNANCE_EXPORT_RANGE_INVALID', 400);
-    const events = throughSeq ? await store.eventRows(client, { scope, afterSeq, throughSeq, limit: limit + 1 }) : [];
-    if (events.length > limit) throw new GovernanceError('Evidence export range exceeds the 1000-record limit; create multiple cursor-bounded exports', 'GOVERNANCE_EXPORT_LIMIT', 413);
-    const exportId = normalizeUuid(store.idFactory(), 'export id');
-    const envelope = buildSignedEvidenceExport({ exportId, generatedAt: store.now().toISOString(), scope, actorLogin: actor.login, events, format, secret: store.secret });
-    await client.query(
-      `INSERT INTO nv_governance_exports(export_id,scope_key,provider,authority,owner,repo,actor_identity_key,actor_login,idempotency_key_hash,request_hash,export_format,after_event_seq,through_event_seq,record_count,content_hash,manifest,signature,content,created_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19)`,
-      [exportId, scope.scopeKey, scope.provider, scope.authority, scope.owner, scope.repo, actor.identityKey, actor.login, keyHash, requestHash, format,
-       afterSeq, throughSeq || null, envelope.manifest.recordCount, envelope.manifest.contentHash, JSON.stringify(envelope.manifest), JSON.stringify(envelope.signature), envelope.content, envelope.manifest.generatedAt]
-    );
-    await client.query('COMMIT');
-    return envelope;
+    return await withTransaction(store.pool, async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`nv-governance-export:${scope.scopeKey}:${actor.identityKey}:${keyHash}`]);
+      const existing = await client.query(
+        `SELECT * FROM nv_governance_exports WHERE scope_key=$1 AND actor_identity_key=$2 AND idempotency_key_hash=$3`,
+        [scope.scopeKey, actor.identityKey, keyHash]
+      );
+      if (rowsOf(existing)[0]) {
+        if (onlyRow(existing).request_hash !== requestHash) throw new GovernanceError('Idempotency-Key was already used for a different evidence export', 'GOVERNANCE_IDEMPOTENCY_CONFLICT', 409);
+        return exportRowEnvelope(onlyRow(existing));
+      }
+      const maxResult = await client.query('SELECT COALESCE(max(event_seq),0)::bigint AS max_seq FROM nv_governance_event_outbox WHERE scope_key=$1', [scope.scopeKey]);
+      const maximum = Number(rowsOf(maxResult)[0]?.max_seq || 0);
+      const throughSeq = requestedThrough == null ? maximum : Math.min(requestedThrough, maximum);
+      if (throughSeq && throughSeq <= afterSeq) throw new GovernanceError('Evidence export range is empty or invalid', 'GOVERNANCE_EXPORT_RANGE_INVALID', 400);
+      const events = throughSeq ? await store.eventRows(client, { scope, afterSeq, throughSeq, limit: limit + 1 }) : [];
+      if (events.length > limit) throw new GovernanceError('Evidence export range exceeds the 1000-record limit; create multiple cursor-bounded exports', 'GOVERNANCE_EXPORT_LIMIT', 413);
+      const exportId = normalizeUuid(store.idFactory(), 'export id');
+      const envelope = buildSignedEvidenceExport({ exportId, generatedAt: store.now().toISOString(), scope, actorLogin: actor.login, events, format, secret: store.secret });
+      await client.query(
+        `INSERT INTO nv_governance_exports(export_id,scope_key,provider,authority,owner,repo,actor_identity_key,actor_login,idempotency_key_hash,request_hash,export_format,after_event_seq,through_event_seq,record_count,content_hash,manifest,signature,content,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19)`,
+        [exportId, scope.scopeKey, scope.provider, scope.authority, scope.owner, scope.repo, actor.identityKey, actor.login, keyHash, requestHash, format,
+         afterSeq, throughSeq || null, envelope.manifest.recordCount, envelope.manifest.contentHash, JSON.stringify(envelope.manifest), JSON.stringify(envelope.signature), envelope.content, envelope.manifest.generatedAt]
+      );
+      return envelope;
+    }, { begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ', operation: 'governance-evidence-export' });
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
     throw translateDatabaseError(error);
-  } finally { client.release(); }
+  }
 }
 
 export async function listEvidenceExports(store: GovernanceStoreContext, input: Fields = {}) {

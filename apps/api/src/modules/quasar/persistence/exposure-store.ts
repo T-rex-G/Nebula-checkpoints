@@ -31,6 +31,7 @@ import { createHmac } from 'node:crypto';
 import { SCAN_STATES, TERMINAL_SCAN_STATES as TERMINAL_STATES } from '../../../../../../packages/contracts/src/jobs.ts';
 import { EXPOSURE_COVERAGE as COVERAGE } from '../../../../../../packages/contracts/src/evidence.ts';
 import { errorCode, type PoolClient, type QueryOutcome, type TransactionalPool } from '../../../platform/persistence/queryable.ts';
+import { commitOutcomeUnknown, withTransaction } from '../../../platform/persistence/transactions.ts';
 import {
   DEFAULT_CURSOR_KEY, boundedInteger, DEFAULT_SWEEP_BATCH, MAX_SWEEP_BATCH, fail, ExposureStoreError, type Fields
 } from './exposure-records.ts';
@@ -91,24 +92,27 @@ export class ExposureStore {
     };
   }
 
+  /*
+   * One transaction (transactions.ts). A COMMIT that went unanswered may have
+   * committed: it is said to be unconfirmed, never that it could not be done.
+   */
   async #transaction<T>(work: (client: PoolClient) => Promise<T>, label: string): Promise<T> {
-    let client: PoolClient;
+    const pool: TransactionalPool = {
+      query: (sql, params) => this.pool.query(sql, params),
+      connect: async () => {
+        try {
+          return await this.pool.connect();
+        } catch (error) {
+          return fail(`Exposure storage is unavailable: ${String(errorCode(error) || 'connect failed')}`);
+        }
+      }
+    };
     try {
-      client = await this.pool.connect();
+      return await withTransaction(pool, work, { operation: 'exposure' });
     } catch (error) {
-      fail(`Exposure storage is unavailable: ${String(errorCode(error) || 'connect failed')}`);
-    }
-    try {
-      await client.query('BEGIN');
-      const result = await work(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      try { await client.query('ROLLBACK'); } catch { /* the connection is going away anyway */ }
       if (error instanceof ExposureStoreError || error instanceof TypeError) throw error;
+      if (commitOutcomeUnknown(error)) return fail(`Exposure storage could not confirm the outcome of the attempt to ${label}: ${String(errorCode(error) || 'commit unanswered')}`, 'EXPOSURE_OUTCOME_UNKNOWN', 500);
       return fail(`Exposure storage could not ${label}: ${String(errorCode(error) || 'query failed')}`);
-    } finally {
-      if (typeof client.release === 'function') client.release();
     }
   }
 

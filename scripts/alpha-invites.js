@@ -206,12 +206,17 @@ function publicListView(row) {
   };
 }
 
+/*
+ * The migrations hold a session-level advisory lock while they run, and a
+ * failed one may leave its transaction open: the connection they ran on is
+ * closed, never given back to the pool the commands below use (ADR-104).
+ */
 async function migrate(pool, migrationRunner) {
   const client = await pool.connect();
   try {
     await migrationRunner(client, { directory: path.join(__dirname, '..', 'db', 'migrations'), logger: { info() {} } });
   } finally {
-    client.release();
+    client.release(true);
   }
 }
 

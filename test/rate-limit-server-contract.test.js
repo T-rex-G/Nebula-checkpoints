@@ -216,11 +216,33 @@ async function admissionProperties() {
   const deferredRefusal = await new Promise(resolve => { const res = responder(resolve); admitDeferred(again.req, res, 'id:subject'); });
   assert.deepStrictEqual([deferredRefusal.status, deferredRefusal.retryAfter], [429, '5']);
   answer = () => Promise.resolve(admitted);
-  /* A request the step counted when it arrived is not counted a second time. */
+  const turnOn = (req, identity) => new Promise(resolve => { const res = responder(resolve); admitDeferred(req, res, identity).then(ok => { if (ok) resolve({ status: 'next' }); }); });
+  /*
+   * A request the step counted when it arrived -- its spelling or framing taken for another caller's -- is counted again, as
+   * the caller its route names: no spelling of a request escapes the route's count.
+   */
   const counted = await admit('t');
   const askedAtSecondTurn = asked.length;
-  assert.strictEqual(await admitDeferred(counted.req, responder(() => {}), 'id:subject'), true);
-  assert.strictEqual(asked.length, askedAtSecondTurn);
+  assert.strictEqual((await turnOn(counted.req, 'id:respelled')).status, 'next');
+  assert.deepStrictEqual([asked.length, asked.at(-1).key, asked.at(-1).aggregateKey], [askedAtSecondTurn + 1, 'id:respelled', 'net:n1']);
+  /* Refused there, that caller is refused, not the credential the request presented: its own requests are still asked about. */
+  const presenting = await admit('u');
+  answer = () => Promise.resolve({ allowed: false, refusedBy: 'identity', retryAfterMs: 5000 });
+  assert.deepStrictEqual((await turnOn(presenting.req, 'id:named')).status, 429);
+  answer = () => Promise.resolve(admitted);
+  const askedAfterNamedRefusal = asked.length;
+  assert.strictEqual((await admit('u')).status, 'next');
+  assert.strictEqual(asked.length, askedAfterNamedRefusal + 1, 'the credential is asked about, not refused from memory');
+  assert.strictEqual((await turnOn((await admit('s', { deferred: true })).req, 'id:named')).status, 429, 'while the caller the route named stays refused');
+  /* A turn is taken once, and a request the step never let through has nothing to say it may be admitted: neither is admitted. */
+  const askedAtMissing = asked.length;
+  for (const req of [counted.req, presenting.req, { caller: 'never admitted' }]) {
+    const missing = await turnOn(req, 'id:subject');
+    assert.deepStrictEqual([missing.status, missing.body.code], [503, 'RATE_LIMIT_UNAVAILABLE'], 'a missing turn refuses rather than admitting');
+  }
+  assert.strictEqual(asked.length, askedAtMissing, 'and asks nothing');
+  const answeredAlready = { headersSent: true, setHeader() { throw new Error('answered'); }, status() { throw new Error('answered'); }, json() { throw new Error('answered'); } };
+  assert.strictEqual(await admitDeferred({ caller: 'answered' }, answeredAlready, 'id:subject'), false, 'refused without writing to a response already begun');
 
   /* Without a database this process is the only counter, and its own buckets are the limit: the caller's, then the network's. */
   now += API_RATE_WINDOW_MS + 1;

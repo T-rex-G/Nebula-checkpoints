@@ -32,7 +32,11 @@
  *
  * A sign-in is the one request whose caller is not known until its body is
  * read: its turn is taken by the route once the token verified
- * (`admitDeferred`), before anything is asked of the database.
+ * (`admitDeferred`), before anything is asked of the database. The route takes
+ * that turn whatever the step made of the request -- deferred, or counted as
+ * the caller its spelling or framing looked like -- and a request the step
+ * never let through is refused, so no request reaches the route's work
+ * uncounted as the caller the route names.
  *
  * Nothing the counter cannot answer is ever read as permission, and where the
  * deployment has a shared counter nothing is ever counted only here instead:
@@ -98,9 +102,12 @@ export interface RateAdmissionOptions {
 
 interface Bucket { t: number; n: number }
 
-/* Where the step leaves a request whose route takes its turn, and how that turn is taken: kept by the request, gone with it. */
-type DeferredTurn = (res: Response, identity: string) => Promise<boolean>;
-const deferredTurns = new WeakMap<object, DeferredTurn>();
+/*
+ * The turn a route may take on a request the step let through, counting it as a caller only the route can name: left on
+ * every request the step admits, kept by the request, gone with it, and taken once.
+ */
+type RouteTurn = (res: Response, identity: string) => Promise<boolean>;
+const routeTurns = new WeakMap<object, RouteTurn>();
 
 function refuse(res: Response, retryAfterMs: number): false {
   const seconds = Math.ceil(retryAfterMs / 1000);
@@ -213,17 +220,19 @@ export function apiRateAdmission({ classify, counter, distributed, now: clock = 
       }
     }
 
+    /* The route's turn, should it name the caller: counted with the request's network, and only that caller's refusal remembered. */
+    const turn: RouteTurn = (answer, named) => decide(answer, { network: claim.network, bounds: [] }, named);
     const { identity } = claim;
     if (!identity) {
-      /* Its route takes its turn, once it knows who is asking; until then nothing has been asked of anyone. */
-      deferredTurns.set(req, (answer, deferred) => decide(answer, claim, deferred));
+      /* Only its route can name its caller, once it knows who is asking; until then nothing has been asked of anyone. */
+      routeTurns.set(req, turn);
       next();
       return;
     }
     Promise.resolve()
       .then(identity)
       .then(
-        validated => decide(res, claim, validated).then(admitted => { if (admitted) next(); }),
+        validated => decide(res, claim, validated).then(admitted => { if (admitted) { routeTurns.set(req, turn); next(); } }),
         () => { unavailable(res); }
       )
       .catch(() => { if (!res.headersSent) unavailable(res); });
@@ -231,14 +240,19 @@ export function apiRateAdmission({ classify, counter, distributed, now: clock = 
 }
 
 /*
- * A deferred request's turn: counted as `identity` with its network, and the
- * refusal answered here. A request the step did not defer was counted when it
- * arrived, and is admitted as it was. Never throws.
+ * A route's turn on a request whose caller only it can name (a sign-in, once
+ * its token verified): counted as `identity` with the request's network, and
+ * a refusal answered here. The turn is taken whatever the step made of the
+ * request: one it deferred is counted here for the first time, and one whose
+ * spelling or framing it took for another caller's is counted again, as this
+ * one, so no spelling of a request escapes the route's count. A request the
+ * step never let through has nothing to say it may be admitted, and a turn is
+ * taken once: either is refused as unavailable, never admitted. Never throws.
  */
 export async function admitDeferred(req: Request, res: Response, identity: string): Promise<boolean> {
-  const turn = deferredTurns.get(req);
-  if (!turn) return true;
-  deferredTurns.delete(req);
+  const turn = routeTurns.get(req);
+  if (!turn) return res.headersSent ? false : unavailable(res);
+  routeTurns.delete(req);
   try {
     return await turn(res, identity);
   } catch {

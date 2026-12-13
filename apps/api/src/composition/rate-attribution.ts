@@ -29,8 +29,17 @@ import { rateLimitNetwork } from '../platform/rate-limit/rate-limit-network.ts';
 import { API_RATE_WINDOW_MS, LOCAL_ADMISSION_CEILING, NETWORK_LOCAL_CEILING, type AdmissionBound, type AdmissionClaim } from '../http/pipeline/index.ts';
 import type { AccountSessionAnswer } from '../modules/identity-access/index.ts';
 
-export const SIGN_IN_ROUTE = '/api/account/session';
-/* A sign-in's body is one token, a few kilobytes at most; a request declaring more, or not declaring, is not taken as a sign-in. */
+/*
+ * The sign-in route (POST) and sign-out (DELETE) as the router matches them: in any letter case, with or without one
+ * trailing slash (Express's default routing), so every spelling the route answers is classified as the route. Its route
+ * counts a sign-in as its subject however the request was classified (`admitDeferred`); this keeps every spelling of one
+ * on the same bounds as the others.
+ */
+const SIGN_IN_PATH = /^\/api\/account\/session\/?$/i;
+/*
+ * A sign-in's body is one token, a few kilobytes at most; a request declaring more, or not declaring, is counted as its
+ * network when it arrives -- before its body is read -- and as its subject by the route all the same.
+ */
 export const SIGN_IN_BODY_BYTES = 16 * 1024;
 /* Values found to open nothing, remembered at most. */
 const DEAD_VALUES_KEPT = 5000;
@@ -103,11 +112,11 @@ export function createRequestAttribution(deps: RequestAttributionDeps): RequestA
 
     const value = deps.readCookie(req, accounts.cookieName()) || '';
     const issued = value !== '' && accounts.issued(value);
-    const route = `${req.baseUrl}${req.path}`;
+    const atSignIn = SIGN_IN_PATH.test(`${req.baseUrl}${req.path}`);
     const credential = issued ? key(IDENTITY_KINDS.CREDENTIAL, [value]) : '';
     const presented: AdmissionBound[] = issued ? [credentialed, { key: credential, ceiling: LOCAL_ADMISSION_CEILING }] : [];
 
-    if (req.method === 'POST' && route === SIGN_IN_ROUTE && declaredSmall(req)) {
+    if (req.method === 'POST' && atSignIn && declaredSmall(req)) {
       /*
        * Its caller is the subject its token names, counted by the route once the token verified. The value it presents is
        * bounded as a sign-in of its own, apart from that value's other requests: a principal over its allowance still
@@ -121,7 +130,7 @@ export function createRequestAttribution(deps: RequestAttributionDeps): RequestA
       };
     }
     if (!issued) return asItsNetwork;
-    if (req.method === 'DELETE' && route === SIGN_IN_ROUTE) {
+    if (req.method === 'DELETE' && atSignIn) {
       const lineage = accounts.lineageOf(value);
       if (!lineage) return asItsNetwork;
       return { network: aggregate, bounds: presented, identity: () => key(IDENTITY_KINDS.LINEAGE, [lineage]), remember: [credential] };

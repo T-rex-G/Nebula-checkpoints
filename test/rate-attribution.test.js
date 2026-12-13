@@ -90,8 +90,8 @@ const hmacKey = deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY);
   });
   const withAccounts = attributionOf(true);
   const withoutAccounts = attributionOf(false);
-  const request = ({ ip = '198.51.100.4', method = 'GET', path = '/version', cookies = {}, length } = {}) => ({
-    ip, method, baseUrl: '/api', path, cookies, headers: length === undefined ? {} : { 'content-length': String(length) }
+  const request = ({ ip = '198.51.100.4', method = 'GET', baseUrl = '/api', path = '/version', cookies = {}, length } = {}) => ({
+    ip, method, baseUrl, path, cookies, headers: length === undefined ? {} : { 'content-length': String(length) }
   });
   const key = (kind, parts) => rateLimitKey({ kind, parts, hmacKey, namespace: 'api' });
   const network = key('network', ['198.51.100.4']);
@@ -157,6 +157,15 @@ const hmacKey = deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY);
   for (const length of [SIGN_IN_BODY_BYTES + 1, undefined]) {
     const oversized = withAccounts.classify(request({ method: 'POST', path: '/account/session', length }));
     assert.equal(await oversized.identity(), address);
+  }
+  /* Every spelling the router answers as the sign-in route is that route -- any letter case, one trailing slash -- and nothing else is. */
+  for (const [baseUrl, path] of [['/api', '/account/session/'], ['/API', '/Account/SESSION'], ['/Api', '/ACCOUNT/session/']]) {
+    assert.equal(withAccounts.classify(request({ method: 'POST', baseUrl, path, length: 900 })).identity, undefined, `${baseUrl}${path} is the sign-in route`);
+    assert.equal(await withAccounts.classify(request({ method: 'DELETE', baseUrl, path, cookies: { nv_account: replaced } })).identity(), key('lineage', [lineage]),
+      `${baseUrl}${path} is the sign-out route`);
+  }
+  for (const path of ['/account/session//', '/account/sessions', '/account/session/x', '/account/session.json', '/account/%73ession', '/account/session%2F']) {
+    assert.equal(await withAccounts.classify(request({ method: 'POST', path, length: 900 })).identity(), address, `${path} is not the sign-in route`);
   }
 
   /* A sign-out with an issued value: the logical session it ends, without a read. */

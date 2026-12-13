@@ -17,6 +17,10 @@
  *     allowance, nor keep a person at that address from signing in.
  *   - One account is one allowance across its sessions and the instances that
  *     serve it, and neither a confirmation nor a new sign-in resets it.
+ *   - A sign-in is counted as the subject its token names however its request
+ *     is spelled or framed -- any spelling the route answers, a body declared
+ *     past a token's size or sent in chunks -- on every instance, and no
+ *     session is made past that allowance.
  *   - A session that opens nothing -- replaced, signed out, expired, waiting
  *     for confirmation, its principal suspended, or a value never issued --
  *     is counted as the address it came from.
@@ -37,6 +41,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -238,6 +243,19 @@ async function main() {
       assert.equal(outcome.status, 200, `the sign-in of ${sub} was refused: ${JSON.stringify(outcome.body)}`);
       return outcome.cookie;
     };
+    /* A sign-in sent as asked: its route spelled any way, its body declared at its length or sent in chunks with none declared. */
+    const signInAs = (ask, route, from, sub, sid, { chunked = false, padding = 0 } = {}) => new Promise((resolve, reject) => {
+      const port = instances.get(ask);
+      const body = Buffer.from(JSON.stringify({ token: token(sub, sid, port), ...(padding ? { padding: ' '.repeat(padding) } : {}) }));
+      const headers = { 'x-nv': '1', 'content-type': 'application/json', 'x-forwarded-for': from, ...(chunked ? {} : { 'content-length': String(body.length) }) };
+      const sent = http.request({ host: '127.0.0.1', port, method: 'POST', path: route, headers }, response => {
+        response.resume();
+        response.on('end', () => resolve(response.statusCode));
+      });
+      sent.on('error', reject);
+      if (chunked) { sent.write(body.subarray(0, 16)); sent.write(body.subarray(16)); } else sent.write(body);
+      sent.end();
+    });
     const principalOf = async subject => (await owner.query(
       `SELECT principal_id FROM nv_external_identities WHERE provider = 'clerk' AND subject = $1`, [subject])).rows[0].principal_id;
     const lineageOf = cookie => cookie.split('=')[1].split('.')[0];
@@ -266,6 +284,29 @@ async function main() {
       const fresh = await signIn(one, from, 'user_rateD', 'sess_rateD');
       assert.equal(fresh.status, 200, `a sign-in at the flooded address was refused: ${JSON.stringify(fresh.body)}`);
       assert.equal((await one('/api/account', { cookie: fresh.cookie, from })).status, 200, 'and the account it signs in is admitted as itself');
+      assert.equal(await signInAs(one, '/API/account/session/', from, 'user_rateD', 'sess_rateD2'), 200, 'as is a sign-in spelled another way the route answers');
+    });
+
+    await check('a sign-in is counted as its subject however its request is spelled or framed, on every instance', async () => {
+      const from = '198.51.100.27';
+      const forms = [['/api/account/session/', {}], ['/API/Account/Session', {}], ['/api/account/session', { padding: 20000 }], ['/api/account/session', { chunked: true }]];
+      const sessionsOfS = async () => Number((await owner.query(
+        `SELECT count(*) FROM nv_account_sessions s JOIN nv_external_identities i ON i.principal_id = s.principal_id WHERE i.provider = 'clerk' AND i.subject = 'user_rateS'`
+      )).rows[0].count);
+      let sid = 0;
+      for (const [i, [route, framing]] of forms.entries()) {
+        assert.equal(await signInAs(i % 2 ? two : one, route, from, 'user_rateS', `sess_rateS${sid++}`, framing), 200, `${route} ${JSON.stringify(framing)} signs in within the allowance`);
+      }
+      const spent = await burst(LIMIT - forms.length, async () => ({ status: await signInAs(one, '/api/account/session', from, 'user_rateS', `sess_rateS${sid++}`) }));
+      assert.deepEqual(spent, { 200: LIMIT - forms.length }, JSON.stringify(spent));
+      const made = await sessionsOfS();
+      for (const ask of [one, two]) {
+        for (const [route, framing] of [['/api/account/session', {}], ...forms]) {
+          const status = await signInAs(ask, route, '203.0.113.27', 'user_rateS', `sess_rateS${sid++}`, framing);
+          assert.equal(status, 429, `${route} ${JSON.stringify(framing)} past the subject's allowance, from another network, on instance ${ask === one ? 'one' : 'two'}`);
+        }
+      }
+      assert.equal(await sessionsOfS(), made, 'no session is made past the allowance');
     });
 
     await check('one account is one allowance across its sessions and instances, and neither a confirmation nor a sign-in resets it', async () => {

@@ -33,6 +33,8 @@ function server(production, extra = {}) {
       async workspace() { return workspace; }
     },
     fail: sendFailure, readCookie, production: () => production, record: () => {},
+    /* The rate limit's turn, admitting every sign-in, where a check is not about it. */
+    admitSignIn: async () => true,
     ...(typeof extra === 'function' ? extra(calls) : extra)
   });
   return new Promise(resolve => {
@@ -116,6 +118,9 @@ process.exitCode = 1;
     assert.deepEqual([refusedTurn.status, refusedTurn.body, refusedTurn.setCookie], [429, { error: 'Rate limit: slow down a little' }, []]);
     assert.equal(limited.calls.length, before, 'a refused turn reaches no store');
   } finally { await limited.close(); }
+  /* A sign-in route with no turn to take under the rate limit is never registered: it would sign in whoever asked, as often as they asked. */
+  assert.throws(() => registerAccountSessionRoutes(express(), { verifier: {}, sessions: {}, fail: sendFailure, readCookie, production: () => false }),
+    /turn under the rate limit/);
 
   /* The account page: its key written in once and escaped, its policy the instance's Frontend API and nothing wider. */
   const template = '<meta name="nv-clerk-publishable-key" content="__NV_CLERK_PUBLISHABLE_KEY__">';

@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
-const { IDENTITY_KINDS, MAX_IDENTITY_BYTES, rateLimitIdentity } = require('../apps/api/src/platform/rate-limit/rate-limit-identity.ts');
+const { IDENTITY_KINDS, MAX_IDENTITY_BYTES, rateLimitIdentity, rateLimitKey } = require('../apps/api/src/platform/rate-limit/rate-limit-identity.ts');
 
 const hmacKey = deriveKey('rate-limit-identity-test-secret-0123456789abcdef', KEY_PURPOSES.RATE_LIMIT_IDENTITY);
 const account = { provider: 'github', authMethod: 'token', login: 'fixture-user', token: 'fixture-token', baseUrl: '' };
@@ -138,6 +138,33 @@ function keyFor(session, address = '198.51.100.7', namespace = 'api') {
     keyFor({ sid: 'i'.repeat(48) }).key,
     rateLimitIdentity({ session: { sid: 'i'.repeat(48) }, address: '198.51.100.7', hmacKey: other, namespace: 'api' }).key
   );
+}
+
+/*
+ * An address is counted as its network (ADR-105): an IPv4 client however its socket spelled it, and every address of an
+ * IPv6 /64 as one. A caller cannot open a second allowance by changing the spelling or by moving within its own subnet.
+ */
+{
+  assert.strictEqual(keyFor(null, '::ffff:198.51.100.7').key, keyFor(null, '198.51.100.7').key);
+  assert.strictEqual(keyFor(null, '2001:db8:1:2::1').key, keyFor(null, '2001:db8:1:2:ffff::9').key);
+  assert.notStrictEqual(keyFor(null, '2001:db8:1:2::1').key, keyFor(null, '2001:db8:1:3::1').key);
+  assert.strictEqual(keyFor(null, 'not-an-address').kind, IDENTITY_KINDS.UNATTRIBUTED, 'a forwarded value that is no address is nobody in particular');
+}
+
+/* The other kinds: every part named, each kind its own space, keyed, and never the identity itself. */
+{
+  const keyOf = (kind, parts, namespace = 'api') => rateLimitKey({ kind, parts, hmacKey, namespace });
+  const principal = '44444444-4444-4444-8444-444444444444';
+  const made = keyOf(IDENTITY_KINDS.PRINCIPAL, [principal]);
+  assert.match(made, /^api:principal:[A-Za-z0-9_-]{32}$/);
+  assert(!made.includes(principal));
+  assert.notStrictEqual(made, keyOf(IDENTITY_KINDS.SUBJECT, [principal]), 'a principal and a subject never share a key');
+  assert.notStrictEqual(keyOf(IDENTITY_KINDS.SUBJECT, ['clerk', 'a|b', 'c']), keyOf(IDENTITY_KINDS.SUBJECT, ['clerk', 'a', 'b|c']), 'parts are length-prefixed');
+  assert.notStrictEqual(made, keyOf(IDENTITY_KINDS.PRINCIPAL, [principal], 'webhook'));
+  for (const parts of [[], [''], ['  '], [principal, ''], [null], ['x'.repeat(MAX_IDENTITY_BYTES + 1)]]) {
+    assert.throws(() => keyOf(IDENTITY_KINDS.PRINCIPAL, parts), /names every part/, JSON.stringify(parts));
+  }
+  assert.throws(() => keyOf('invented', ['x']), /known kind/);
 }
 
 /* Misconfiguration fails loudly rather than collapsing every caller into one bucket. */

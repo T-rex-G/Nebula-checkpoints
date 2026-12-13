@@ -489,6 +489,13 @@ class Pool {
       return { rows: [], rowCount: sessions.delete(String(params[0])) ? 1 : 0 };
     }
     if (normalized === 'SELECT 1') return { rows: [{ ok: 1 }], rowCount: 1 };
+    /*
+     * The rate limit's counter, as a counter answers that has counted one request: this boundary is not about limits, and
+     * the store refuses to decide on an answer a counting statement cannot give -- the empty one below among them.
+     */
+    if (normalized.startsWith('WITH counted_identity AS')) {
+      return { rows: [{ identity_count: 1, identity_remaining_ms: 60000, network_count: 1, network_remaining_ms: 60000 }], rowCount: 1 };
+    }
     return { rows: [], rowCount: 0 };
   }
 

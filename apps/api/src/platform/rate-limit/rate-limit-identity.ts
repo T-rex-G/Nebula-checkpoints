@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { rateLimitNetwork } from './rate-limit-network.ts';
 
 /*
  * The API rate limiter keyed its buckets on the session cookie as it arrived:
@@ -27,7 +28,18 @@ import { createHmac } from 'node:crypto';
  * that field when the cookie carries the session itself, and
  * ensureSessionSecurity issues it once and leaves it alone. The active account
  * covers the window after sign-in and before a nonce exists. A request with no
- * session, or one whose cookie does not unseal, is counted against its address.
+ * session, or one whose cookie does not unseal, is counted against its address
+ * -- the network it belongs to (rate-limit-network.ts), so that neither a second
+ * spelling of an IPv4 address nor another address of the same IPv6 /64 is a
+ * second allowance.
+ *
+ * An account signed in with the identity provider is counted as its principal,
+ * which only the database can vouch for: the admission step validates the
+ * session and passes the principal it found (http/pipeline/rate-admission.ts).
+ * The other kinds name the other things a limit is kept for -- a verified
+ * provider subject's sign-ins, a logical session's sign-outs, a network's
+ * aggregate, a presented credential's local bucket -- and are made by
+ * rateLimitKey, through the same keyed digest.
  *
  * Keys are HMACs under a purpose-derived key rather than the identifiers
  * themselves, so the bucket map holds no session id, nonce or login, and a
@@ -38,7 +50,12 @@ export const IDENTITY_KINDS = Object.freeze({
   SESSION: 'session',
   ACCOUNT: 'account',
   ADDRESS: 'address',
-  UNATTRIBUTED: 'unattributed'
+  UNATTRIBUTED: 'unattributed',
+  PRINCIPAL: 'principal',
+  SUBJECT: 'subject',
+  LINEAGE: 'lineage',
+  NETWORK: 'network',
+  CREDENTIAL: 'credential'
 } as const);
 
 export type IdentityKind = (typeof IDENTITY_KINDS)[keyof typeof IDENTITY_KINDS];
@@ -101,8 +118,8 @@ function identityOf(session: unknown, address: unknown): Identity {
     }
   }
 
-  const ip = stableText(address);
-  if (ip) return { kind: IDENTITY_KINDS.ADDRESS, parts: [ip] };
+  const network = rateLimitNetwork(address).network;
+  if (network) return { kind: IDENTITY_KINDS.ADDRESS, parts: [network] };
 
   /*
    * Express populates req.ip from the trusted hop, so this is reached only if
@@ -133,19 +150,36 @@ export interface RateLimitIdentityInput {
   readonly namespace?: unknown;
 }
 
-export function rateLimitIdentity({ session, address, hmacKey, namespace = 'api' }: RateLimitIdentityInput): { key: string; kind: IdentityKind } {
+function keyed(kind: IdentityKind, parts: readonly string[], hmacKey: unknown, namespace: unknown): string {
   if (!Buffer.isBuffer(hmacKey) && typeof hmacKey !== 'string') {
     throw new TypeError('Rate limit identity requires a derived HMAC key');
   }
   const scope = stableText(namespace);
   if (!scope) throw new TypeError('Rate limit identity requires a namespace');
-
-  const { kind, parts } = identityOf(session, address);
   const digest = createHmac('sha256', hmacKey)
     .update(identityMessage(kind, parts), 'utf8')
     .digest('base64url')
     .slice(0, DIGEST_CHARS);
+  return `${scope}:${kind}:${digest}`;
+}
 
-  return { key: `${scope}:${kind}:${digest}`, kind };
+export function rateLimitIdentity({ session, address, hmacKey, namespace = 'api' }: RateLimitIdentityInput): { key: string; kind: IdentityKind } {
+  const { kind, parts } = identityOf(session, address);
+  return { key: keyed(kind, parts, hmacKey, namespace), kind };
+}
+
+/*
+ * The key of any other kind. Every part must be usable text -- a principal
+ * id, a provider and subject a verified token named, a lineage, a network --
+ * because a key made of nothing would be one bucket shared by everything that
+ * failed to name itself.
+ */
+export function rateLimitKey({ kind, parts, hmacKey, namespace = 'api' }: {
+  readonly kind: IdentityKind; readonly parts: readonly unknown[]; readonly hmacKey: unknown; readonly namespace?: unknown;
+}): string {
+  if (!Object.values(IDENTITY_KINDS).includes(kind)) throw new TypeError('Rate limit identity requires a known kind');
+  const texts = parts.map(stableText);
+  if (!texts.length || texts.some(text => !text)) throw new TypeError(`A ${kind} rate limit identity names every part`);
+  return keyed(kind, texts, hmacKey, namespace);
 }
 

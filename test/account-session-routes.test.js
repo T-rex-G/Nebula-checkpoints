@@ -18,7 +18,7 @@ const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
 const workspace = { workspaceId: '11111111-1111-4111-8111-111111111111', kind: 'personal', role: 'owner', createdAt: '2026-12-09T00:00:00.000Z' };
 const account = { principalId: '22222222-2222-4222-8222-222222222222', provider: 'clerk', authority: 'fixture.clerk.accounts.dev', subject: 'user_fixture', workspace };
 
-function server(production) {
+function server(production, extra = {}) {
   const calls = [];
   const app = express();
   app.use(express.json());
@@ -32,7 +32,10 @@ function server(production) {
       async account() { return account; },
       async workspace() { return workspace; }
     },
-    fail: sendFailure, readCookie, production: () => production, record: () => {}
+    fail: sendFailure, readCookie, production: () => production, record: () => {},
+    /* The rate limit's turn, admitting every sign-in, where a check is not about it. */
+    admitSignIn: async () => true,
+    ...(typeof extra === 'function' ? extra(calls) : extra)
   });
   return new Promise(resolve => {
     const listening = app.listen(0, '127.0.0.1', () => resolve({ calls, port: listening.address().port, close: () => new Promise(done => listening.close(done)) }));
@@ -84,6 +87,40 @@ process.exitCode = 1;
     assert.match(signedIn.setCookie[0], new RegExp(`^${ACCOUNT_COOKIE}=${VALUE}; HttpOnly; SameSite=Strict; Path=/; Max-Age=(359\\d|3600)$`));
     assert.equal((await ask(local.port, 'GET', '/api/account', { cookie: `${ACCOUNT_COOKIE}=${VALUE}` })).status, 200);
   } finally { await local.close(); }
+
+  /*
+   * With the rate limit composed in (ADR-105): the guard asks the lookup the rate limit asked first, so a request's session
+   * is read once; and a sign-in takes its turn once its token verified -- never before, and nothing reaches the store when
+   * the turn is refused.
+   */
+  const admitted = [];
+  let admit = true;
+  const limited = await server(false, calls => ({
+    sessionFor: async (req, value) => { calls.push(['sessionFor', value]); return value === VALUE ? { principalId: account.principalId, workspaceId: workspace.workspaceId, providerSession: 'sess_fixture', verified: true, expiresAt, verifiedUntil: expiresAt } : null; },
+    admitSignIn: async (req, res, verified) => {
+      admitted.push(verified.subject);
+      if (admit) return true;
+      res.status(429).json({ error: 'Rate limit: slow down a little' });
+      return false;
+    }
+  }));
+  try {
+    assert.equal((await ask(limited.port, 'GET', '/api/account', { cookie: `${ACCOUNT_COOKIE}=${VALUE}` })).status, 200);
+    assert.deepEqual(limited.calls.filter(call => call[0] === 'sessionFor' || call[0] === 'session'), [['sessionFor', VALUE]], 'the guard reads the session through the shared lookup');
+    assert.equal((await ask(limited.port, 'POST', '/api/account/session', { body: { token: 'forged' } })).status, 401);
+    assert.equal((await ask(limited.port, 'POST', '/api/account/session', { body: {} })).status, 400);
+    assert.deepEqual(admitted, [], 'a token that did not verify takes no turn');
+    assert.equal((await ask(limited.port, 'POST', '/api/account/session', { body: { token: 'good' } })).status, 200);
+    assert.deepEqual(admitted, [account.subject], 'a verified sign-in takes its turn as the subject its token names');
+    admit = false;
+    const before = limited.calls.length;
+    const refusedTurn = await ask(limited.port, 'POST', '/api/account/session', { body: { token: 'good' } });
+    assert.deepEqual([refusedTurn.status, refusedTurn.body, refusedTurn.setCookie], [429, { error: 'Rate limit: slow down a little' }, []]);
+    assert.equal(limited.calls.length, before, 'a refused turn reaches no store');
+  } finally { await limited.close(); }
+  /* A sign-in route with no turn to take under the rate limit is never registered: it would sign in whoever asked, as often as they asked. */
+  assert.throws(() => registerAccountSessionRoutes(express(), { verifier: {}, sessions: {}, fail: sendFailure, readCookie, production: () => false }),
+    /turn under the rate limit/);
 
   /* The account page: its key written in once and escaped, its policy the instance's Frontend API and nothing wider. */
   const template = '<meta name="nv-clerk-publishable-key" content="__NV_CLERK_PUBLISHABLE_KEY__">';

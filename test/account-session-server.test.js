@@ -276,16 +276,23 @@ async function main() {
     }
 
     /*
-     * The interim rate identity (until the gate ADR-102 names): an account session draws on its network address's allowance.
-     * An account cookie, valid or invented, never makes an allowance of its own.
+     * The rate identity (ADR-105): an account session is counted as its principal once the database found it live, one
+     * allowance whichever of its values a request carries; a cookie the server did not issue makes no allowance of its own
+     * and is counted as the address it came from.
      */
     {
       const keys = async () => (await owner.query(`SELECT bucket_key FROM nv_rate_limit_buckets WHERE bucket_namespace = 'api' ORDER BY bucket_key`)).rows.map(row => row.bucket_key);
       const before = await keys();
       assert(before.length > 0, 'the shared counter holds the allowances this server has drawn on');
-      for (let n = 0; n < 12; n += 1) assert.equal((await ask('/api/account', { cookie: `nv_account=${crypto.randomBytes(32).toString('base64url')}` })).status, 401);
+      for (const invented of [crypto.randomBytes(32).toString('base64url'), `${crypto.randomBytes(32).toString('hex')}.${crypto.randomBytes(32).toString('base64url')}`]) {
+        for (let n = 0; n < 6; n += 1) assert.equal((await ask('/api/account', { cookie: `nv_account=${invented}` })).status, 401);
+      }
+      assert.deepEqual(await keys(), before, 'no invented account cookie made a bucket of its own');
       assert.equal((await ask('/api/account', { cookie: A })).status, 200);
-      assert.deepEqual(await keys(), before, 'no account cookie, invented or genuine, made a bucket of its own');
+      const withPrincipal = await keys();
+      assert(withPrincipal.length <= before.length + 1, 'a genuine session is counted as its principal, in one bucket');
+      assert.equal((await ask('/api/account', { cookie: A })).status, 200);
+      assert.deepEqual(await keys(), withPrincipal, 'and the same one on every request');
     }
 
     /* 3. Two accounts, two workspaces, and neither reads the other's. */

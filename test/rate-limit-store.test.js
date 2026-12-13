@@ -26,16 +26,23 @@ class FakeDatabase {
 
     if (/^INSERT INTO nv_rate_limit_buckets/.test(text)) {
       const [namespace, key, windowMs] = params;
-      const inclusive = />= \(\$3/.test(String(text));
-      const id = `${namespace}\u0000${key}`;
-      const row = this.rows.get(id);
-      const elapsed = row ? this.clock - row.startedAt : null;
-      const reopen = !row || (inclusive ? elapsed >= Number(windowMs) : elapsed > Number(windowMs));
-      const next = reopen
-        ? { startedAt: this.clock, count: 1 }
-        : { startedAt: row.startedAt, count: row.count + 1 };
-      this.rows.set(id, next);
+      const next = this.bump(namespace, key, windowMs, />= \(\$3/.test(String(text)));
       return { rows: [{ request_count: next.count }], rowCount: 1 };
+    }
+    /* The admission statement: the identity's row, then -- only when it is within its limit -- the aggregate's. */
+    if (/^WITH counted_identity AS/.test(text)) {
+      const [namespace, identityKey, windowMs, networkKey, limit] = params;
+      const inclusive = />= \(\$3/.test(String(text));
+      const identity = this.bump(namespace, identityKey, windowMs, inclusive);
+      const network = identity.count <= Number(limit) ? this.bump(namespace, networkKey, windowMs, inclusive) : null;
+      const remaining = row => Math.max(0, row.startedAt + Number(windowMs) - this.clock);
+      return {
+        rows: [{
+          identity_count: identity.count, identity_remaining_ms: remaining(identity),
+          network_count: network ? network.count : null, network_remaining_ms: network ? remaining(network) : null
+        }],
+        rowCount: 1
+      };
     }
     if (/^DELETE FROM nv_rate_limit_buckets/.test(text)) {
       const [windowMs, batch] = params;
@@ -47,6 +54,16 @@ class FakeDatabase {
       return { rows: [], rowCount: closed.length };
     }
     throw new Error(`unexpected statement: ${text}`);
+  }
+
+  bump(namespace, key, windowMs, inclusive) {
+    const id = `${namespace}\u0000${key}`;
+    const row = this.rows.get(id);
+    const elapsed = row ? this.clock - row.startedAt : null;
+    const reopen = !row || (inclusive ? elapsed >= Number(windowMs) : elapsed > Number(windowMs));
+    const next = reopen ? { startedAt: this.clock, count: 1 } : { startedAt: row.startedAt, count: row.count + 1 };
+    this.rows.set(id, next);
+    return next;
   }
 }
 
@@ -178,6 +195,64 @@ const WEBHOOK = { namespace: 'webhook', windowMs: 60_000, limit: 120, inclusiveR
     }
     assert.strictEqual(db.rows.size, 0, 'a refused call counts nothing');
     assert.throws(() => new RateLimitStore({}), TypeError);
+  }
+
+  /*
+   * Admission (ADR-105): the caller and its network in one statement. The network counts only what the caller's own limit
+   * admitted, so a caller over its limit cannot spend the allowance it shares; the network refuses once its own is spent.
+   */
+  {
+    const db = new FakeDatabase();
+    const store = new RateLimitStore({ pool: db });
+    const ADMIT = { namespace: 'api', windowMs: 60_000, limit: 2, aggregateLimit: 3, inclusiveReset: false };
+    const verdicts = [];
+    for (const key of ['a', 'a', 'a', 'a', 'b', 'c', 'd']) verdicts.push(await store.countAdmission({ ...ADMIT, key, aggregateKey: 'network' }));
+    assert.deepStrictEqual(verdicts.map(v => [v.allowed, v.refusedBy, v.count, v.aggregateCount]), [
+      [true, null, 1, 1], [true, null, 2, 2], [false, 'identity', 3, null], [false, 'identity', 4, null],
+      [true, null, 1, 3], [false, 'aggregate', 1, 4], [false, 'aggregate', 1, 5]
+    ]);
+    assert.strictEqual(db.statements.length, 7, 'one statement a request');
+    assert.deepStrictEqual(verdicts.map(v => v.retryAfterMs), [0, 0, 60_000, 60_000, 0, 60_000, 60_000], 'a refusal says how long its window has left');
+    db.clock += 45_000;
+    const later = await store.countAdmission({ ...ADMIT, key: 'a', aggregateKey: 'network' });
+    assert.deepStrictEqual([later.refusedBy, later.retryAfterMs], ['identity', 15_000], 'by the database\'s clock');
+    db.clock += 15_001;
+    assert.strictEqual((await store.countAdmission({ ...ADMIT, key: 'a', aggregateKey: 'network' })).allowed, true, 'and both windows reopen');
+    assert(!JSON.stringify(db.statements).includes('"network"'), 'the aggregate is a digest too');
+    await assert.rejects(store.countAdmission({ ...ADMIT, key: 'same', aggregateKey: 'same' }), TypeError, 'a request is not its own aggregate');
+    for (const bad of [0, -1, 1.5, NaN, undefined]) await assert.rejects(store.countAdmission({ ...ADMIT, key: 'x', aggregateKey: 'n', aggregateLimit: bad }), TypeError);
+  }
+
+  /*
+   * An answer is read, never assumed: whatever a counting statement cannot have returned -- through a misbehaving driver,
+   * pooler or proxy -- is the store being unavailable, never a count of zero.
+   */
+  {
+    const ADMIT = { namespace: 'api', key: 'k', aggregateKey: 'n', windowMs: 60_000, limit: 300, aggregateLimit: 3000 };
+    const row = { identity_count: 1, identity_remaining_ms: 60_000, network_count: 1, network_remaining_ms: 60_000 };
+    const refusedRow = { identity_count: 301, identity_remaining_ms: 1000, network_count: null, network_remaining_ms: null };
+    const answers = {
+      'no rows': { rows: [] }, 'two rows': { rows: [row, row] }, 'no rows field': {}, nothing: undefined, 'a row that is not one': { rows: [7] },
+      'a null count': { rows: [{ ...row, identity_count: null }] }, 'a text count': { rows: [{ ...row, identity_count: '1' }] },
+      'a zero count': { rows: [{ ...row, identity_count: 0 }] }, 'a fractional count': { rows: [{ ...row, identity_count: 1.5 }] },
+      'an unsafe count': { rows: [{ ...row, identity_count: 2 ** 60 }] },
+      'an admitted request with no aggregate': { rows: [{ ...row, network_count: null, network_remaining_ms: null }] },
+      'an aggregate that is not a count': { rows: [{ ...row, network_count: 'many' }] },
+      'a refused request counted in the aggregate': { rows: [{ ...refusedRow, network_count: 5, network_remaining_ms: 10 }] },
+      'a window that is not a duration': { rows: [{ ...row, identity_remaining_ms: 'soon' }] },
+      'a negative window': { rows: [{ ...row, identity_remaining_ms: -1 }] },
+      'a window longer than the window': { rows: [{ ...row, network_remaining_ms: 10 ** 9 }] },
+      'an unbounded window': { rows: [{ ...refusedRow, identity_remaining_ms: Infinity }] }
+    };
+    for (const [label, answer] of Object.entries(answers)) {
+      const store = new RateLimitStore({ pool: { query: async () => answer } });
+      await assert.rejects(store.countAdmission(ADMIT), error => error instanceof RateLimitStoreError && error.code === 'RATE_LIMIT_STORE_UNAVAILABLE', `${label} is no answer`);
+    }
+    const store = new RateLimitStore({ pool: { query: async () => ({ rows: [refusedRow] }) } });
+    assert.deepStrictEqual((await store.countAdmission(ADMIT)).refusedBy, 'identity', 'the one refused shape is read');
+    for (const [label, answer] of Object.entries({ 'no rows': { rows: [] }, 'a null count': { rows: [{ request_count: null }] }, 'a text count': { rows: [{ request_count: '3' }] } })) {
+      await assert.rejects(new RateLimitStore({ pool: { query: async () => answer } }).count({ ...API, key: 'k' }), RateLimitStoreError, `count: ${label}`);
+    }
   }
 
   /* The sweep batch cannot be talked into an unbounded delete. */

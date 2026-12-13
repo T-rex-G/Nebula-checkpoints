@@ -51,6 +51,8 @@ const RUN_ELSEWHERE = Object.freeze({
   'test/governance-lifecycle-postgres.test.js': 'test:governance-lifecycle',
   'test/identity-directory-postgres.test.js': 'test:multi-instance',
   'test/runtime-role-postgres.test.js': 'test:multi-instance',
+  'test/rate-admission-server.test.js': 'test:multi-instance',
+  'test/rate-limit-store-postgres.test.js': 'test:multi-instance',
   'test/identity-isolation-server.test.js': 'test:multi-instance',
   'test/migrations-postgres.test.js': 'test:migrations',
   'test/multi-instance-contract.test.js': 'test:multi-instance',

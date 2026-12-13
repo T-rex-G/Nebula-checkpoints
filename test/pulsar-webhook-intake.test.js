@@ -7,8 +7,10 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const {
-  WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, createWebhookIntake, createWebhookLimiter, publicCallbackBase
+  WEBHOOK_NETWORK_LIMIT, WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, createWebhookIntake, createWebhookLimiter, publicCallbackBase
 } = require('../apps/api/src/modules/pulsar/index.ts');
+const { KEY_PURPOSES, deriveKey } = require('../apps/api/src/platform/crypto/key-derivation.ts');
+const hmacKey = deriveKey('webhook-limiter-test-secret-0123456789abcdef', KEY_PURPOSES.RATE_LIMIT_IDENTITY);
 const { scopedEvidenceKey } = require('../apps/api/src/modules/corona/index.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 
@@ -17,14 +19,15 @@ process.on('exit', code => { if (!finished && code === 0) { console.error('the w
 
 /* ---- The sender's rate ----------------------------------------------------------- */
 async function limiterTests() {
-  assert.deepStrictEqual([WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS], [120, 60000]);
+  assert.deepStrictEqual([WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, WEBHOOK_NETWORK_LIMIT], [120, 60000, 1200]);
   let clock = 1_000_000;
   const now = () => clock;
   const answers = [];
   const counted = [];
   let shared = null;
-  const store = { async count(request) { counted.push(request); const answer = answers.shift(); if (answer instanceof Error) throw answer; return answer; } };
-  const limiter = createWebhookLimiter({ counter: () => shared, now });
+  const admitted = { allowed: true, refusedBy: null, retryAfterMs: 0 };
+  const store = { async countAdmission(request) { counted.push(request); const answer = answers.shift(); if (answer instanceof Error) throw answer; return answer; } };
+  const limiter = createWebhookLimiter({ counter: () => shared, hmacKey, now });
   const allow = (ip, hook = 'h1') => limiter.allowWebhookRequest({ ip }, hook);
 
   /* Alone: 120 a minute for one sender and hook. */
@@ -33,64 +36,97 @@ async function limiterTests() {
   assert.deepStrictEqual([results.slice(0, 120).every(Boolean), results[120]], [true, false]);
   assert.strictEqual(await allow('1.1.1.1', 'h2'), true, 'each hook has its own bucket');
   assert.strictEqual(await allow('2.2.2.2'), true, 'and each sender');
+  assert.strictEqual(await allow('::ffff:1.1.1.1'), false, 'however its socket spelled the address');
   clock += WEBHOOK_RATE_WINDOW_MS - 1;
   assert.strictEqual(await allow('1.1.1.1'), false, 'the window has not passed');
   clock += 1;
   assert.strictEqual(await allow('1.1.1.1'), true, 'it reopens once sixty seconds have passed');
 
-  /* With the shared counter. */
+  /* With the shared counter: the sender and its network, in one question, under keyed digests that are not the address. */
   shared = store;
   clock += 2 * WEBHOOK_RATE_WINDOW_MS;
-  answers.push({ allowed: true });
-  assert.strictEqual(await allow('x'.repeat(100), 'h9'), true);
-  assert.deepStrictEqual(counted.at(-1), { namespace: 'webhook', key: `${'x'.repeat(80)}|h9`, windowMs: 60000, limit: 120, inclusiveReset: true });
-  answers.push({ allowed: true });
+  answers.push(admitted);
+  assert.strictEqual(await allow('203.0.113.77', 'h9'), true);
+  const asked = counted.at(-1);
+  assert.deepStrictEqual({ ...asked, key: undefined, aggregateKey: undefined },
+    { namespace: 'webhook', key: undefined, aggregateKey: undefined, windowMs: 60000, limit: 120, aggregateLimit: 1200, inclusiveReset: true });
+  assert.match(asked.key, /^webhook:address:[A-Za-z0-9_-]{32}$/);
+  assert.match(asked.aggregateKey, /^webhook:network:[A-Za-z0-9_-]{32}$/);
+  assert(!JSON.stringify(asked).includes('203.0.113.77'), 'the counter is never told the address');
+  answers.push(admitted);
+  await allow('203.0.113.77', 'h10');
+  assert.notStrictEqual(counted.at(-1).key, asked.key, 'a sender is counted per hook');
+  assert.strictEqual(counted.at(-1).aggregateKey, asked.aggregateKey, 'and its network across them');
+  answers.push(admitted);
   await allow(undefined, 'h9');
-  assert.strictEqual(counted.at(-1).key, 'unknown|h9');
-  answers.push({ allowed: false });
+  assert.notStrictEqual(counted.at(-1).key, asked.key, 'an unknown sender is nobody else');
+  answers.push({ allowed: false, refusedBy: 'identity', retryAfterMs: 20000 });
   assert.strictEqual(await allow('3.3.3.3'), false, 'the shared counter refuses');
-  const asked = counted.length;
-  answers.push({ allowed: true });
+  const askedBefore = counted.length;
+  answers.push(admitted);
   assert.strictEqual(await allow('3.3.3.3'), false, 'a refusal holds for the rest of the window without asking again');
-  assert.strictEqual(counted.length, asked);
+  assert.strictEqual(counted.length, askedBefore);
   answers.length = 0;
-  clock += WEBHOOK_RATE_WINDOW_MS;
-  answers.push({ allowed: true });
+  clock += 20001;
+  answers.push(admitted);
   assert.strictEqual(await allow('3.3.3.3'), true, 'and lifts with it');
   answers.push(new Error('counter down'));
   assert.strictEqual(await allow('4.4.4.4'), false, 'an unanswerable counter is not permission');
-  answers.push({ allowed: true });
+  answers.push(admitted);
   assert.strictEqual(await allow('4.4.4.4'), true, 'nor is it held as a refusal');
+  /* A network refused: its other senders are refused without a question; other networks are asked. */
+  answers.push({ allowed: false, refusedBy: 'aggregate', retryAfterMs: 15000 });
+  assert.strictEqual(await allow('2001:db8:7:7::1'), false);
+  const askedAtNetwork = counted.length;
+  answers.push(admitted);
+  assert.strictEqual(await allow('2001:db8:7:7::2'), false, 'another address of the refused /64');
+  assert.strictEqual(counted.length, askedAtNetwork);
+  assert.strictEqual(await allow('2001:db8:7:8::1'), true, 'another /64 is asked about');
+  answers.length = 0;
 
   /* Past the limit and thirty more, the local bucket refuses without asking. */
   clock += WEBHOOK_RATE_WINDOW_MS;
-  for (let i = 0; i < 150; i += 1) answers.push({ allowed: true });
+  for (let i = 0; i < 150; i += 1) answers.push(admitted);
   for (let i = 0; i < 150; i += 1) assert.strictEqual(await allow('5.5.5.5'), true, `delivery ${i + 1}`);
   const before = counted.length;
-  answers.push({ allowed: true });
+  answers.push(admitted);
   assert.strictEqual(await allow('5.5.5.5'), false);
   assert.strictEqual(counted.length, before, 'the 151st is refused before the counter');
   answers.length = 0;
 
-  /* The sweep: past 2,000 senders, those two windows old go, and only those. */
+  /* Alone, the senders of one IPv6 /64 share twelve hundred between them, across every hook. */
   shared = null;
   clock += 10 * WEBHOOK_RATE_WINDOW_MS;
-  const sweep = createWebhookLimiter({ counter: () => null, now });
-  for (let i = 0; i < 120; i += 1) await sweep.allowWebhookRequest({ ip: 'busy' }, 'h');
-  for (let i = 0; i < 1999; i += 1) await sweep.allowWebhookRequest({ ip: `old-${i}` }, 'h');
+  const networkWide = createWebhookLimiter({ counter: () => null, hmacKey, now });
+  let networkAdmitted = 0;
+  for (let i = 0; i < WEBHOOK_NETWORK_LIMIT + 50; i += 1) {
+    if (await networkWide.allowWebhookRequest({ ip: `2001:db8:a:b:${(i >> 8).toString(16)}:${(i & 255).toString(16)}::1` }, `hook-${i}`)) networkAdmitted += 1;
+  }
+  assert.strictEqual(networkAdmitted, WEBHOOK_NETWORK_LIMIT);
+
+  /* The sweep: past 2,000 senders, those two windows old go, and only those. */
+  const sender = i => `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;
+  clock += 10 * WEBHOOK_RATE_WINDOW_MS;
+  const sweep = createWebhookLimiter({ counter: () => null, hmacKey, now });
+  for (let i = 0; i < 120; i += 1) await sweep.allowWebhookRequest({ ip: '192.0.2.1' }, 'h');
+  for (let i = 0; i < 1999; i += 1) await sweep.allowWebhookRequest({ ip: sender(i) }, 'h');
   assert.strictEqual(sweep.tracked(), 2000);
   clock += 2 * WEBHOOK_RATE_WINDOW_MS - 1;
-  await sweep.allowWebhookRequest({ ip: 'new-1' }, 'h');
+  await sweep.allowWebhookRequest({ ip: '192.0.2.2' }, 'h');
   assert.strictEqual(sweep.tracked(), 2001, 'nothing is two windows old yet');
   clock += 1;
-  await sweep.allowWebhookRequest({ ip: 'new-2' }, 'h');
+  await sweep.allowWebhookRequest({ ip: '192.0.2.3' }, 'h');
   assert.strictEqual(sweep.tracked(), 2, 'the old ones are swept; the fresh ones stay');
-  const fresh = createWebhookLimiter({ counter: () => null, now });
-  for (let i = 0; i < 120; i += 1) await fresh.allowWebhookRequest({ ip: 'busy' }, 'h');
-  for (let i = 0; i < 2000; i += 1) await fresh.allowWebhookRequest({ ip: `s-${i}` }, 'h');
-  assert.strictEqual(await fresh.allowWebhookRequest({ ip: 'busy' }, 'h'), false, 'a fresh bucket survives the sweep');
-  assert.strictEqual(createWebhookLimiter({ counter: () => null }).tracked(), 0);
-  assert.strictEqual(await createWebhookLimiter({ counter: () => null }).allowWebhookRequest({ ip: 'a' }, 'h'), true, 'the real clock by default');
+  const fresh = createWebhookLimiter({ counter: () => null, hmacKey, now });
+  for (let i = 0; i < 120; i += 1) await fresh.allowWebhookRequest({ ip: '192.0.2.1' }, 'h');
+  for (let i = 0; i < 2000; i += 1) await fresh.allowWebhookRequest({ ip: sender(100000 + i) }, 'h');
+  assert.strictEqual(await fresh.allowWebhookRequest({ ip: '192.0.2.1' }, 'h'), false, 'a fresh bucket survives the sweep');
+  /* However many fresh senders arrive within a window, the buckets kept are bounded: past twenty thousand the oldest go. */
+  const crowded = createWebhookLimiter({ counter: () => null, hmacKey, now });
+  for (let i = 0; i < 25000; i += 1) await crowded.allowWebhookRequest({ ip: sender(200000 + i) }, 'h');
+  assert(crowded.tracked() <= 20000, `${crowded.tracked()} buckets kept`);
+  assert.strictEqual(createWebhookLimiter({ counter: () => null, hmacKey }).tracked(), 0);
+  assert.strictEqual(await createWebhookLimiter({ counter: () => null, hmacKey }).allowWebhookRequest({ ip: '192.0.2.9' }, 'h'), true, 'the real clock by default');
 }
 
 /* ---- A delivery ------------------------------------------------------------------- */

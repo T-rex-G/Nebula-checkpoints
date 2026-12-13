@@ -28,6 +28,7 @@ import type { Application, NextFunction, Request, RequestHandler, Response } fro
 import { member } from '../../../platform/values/fields.ts';
 import type { ClerkTrustedKey, VerifiedClerkToken } from '../domain/clerk-session-token.ts';
 import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
+import type { AccountSessionLookup } from '../application/account-session-lookup.ts';
 
 /*
  * The session's cookie. In production it carries the __Host- prefix: the
@@ -38,6 +39,8 @@ export const ACCOUNT_COOKIE = 'nv_account';
 export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 /* Where the guard leaves the session it admitted on the request. */
 export const ACCOUNT_SESSION = Symbol('account session');
+/* The session cookie's name where cookies are marked Secure, and where they are not. */
+export const accountCookieName = (production: boolean): string => (production ? ACCOUNT_COOKIE_SECURE : ACCOUNT_COOKIE);
 
 export interface AccountSessionRouteDeps {
   readonly verifier: { verify(token: unknown): VerifiedClerkToken; readonly issuer: string; readonly trustSet: readonly ClerkTrustedKey[] };
@@ -49,6 +52,14 @@ export interface AccountSessionRouteDeps {
   readonly production: () => boolean;
   /* What a refused sign-in is recorded as; the person is told only that it did not verify. */
   readonly record?: (event: string, detail: Readonly<Record<string, unknown>>) => void;
+  /* The session a request's value opens, asked once per request and shared with the rate limit that asked first (A1). */
+  readonly sessionFor?: AccountSessionLookup;
+  /*
+   * A sign-in's turn under the rate limit, once its token verified and before anything is asked of the database: counted as
+   * the provider subject the token names (A1). False when refused, the refusal already answered. Required: a sign-in route
+   * with no turn to take would sign in whoever asked, as often as they asked.
+   */
+  readonly admitSignIn: (req: Request, res: Response, verified: VerifiedClerkToken) => Promise<boolean>;
 }
 
 type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState };
@@ -75,7 +86,9 @@ function accountBody(account: AccountView, session: { readonly expiresAt: string
 }
 
 export function registerAccountSessionRoutes(app: Application, deps: AccountSessionRouteDeps): void {
-  const cookieName = () => (deps.production() ? ACCOUNT_COOKIE_SECURE : ACCOUNT_COOKIE);
+  if (typeof deps.admitSignIn !== 'function') throw new TypeError('The account sign-in route needs its turn under the rate limit (ADR-105)');
+  const cookieName = () => accountCookieName(deps.production());
+  const sessionOf = (req: Request, value: string) => (deps.sessionFor ? deps.sessionFor(req, value) : deps.sessions.session(value));
   function writeCookie(res: Response, value: string, maxAge: number): void {
     const secure = deps.production() ? '; Secure' : '';
     res.append('Set-Cookie', `${cookieName()}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
@@ -86,7 +99,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const value = deps.readCookie(req, cookieName());
-      const state = value ? await deps.sessions.session(value) : null;
+      const state = value ? await sessionOf(req, value) : null;
       if (!state) {
         if (value) clearCookie(res);
         deps.fail(res, SIGNED_OUT());
@@ -123,6 +136,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
         deps.fail(res, error);
         return;
       }
+      if (!(await deps.admitSignIn(req, res, verified))) return;
       const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, cookieName()) });
       writeCookie(res, signedIn.sessionValue, Math.max(1, Math.ceil((Date.parse(signedIn.expiresAt) - Date.now()) / 1000)));
       res.json(accountBody(signedIn.account, { ...signedIn, providerSession: verified.providerSession }));

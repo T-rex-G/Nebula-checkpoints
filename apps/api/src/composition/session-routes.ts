@@ -28,10 +28,12 @@ import { BYTES_PER_MB, DEPLOYMENT_PROFILE, type Release, type Settings } from '.
 import type { Core } from './core.ts';
 import type { Access } from './access.ts';
 import { accountOf } from './request-context.ts';
+import { admitDeferred } from '../http/pipeline/index.ts';
+import type { RequestAttribution } from './rate-attribution.ts';
 
 type Maintenance = ReturnType<typeof maintenanceMode>;
 
-export function registerSessionSurface(app: Application, release: Release, settings: Settings, core: Core, access: Access, maintenance: Maintenance) {
+export function registerSessionSurface(app: Application, release: Release, settings: Settings, core: Core, access: Access, maintenance: Maintenance, rateAttribution: RequestAttribution) {
   const { secrets, settings: env, limits, databaseConfigured } = settings;
   const alphaConfig = env.alphaAccess;
   const { guards, repositories, lifecycle } = access;
@@ -53,7 +55,10 @@ export function registerSessionSurface(app: Application, release: Release, setti
   if (core.accountSessions && core.accountVerifier) {
     registerAccountSessionRoutes(app, {
       verifier: core.accountVerifier, sessions: core.accountSessions, fail: sendFailure, readCookie, production: () => process.env.NODE_ENV === 'production',
-      record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail }))
+      record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail })),
+      sessionFor: core.accountSessionFor ?? undefined,
+      /* A sign-in is counted as the subject its verified token names, before the database is asked anything (ADR-105). */
+      admitSignIn: (req, res, verified) => admitDeferred(req, res, rateAttribution.subjectKey(verified))
     });
     registerAccountPageRoute(app, {
       page: release.webBuild.accountPage, frontendApi: env.accountIdentity.issuer, publishableKey: env.accountIdentity.publishableKey,

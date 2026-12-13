@@ -108,6 +108,8 @@ export interface AccountSessionDeps {
   readonly guards: { consumeOnce(claim: { readonly kind: string; readonly key: string; readonly expiresAt: number }): Promise<boolean> };
   readonly verifiedSeconds?: number;
   readonly sessionSeconds?: number;
+  /* The key a session value is tagged under, so the server can tell its own values from others before reading anything (A1); untagged without it. */
+  readonly valueTagKey?: Buffer;
 }
 
 export interface AccountWorkspace {
@@ -276,7 +278,7 @@ export function createAccountSessions(deps: AccountSessionDeps) {
          * Confirmed under a new value of the same lineage, keeping its start and its end. The row of the value it replaces goes:
          * every earlier value stops opening the session now, and still names it by its lineage. The session stays one row.
          */
-        const sessionValue = newAccountSessionValue(text(liveRow, 'lineage'));
+        const sessionValue = newAccountSessionValue(text(liveRow, 'lineage'), deps.valueTagKey);
         const sessionHash = accountSessionHash(sessionValue);
         const renewed = rowsOf(await client.query(
           `INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
@@ -293,7 +295,7 @@ export function createAccountSessions(deps: AccountSessionDeps) {
       /* A new logical session, of a new lineage; whatever the provider session left behind (an ended one, one of an earlier epoch) goes first. */
       await client.query('DELETE FROM nv_account_sessions WHERE principal_id = $1 AND provider_session = $2', [principalId, providerSession]);
       const lineage = newAccountSessionLineage();
-      const sessionValue = newAccountSessionValue(lineage);
+      const sessionValue = newAccountSessionValue(lineage, deps.valueTagKey);
       const created = rowsOf(await client.query(
         `INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority, provider_session,
                                          verified_until, expires_at)

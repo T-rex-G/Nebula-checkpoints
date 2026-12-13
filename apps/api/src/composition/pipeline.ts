@@ -17,7 +17,8 @@ import {
 import { describeStagingAccess } from '../platform/config/staging-access.ts';
 import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
-import { rateLimitIdentity } from '../platform/rate-limit/rate-limit-identity.ts';
+import { accountCookieName, accountSessionLineage, accountSessionValueIssued } from '../modules/identity-access/index.ts';
+import { createRequestAttribution } from './rate-attribution.ts';
 import type { Release, Settings } from './configuration.ts';
 import type { Core } from './core.ts';
 
@@ -42,23 +43,26 @@ export function registerPipeline(app: Application, release: Release, settings: S
   app.use('/api', apiNoStore(core.security.offlineCacheResponseBinding));
   app.use('/api', apiSameOrigin(process.env));
   /*
-   * Per-session rate limit: 300 API req/min. The bucket key is derived from
-   * the unsealed session rather than from the cookie as it arrived. A caller
-   * cannot forge a sealed payload without SESSION_SECRET, so it cannot mint
-   * bucket identities, and the fields the derivation reads survive a reseal,
-   * so writing a session back no longer returns it to zero.
-   * platform/rate-limit/rate-limit-identity.ts records what the previous key
-   * did instead.
+   * Rate admission (ADR-105): 300 API requests a minute for each caller and
+   * 3,000 for each network, before the body is read. A caller is who the
+   * request can be shown to be -- a principal whose account session the
+   * database found live, the subject a sign-in's verified token names, a
+   * GitHub session the server sealed where GitHub still signs people in --
+   * or else its network. composition/rate-attribution.ts says which; the
+   * step counts it, in this process first and then in the shared counter,
+   * and a counter that cannot answer refuses. With a database, nothing is
+   * ever counted only here.
    */
-  app.use('/api', apiRateAdmission({
-    identify: req => rateLimitIdentity({
-      session: core.unseal(readCookie(req, 'nv_session') || ''),
-      address: req.ip,
-      hmacKey: secrets.keys.rateLimitIdentity,
-      namespace: 'api'
-    }).key,
-    counter: core.apiRateLimitStore
-  }));
+  const accountSessionFor = core.accountSessionFor;
+  const rateAttribution = createRequestAttribution({
+    hmacKey: secrets.keys.rateLimitIdentity, readCookie, unseal: core.unseal,
+    accounts: core.accountSessions && core.accountVerifier && accountSessionFor ? {
+      cookieName: () => accountCookieName(process.env.NODE_ENV === 'production'),
+      issued: value => accountSessionValueIssued(value, secrets.keys.accountSessionValueTag),
+      lineageOf: accountSessionLineage, sessionFor: accountSessionFor
+    } : null
+  });
+  app.use('/api', apiRateAdmission({ classify: rateAttribution.classify, counter: core.apiRateLimitStore, distributed: databaseConfigured }));
   /* Maintenance mode, read once at startup (http/pipeline/maintenance.ts says why). */
   const maintenance = maintenanceMode(process.env);
   /*
@@ -78,7 +82,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
     webRoot: release.webRoot
   });
   /* GitHub's webhook deliveries: the sender's rate, then the delivery, read raw for their signature before the JSON parser. */
-  const { allowWebhookRequest } = createWebhookLimiter({ counter: core.apiRateLimitStore });
+  const { allowWebhookRequest } = createWebhookLimiter({ counter: core.apiRateLimitStore, hmacKey: secrets.keys.rateLimitIdentity });
   const { receiveGithubWebhook } = createWebhookIntake({
     allow: allowWebhookRequest, ready: core.ready, pool: core.pool, unseal: core.unseal,
     protectedPatternsForIdentity: core.safety.protectedPatternsForIdentity,
@@ -93,5 +97,5 @@ export function registerPipeline(app: Application, release: Release, settings: S
     configured: databaseConfigured, ready: () => core.ready(), state: () => core.database.readiness().state
   }));
   app.use(staticFiles(release.webRoot));
-  return { maintenance };
+  return { maintenance, rateAttribution };
 }

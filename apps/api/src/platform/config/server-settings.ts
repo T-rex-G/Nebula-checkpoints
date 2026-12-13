@@ -43,6 +43,7 @@ export interface ServerSecrets {
     readonly githubAppState: string;
     readonly evidenceLedger: string;
     readonly rateLimitIdentity: Buffer;
+    readonly accountSessionValueTag: Buffer;
     /*
      * Derived once at startup, like every other key here, so a finding's
      * identity does not depend on when it was computed. It is also why a scan
@@ -117,6 +118,7 @@ export function loadServerSecrets(env: Environment): ServerSecrets {
       githubAppState: deriveSecret(secret, KEY_PURPOSES.GITHUB_APP_STATE),
       evidenceLedger: deriveSecret(secret, KEY_PURPOSES.EVIDENCE_LEDGER),
       rateLimitIdentity: deriveKey(secret, KEY_PURPOSES.RATE_LIMIT_IDENTITY),
+      accountSessionValueTag: deriveKey(secret, KEY_PURPOSES.ACCOUNT_SESSION_VALUE_TAG),
       exposureFingerprint: deriveKey(secret, KEY_PURPOSES.EXPOSURE_FINDING_FINGERPRINT),
       exposureVerification: deriveKey(secret, KEY_PURPOSES.EXPOSURE_VERIFICATION_AUTHORIZATION),
       exposureVerificationSubject: deriveKey(secret, KEY_PURPOSES.EXPOSURE_VERIFICATION_SUBJECT),

@@ -18,7 +18,7 @@ import { createEvidenceChain, createRecovery, createSafetyState } from '../modul
 import { GithubAppBroker, createGithubRestClient, githubTokenKind, resolveProviderAccount } from '../modules/github-provider/index.ts';
 import {
   AlphaAccessStore, AlphaPrivacyStore, createAlphaPrivacyRetention, createGithubAppRecords, createIdentityDirectory, createProviderSessions,
-  createSessionSecurity, identityKey, inviteUnbound, providerAuthority, repositoryAllowed, createAccountSessions, createClerkTokenVerifier
+  createSessionSecurity, identityKey, inviteUnbound, providerAuthority, repositoryAllowed, createAccountSessions, createClerkTokenVerifier, accountSessionLookup
 } from '../modules/identity-access/index.ts';
 import { createGovernanceHost } from '../modules/kepler/index.ts';
 import { createLiveHub } from '../modules/pulsar/index.ts';
@@ -101,8 +101,11 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   }) : null;
   if (accountIdentity.enabled && !identityDirectory) throw new Error('Accounts signed in with an identity provider need the identity directory: a database, without the invitation alpha');
   const accountSessions = accountIdentity.enabled && identityDirectory ? createAccountSessions({
-    pool: () => storePool, directory: identityDirectory, guards: { consumeOnce: claim => durableSingleUseStore().consumeOnce(claim) }
+    pool: () => storePool, directory: identityDirectory, guards: { consumeOnce: claim => durableSingleUseStore().consumeOnce(claim) },
+    valueTagKey: secrets.keys.accountSessionValueTag
   }) : null;
+  /* The session a request's account value opens, asked once per request: by the rate limit first, then by the route's guard (A1). */
+  const accountSessionFor = accountSessions ? accountSessionLookup(accountSessions) : null;
   const writeCookie = createSessionCookieWriter(() => process.env.NODE_ENV === 'production');
   /* Ends the live streams the sessions named hold open. */
   const closeLiveSessions = (sessionIds: readonly unknown[], reason = 'session-revoked') => liveHub.closeSessions(sessionIds, reason);
@@ -196,7 +199,7 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
 
   return {
     database, pool, background, ready, apiRateLimitStore, durableSingleUseStore, githubAppRecords, seal, unseal, alphaStore, alphaPrivacyStore, identityDirectory,
-    accountVerifier, accountSessions, writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
+    accountVerifier, accountSessions, accountSessionFor, writeCookie, closeLiveSessions, sessions, security, safety, evidenceChain, liveHub, githubAppBroker, resolveAccount,
     shutdown, governance, mutationGateway, github, authorizationResolver, exposure, capabilities, recovery, codeAudit
   };
 }

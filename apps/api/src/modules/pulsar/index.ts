@@ -17,7 +17,7 @@ export { DROPPED, ENDED, MAX_LIVE_CLIENT_BUFFER_BYTES, WRITTEN, canAcceptLiveCli
 export type { LiveWrite, LiveWriteOptions } from './application/live-stream.ts';
 export { createLiveHub } from './application/live-hub.ts';
 export type { LiveClient, LiveHub, LiveHubLimits } from './application/live-hub.ts';
-export { WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, createWebhookLimiter } from './application/webhook-limiter.ts';
+export { WEBHOOK_NETWORK_LIMIT, WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_MS, createWebhookLimiter } from './application/webhook-limiter.ts';
 export type { WebhookCounter, WebhookLimiter, WebhookLimiterDeps } from './application/webhook-limiter.ts';
 export { createWebhookIntake } from './application/webhook-intake.ts';
 export type { WebhookIntake, WebhookIntakeDeps } from './application/webhook-intake.ts';

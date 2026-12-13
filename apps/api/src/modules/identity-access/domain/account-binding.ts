@@ -14,8 +14,17 @@
  * of its logical session in the open, before its secret (037): the lineage
  * finds the session to sign out with any value it was ever confirmed under,
  * and opens nothing.
+ *
+ * A value the server issues carries a tag of its own (A1): its secret is
+ * sixteen random bytes and the first sixteen bytes of a MAC over the lineage
+ * and those bytes, under a key derived for nothing else. It reads exactly as
+ * before -- 32 bytes, base64url -- and the database keeps its digest as
+ * before. The tag lets the server tell a value it issued from one it did not
+ * without reading anything, which is what the rate limit needs before it asks
+ * the database whose session a value is. It says where a value came from, not
+ * that its session lives: only the database says that.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { hashJson } from '../../../platform/values/stable-hash.ts';
 import { SHA256_HEX } from '../../../../../../packages/contracts/src/ids.ts';
 import type { ProviderSubject } from './account-identity.ts';
@@ -83,10 +92,43 @@ export function newAccountSessionLineage(): string {
   return randomBytes(32).toString('hex');
 }
 
-/* A new value of the logical session the lineage names. */
-export function newAccountSessionValue(lineage: string): string {
+const VALUE_NONCE_BYTES = 16;
+const VALUE_TAG_BYTES = 16;
+const VALUE_TAG_KEY_BYTES = 32;
+
+function requireTagKey(tagKey: unknown): Buffer {
+  if (!Buffer.isBuffer(tagKey) || tagKey.length < VALUE_TAG_KEY_BYTES) throw new TypeError('A session value is tagged under a derived key');
+  return tagKey;
+}
+
+function valueTag(tagKey: Buffer, lineage: string, nonce: Buffer): Buffer {
+  return createHmac('sha256', tagKey).update(`nv-account-session-value/v1\u001f${lineage}\u001f`, 'utf8').update(nonce).digest().subarray(0, VALUE_TAG_BYTES);
+}
+
+/* A new value of the logical session the lineage names: tagged where the server holds its tag key, random otherwise. */
+export function newAccountSessionValue(lineage: string, tagKey?: Buffer): string {
   if (!ACCOUNT_SESSION_LINEAGE.test(lineage)) throw new TypeError('A session value names its session\'s lineage');
-  return `${lineage}.${randomBytes(32).toString('base64url')}`;
+  if (tagKey === undefined) return `${lineage}.${randomBytes(32).toString('base64url')}`;
+  const nonce = randomBytes(VALUE_NONCE_BYTES);
+  return `${lineage}.${Buffer.concat([nonce, valueTag(requireTagKey(tagKey), lineage, nonce)]).toString('base64url')}`;
+}
+
+/*
+ * Whether this server issued the value, by its tag alone. False for anything
+ * else: an untagged value (one issued before tags, or invented), a value of
+ * another key, a value without lineage, and a second spelling of an issued
+ * one -- base64url leaves spare bits in its last character, and a spelling the
+ * server did not write is not a value it issued.
+ */
+export function accountSessionValueIssued(value: unknown, tagKey: Buffer): boolean {
+  const key = requireTagKey(tagKey);
+  if (typeof value !== 'string') return false;
+  const lineage = LINEAGE_OF_VALUE.exec(value)?.[1];
+  if (!lineage) return false;
+  const secret = value.slice(lineage.length + 1);
+  const raw = Buffer.from(secret, 'base64url');
+  if (raw.length !== VALUE_NONCE_BYTES + VALUE_TAG_BYTES || raw.toString('base64url') !== secret) return false;
+  return timingSafeEqual(raw.subarray(VALUE_NONCE_BYTES), valueTag(key, lineage, raw.subarray(0, VALUE_NONCE_BYTES)));
 }
 
 /* The lineage a session value names; null for a value written before lineage, and for anything that is not a value. */

@@ -46,8 +46,8 @@ export function registerApplication(app: Application, root: string, listening: L
   const core = composeCore(release, settings, { parallaxJobs: () => records.jobs, httpServer: listening.httpServer });
   const access = composeAccess(settings, core, { parallaxJobs: () => records.jobs });
 
-  const { maintenance } = registerPipeline(app, release, settings, core);
-  registerSessionSurface(app, release, settings, core, access, maintenance);
+  const { maintenance, rateAttribution } = registerPipeline(app, release, settings, core);
+  registerSessionSurface(app, release, settings, core, access, maintenance, rateAttribution);
   const work = registerRepositoryWork(app, settings, core, access);
   const records = registerRepositoryRecords(app, release, settings, core, access, work.listRepositories);
   return { release, settings, core, access, work, records };

@@ -74,7 +74,16 @@ export const KEY_PURPOSES = Object.freeze({
    * every cookie it unlocked. Its own label because nothing else this server
    * signs may pass for it.
    */
-  STAGING_ACCESS_COOKIE: 'staging-access-cookie-hmac'
+  STAGING_ACCESS_COOKIE: 'staging-access-cookie-hmac',
+  /*
+   * The tag an account session value carries (A1): a MAC over the value's
+   * lineage and nonce, so the rate limit can tell a value this server issued
+   * from one it did not before asking the database anything. It vouches for
+   * where a value came from, not that its session is still live -- that is
+   * the database's to say -- and nothing else this server signs may pass for
+   * it.
+   */
+  ACCOUNT_SESSION_VALUE_TAG: 'account-session-value-tag-hmac'
 } as const);
 
 export type KeyPurpose = (typeof KEY_PURPOSES)[keyof typeof KEY_PURPOSES];

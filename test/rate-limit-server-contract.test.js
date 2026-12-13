@@ -93,65 +93,106 @@ async function exhaust(cookieFor) {
  * lets an attacker turn a flood of cheap HTTP into a flood of database work
  * against a pool of three connections.
  *
- * The local bucket in front of it is what prevents that, and only if it is
- * consulted first. Once the shared counter has refused a caller, this process
- * must answer from memory until their window closes, so the caller sending the
- * most requests is the one costing no queries at all. That ordering is the
- * design. No behavioural test against a server without a database can see it,
- * so the limiter is driven here with a counter that records every question.
+ * The local buckets in front of it are what prevent that, and only if they
+ * are consulted first. Once the shared counter has refused a caller, or a
+ * network, this process must answer from memory until the window closes, so
+ * the caller sending the most requests is the one costing no queries at all.
+ * That ordering is the design (ADR-105). No behavioural test against a server
+ * without a database can see it, so the step is driven here with a counter
+ * that records every question.
  */
 async function admissionProperties() {
   const {
-    apiRateAdmission, API_RATE_LIMIT, API_RATE_WINDOW_MS, LOCAL_ADMISSION_CEILING
+    apiRateAdmission, admitDeferred, API_RATE_LIMIT, API_RATE_WINDOW_MS, LOCAL_ADMISSION_CEILING, NETWORK_RATE_LIMIT, NETWORK_LOCAL_CEILING
   } = require('../apps/api/src/http/pipeline/index.ts');
-  assert.strictEqual(API_RATE_LIMIT, LIMIT);
+  assert.deepStrictEqual([API_RATE_LIMIT, NETWORK_RATE_LIMIT, LOCAL_ADMISSION_CEILING, NETWORK_LOCAL_CEILING], [LIMIT, 10 * LIMIT, LIMIT + 30, 11 * LIMIT]);
   let now = 1_000_000;
-  let answer = () => Promise.resolve({ allowed: true });
+  const admitted = { allowed: true, refusedBy: null, retryAfterMs: 0 };
+  let answer = () => Promise.resolve(admitted);
   const asked = [];
-  const counter = { count(request) { asked.push(request); return answer(request); } };
+  const counter = { countAdmission(request) { asked.push(request); return answer(request); } };
   let shared = counter;
-  const step = apiRateAdmission({ identify: req => req.caller, counter: () => shared, now: () => now });
-  /* One request: how it was answered, or that it was passed on. */
-  const admit = caller => new Promise(resolve => {
-    const res = {
-      code: 200,
-      status(code) { this.code = code; return this; },
-      json(body) { resolve({ status: this.code, body }); return this; }
+  /*
+   * A request names its caller and its network, and presents a credential bounded and remembered under its own key, as the
+   * composition's are; a caller ending in '?' is one whose validation fails. Each validation is recorded: it stands for the
+   * read a session costs.
+   */
+  const validated = [];
+  const claimOf = req => {
+    if (req.caller === '!') throw new Error('unclassifiable');
+    return {
+      network: `net:${req.network || 'n1'}`,
+      bounds: [{ key: `credential:${req.caller}`, ceiling: LOCAL_ADMISSION_CEILING }],
+      identity: req.deferred ? undefined : (req.caller.endsWith('?') ? () => Promise.reject(new Error('lookup failed')) : () => { validated.push(req.caller); return `id:${req.caller}`; }),
+      remember: [`credential:${req.caller}`]
     };
-    step({ caller }, res, () => resolve({ status: 'next' }));
+  };
+  const step = apiRateAdmission({ classify: claimOf, counter: () => shared, distributed: true, now: () => now });
+  const localOnly = apiRateAdmission({ classify: claimOf, counter: () => null, distributed: false, now: () => now });
+  const responder = resolve => ({
+    code: 200, headers: {}, headersSent: false,
+    setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
+    status(code) { this.code = code; return this; },
+    json(body) { this.headersSent = true; resolve({ status: this.code, body, retryAfter: this.headers['retry-after'] }); return this; }
   });
+  const admitWith = (handler, caller, extra = {}) => new Promise(resolve => {
+    const req = { caller, ...extra };
+    handler(req, responder(resolve), () => resolve({ status: 'next', req }));
+  });
+  const admit = (caller, extra) => admitWith(step, caller, extra);
 
-  /* Within the limit the shared counter decides, on the API's own window. */
-  assert.deepStrictEqual(await admit('a'), { status: 'next' });
-  assert.deepStrictEqual(asked, [{ namespace: 'api', key: 'a', windowMs: API_RATE_WINDOW_MS, limit: LIMIT, inclusiveReset: false }],
-    'the API window keeps its own boundary rather than adopting the webhook one');
+  /* Within the limit the shared counter decides, the caller and its network in one question, on the API's own window. */
+  assert.deepStrictEqual(await admit('a'), { status: 'next', req: { caller: 'a' } });
+  assert.deepStrictEqual(asked, [{
+    namespace: 'api', key: 'id:a', aggregateKey: 'net:n1', windowMs: API_RATE_WINDOW_MS, limit: LIMIT, aggregateLimit: NETWORK_RATE_LIMIT, inclusiveReset: false
+  }], 'the API window keeps its own boundary rather than adopting the webhook one');
 
-  /* Refused once by the shared counter, the caller is refused from memory for the rest of the window. */
-  answer = () => Promise.resolve({ allowed: false });
-  assert.strictEqual((await admit('b')).status, 429);
+  /* Refused once as itself, the caller -- and the credential that led to it -- is refused from memory while the window lasts. */
+  answer = () => Promise.resolve({ allowed: false, refusedBy: 'identity', retryAfterMs: 30000 });
+  const refused = await admit('b');
+  assert.deepStrictEqual([refused.status, refused.body, refused.retryAfter], [429, { error: 'Rate limit: slow down a little' }, '30']);
   const askedBefore = asked.length;
+  const validatedBefore = validated.length;
   for (let i = 0; i < 50; i += 1) assert.strictEqual((await admit('b')).status, 429);
   assert.strictEqual(asked.length, askedBefore,
-    'an already-refused caller must be answered from memory before the shared counter is asked, '
-    + 'or a throttled flood becomes a query per request');
-  /* Another caller is still asked about. */
-  answer = () => Promise.resolve({ allowed: true });
-  assert.deepStrictEqual(await admit('c'), { status: 'next' });
+    'an already-refused caller must be answered from memory before the shared counter is asked, or a throttled flood becomes a query per request');
+  assert.strictEqual(validated.length, validatedBefore, 'nor is its credential validated again: the refusal is remembered under it, before any read');
+  /* Another caller on the same network is still asked about. */
+  answer = () => Promise.resolve(admitted);
+  assert.strictEqual((await admit('c')).status, 'next');
   assert.strictEqual(asked.length, askedBefore + 1);
-  /* Once the window has closed, the refused caller is asked about again. */
-  now += API_RATE_WINDOW_MS + 1;
-  assert.deepStrictEqual(await admit('b'), { status: 'next' });
+  /* Once the window the counter named has closed, the refused caller is asked about again. */
+  now += 30001;
+  assert.strictEqual((await admit('b')).status, 'next');
   assert.strictEqual(asked.length, askedBefore + 2);
 
-  /* A counter that cannot answer has not said the caller is within their limit. */
+  /* Refused as its network: every caller of that network is refused from memory, and callers of other networks are not. */
+  answer = () => Promise.resolve({ allowed: false, refusedBy: 'aggregate', retryAfterMs: 10000 });
+  assert.strictEqual((await admit('g', { network: 'busy' })).status, 429);
+  const askedAtNetwork = asked.length;
+  answer = () => Promise.resolve(admitted);
+  assert.strictEqual((await admit('h', { network: 'busy' })).status, 429, 'another caller of a refused network is refused without a question');
+  assert.strictEqual(asked.length, askedAtNetwork);
+  assert.strictEqual((await admit('g', { network: 'quiet' })).status, 'next', 'the caller itself, on another network, is asked about');
+  assert.strictEqual(asked.length, askedAtNetwork + 1);
+  now += 10001;
+  assert.strictEqual((await admit('h', { network: 'busy' })).status, 'next', 'and the network is asked about once its window closed');
+
+  /* A counter that cannot answer has not said the caller is within their limit; nor is the failure remembered as a refusal. */
   answer = () => Promise.reject(new Error('connection refused'));
   const unavailable = await admit('d');
-  assert.strictEqual(unavailable.status, 503,
+  assert.deepStrictEqual([unavailable.status, unavailable.body.code], [503, 'RATE_LIMIT_UNAVAILABLE'],
     'a shared-counter failure must be reported as unavailable rather than permitting the request');
-  assert.strictEqual(unavailable.body.code, 'RATE_LIMIT_UNAVAILABLE');
+  answer = () => Promise.resolve(admitted);
+  assert.strictEqual((await admit('d')).status, 'next');
+  /* Nor can a request whose caller cannot be validated, or classified, be admitted. */
+  assert.deepStrictEqual([(await admit('v?')).status, (await admit('!')).status], [503, 503]);
+  /* Where the deployment counts in a shared counter, a missing one refuses: nothing is ever counted only here instead. */
+  shared = null;
+  assert.strictEqual((await admit('w')).body.code, 'RATE_LIMIT_UNAVAILABLE', 'no silent fallback to a per-process limit');
+  shared = counter;
 
   /* The local ceiling is the backstop for a shared counter that never refuses. */
-  answer = () => Promise.resolve({ allowed: true });
   now += API_RATE_WINDOW_MS + 1;
   const askedAtStart = asked.length;
   let firstRefusal = null;
@@ -159,17 +200,41 @@ async function admissionProperties() {
     if ((await admit('e')).status === 429) firstRefusal = sent;
   }
   assert.strictEqual(firstRefusal, LOCAL_ADMISSION_CEILING + 1);
-  assert.strictEqual(asked.length - askedAtStart, LOCAL_ADMISSION_CEILING,
-    'the request over the ceiling is refused without a query');
+  assert.strictEqual(asked.length - askedAtStart, LOCAL_ADMISSION_CEILING, 'the request over the ceiling is refused without a query');
 
-  /* Without a database this process is the only counter, and the local bucket is the limit. */
-  shared = null;
+  /* A request its route takes the turn of is passed on unasked, then counted as the caller the route names. */
+  now += API_RATE_WINDOW_MS + 1;
+  const askedAtDeferral = asked.length;
+  const deferred = await admit('s', { deferred: true });
+  assert.strictEqual(deferred.status, 'next');
+  assert.strictEqual(asked.length, askedAtDeferral, 'nothing is asked before the route knows who is asking');
+  const routed = await new Promise(resolve => { const res = responder(resolve); admitDeferred(deferred.req, res, 'id:subject').then(ok => { if (ok) resolve({ status: 'next' }); }); });
+  assert.strictEqual(routed.status, 'next');
+  assert.deepStrictEqual([asked.length, asked.at(-1).key, asked.at(-1).aggregateKey], [askedAtDeferral + 1, 'id:subject', 'net:n1']);
+  answer = () => Promise.resolve({ allowed: false, refusedBy: 'identity', retryAfterMs: 5000 });
+  const again = await admit('s', { deferred: true });
+  const deferredRefusal = await new Promise(resolve => { const res = responder(resolve); admitDeferred(again.req, res, 'id:subject'); });
+  assert.deepStrictEqual([deferredRefusal.status, deferredRefusal.retryAfter], [429, '5']);
+  answer = () => Promise.resolve(admitted);
+  /* A request the step counted when it arrived is not counted a second time. */
+  const counted = await admit('t');
+  const askedAtSecondTurn = asked.length;
+  assert.strictEqual(await admitDeferred(counted.req, responder(() => {}), 'id:subject'), true);
+  assert.strictEqual(asked.length, askedAtSecondTurn);
+
+  /* Without a database this process is the only counter, and its own buckets are the limit: the caller's, then the network's. */
   now += API_RATE_WINDOW_MS + 1;
   let localRefusal = null;
   for (let sent = 1; sent <= LIMIT + 5 && localRefusal === null; sent += 1) {
-    if ((await admit('f')).status === 429) localRefusal = sent;
+    if ((await admitWith(localOnly, 'f')).status === 429) localRefusal = sent;
   }
   assert.strictEqual(localRefusal, LIMIT + 1);
+  now += API_RATE_WINDOW_MS + 1;
+  let networkRefusal = null;
+  for (let sent = 1; sent <= NETWORK_RATE_LIMIT + 5 && networkRefusal === null; sent += 1) {
+    if ((await admitWith(localOnly, `many-${sent % 20}`, { network: 'nat' })).status === 429) networkRefusal = sent;
+  }
+  assert.strictEqual(networkRefusal, NETWORK_RATE_LIMIT + 1, 'twenty callers of one network share its three thousand');
   /* The webhook window keeps its own rule, reopening once sixty seconds have passed: test/pulsar-webhook-intake.test.js's. */
 }
 

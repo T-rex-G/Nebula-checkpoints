@@ -66,12 +66,13 @@ const refuses = (fn, message) => assert.throws(fn, error => error instanceof Err
     githubAppStateReplay: deriveKey(SECRET, KEY_PURPOSES.GITHUB_APP_STATE_REPLAY), csrf: deriveSecret(SECRET, KEY_PURPOSES.CSRF_TOKEN),
     stepUp: deriveSecret(SECRET, KEY_PURPOSES.STEP_UP_GRANT), githubAppState: deriveSecret(SECRET, KEY_PURPOSES.GITHUB_APP_STATE),
     evidenceLedger: deriveSecret(SECRET, KEY_PURPOSES.EVIDENCE_LEDGER), rateLimitIdentity: deriveKey(SECRET, KEY_PURPOSES.RATE_LIMIT_IDENTITY),
+    accountSessionValueTag: deriveKey(SECRET, KEY_PURPOSES.ACCOUNT_SESSION_VALUE_TAG),
     exposureFingerprint: deriveKey(SECRET, KEY_PURPOSES.EXPOSURE_FINDING_FINGERPRINT), exposureVerification: deriveKey(SECRET, KEY_PURPOSES.EXPOSURE_VERIFICATION_AUTHORIZATION),
     exposureVerificationSubject: deriveKey(SECRET, KEY_PURPOSES.EXPOSURE_VERIFICATION_SUBJECT), exposureReadability: deriveKey(SECRET, KEY_PURPOSES.EXPOSURE_READABILITY_AUTHORIZATION)
   };
   assert.deepEqual(Object.keys(keys).sort(), Object.keys(expected).sort());
   for (const [name, value] of Object.entries(expected)) assert.deepEqual(keys[name], value, `${name} is derived for its own purpose`);
-  assert.equal(new Set(Object.values(keys).map(String)).size, 12, 'no two constructions share a key');
+  assert.equal(new Set(Object.values(keys).map(String)).size, 13, 'no two constructions share a key');
 }
 
 /* ---- Everything else ---- */

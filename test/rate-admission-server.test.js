@@ -26,6 +26,13 @@
  *     one network however its socket spelled it.
  *   - A webhook sender's counter keys are not its address, and the senders of
  *     one /64 cannot make an unbounded number of counters between them.
+ *   - Signing out, and confirming a session whose confirmation lapsed, work
+ *     from an address an anonymous flood has spent.
+ *   - Accounts sharing one network share its aggregate: many of them at their
+ *     whole allowance are bounded together.
+ *   - Where GitHub signs people in, a sealed session keeps its own allowance;
+ *     a webhook sender keeps its own per hook; a refusal says when to retry;
+ *     and the limit answers again once its counter does.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -185,6 +192,26 @@ async function main() {
       });
     }
     fs.writeFileSync(control, '');
+    await check('once its counter answers again, the limit admits again', async () => {
+      assert.equal((await faulty('/api/version', { from: '192.0.2.11' })).status, 200);
+    });
+    await check('where GitHub signs people in, a sealed session keeps its own allowance beside its address', async () => {
+      const from = '192.0.2.12';
+      const flood = await burst(LIMIT + 5, () => faulty('/api/version', { from }));
+      assert.equal(flood[200], LIMIT, JSON.stringify(flood));
+      const sealed = `nv_session=${seal({ security: { sessionNonce: crypto.randomBytes(24).toString('hex') }, accounts: [] })}`;
+      assert.equal((await faulty('/api/version', { cookie: sealed, from })).status, 200);
+    });
+    await check('a webhook sender keeps its allowance per hook, and a refusal says when to retry', async () => {
+      const hook = crypto.randomBytes(16).toString('hex');
+      const spent = await burst(121, () => faulty(`/hooks/github/${hook}`, { method: 'POST', raw: '{}', from: '192.0.2.13' }));
+      assert.deepEqual([spent[404], spent[429]], [120, 1], JSON.stringify(spent));
+      assert.equal((await faulty(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, { method: 'POST', raw: '{}', from: '192.0.2.13' })).status, 404, 'another hook is another allowance');
+      const refused = await faulty('/api/version', { from: '192.0.2.12' });
+      const wait = Number(refused.headers.get('retry-after'));
+      assert.equal(refused.status, 429);
+      assert(Number.isInteger(wait) && wait >= 1 && wait <= 60, `Retry-After: ${refused.headers.get('retry-after')}`);
+    });
 
     /* 2. Two instances where accounts sign in with the identity provider, sharing the database. */
     const portA = await freePort();
@@ -278,6 +305,30 @@ async function main() {
         assert.equal((await one('/api/version', { cookie, from })).status, 429, `${label} was not counted as its address`);
       }
       assert.equal((await one('/api/version', { cookie: f1b, from })).status, 200, 'the live session is admitted as its account');
+    });
+
+    await check('signing out, and confirming a lapsed session, work from an address an anonymous flood has spent', async () => {
+      const from = '198.51.100.27';
+      const k = await signedIn(one, from, 'user_rateK', 'sess_rateK');
+      const l = await signedIn(one, from, 'user_rateL', 'sess_rateL');
+      await owner.query(`UPDATE nv_account_sessions SET verified_until = now() - interval '1 second' WHERE lineage = ANY($1)`, [[lineageOf(k), lineageOf(l)]]);
+      const flood = await anonymous(one, from);
+      assert(flood[429] > 0, JSON.stringify(flood));
+      assert.equal((await one('/api/account', { cookie: l, from })).status, 429, 'a lapsed session is counted as its address');
+      assert.equal((await one('/api/account/session', { method: 'DELETE', cookie: k, from })).status, 204, 'its sign-out is counted as the session it ends');
+      const confirmed = await signIn(one, from, 'user_rateL', 'sess_rateL', l);
+      assert.equal(confirmed.status, 200, `the confirmation was refused: ${JSON.stringify(confirmed.body)}`);
+      assert.equal((await one('/api/account', { cookie: confirmed.cookie, from })).status, 200, 'and the confirmed session is its account again');
+    });
+
+    await check('accounts sharing one network share its aggregate', async () => {
+      const from = '198.51.100.26';
+      const cookies = [];
+      for (let i = 0; i < 11; i += 1) cookies.push(await signedIn(one, from, `user_rateM${i}`, `sess_rateM${i}`));
+      const spent = await burst(11 * LIMIT, i => one('/api/version', { cookie: cookies[i % 11], from }), 12);
+      assert(spent[429] > 0, `eleven accounts at their whole allowance were never refused together: ${JSON.stringify(spent)}`);
+      assert(spent[200] <= 10 * LIMIT - 11, `the network admitted ${spent[200]}: ${JSON.stringify(spent)}`);
+      assert.equal((await one('/api/version', { cookie: cookies[0], from: '198.51.100.28' })).status, 200, 'an account of the spent network is admitted from another');
     });
 
     await check('where accounts sign in, a GitHub session cookie is counted as the address it came from', async () => {

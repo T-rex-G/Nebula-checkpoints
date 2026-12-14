@@ -84,7 +84,7 @@ The purge (N2.5) has to be proven against an upgraded old client. No row deletes
 
 ## 3. Provider and session coupling
 
-1. **Two exclusive modes.** With the identity provider enabled, GitHub sign-in and the GitHub App are off (`server-settings.ts:176-177`). Every one of the 169 provider-session routes then answers 401, and an account reaches 6 routes.
+1. **Two exclusive modes.** With the identity provider enabled, GitHub sign-in and the GitHub App are off (`server-settings.ts:176-177`). Of the 169 provider-session routes, 167 then answer 401. `POST /api/github-app/connect` and `POST /api/github-app/refresh` answer 404 `GITHUB_APP_DISABLED` instead, because their feature guard runs before authentication (`github-app-routes.ts:240`, `:400`). An account reaches 6 routes.
 2. **The web app needs a GitHub identity to start.** `apps/web/src/app/session.ts:226` calls `requireGithubIdentity(await api('/api/me'))`, and `/api/me` sits behind the provider-session guard.
 3. **`accountAuth` is a provider-session guard** (`request-guards.ts:146-159`). The real account-session guard is private to its module.
 4. **Two ownership roots with no link.** One is principal → personal workspace (migration 036). The other is the GitHub-derived `identity_key` scope (migration 034, carried by 24 migrations).
@@ -162,7 +162,7 @@ The retained gates ran in a clean worktree of `f9eebcbf`, against a disposable P
 
 | Runtime | Unit programs | Migrations | Multi-instance | Composition | Database resilience | Compiled server | Web build |
 |---|---|---|---|---|---|---|---|
-| 22.23.5 (pinned) | 417 / 417 | pass | pass | pass | pass | 48 / 48 | deterministic |
+| 22.23.5 (pinned) | 416 / 417, the one rerun passing | pass | pass | pass | pass | 48 / 48 | deterministic |
 | 22.24.0 (9 Dec security release) | 416 / 417 | pass | pass | pass | pass | 48 / 48 | deterministic |
 | 26.15.0 (Active LTS) | 416 / 417 | pass | pass | pass | pass | 48 / 48 | deterministic |
 
@@ -184,6 +184,7 @@ Not run on the new runtimes, and left to Part A below:
 **Unit results:**
 
 - On 22.24.0 and 26.15.0, the one failure is the deliberate pin: `test/qualify-candidate-archive.test.js`, "candidate qualification requires Node v22.23.5". No other program differs.
+- On 22.23.5, the first run failed `test/work-continuity.test.js`: "Accepted continuity commit/tree pair is not present in HEAD ancestry". Run again on the same tree, that program passed. It passed in both other runs and in the clean-tree gate of the candidate. It is recorded as one transient failure, not as a pass.
 - No new warning appears on 22.24.0.
 - Node 26 adds one: `ExperimentalWarning: localStorage is not available`.
   - Node 26 exposes a `localStorage` global by default.
@@ -196,7 +197,7 @@ Not run on the new runtimes, and left to Part A below:
 - Node 22 reaches end of life on 2027-04-30.
 - Node 24 is in maintenance until 2028-04-30.
 - Node 26 is Active LTS until 2027-10-27, with end of life on 2029-04-30.
-- 22.24.0, 24.24.0 and 26.15.0 fix high-severity issues in llhttp, OpenSSL, undici and zstd.
+- 22.24.0, 24.24.0 and 26.15.0 fix four high-severity Node-core issues: an HTTP/2 use-after-free, TLS renegotiation, IPv6 SAN matching and PEM headers. They also update llhttp, OpenSSL, undici and zstd.
 
 **Plan:**
 
@@ -247,14 +248,18 @@ Not run on the new runtimes, and left to Part A below:
 - `ci/install-browser.sh` removes the unused Microsoft list beside the Chrome list.
 - `ci/install-postgres-client.sh` refreshes only its own PGDG source, with `--error-on=any`.
 - No signature check, required step or evidence is weakened.
-- `test/public-alpha-workflow-contract.test.js` pins all of it. A mutation check showed that each possible weakening is caught.
+- `test/public-alpha-workflow-contract.test.js` pins all of it:
+  - the whole scoped refresh: an empty parts directory, `List-Cleanup=0`, and nothing after the command;
+  - both forms of each excluded list (`.list` and deb822 `.sources`);
+  - the verification bypasses in every spelling, with case, punctuation and spacing folded.
+- Thirteen mutations each fail the test, including every one an adversarial review found passing the first version.
 - A local apt 2.8.4 simulation passed 13 of 13 cases.
 - Remote qualification on hosted runners needs the owner.
 
 **Profile** (55–60 recent runs):
 
 - The CI critical path is `verify` (about 11 min), then the slowest of 12 browser shards (usually shard 1 or 7, at 11–16 min).
-- Push runs take 30–36 min, against 24–27 min for PR runs. The gap is queueing at the 20 concurrent-job limit: push, PR and alpha.17 all run on one SHA.
+- Push runs that queued (#1321, #1323, #1326, #1328) took 30–36 min. Push runs that did not (#1320, #1325, #1330) took 24–28 min, like PR runs (24–27 min). The gap is queueing at the 20 concurrent-job limit: push, PR and alpha.17 all run on one SHA.
 - The alpha.17 critical path is its serial `automated` job, median 106 min. The candidate build-and-freeze step takes about 96 min of that.
 - The last 100 runs used 1,599 jobs and 14,941 billed minutes, about 1,807 a day.
 
@@ -269,7 +274,7 @@ Not run on the new runtimes, and left to Part A below:
 **npm:**
 
 - 307 locked packages, all from `registry.npmjs.org`, all with integrity hashes.
-- 292 are allowed; 14 MPL-2.0 packages need review; `dompurify` is dual-licensed (elect Apache-2.0).
+- 292 are allowed after review. Eight of them, 7 OFL-1.1 fonts and BlueOak-1.0.0 (`minimatch`), are outside the constitution's generally allowed list and need explicit review records. 14 MPL-2.0 packages need review; `dompurify` is dual-licensed (elect Apache-2.0).
 - None is GPL, AGPL, SSPL, BSL, unknown or missing.
 - `axe-core` (MPL-2.0) runs server-side, unmodified, and is not bundled into the web app.
 

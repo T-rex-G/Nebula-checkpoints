@@ -1610,18 +1610,30 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 
 - **Loopback only.** `NV_NATIVE_LISTEN` must be a loopback address; any other is refused at start.
 - **Routes:** `GET /healthz`, `GET /api/native/v1/version` and `POST /api/native/v1/codeowners/evaluate`.
-- **Bounds, each refused with its own status and code:**
-  - a 2 MiB body;
+- **Bounds, each refused with its own status and code** (`Limits::DEFAULT` and the route's constants):
+  - a 2 MiB body (413 `PAYLOAD_TOO_LARGE`, whether `Content-Length` declares it or the stream exceeds it);
   - 256 KiB of CODEOWNERS text;
   - 100 paths;
   - 1,024 units a path;
   - an unsupported contract version;
   - unknown fields;
   - an evaluation budget of 2^26 word-steps, refused before any work;
-  - 2 evaluation slots (503 when full);
-  - 64 concurrent requests;
-  - a 10 s timeout.
-- **Refusals** use the ported public error body.
+  - 2 evaluation slots, waited for at most 2 s (503 `EVALUATION_BUSY`);
+  - 16 requests in flight across all connections, waited for on the request's own clock;
+  - a 10 s timeout (408 `REQUEST_TIMEOUT`);
+  - a method a route does not answer (405 `METHOD_NOT_ALLOWED`, with `Allow`).
+- **Below HTTP** (hyper's HTTP/1 connection with its timer):
+  - at most 64 connections open; further connections wait in the listen backlog;
+  - 10 s for a request head, and for an idle connection;
+  - a head of at most 16 KiB (431).
+  - Shutdown stops accepting, lets answered requests finish, and returns within 15 s.
+- **Refusals** use the ported public error body, including the ones middleware and routing write.
+- **Hardened after review.** An adversarial review found five bounds weaker than this record said:
+  - the request limit was one per connection, because axum re-applies route layers per connection;
+  - no request head had a deadline, so a stalled client also held SIGTERM;
+  - the declared-length 413 and the 405 and 408 refusals carried no public body;
+  - the slots queued instead of refusing.
+  Rerunning its probes found a sixth: tower's limit waits in `poll_ready`, which no timeout measures, so a request waited 56 s. `tests/serve.rs` pins each bound over real sockets, and each test fails on the earlier code.
 - **No authority.** The service holds no session, tenant, provider or database write authority, and no TypeScript route calls it.
 
 **Decision -- proof:**
@@ -1635,6 +1647,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - One named divergence is counted: a 300-unit cut inside a surrogate pair. The reference keeps a lone high surrogate; native keeps neither half.
   - Twelve malformed or unsupported inputs must each be refused explicitly.
   - Five deliberate mutations of the port were each caught: the text bound, a credential pattern and three whitespace characters.
+  - The named divergence is recognised only when the id and the answer's shape match exactly. A run that compares no case fails.
 - **Other tests.** Property tests run 3 × 2,000 cases. HTTP tests cover every bound and the refusal of malformed input.
 
 **Measurements** (4 vCPU, local; reproduced by `native/differential/codeowners-bench.cjs` and `control-plane-load.cjs`):
@@ -1644,7 +1657,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - A 256 KiB file of stars takes the reference more than 120 s; native answers in under 1 ms (prefilter).
   - Question marks take the reference about 1.1 s; native takes about 1 ms.
   - The unfiltered worst case is bounded by the 2^26 budget, about 0.8 s.
-- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client, and exits 0 on SIGTERM.
+- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client. It exits 0 on SIGTERM within 10 s, even with a client stalled mid-request. One hundred connections each holding a 2 MiB body keep it under 40 MB resident.
 
 **Instead of:**
 

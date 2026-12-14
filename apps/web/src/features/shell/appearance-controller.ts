@@ -102,6 +102,8 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
    * its frame comes is not made.
    */
   let wanted: AppearanceChoice = 'system';
+  /* The reveal still running, if one is. */
+  let revealing: ViewTransition | null = null;
 
   function paintThemeColor(): void {
     const meta = deps.themeMeta();
@@ -124,16 +126,25 @@ export function createAppearance(deps: AppearanceDeps): Appearance {
   function reveal(change: () => void, origin: unknown): void {
     const reduce = !deps.settings().motion || root.dataset.motion === 'off' || deps.prefersReducedMotion();
     const start = deps.startViewTransition;
-    if (reduce || !start || deps.anyOverlayClosing()) { change(); return; }
+    /*
+     * One reveal at a time: a change asked for while one still runs is made at
+     * once, under it. Starting a transition over a running one crashed the
+     * renderer of Chromium 158 on this page, and shows nothing more.
+     */
+    if (reduce || !start || deps.anyOverlayClosing() || revealing) { change(); return; }
     const { width, height } = deps.viewport();
     const { x, y, radius } = revealCircle(boxOf(origin), width, height);
     root.classList.add('vt-reveal');
     const transition = start(change);
+    revealing = transition;
     transition.ready.then(() => root.animate && root.animate(
       { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
       { duration: 560, easing: 'cubic-bezier(.16,1,.3,1)', pseudoElement: '::view-transition-new(root)' }
     )).catch(() => {});
-    transition.finished.finally(() => root.classList.remove('vt-reveal')).catch(() => {});
+    transition.finished.finally(() => {
+      if (revealing === transition) revealing = null;
+      root.classList.remove('vt-reveal');
+    }).catch(() => {});
   }
 
   function apply(): void {

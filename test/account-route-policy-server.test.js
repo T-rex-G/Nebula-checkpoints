@@ -78,7 +78,7 @@ async function startServer(port, env) {
   const child = spawn(process.execPath, ['-r', './test/fixtures/identity-isolation-fetch.js', serverEntry()], {
     cwd: root,
     env: {
-      ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
+      ...process.env, NODE_ENV: 'test', PORT: String(port), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1', NV_TRUSTED_PROXIES: '127.0.0.1,::1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: `http://127.0.0.1:${port}`, NV_CLERK_JWKS: KEYS,
       NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, GITHUB_CLIENT_ID: 'fixture-oauth-client', GITHUB_CLIENT_SECRET: 'fixture-oauth-value',
@@ -165,13 +165,19 @@ async function main() {
       return answer;
     };
     const principalOf = async subject => (await owner.query('SELECT principal_id FROM nv_external_identities WHERE subject = $1', [subject])).rows[0].principal_id;
-    /* The matrix asks thousands of times from one address: admission's network allowance runs out, and a refusal of it is waited out and asked again. */
-    const paced = async (route, options) => {
-      for (let attempt = 0; ; attempt += 1) {
-        const answer = await ask(route, options);
-        if (answer.status !== 429 || attempt === 3) return answer;
-        await new Promise(resolve => setTimeout(resolve, (Number(answer.headers.get('retry-after')) || 5) * 1000));
-      }
+    /*
+     * The matrix asks some 1,400 times. From one address, admission's allowance for that address runs out and its
+     * refusals would have to be waited out for minutes. So each matrix request arrives through the trusted loopback
+     * proxy from its own documentation address (RFC 5737), and no address or network is asked more than twice.
+     */
+    const DOCUMENTATION = ['192.0.2', '198.51.100', '203.0.113'];
+    let sent = 0;
+    const paced = async (route, options = {}) => {
+      const from = `${DOCUMENTATION[sent % 3]}.${Math.floor(sent / 3) % 256}`;
+      sent += 1;
+      const answer = await ask(route, { ...options, headers: { 'x-forwarded-for': from, ...options.headers } });
+      assert.notEqual(answer.status, 429, `${options.method || 'GET'} ${route} from ${from} was not admitted`);
+      return answer;
     };
 
     const alpha = await signIn('user_routeAlpha', 'sess_ra1');

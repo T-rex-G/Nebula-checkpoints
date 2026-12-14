@@ -7,16 +7,22 @@
 //! here; the TypeScript server remains the only authority.
 //!
 //! Every request is bounded before a handler sees it, by [`Limits`]: the
-//! connections open at once, the time a request head may take, the body's
-//! size, the request's wall-clock time and the requests in flight across all
-//! connections together. Every refusal is a `PublicErrorBody` with a support
+//! connections waiting in the listen backlog and open at once, the time a
+//! request head may take, how long a connection may live, the body's size,
+//! the request's wall-clock time and the requests in flight across all
+//! connections together.
+//!
+//! Every refusal the service writes is a `PublicErrorBody` with a support
 //! reference echoed in a header, including the ones middleware and routing
-//! produce (405, 408, 413).
+//! produce (405, 408, 413). Two refusals happen before the service sees a
+//! request, and they have an empty body: hyper answers a head it cannot
+//! parse with 400, and a head larger than `max_head_bytes` with 431.
 
 pub mod codeowners;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -35,7 +41,7 @@ use nv_contracts::envelope::{
     CORRELATION_HEADER, FailureFacts, PublicErrorBody, public_error_body,
 };
 use serde::Serialize;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{Semaphore, watch};
 use tower::ServiceBuilder;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -59,6 +65,15 @@ pub struct Limits {
     /// Connections open at once. Further connections wait in the listen
     /// backlog until one closes.
     pub max_connections: usize,
+    /// Connections the kernel may hold accepted but not yet taken by the
+    /// service (the listen backlog). Beyond it the kernel takes no more, and
+    /// a client's connect retries until it gives up.
+    pub listen_backlog: u32,
+    /// How long one connection may stay open, whatever it is doing. Then it
+    /// is asked to close after its current request, and it is dropped if it
+    /// has not closed within `request_timeout` more: a client that never
+    /// reads its answer holds its place for this long at most.
+    pub connection_lifetime: Duration,
     /// How long a client may take to send a request head, and how long a
     /// connection may sit idle before one, before it is closed.
     pub header_read_timeout: Duration,
@@ -75,6 +90,8 @@ impl Limits {
         concurrency: 16,
         request_timeout: Duration::from_secs(10),
         max_connections: 64,
+        listen_backlog: 64,
+        connection_lifetime: Duration::from_secs(30),
         header_read_timeout: Duration::from_secs(10),
         max_head_bytes: 16 * 1024,
         shutdown_grace: Duration::from_secs(15),
@@ -142,7 +159,16 @@ pub fn json_refusal(rejection: &JsonRejection) -> Refusal {
             code: "UNSUPPORTED_MEDIA_TYPE",
             message: "The request body must be JSON.",
         },
-        JsonRejection::BytesRejection(_) => PAYLOAD_TOO_LARGE,
+        // Too long is 413; a body that could not be read at all (malformed
+        // chunking, a reset) is not a size, and says so.
+        JsonRejection::BytesRejection(inner) if inner.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            PAYLOAD_TOO_LARGE
+        }
+        JsonRejection::BytesRejection(_) => Refusal {
+            status: StatusCode::BAD_REQUEST,
+            code: "BODY_UNREADABLE",
+            message: "The request body could not be read.",
+        },
         _ => Refusal {
             status: StatusCode::BAD_REQUEST,
             code: "INVALID_REQUEST",
@@ -270,6 +296,23 @@ pub fn router() -> Router {
     bounded(routes(codeowners::Slots::default()), &Limits::DEFAULT)
 }
 
+/// Binds `address` for [`serve`], with the listen backlog `limits` names, so
+/// the connections waiting to be taken are bounded too.
+///
+/// # Errors
+///
+/// When the socket cannot be created, bound or put to listening.
+pub fn listen(address: SocketAddr, limits: &Limits) -> std::io::Result<TcpListener> {
+    let socket = if address.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    socket.listen(limits.listen_backlog)
+}
+
 /// Serves `app` on `listener` until `shutdown` completes. Then it stops
 /// accepting, asks every open connection to close once its request is
 /// answered, and returns when they have, or after `limits.shutdown_grace`.
@@ -316,6 +359,7 @@ pub async fn serve(
         let connection =
             builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
         let mut stopping = stopping.clone();
+        let (lifetime, close_grace) = (limits.connection_lifetime, limits.request_timeout);
         tokio::spawn(async move {
             let _open = permit;
             tokio::pin!(connection);
@@ -324,6 +368,18 @@ pub async fn serve(
                 _ = stopping.changed() => {
                     connection.as_mut().graceful_shutdown();
                     connection.await
+                }
+                () = tokio::time::sleep(lifetime) => {
+                    // Old enough: finish the request under way, then close. A
+                    // client that will not take its answer is dropped, and its
+                    // place freed, after the grace.
+                    connection.as_mut().graceful_shutdown();
+                    if let Ok(outcome) = tokio::time::timeout(close_grace, connection.as_mut()).await {
+                        outcome
+                    } else {
+                        tracing::debug!("connection outlived its lifetime and grace; dropped");
+                        Ok(())
+                    }
                 }
             };
             if let Err(error) = outcome {

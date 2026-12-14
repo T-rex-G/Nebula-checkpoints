@@ -11,7 +11,14 @@ use tracing_subscriber::EnvFilter;
 const DEFAULT_LISTEN: &str = "127.0.0.1:7810";
 
 fn listen_address() -> Result<SocketAddr, String> {
-    let raw = std::env::var("NV_NATIVE_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
+    // Absent means the default; present but unreadable is refused, never read as absent.
+    let raw = match std::env::var("NV_NATIVE_LISTEN") {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => DEFAULT_LISTEN.to_owned(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("NV_NATIVE_LISTEN is not valid UTF-8".to_owned());
+        }
+    };
     let address: SocketAddr = raw
         .parse()
         .map_err(|_| format!("NV_NATIVE_LISTEN is not a socket address: {raw}"))?;
@@ -56,7 +63,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let listener = match tokio::net::TcpListener::bind(address).await {
+    let listener = match nv_control_plane::listen(address, &nv_control_plane::Limits::DEFAULT) {
         Ok(listener) => listener,
         Err(error) => {
             tracing::error!(%address, %error, "could not listen");

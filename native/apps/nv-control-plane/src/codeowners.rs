@@ -85,7 +85,41 @@ impl Default for Slots {
 pub struct EvaluateRequest {
     pub contract_version: u32,
     pub codeowners: String,
+    #[serde(deserialize_with = "at_most_one_too_many")]
     pub paths: Vec<String>,
+}
+
+/// Reads the paths, keeping one more than [`MAX_PATHS`] at most: enough for
+/// `admit` to refuse the request as too many, without first holding every
+/// string a large body can spell.
+fn at_most_one_too_many<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    struct Paths;
+    impl<'de> serde::de::Visitor<'de> for Paths {
+        type Value = Vec<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a list of paths")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut paths = Vec::new();
+            while paths.len() <= MAX_PATHS {
+                match seq.next_element::<String>()? {
+                    Some(path) => paths.push(path),
+                    None => return Ok(paths),
+                }
+            }
+            // Already too many: the rest are still read as paths, one at a
+            // time, so a request is checked the same way however long it is,
+            // but none is kept.
+            while seq.next_element::<String>()?.is_some() {}
+            Ok(paths)
+        }
+    }
+    deserializer.deserialize_seq(Paths)
 }
 
 /// One path and its owners.
@@ -224,5 +258,51 @@ pub async fn evaluate(
         Ok(Ok(answer)) => axum::Json(answer).into_response(),
         Ok(Err(refused)) => refused.into_response(),
         Err(_) => UNAVAILABLE.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EvaluateRequest, MAX_PATHS, admit};
+
+    fn request_with(paths: &[String]) -> Option<EvaluateRequest> {
+        let body =
+            serde_json::json!({ "contractVersion": 1, "codeowners": "* @o", "paths": paths });
+        serde_json::from_value(body).ok()
+    }
+
+    #[test]
+    fn paths_past_the_bound_are_read_but_not_kept() {
+        let many: Vec<String> = (0..5000).map(|n| format!("p{n}")).collect();
+        let request = request_with(&many);
+        assert!(request.is_some());
+        let Some(request) = request else { return };
+        assert_eq!(Some(request.paths.len()), MAX_PATHS.checked_add(1));
+        assert!(matches!(admit(&request), Err(refusal) if refusal.code == "TOO_MANY_PATHS"));
+
+        let exact: Vec<String> = (0..MAX_PATHS).map(|n| format!("p{n}")).collect();
+        let request = request_with(&exact);
+        assert!(request.is_some());
+        let Some(request) = request else { return };
+        assert_eq!(request.paths, exact);
+        assert!(admit(&request).is_ok());
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_string_is_refused_wherever_it_is() {
+        for at in [0, MAX_PATHS, 4000] {
+            let mut paths: Vec<serde_json::Value> = (0..5000)
+                .map(|n| serde_json::json!(format!("p{n}")))
+                .collect();
+            if let Some(slot) = paths.get_mut(at) {
+                *slot = serde_json::json!(7);
+            }
+            let body =
+                serde_json::json!({ "contractVersion": 1, "codeowners": "", "paths": paths });
+            assert!(
+                serde_json::from_value::<EvaluateRequest>(body).is_err(),
+                "a number at {at} was read as a path"
+            );
+        }
     }
 }

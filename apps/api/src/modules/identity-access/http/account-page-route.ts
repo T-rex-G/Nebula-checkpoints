@@ -15,8 +15,16 @@
  * public by design, already checked against the issuer by the configuration
  * (platform/config/config.ts), and escaped all the same. A page asked for by
  * its file name is not served: it exists at /account or not at all.
+ *
+ * The signed-in workspace (NX-2) is the same page at its own addresses:
+ * /workspace and the paths under it, spelled as the page's routes are --
+ * lower-case words and hyphens -- so an address with a dot, a file name or
+ * anything else falls through to the routes after this one. Which of these
+ * addresses names a page is the page's own table (apps/web/src/account/
+ * workspace-routes.ts); what any of them may show is the API's, behind the
+ * account route policy. Serving the page grants nothing.
  */
-import type { Application, Request, Response } from 'express';
+import type { Application, NextFunction, Request, Response } from 'express';
 
 const KEY_PLACEHOLDER = '__NV_CLERK_PUBLISHABLE_KEY__';
 const CHALLENGE_ORIGIN = 'https://challenges.cloudflare.com';
@@ -24,6 +32,8 @@ const PROVIDER_IMAGES = 'https://img.clerk.com';
 /* Clerk's abuse and fraud screening: scripts and frames from its hosts, requests to them on any port. */
 const PROTECT_HOSTS = 'https://*.protect.clerk.com';
 const PROTECT_ANY_PORT = 'https://*.protect.clerk.com:*';
+/* /workspace/... as the page's own routes spell it: lower-case words and hyphens, nothing else. */
+export const WORKSPACE_ADDRESS = /^\/workspace(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*\/?$/;
 
 export interface AccountPageRouteDeps {
   /* The build's account.html, as read at startup. */
@@ -68,9 +78,15 @@ export function accountPageHtml(template: string, publishableKey: string): strin
 export function registerAccountPageRoute(app: Application, deps: AccountPageRouteDeps): void {
   const frontendApi = new URL(deps.frontendApi).origin;
   const html = accountPageHtml(deps.page, deps.publishableKey);
-  app.get('/account', (req: Request, res: Response) => {
+  const page = (req: Request, res: Response): void => {
     res.setHeader('Content-Security-Policy', accountPagePolicy(frontendApi, deps.production()));
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(html);
+  };
+  app.get('/account', page);
+  app.get('/workspace', page);
+  app.get('/workspace/*', (req: Request, res: Response, next: NextFunction) => {
+    if (!WORKSPACE_ADDRESS.test(req.path)) { next(); return; }
+    page(req, res);
   });
 }

@@ -173,6 +173,21 @@ async function main() {
       assert.notEqual(raw.status, 200, `${spelling} is not served`);
       assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${spelling} is not the page`);
     }
+    /*
+     * The workspace's own addresses (NX-2) are the same page, under the same
+     * policy, to anyone: serving it grants nothing, and what it may show is
+     * the API's. An address the page's routes could not spell -- a file name,
+     * a dot, upper case, an empty segment -- is not the page.
+     */
+    for (const address of ['/workspace', '/workspace/', '/workspace/findings', '/workspace/management/ai-providers', '/workspace/no-such-page']) {
+      const served = await ask(address);
+      assert.deepEqual([served.status, served.headers.get('cache-control'), served.headers.get('content-security-policy')], [200, 'no-cache', policy], `${address} is the account page`);
+      assert.equal(served.body, page.body, `${address} is the very same page`);
+    }
+    for (const address of ['/workspace/app.js', '/workspace/.env', '/workspace/Findings', '/workspace/findings/../../account.html', '/workspace//findings', '/workspaces']) {
+      const raw = await ask(address);
+      assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${address} is not the page`);
+    }
     const now = () => Math.floor(Date.now() / 1000);
     /* Each token its own, as the page asks the provider for a fresh one for every exchange: an RS256 signature of the same claims in the same second is the same token. */
     const token = (sub, sid, extra = {}) => {

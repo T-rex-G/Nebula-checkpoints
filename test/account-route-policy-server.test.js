@@ -311,13 +311,22 @@ async function main() {
 
     /* 7. Entry: the application's page, a deep link or its old address lead to /account; files stay files. */
     {
-      for (const route of ['/', '/index.html', '/repo/sandbox/demo', '/workspace/overview']) {
+      for (const route of ['/', '/index.html', '/repo/sandbox/demo', '/workspaces/overview', '/Workspace/overview']) {
         const answer = await ask(route, { headers: { accept: 'text/html' } });
         assert.deepEqual([answer.status, answer.location, answer.headers.get('cache-control')], [302, '/account', 'no-store'], `${route} leads to the account page`);
       }
       const page = await ask('/account');
       assert.equal(page.status, 200);
       assert.match(String(page.body), /nv-clerk-publishable-key/, '/account is the account page');
+      /*
+       * An address under /workspace -- the application's old /workspace/overview among them -- is the workspace's own
+       * (NX-2): the same account page, which grants nothing; the page's own table says whether it names a page, and a
+       * signed-out page moves it to /account itself.
+       */
+      for (const route of ['/workspace', '/workspace/overview', '/workspace/findings']) {
+        const answer = await ask(route, { headers: { accept: 'text/html' } });
+        assert.deepEqual([answer.status, answer.headers.get('cache-control'), answer.body], [200, 'no-cache', page.body], `${route} is the account page`);
+      }
       assert.equal((await ask('/missing-file.js')).status, 404, 'a file that does not exist is still not found');
       /* No other spelling of the application's page serves it: the static step treats it as a routed page (review finding). */
       for (const spelling of ['//index.html', '/./index.html', '/index%2ehtml', '/%69ndex.html', '/x/../index.html', '/assets/../index.html', '/INDEX.HTML', '/index.html/']) {

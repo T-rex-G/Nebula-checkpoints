@@ -25,10 +25,13 @@ const INTENDED_CHANGES = Object.freeze({
       ['GET /api/account/keys', []],
       ['GET /api/workspaces/current', ['workspaceContext']],
       ['GET /api/workspaces/:workspaceId', ['workspaceContext']],
-      ['GET /account', []]
+      ['GET /account', []],
+      ['GET /workspace', []],
+      ['GET /workspace/*', []]
     ].map(([route, guards]) => [route, Object.freeze({
       guards: Object.freeze(guards), publicByPosition: false, heldBy: 'test/account-session-server.test.js',
       reason: 'An account signs in with an identity provider on its own page, holds a session of its own and reads its personal workspace (G1a, ADR-102). ' +
+        'The page is served again at the workspace\'s own addresses, /workspace and the paths under it, for the signed-in shell (NX-2). ' +
         'Registered only with NV_IDENTITY_PROVIDER=clerk.'
     })])),
     'GET /api/workspaces/current/contract': Object.freeze({

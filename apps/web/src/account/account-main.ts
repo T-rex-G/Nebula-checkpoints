@@ -1,8 +1,17 @@
 /*
  * The account page (ADR-102): Clerk signs the person in, the server opens
- * their personal workspace. Served at /account only where the deployment
- * names Clerk, with a Content Security Policy of its own that admits the
- * instance's host; the application keeps its stricter one.
+ * their personal workspace, and the workspace shell (NX-2) is drawn in the
+ * panel's place. Served at /account and at every /workspace address only
+ * where the deployment names Clerk, with a Content Security Policy of its own
+ * that admits the instance's host; the application keeps its stricter one.
+ *
+ * One page, two kinds of address. /account is the way in; /workspace/... are
+ * the workspace's pages (workspace-routes.ts). Which one the bar shows follows
+ * the flow's state: an open workspace moves /account to the page the person
+ * was sent from, or the overview; a closed one -- signed out, refused,
+ * signing out -- moves any workspace address to /account, keeping the page
+ * asked for to return to. While the flow is still deciding, the address
+ * stays as it was, so a refresh comes back to the same page.
  */
 import '../styles/account.css';
 import { APP_HEADER, APP_HEADER_VALUE } from '../../../../packages/contracts/src/api-envelope.ts';
@@ -10,6 +19,9 @@ import { clerkInstanceHost, loadClerk } from './clerk-scripts.ts';
 import { createAccountFlow, type ApiAnswer, type SignOutIntent } from './account-flow.ts';
 import { browserLocks, createExchangeCoordinator, createMintClock } from './exchange-lock.ts';
 import { createAccountView } from './account-view.ts';
+import type { AccountState } from './account-flow.ts';
+import { addressWhenClosed, addressWhenOpen } from './workspace-routes.ts';
+import type { WorkspaceShellDeps, WorkspaceShellHandle } from './WorkspaceShell.tsx';
 
 /* Clerk's form drawn in the design system's own tokens, so it follows the page between light and dark. */
 export const CLERK_APPEARANCE = Object.freeze({
@@ -74,6 +86,73 @@ function tabIntent(): SignOutIntent {
   };
 }
 
+/* The workspace page to return to after signing in, for this tab only; a store that cannot be used keeps nothing. */
+const RETURN_TO = 'nv-workspace-return';
+const returnTo = Object.freeze({
+  read: (): string | null => { try { return window.sessionStorage.getItem(RETURN_TO); } catch { return null; } },
+  set: (path: string): void => { try { window.sessionStorage.setItem(RETURN_TO, path); } catch { /* not kept */ } },
+  clear: (): void => { try { window.sessionStorage.removeItem(RETURN_TO); } catch { /* nothing kept */ } }
+});
+
+/* The states in which no workspace is open, and none is on its way. */
+const CLOSED: ReadonlySet<AccountState['kind']> = new Set(['signed-out', 'refused', 'signing-out', 'sign-out-failed']);
+
+/* The address the bar shows, for this state: see the comment at the top. Only a person's own sign-in is asked to return. */
+function place(state: AccountState): void {
+  if (state.kind === 'signed-in') {
+    const to = addressWhenOpen(window.location.pathname, returnTo.read());
+    returnTo.clear();
+    if (to) window.history.replaceState(null, '', to);
+    return;
+  }
+  if (!CLOSED.has(state.kind)) return;
+  const move = addressWhenClosed(window.location.pathname);
+  if (state.kind === 'signing-out' || state.kind === 'sign-out-failed') returnTo.clear();
+  else if (move?.remember) returnTo.set(move.remember);
+  if (move) window.history.replaceState(null, '', move.replace);
+}
+
+/*
+ * The workspace shell, loaded the first time a workspace opens and kept: an
+ * open workspace draws it, any other state empties it and shows the panel. A
+ * shell that cannot be loaded -- this page is older than the files the server
+ * now has -- says so, and offers a reload, rather than leave a blank page.
+ */
+function workspaceHost(deps: WorkspaceShellDeps) {
+  const host = document.getElementById('nvWorkspace');
+  let shell: Promise<WorkspaceShellHandle | null> | null = null;
+  const outOfDate = (): null => {
+    if (!host) return null;
+    const note = document.createElement('p');
+    note.className = 'acct-note';
+    note.setAttribute('role', 'alert');
+    note.textContent = 'This page is out of date and could not open your workspace. Reload to use the current version.';
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'acct-btn acct-btn-primary';
+    reload.textContent = 'Reload';
+    reload.addEventListener('click', () => window.location.reload());
+    host.replaceChildren(note, reload);
+    return null;
+  };
+  return Object.freeze({
+    render(state: AccountState): void {
+      if (!host) return;
+      const open = state.kind === 'signed-in';
+      if (open) document.body.dataset.view = 'workspace';
+      else delete document.body.dataset.view;
+      host.hidden = !open;
+      if (!open && !shell) return;
+      if (!shell) {
+        shell = (async () => {
+          try { return (await import('./WorkspaceShell.tsx')).mountWorkspaceShell(host, deps); } catch { return outOfDate(); }
+        })();
+      }
+      void (async () => { (await shell)?.update(open ? state : null); })();
+    }
+  });
+}
+
 async function boot(): Promise<void> {
   let retry = () => { window.location.reload(); };
   const view = createAccountView(document, { signOut: () => { void flowSignOut(); }, retry: () => retry() });
@@ -90,14 +169,19 @@ async function boot(): Promise<void> {
   }
   view.attach(clerk);
   /* The browser's tabs take turns to exchange, each a second after the last mint any of them made. */
+  const workspace = workspaceHost({ api, signOut: () => { void flowSignOut(); }, reauthenticate: () => { void flow.refresh(); } });
   const flow = createAccountFlow({
-    clerk, api, onState: state => view.render(state), intent: tabIntent(),
+    clerk, api, onState: state => { place(state); view.render(state); workspace.render(state); }, intent: tabIntent(),
     coordinate: createExchangeCoordinator({ locks: browserLocks(window.navigator) }),
     lastExchange: createMintClock(() => { try { return window.localStorage; } catch { return null; } })
   });
   flowSignOut = () => flow.signOut();
   retry = () => { void flow.refresh(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flow.resumed(); });
+  /* Back or forward into a workspace address while none is open: the bar goes back to the way in. The shell keeps its own while one is. */
+  window.addEventListener('popstate', () => { if (flow.state().kind !== 'signed-in') place(flow.state()); });
+  /* A page the browser kept and shows again may be from before a sign-out: the session is looked at afresh. */
+  window.addEventListener('pageshow', event => { if (event.persisted) void flow.refresh(); });
   await flow.start();
 }
 

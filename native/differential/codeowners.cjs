@@ -60,8 +60,8 @@ const ATOMS = ['*', '**', '?', '/', '\\', '\\*', '\\?', '\\#', '#', '!', '[', ']
   'é', '\u{1F600}', 'ß', 'docs', 'src', 'logs', '*.js', '**/', '/**', '~', '$', '(', ')', '+', '^', '{', '}', '|', '@'];
 const OWNERS = ['@octocat', '@org/team', '@a', '@-bad', '@a/b/c', 'user@example.com', 'a@b@c', `@${'a'.repeat(39)}`,
   `@${'a'.repeat(40)}`, 'x', '#comment', 'é@\u{1F600}', '@not-an-owner!', '@o.k', '@org/t.e_a-m'];
-const SEPARATORS = [' ', '\t', '  ', ' ', '　', '﻿', '   ', '\u000b'];
-const SEGMENTS = ['a', 'b', 'x.js', 'docs', 'src', 'logs', 'build', '*.js', 'é', '\u{1F600}', 'a b', '#n', ' ', '.', 'c?', '\\', 'ab'];
+const SEPARATORS = [' ', '\t', '  ', ' ', '　', '\ufeff', ' \u2028 ', '\u000b'];
+const SEGMENTS = ['a', 'b', 'x.js', 'docs', 'src', 'logs', 'build', '*.js', 'é', '\u{1F600}', 'a b', '#n', '\u2028', '.', 'c?', '\\', 'ab'];
 const BREAKS = ['\n', '\r\n', '\r\r\n', '\n\n'];
 
 function randomPattern() {
@@ -164,9 +164,9 @@ function handmade() {
     { text: '', paths: ['a', ''] },
     { text: '# only a comment\n\n   \n', paths: ['a'] },
     { text: '*\r\n*.md @md\r\r\nx\r', paths: ['a.md', 'x', 'x\r'] },
-    { text: 'a b @o\n', paths: ['a', 'a b'] },
-    { text: '﻿* @bom\n', paths: ['x'] },
-    { text: 'a #x #z @o', paths: ['a'] },
+    { text: 'a\u2028b @o\n', paths: ['a', 'a\u2028b'] },
+    { text: '\ufeff* @bom\n', paths: ['x'] },
+    { text: 'a #x\u2028#z @o', paths: ['a'] },
     { text: '* @a #c @b', paths: ['x'] },
     { text: `${long(512)} @o\n${long(513)} @p\n`, paths: [long(512), long(513)] },
     { text: `${'\u{1F600}'.repeat(256)} @o\n${'\u{1F600}'.repeat(257)} @p\n`, paths: ['\u{1F600}'.repeat(256), '\u{1F600}'.repeat(257)] },
@@ -178,7 +178,7 @@ function handmade() {
     { text: '?.md @q\n', paths: ['a.md', 'é.md', '\u{1F600}.md', 'ab.md', '/.md'] },
     { text: 'a?b @q\n', paths: ['a\u{1F600}b', 'aéb', 'a/b'] },
     { text: '**/x/** @x\n**x @y\na/**/b @z\n', paths: ['x/a', 'q/x/a', 'ax', 'a/b', 'a/q/r/b', 'a/qb'] },
-    { text: '/a*\n/b @b\n', paths: ['ab\nc', 'a ', 'b\nc', 'b/c d'] },
+    { text: '/a*\n/b @b\n', paths: ['ab\nc', 'a\u2028', 'b\nc', 'b/c\u2029d'] },
     { text: 'docs/ @d\n/docs/x/ @e\n', paths: ['docs', 'docs/', 'docs/a', 'a/docs/b', 'docs/x', 'docs/x/y'] },
     { list: JSON.parse(JSON.stringify(reference.serialize(reference.parse(FIXTURE)))), paths: FIXTURE_PATHS },
     { list: [{ pattern: '\\*x', owners: ['@a'] }, { pattern: '!neg', owners: ['@b'] }, { pattern: '[a]', owners: ['@c'] }], paths: ['*x', '!neg', '[a]'] },
@@ -222,6 +222,15 @@ function canonical(value) {
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
   }
   return value;
+}
+
+/*
+ * JSON with every code unit outside printable ASCII escaped, so the golden file
+ * carries no format or separator character for the repository's hidden-text scan
+ * (scripts/check-secrets.js) to refuse. A surrogate pair becomes two escapes.
+ */
+function asciiJson(value) {
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/g, unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -280,8 +289,8 @@ function main() {
       .filter(item => item.id.startsWith('h') || Number(item.id.slice(1)) < GOLDEN_RANDOM_CASES)
       .filter(item => JSON.stringify(item).length <= GOLDEN_MAX_CASE_BYTES);
     const header = { reference: summary.reference, referenceSha256: summary.referenceSha256, seed: SEED, generator: 'native/differential/codeowners.cjs' };
-    const body = chosen.map(item => JSON.stringify({ case: item, expected: referenceAnswer(item) }));
-    fs.writeFileSync(write, `${[JSON.stringify(header), ...body].join('\n')}\n`);
+    const body = chosen.map(item => asciiJson({ case: item, expected: referenceAnswer(item) }));
+    fs.writeFileSync(write, `${[asciiJson(header), ...body].join('\n')}\n`);
   }
   const check = option('--check-golden', null);
   let stale = 0;

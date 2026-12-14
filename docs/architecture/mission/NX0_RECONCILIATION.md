@@ -291,10 +291,22 @@ Not run on the new runtimes, and left to Part A below:
 **Gaps:**
 
 - A product SBOM is generated: `scripts/sbom.js` writes CycloneDX 1.5 for the npm and Cargo graphs, each component marked shipped or build-or-test, bound to the commit, both lock files and the artifact digests (NX-1R).
-- Adapted MIT code in `apps/web/src/visualizations/light-waves.ts` keeps its notice in the bundle but is missing from `licenses.txt`. Its CodePen licence grant is unverified.
-- `test/fixtures/uranus-benchmark/**` has no provenance note.
+- `licenses.txt` now carries what the packages' own files leave out (NX-2, `apps/web/licence-notices.mjs`, held by `test/licence-notices.test.js`):
+  - **Source Code Pro.** The font files' own copyright, "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’", read from each file's name table. Fontsource's licence file names Google Inc.
+  - **DOMPurify.** It is taken under Apache-2.0, one of the two licences it offers (MPL-2.0 OR Apache-2.0).
+  - **Adapted code.** Striped Waves by Sabo Sugi, adapted in `apps/web/src/visualizations/light-waves.ts`, with the author's MIT notice as the source keeps it. CodePen states that public pens are MIT licensed.
+- **Open for the owner's licence review:** the served Source Code Pro files are Fontsource's subsets under the font's name. Under OFL FAQ 2.6, subsetting is modification and normally does not allow a Reserved Font Name. This was already on main before NX-2, and no technical check settles it.
+- **Platform packages.** The 24 locked platform packages not installed here are:
+  - 15 MIT;
+  - 9 MPL-2.0, all `lightningcss` build binaries marked dev.
+
+  Their licences are read from the lock file.
+- **Benchmark fixtures.** The origin of `test/fixtures/uranus-benchmark/**` (337 cases) is recorded nowhere. A resemblance to an OWASP benchmark is no evidence of where they came from, and no provenance is claimed.
+  - They are test inputs: no page or bundle includes them, and nothing serves them.
+  - They sit in the public source tree.
+  - Before any wider distribution, establish their source and its terms, or replace them.
 - `package.json` is `"private": true` (NX-1R), so npm refuses to publish it, and it declares no licence.
-- The repository is public and carries no licence. Its secret scanning and push protection are off.
+- The repository is public and carries no licence.
 
 ## 9. Stale continuity records
 

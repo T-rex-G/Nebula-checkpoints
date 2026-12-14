@@ -290,6 +290,12 @@ async function main() {
       assert.equal(page.status, 200);
       assert.match(String(page.body), /nv-clerk-publishable-key/, '/account is the account page');
       assert.equal((await ask('/missing-file.js')).status, 404, 'a file that does not exist is still not found');
+      /* No other spelling of the application's page serves it: the static step treats it as a routed page (review finding). */
+      for (const spelling of ['//index.html', '/./index.html', '/index%2ehtml', '/%69ndex.html', '/x/../index.html', '/assets/../index.html', '/INDEX.HTML', '/index.html/']) {
+        const answer = await ask(spelling, { headers: { accept: 'text/html' } });
+        assert(answer.status !== 200 || !/id="screen-|<div id="app"|data-screen=/.test(String(answer.body)), `${spelling} does not serve the application (${answer.status})`);
+        assert.notEqual(answer.headers.get('content-type')?.startsWith('text/html') && answer.status === 200, true, `${spelling} answers no page at 200`);
+      }
     }
 
     /* 8. Admission counts refused traffic: a flood on a refused route, by one account, reaches 429. */

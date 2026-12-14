@@ -1749,9 +1749,11 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
     - token sign-in answers 403 `LEGACY_SIGN_IN_CLOSED`;
     - OAuth login and the alpha routes answer 404.
   - A path or method the table does not name is the API's 404. `OPTIONS` on `/api` is now 404 too.
+  - The rules are registered in the table's order, which is the order the server registers its routes. A parameterised allow therefore cannot answer for a literal route the server reaches first. A test holds the two orders equal, and checks each of the 189 routes against a copy of the server's own dispatch.
   - Where accounts are off, the step is open.
-- **The entry.** `/`, `/index.html` and every page route answer 302 `/account`, `no-store`. Files stay files.
+- **The entry.** `/`, `/index.html` and every page route answer 302 `/account`, `no-store`. The static step treats `index.html` as a routed page in account mode, so no other spelling of it serves the application. Files stay files.
 - **The page** says what the workspace holds: no assets, no integration, no repository access, no security check. It promises no release and offers no capability.
+  - When the session is confirmed again, only the session's end changes: the page is not rebuilt and focus does not move. The end names its day when it is not today.
 
 **What is preserved:**
 
@@ -1785,7 +1787,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 
 | Test | What it holds |
 |---|---|
-| `test/account-route-policy.test.js` | Totality, each of a dropped, invented and repeated decision caught, matching, refusal before the parser, the open step, an empty table |
-| `test/account-route-policy-server.test.js` | The pinned matrix; 177 refused routes under six more contexts; early denial and the not-ready database; workspace ids and hints; lapsed, superseded, signed-out and suspended values; the entry; the flood; no provider request, row or cookie |
-| `test/account-view.test.js`, `test/e2e/account-workspace.spec.js` | The page, axe, keyboard, 320 px reflow and reduced motion on desktop and phone |
+| `test/account-route-policy.test.js` | Totality, each of a dropped, invented and repeated decision caught, matching, refusal before the parser, the open step, an empty table; the table in registration order, a shadowing case, and agreement with the server's dispatch on all 189 routes |
+| `test/account-route-policy-server.test.js` | The pinned matrix; 177 refused routes under six more contexts; early denial and the not-ready database; workspace ids and hints; lapsed, superseded, signed-out and suspended values; the entry, and no other spelling of `index.html`; the flood; no provider request, row or cookie |
+| `test/account-view.test.js`, `test/e2e/account-workspace.spec.js` | The page, axe, keyboard, 320 px reflow and reduced motion on desktop and phone; a confirmed session keeps the page and focus |
 | `test/account-session-server.test.js` | Passes unedited |

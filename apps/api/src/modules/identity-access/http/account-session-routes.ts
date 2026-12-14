@@ -27,7 +27,9 @@
  * read once through the principal's membership (workspaceContext, NX-2 S1).
  * Nothing the client sends chooses it: a path may name a workspace, and only
  * the session's own is answered. Any other -- another account's, one that
- * does not exist, an id in another spelling -- answers exactly alike.
+ * does not exist, its own in another letter case or with padding -- answers
+ * exactly alike. The path is compared as Express decodes it, so a percent-
+ * encoded spelling of the session's own id is that id.
  */
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { member } from '../../../platform/values/fields.ts';
@@ -44,8 +46,6 @@ export const ACCOUNT_COOKIE = 'nv_account';
 export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 /* Where the guard leaves the session it admitted on the request. */
 export const ACCOUNT_SESSION = Symbol('account session');
-/* Where the workspace guard leaves the workspace the request acts in. */
-export const WORKSPACE_CONTEXT = Symbol('workspace context');
 /* The session cookie's name where cookies are marked Secure, and where they are not. */
 export const accountCookieName = (production: boolean): string => (production ? ACCOUNT_COOKIE_SECURE : ACCOUNT_COOKIE);
 
@@ -83,7 +83,13 @@ export interface WorkspaceContext {
   readonly createdAt: string;
 }
 
-type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState; [WORKSPACE_CONTEXT]?: WorkspaceContext };
+type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState };
+
+/* The session the guard admitted on the request, if it did. */
+const admittedSession = (req: Request): AccountSessionState | undefined => (req as AccountRequest)[ACCOUNT_SESSION];
+
+/* Where the workspace guard leaves the workspace each request acts in, for as long as the request lives. */
+const workspaceContexts = new WeakMap<Request, WorkspaceContext>();
 
 const refusal = (status: number, code: string, message: string) => Object.assign(new Error(message), { status, code });
 const SIGNED_OUT = () => refusal(401, 'ACCOUNT_SIGNED_OUT', 'Sign in to continue.');
@@ -92,7 +98,7 @@ const NOT_FOUND = () => refusal(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found
 
 /* The workspace context the guard left on the request, or null where it did not admit it. */
 export function workspaceContextOf(req: Request): WorkspaceContext | null {
-  return (req as AccountRequest)[WORKSPACE_CONTEXT] ?? null;
+  return workspaceContexts.get(req) ?? null;
 }
 
 /* The session cookie, with the attributes every account answer gives it. */
@@ -144,13 +150,13 @@ export function createAccountGuards(deps: AccountGuardDeps): { readonly accountS
   const workspaceContext: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
     void accountSession(req, res, async () => {
       try {
-        const state = (req as AccountRequest)[ACCOUNT_SESSION];
+        const state = admittedSession(req);
         if (!state) throw SIGNED_OUT();
         const workspace = await deps.sessions.workspace(state.principalId, state.workspaceId);
         if (!workspace) throw NOT_FOUND();
-        (req as AccountRequest)[WORKSPACE_CONTEXT] = Object.freeze({
+        workspaceContexts.set(req, Object.freeze({
           principalId: state.principalId, workspaceId: workspace.workspaceId, kind: workspace.kind, role: workspace.role, createdAt: workspace.createdAt
-        });
+        }));
         next();
       } catch (error) {
         deps.fail(res, error);
@@ -182,7 +188,7 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   const cookie = accountCookie(deps.production);
   const { accountSession, workspaceContext } = createAccountGuards(deps);
   const admitted = (req: Request): AccountSessionState => {
-    const state = (req as AccountRequest)[ACCOUNT_SESSION];
+    const state = admittedSession(req);
     if (!state) throw SIGNED_OUT();
     return state;
   };

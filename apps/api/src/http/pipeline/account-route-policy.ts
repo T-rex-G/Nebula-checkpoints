@@ -8,8 +8,10 @@
  *
  * The table is a list of rules matched by an Express router, so letter case,
  * trailing slashes and percent-encodings are read exactly as the routes they
- * stand for read them. Allowed rules are tried first: an allowed route is never
- * shadowed by a refused pattern registered before it. The step reads no
+ * stand for read them. The rules are tried in the table's order, which is the
+ * order the server registers the routes, so the rule a request meets first is
+ * the route the server would run: neither an allowed pattern nor a refused one
+ * can stand in for a route registered before it. The step reads no
  * cookie, header or body and asks the database nothing, so admission still
  * counts every request it refuses (A1) and a refusal costs no statement.
  */
@@ -45,6 +47,8 @@ const VERBS: Readonly<Record<AccountRouteMethod, 'get' | 'post' | 'put' | 'patch
   GET: 'get', POST: 'post', PUT: 'put', PATCH: 'patch', DELETE: 'delete'
 });
 
+const isRefusal = (decision: AccountRouteDecision): decision is AccountRouteRefusal => decision !== 'allow';
+
 /* A rule's path below the /api mount, as the router sees it. */
 function belowApi(path: string): string {
   if (path !== '/api' && !path.startsWith('/api/')) throw new TypeError(`An account route rule is an /api route: ${path}`);
@@ -63,10 +67,10 @@ export function accountRoutePolicy(rules: readonly AccountRouteRule[] | null, re
   }
   const router = Router();
   const pass: RequestHandler = (req: Request, res: Response, next: NextFunction) => next('router');
-  for (const rule of rules.filter(one => one.decision === 'allow')) router[VERBS[rule.method]](belowApi(rule.path), pass);
-  for (const rule of rules.filter(one => one.decision !== 'allow')) {
-    const refuse = refusals[rule.decision as AccountRouteRefusal];
-    router[VERBS[rule.method]](belowApi(rule.path), (req: Request, res: Response) => { refuse(res); });
+  /* In the table's order, which is the order the server registers the routes: the rule a request meets first is the route the server would run. */
+  for (const rule of rules) {
+    const decision = rule.decision;
+    router[VERBS[rule.method]](belowApi(rule.path), isRefusal(decision) ? (req: Request, res: Response) => { refusals[decision](res); } : pass);
   }
   /* Anything else, by any method: the API's own answer to a route it does not have. */
   router.use((req: Request, res: Response) => { refusals['not-found'](res); });

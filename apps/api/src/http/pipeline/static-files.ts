@@ -24,12 +24,16 @@ export function jsonBody(): RequestHandler {
  */
 const ROUTED_PAGES = Object.freeze(['account.html']);
 
-export function staticFiles(webRoot: string): RequestHandler {
+/*
+ * Where accounts sign in (NX-2 S1) the application's page is routed too: its
+ * routes lead to /account, so no other spelling of index.html serves it.
+ */
+export function staticFiles(webRoot: string, options: { readonly routedPages?: readonly string[] } = {}): RequestHandler {
   const serve = express.static(webRoot, {
     index: false,
     setHeaders(res, filePath) { res.setHeader('Cache-Control', webCacheControl(webRoot, filePath)); }
   });
-  const routed = new Set(ROUTED_PAGES.map(page => path.resolve(webRoot, page)));
+  const routed = new Set([...ROUTED_PAGES, ...(options.routedPages ?? [])].map(page => path.resolve(webRoot, page)));
   return function staticFilesStep(req: Request, res: Response, next: NextFunction): void {
     let target = '';
     try { target = path.resolve(webRoot, `.${decodeURIComponent(req.path)}`); } catch { target = ''; }

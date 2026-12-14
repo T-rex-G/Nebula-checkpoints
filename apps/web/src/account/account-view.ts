@@ -62,6 +62,18 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
 
+/* When the session ends: its time, and its day as well when that is not today -- a session lasts twelve hours. */
+function formatEnd(value: string, today: Date = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const time = formatTime(value);
+  return date.toDateString() === today.toDateString() ? time : `${date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+function sessionText(state: Extract<AccountState, { kind: 'signed-in' }>): string {
+  return `Confirmed with Clerk until ${formatTime(state.body.session.verifiedUntil)} · ends ${formatEnd(state.body.session.expiresAt)}`;
+}
+
 function formatDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
@@ -80,6 +92,8 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
   const body = panel('acctBody');
   let clerk: ClerkLike | null = null;
   let mounted = false;
+  /* The signed-in workspace on the page, and where its session's times are written. */
+  let shown: { readonly workspace: string; readonly session: HTMLElement } | null = null;
 
   function heading(copy: Copy, announce: boolean): void {
     title.textContent = copy.title;
@@ -165,10 +179,13 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
 
     const session = section('acctSession', 'Account and session', false);
     const sessionFacts = element(doc, 'dl', 'acct-facts');
-    sessionFacts.append(
-      fact('Signed in as', state.email || 'Your Clerk account'),
-      fact('Session', `Confirmed with Clerk until ${formatTime(state.body.session.verifiedUntil)} · ends ${formatTime(state.body.session.expiresAt)}`)
-    );
+    /* The session's times change at every confirmation; they are written in place, not announced. */
+    const sessionValue = element(doc, 'dd', 'acct-fact-value', sessionText(state));
+    sessionValue.setAttribute('aria-live', 'off');
+    const sessionRow = element(doc, 'div', 'acct-fact');
+    sessionRow.append(element(doc, 'dt', 'acct-fact-label', 'Session'), sessionValue);
+    sessionFacts.append(fact('Signed in as', state.email || 'Your Clerk account'), sessionRow);
+    shown = { workspace: state.body.workspace.id, session: sessionValue };
     const actions = element(doc, 'div', 'acct-actions');
     actions.append(button('Sign out', 'secondary', handlers.signOut));
     session.node.append(sessionFacts, actions);
@@ -184,6 +201,16 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
   }
 
   function render(state: AccountState): void {
+    /*
+     * The same workspace confirmed again (every few minutes): the page stays as
+     * the person left it, focus and place included, and only the session's
+     * times change. Anything else draws the page anew.
+     */
+    if (state.kind === 'signed-in' && shown && shown.workspace === state.body.workspace.id) {
+      shown.session.textContent = sessionText(state);
+      return;
+    }
+    shown = null;
     status.hidden = true;
     body.replaceChildren();
     switch (state.kind) {

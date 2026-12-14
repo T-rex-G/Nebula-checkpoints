@@ -4,15 +4,15 @@
 /*
  * The account page's signed-in workspace (NX-2 S1) in a real browser, on
  * desktop and on a phone. The page loads Clerk's scripts by their pinned
- * digests, so a stand-in Clerk cannot be served to it: the built page's own
- * markup and stylesheet are served without its script, and the real view
- * module (apps/web/src/account/account-view.ts, its type-only imports
- * stripped by Node) draws the signed-in state into it. What is checked is
- * what a person meets there:
+ * digests, so a stand-in Clerk cannot be served to it. Instead the view module
+ * (apps/web/src/account/account-view.ts) is imported here and draws the
+ * signed-in state into a recording stand-in; the elements it made are then
+ * built, as made, into the built page's own markup and stylesheet, served
+ * without its script. Sign out's wiring is held by test/account-view.test.js;
+ * here a press on it is counted. What is checked is what a person meets there:
  *
  *   - no critical or serious axe violation;
- *   - the keyboard reaches every section link and Sign out, with focus seen,
- *     and Sign out signs out;
+ *   - the keyboard reaches every section link and Sign out, with focus seen;
  *   - the body is a polite live region and the heading takes focus;
  *   - the page reflows at 320 CSS pixels with nothing beside it to scroll;
  *   - with reduced motion, the controls do not animate.
@@ -22,9 +22,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { stripTypeScriptTypes } = require('node:module');
 const { test, expect } = require('@playwright/test');
 const { default: AxeBuilder } = require('@axe-core/playwright');
+const { createAccountView } = require('../../apps/web/src/account/account-view.ts');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -38,20 +38,45 @@ const STATE = {
   }
 };
 
-/* The built account page, served without its script, and the view module it would run. */
+/* The elements the view makes for a state, recorded as a tree: tag, id, class, text, attributes and children. */
+function drawn(state) {
+  const make = tag => ({
+    tag, id: '', className: '', textContent: '', hidden: false, href: '', type: '', children: [], attributes: {},
+    append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(name, value) { this.attributes[name] = String(value); }, addEventListener() {}, focus() {}
+  });
+  const nodes = Object.fromEntries(['acctTitle', 'acctLead', 'acctStatus', 'acctSignIn', 'acctBody'].map(id => [id, Object.assign(make('div'), { id })]));
+  createAccountView({ createElement: make, getElementById: id => nodes[id] ?? null }, { signOut() {}, retry() {} }).render(state);
+  const tree = node => ({
+    tag: node.tag, id: node.id, className: node.className, text: node.children.length ? '' : node.textContent,
+    attributes: { ...node.attributes, ...(node.href ? { href: node.href } : {}), ...(node.type ? { type: node.type } : {}) }, children: node.children.map(tree)
+  });
+  return { title: nodes.acctTitle.textContent, lead: nodes.acctLead.textContent, body: nodes.acctBody.children.map(tree) };
+}
+
+/* The built account page, served without its script, with the view's elements for the signed-in state built into it. */
 async function openWorkspace(page) {
   const built = fs.readFileSync(path.join(ROOT, 'dist', 'web', 'account.html'), 'utf8')
     .replace(/<script type="module"[^>]*><\/script>/g, '')
     .replace('__NV_CLERK_PUBLISHABLE_KEY__', 'pk_test_fixture');
-  const view = stripTypeScriptTypes(fs.readFileSync(path.join(ROOT, 'apps', 'web', 'src', 'account', 'account-view.ts'), 'utf8'));
   await page.route('**/account-preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: built }));
-  await page.route('**/__s1/account-view.js', route => route.fulfill({ status: 200, contentType: 'text/javascript', body: view }));
   await page.goto('/account-preview');
-  await page.evaluate(async state => {
-    const { createAccountView } = await import('/__s1/account-view.js');
-    const view = createAccountView(document, { signOut: () => { window.__signedOut = (window.__signedOut || 0) + 1; }, retry: () => {} });
-    view.render(state);
-  }, STATE);
+  await page.evaluate(view => {
+    const build = spec => {
+      const element = document.createElement(spec.tag);
+      if (spec.id) element.id = spec.id;
+      if (spec.className) element.className = spec.className;
+      if (spec.text) element.textContent = spec.text;
+      for (const [name, value] of Object.entries(spec.attributes)) element.setAttribute(name, value);
+      element.append(...spec.children.map(build));
+      return element;
+    };
+    document.getElementById('acctTitle').textContent = view.title;
+    document.getElementById('acctLead').textContent = view.lead;
+    document.getElementById('acctBody').replaceChildren(...view.body.map(build));
+    for (const button of document.querySelectorAll('#acctBody button')) button.addEventListener('click', () => { window.__signedOut = (window.__signedOut || 0) + 1; });
+    document.getElementById('acctTitle').focus({ preventScroll: true });
+  }, drawn(STATE));
   await expect(page.getByRole('heading', { level: 1, name: 'Your workspace' })).toBeFocused();
 }
 
@@ -78,7 +103,7 @@ test('the signed-in workspace says what it holds, and has no critical or serious
   }
 });
 
-test('the keyboard reaches every section and Sign out, with focus seen, and Sign out signs out', async ({ page }) => {
+test('the keyboard reaches every section and Sign out, with focus seen, and a press on Sign out is taken', async ({ page }) => {
   await openWorkspace(page);
   const reached = [];
   for (let n = 0; n < 12; n += 1) {

@@ -113,6 +113,6 @@ export function registerPipeline(app: Application, release: Release, settings: S
   app.use('/api', apiDatabaseReadiness({
     configured: databaseConfigured, ready: () => core.ready(), state: () => core.database.readiness().state
   }));
-  app.use(staticFiles(release.webRoot));
+  app.use(staticFiles(release.webRoot, { routedPages: accountsSignIn ? ['index.html'] : [] }));
   return { maintenance, rateAttribution };
 }

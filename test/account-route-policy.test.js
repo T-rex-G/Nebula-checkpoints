@@ -40,6 +40,9 @@ const inventory = currentRoutePolicy(root).sequence.filter(entry => entry.kind =
 assert(inventory.length >= 189, `the inventory holds every /api route (${inventory.length})`);
 assert.deepEqual(totality(inventory, ACCOUNT_ROUTE_TABLE), { undecided: [], twice: [], stale: [] }, 'every /api route has exactly one decision');
 
+/* The table is in the order the server registers the routes, so the rule a request meets first is the route the server would run. */
+assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table follows the registration order');
+
 /* Mutations: a decision dropped, one invented, one repeated. */
 {
   const dropped = ACCOUNT_ROUTE_TABLE.filter(rule => key(rule) !== 'GET /api/me');
@@ -128,6 +131,58 @@ const RULES = [
     assert.deepEqual(open.ran, ['batch:{"commit":"x"}']);
   } finally {
     await open.close();
+  }
+
+  /*
+   * A pattern never stands in for a route registered before it: an allowed
+   * workspace id after a refused literal leaves the literal refused (the
+   * review's case), whichever kind each is.
+   */
+  const shadow = await serve([
+    { method: 'GET', path: '/api/workspaces/export', decision: 'provider-session' },
+    { method: 'GET', path: '/api/workspaces/:workspaceId', decision: 'allow' }
+  ]);
+  try {
+    assert.deepEqual(await shadow.ask('/api/workspaces/export'), [401, { code: 'AUTH_REQUIRED' }], 'the literal registered first keeps its refusal');
+    assert.deepEqual(await shadow.ask('/api/workspaces/W2'), [200, { ok: true }], 'and the pattern after it still allows its own');
+  } finally {
+    await shadow.close();
+  }
+
+  /*
+   * Over the real table: for every route, a request spelled for it meets the
+   * decision of the route the server would actually run -- found by a stand-in
+   * server registering every route in the same order, without the policy.
+   */
+  {
+    const fillFor = route => route.path.replace(/:[A-Za-z]+/g, 'p').replace(/\*/g, 'a');
+    const verbs = { GET: 'get', POST: 'post', PUT: 'put', PATCH: 'patch', DELETE: 'delete' };
+    const mirror = withPolicy => {
+      const app = express();
+      if (withPolicy) app.use('/api', accountRoutePolicy(ACCOUNT_ROUTE_TABLE, Object.fromEntries(Object.keys(ANSWERS).map(name => [name, res => res.status(418).json({ refused: name })]))));
+      for (const route of inventory) app[verbs[route.method]](route.path, (req, res) => res.json({ ran: key(route) }));
+      app.use((req, res) => res.status(404).json({ ran: null }));
+      return app;
+    };
+    const listen = async app => {
+      const server = http.createServer(app);
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      return { base: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
+    };
+    const [plain, guarded] = [await listen(mirror(false)), await listen(mirror(true))];
+    try {
+      const decisionOf = new Map(ACCOUNT_ROUTE_TABLE.map(rule => [key(rule), rule.decision]));
+      for (const route of inventory) {
+        const ask = async base => (await fetch(`${base}${fillFor(route)}`, { method: route.method })).json();
+        const ran = (await ask(plain.base)).ran;
+        const answer = await ask(guarded.base);
+        const decision = decisionOf.get(ran);
+        assert.deepEqual(answer, decision === 'allow' ? { ran } : { refused: decision }, `${key(route)} meets the decision of ${ran}, the route the server would run`);
+      }
+    } finally {
+      await plain.close();
+      await guarded.close();
+    }
   }
 
   /* An empty table decides nothing open: every route is the API 404, and totality names every route as undecided. */

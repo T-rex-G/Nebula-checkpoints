@@ -89,4 +89,30 @@ assert.equal(signedOut, 1, 'which signs out');
 assert(walk(nodes.acctBody).some(node => node.textContent === signedIn.email), 'the address is set as text');
 assert(!walk(nodes.acctBody).some(node => 'innerHTML' in node), 'nothing is written as markup');
 
+/*
+ * The same workspace confirmed again, as the flow does every few minutes: the
+ * page stays as the person left it -- no focus moved, no section rebuilt and
+ * re-announced -- and only the session's times change, in a part of the live
+ * region that does not announce them.
+ */
+{
+  const before = [...nodes.acctBody.children];
+  const tomorrow = new Date(Date.now() + 26 * 3600 * 1000).toISOString();
+  view.render({ ...signedIn, body: { ...signedIn.body, session: { ...signedIn.body.session, expiresAt: tomorrow } } });
+  assert.deepEqual(focused, ['acctTitle'], 'focus stays where the person left it');
+  assert.equal(nodes.acctBody.children.length, before.length);
+  assert(nodes.acctBody.children.every((node, at) => node === before[at]), 'no section is drawn anew');
+  const value = walk(nodes.acctBody).find(node => node.tag === 'dd' && /Confirmed with Clerk/.test(node.textContent));
+  assert.equal(value.attributes['aria-live'], 'off', 'the times are not announced');
+  assert.match(value.textContent, /· ends .+, /, `a session ending another day names the day: ${value.textContent}`);
+
+  /* Another workspace, or any other state, draws the page anew. */
+  view.render({ ...signedIn, body: { ...signedIn.body, workspace: { ...signedIn.body.workspace, id: '0a1b2c3d-0000-4000-8000-000000000000' } } });
+  assert.notEqual(nodes.acctBody.children[1], before[1], 'another workspace is drawn anew');
+  assert.deepEqual(focused, ['acctTitle', 'acctTitle']);
+  view.render({ kind: 'signing-out' });
+  view.render(signedIn);
+  assert.equal(focused.length, 3, 'and a workspace shown after another state takes focus again');
+}
+
 console.log(`account view tests passed (${WORKSPACE_SECTIONS.length} sections)`);

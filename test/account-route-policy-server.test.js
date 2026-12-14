@@ -253,7 +253,7 @@ async function main() {
       const strip = body => { const { correlationId, ...rest } = body; return rest; };
       const unknown = await ask(`/api/workspaces/${crypto.randomUUID()}`, { cookie: A });
       assert.deepEqual([unknown.status, unknown.code], [404, 'WORKSPACE_NOT_FOUND']);
-      for (const id of [FOREIGN, OWN.toUpperCase(), `%20${OWN}`, `${OWN}%20`, encodeURIComponent(`${OWN}/`), 'not-a-workspace', `${OWN.slice(0, -1)}0`]) {
+      for (const id of [FOREIGN, OWN.toUpperCase(), `%20${OWN}`, `${OWN}%20`, encodeURIComponent(`${OWN}/`), 'not-a-workspace', `${OWN.slice(0, -1)}${OWN.endsWith('0') ? '1' : '0'}`]) {
         const answer = await ask(`/api/workspaces/${id}`, { cookie: A });
         assert.deepEqual([answer.status, strip(answer.body)], [404, strip(unknown.body)], `${id} reads exactly as a workspace that does not exist`);
       }

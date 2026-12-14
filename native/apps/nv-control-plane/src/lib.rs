@@ -334,7 +334,12 @@ pub async fn serve(
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read_timeout)
-        .max_buf_size(limits.max_head_bytes);
+        .max_buf_size(limits.max_head_bytes)
+        // A client may close its sending side once its request is complete and
+        // still wait for the answer. Without this, hyper closes the connection on
+        // that end of input and the answer is lost while the evaluation runs on.
+        // The connection stays bound by the request clock and its lifetime.
+        .half_close(true);
     tokio::pin!(shutdown);
     loop {
         let permit = tokio::select! {

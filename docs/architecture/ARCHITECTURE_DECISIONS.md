@@ -1635,7 +1635,8 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - the evaluation itself is bounded by its cost budget, and its slot by a 2 s wait (503);
   - writing the answer: within the connection's lifetime.
 
-  So a request the service accepts is answered or refused within about 60 s, plus the client's own connect retries. Measured: with 100 clients each holding a 2 MiB body one byte short, request 101 was answered in 16.1 s, at 39.5 MB resident.
+  So a request the service accepts is answered or refused within about 60 s, plus the client's own connect retries. That figure is the sum of the configured bounds, not a measurement, and no single clock enforces it. Measured once: with 100 clients each holding a 2 MiB body one byte short, request 101 was answered in 16.1 s, at 39.5 MB resident. How those 16.1 s divide between the stages is inferred from the bounds above; the service records no per-stage times.
+- **A client that closes its sending side** once its request is complete still gets its answer (`half_close`, set in the NX-2 delivery). Before, hyper closed such a connection on the end of input and the answer was lost while the evaluation ran on. `tests/serve.rs` pins it, and the test fails without the setting.
 - **Refusals the service writes** use the ported public error body, the ones middleware and routing write included. A body that cannot be read at all is 400 `BODY_UNREADABLE`, not 413.
   - Two refusals happen before the service sees a request, and they have an empty body: hyper answers a head it cannot parse with 400, and a head over 16 KiB with 431.
 - **Hardened after review.** An adversarial review found five bounds weaker than this record said:

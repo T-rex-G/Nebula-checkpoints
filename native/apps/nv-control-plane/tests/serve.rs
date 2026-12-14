@@ -408,6 +408,31 @@ async fn a_body_that_cannot_be_read_is_not_called_too_large() {
 }
 
 #[tokio::test]
+async fn a_client_that_closes_its_sending_side_still_gets_its_answer() {
+    let running = start(service(QUICK), QUICK).await;
+    assert!(running.is_some());
+    let Some(running) = running else { return };
+    let body = r#"{"contractVersion":1,"codeowners":"* @o","paths":["a.rs"]}"#;
+    let raw = format!(
+        "POST {EVALUATE} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let stream = TcpStream::connect(running.address).await;
+    assert!(stream.is_ok());
+    let Ok(mut stream) = stream else { return };
+    assert!(stream.write_all(raw.as_bytes()).await.is_ok());
+    // The request is complete: close the sending side and wait.
+    assert!(stream.shutdown().await.is_ok());
+    let answer = read_all(&mut stream, Duration::from_secs(3))
+        .await
+        .unwrap_or_default();
+    assert_eq!(status_of(&answer), Some(200), "{answer}");
+    assert!(answer.contains("\"@o\""), "{answer}");
+    let _ = running.stop.send(());
+    let _ = running.served.await;
+}
+
+#[tokio::test]
 async fn the_listen_backlog_bounds_the_connections_waiting_to_be_taken() {
     let limits = Limits {
         listen_backlog: 2,

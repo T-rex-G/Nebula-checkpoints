@@ -54,6 +54,23 @@ async function main() {
     'navigate https://nv.example/workspace/findings', 'navigate refused'
   ]);
   assert(!log.includes('delete someone-else'), 'a cache the application did not keep is left alone');
+
+  /* A cache that cannot be deleted, or caches that cannot be listed, do not keep the worker registered. */
+  for (const failing of [{ keys: () => Promise.resolve(['nv-static-x']), delete: () => Promise.reject(new Error('quota')) }, { keys: () => Promise.reject(new Error('blocked')), delete: () => Promise.resolve(true) }]) {
+    const seen = [];
+    const handlers = {};
+    const worker = {
+      addEventListener(type, listener) { handlers[type] = listener; },
+      skipWaiting() { return Promise.resolve(); },
+      registration: { unregister() { seen.push('unregister'); return Promise.resolve(true); } },
+      clients: { matchAll() { return Promise.resolve([]); } }
+    };
+    vm.runInNewContext(RETIRING_SERVICE_WORKER, { self: worker, caches: failing, Promise });
+    let pending = null;
+    handlers.activate({ waitUntil(promise) { pending = promise; } });
+    await pending;
+    assert.deepEqual(seen, ['unregister'], 'it unregisters whatever the caches answer');
+  }
   assert.doesNotMatch(RETIRING_SERVICE_WORKER, /indexedDB|deleteDatabase|fetch\(|postMessage/, 'it neither reads nor deletes the queue, and sends nothing');
   console.log('retiring service worker tests passed');
 }

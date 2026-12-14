@@ -28,8 +28,9 @@ export const RETIRING_SERVICE_WORKER = `/* Retires the application's service wor
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (event) {
   event.waitUntil((async function () {
-    var keys = await caches.keys();
-    await Promise.all(keys.filter(function (key) { return key.indexOf('nv-') === 0; }).map(function (key) { return caches.delete(key); }));
+    /* A cache that cannot be listed or deleted does not keep the worker: it unregisters whatever the caches answer. */
+    var keys = await caches.keys().catch(function () { return []; });
+    await Promise.all(keys.filter(function (key) { return key.indexOf('nv-') === 0; }).map(function (key) { return caches.delete(key).catch(function () { return false; }); }));
     await self.registration.unregister();
     var open = await self.clients.matchAll({ type: 'window' });
     await Promise.all(open.map(function (client) { return client.navigate(client.url).catch(function () { return null; }); }));

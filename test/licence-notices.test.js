@@ -4,8 +4,11 @@
  * The notices licenses.txt adds to what the bundled packages say of
  * themselves (apps/web/licence-notices.mjs), held to their sources:
  *
- *   - Source Code Pro's note quotes the copyright the font files themselves
- *     carry, read here from the name table of each served file.
+ *   - No font file the stylesheets serve names a Reserved Font Name, in its
+ *     own name table or in its package's licence: a served file is a
+ *     Fontsource subset under the font's name, which the OFL does not allow
+ *     for a reserved name without the holder's permission (OFL FAQ 2.6), so
+ *     such a font is not served. Source Code Pro was removed for this.
  *   - DOMPurify's note names one of the licences its package offers.
  *   - Every adapted file keeps its author's notice in a leading legal
  *     comment, and the notice copied is that comment, as written.
@@ -58,18 +61,36 @@ function woff2Copyright(file) {
   throw new Error(`${file} names no copyright`);
 }
 
-/* 1. Source Code Pro: the note quotes what every served font file says of itself. */
+/* 1. Served fonts: no file a stylesheet serves names a Reserved Font Name, in itself or in its package's licence. */
 {
-  const directory = path.join(root, 'node_modules/@fontsource-variable/source-code-pro/files');
-  const files = fs.readdirSync(directory).filter(file => file.endsWith('.woff2'));
-  assert(files.length > 0, 'the font files are installed');
-  const copyrights = new Set(files.map(file => woff2Copyright(path.join(directory, file))));
-  assert.equal(copyrights.size, 1, `every file says the same: ${[...copyrights].join(' | ')}`);
-  const [copyright] = copyrights;
-  assert.match(copyright, /Adobe/, 'the font is Adobe\'s');
-  assert(PACKAGE_NOTES['@fontsource-variable/source-code-pro'].includes(`"${copyright}"`), `the note quotes the files: ${copyright}`);
-  const packaged = fs.readFileSync(path.join(root, 'node_modules/@fontsource-variable/source-code-pro/LICENSE'), 'utf8');
-  assert.doesNotMatch(packaged, /Adobe/, 'and says what the packager\'s licence file leaves out');
+  const { atRules, sheet } = require('./helpers/stylesheet');
+  const sheets = fs.readdirSync(path.join(root, 'apps/web/src/styles')).filter(name => name.endsWith('.css'));
+  const served = new Set();
+  for (const name of sheets) {
+    for (const { node } of atRules('font-face', sheet(name))) {
+      const src = node.nodes.find(child => child.type === 'decl' && child.prop === 'src');
+      const file = src && /url\('([^']+)'\)/.exec(src.value);
+      assert(file, `${name}: every face names its file`);
+      served.add(file[1]);
+    }
+  }
+  assert(served.size >= 5, `the stylesheets serve their faces (${served.size})`);
+  const packages = new Set();
+  for (const file of served) {
+    const copyright = woff2Copyright(require.resolve(file));
+    assert.doesNotMatch(copyright, /Reserved Font Name/i, `${file} names a Reserved Font Name: ${copyright}`);
+    packages.add(file.split('/').slice(0, 2).join('/'));
+  }
+  for (const name of packages) {
+    const licence = fs.readdirSync(path.join(root, 'node_modules', name)).find(entry => /^licen[cs]e/i.test(entry));
+    assert(licence, `${name} ships its licence`);
+    assert.doesNotMatch(fs.readFileSync(path.join(root, 'node_modules', name, licence), 'utf8'), /Reserved Font Name ['"‘“]/i,
+      `${name}'s licence reserves a font name`);
+  }
+  const manifest = require('../package.json');
+  assert(!manifest.dependencies['@fontsource-variable/source-code-pro'], 'Source Code Pro is no longer a dependency');
+  assert(![...served].some(file => file.includes('source-code-pro')), 'and no stylesheet serves it');
+  assert(!PACKAGE_NOTES['@fontsource-variable/source-code-pro'], 'nor does licenses.txt carry a note for it');
 }
 
 /* 2. DOMPurify: the note names a licence its package offers. */

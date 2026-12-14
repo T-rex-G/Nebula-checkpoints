@@ -2,21 +2,12 @@
  * What the bundled packages' own licence files leave out or get wrong, and
  * the code adapted from other authors, for the licenses.txt the build writes
  * beside the page (vite.config.js). Each note says only what its source
- * shows: test/licence-notices.test.js reads the font's own copyright from the
- * font file and the adapted code's notice from its source.
+ * shows: test/licence-notices.test.js reads the adapted code's notice from its
+ * source, and checks that no served font file names a Reserved Font Name.
  */
 
 /* A note added after a package's licence text, by package name. */
 export const PACKAGE_NOTES = Object.freeze({
-  /*
-   * Fontsource's licence file names "Google Inc."; the font files say whose
-   * the font is. They are Fontsource's subsets of the font, served under the
-   * font's name: whether that use of the Reserved Font Name is allowed is an
-   * open question for the owner's legal review (OFL FAQ 2.6), not settled here.
-   */
-  '@fontsource-variable/source-code-pro':
-    'The font files themselves carry this copyright notice: "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’". ' +
-    'The notice above is the packager\'s copy of the licence. The files served here are Fontsource\'s subsets of the font.',
   /* Offered under either licence; this product takes it under Apache-2.0. */
   dompurify: 'Used here under the Apache License, Version 2.0, one of the two licences it is offered under (MPL-2.0 OR Apache-2.0).'
 });

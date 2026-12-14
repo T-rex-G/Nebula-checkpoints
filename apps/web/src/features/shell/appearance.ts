@@ -34,7 +34,8 @@ export const EDITOR_THEMES: readonly (readonly [string, string])[] = Object.free
   ['material-ocean', 'Material Ocean'], ['dracula', 'Dracula'], ['monokai', 'Monokai'],
   ['nord', 'Nord'], ['ayu-mirage', 'Ayu Mirage'], ['base16-light', 'Base16 Light'], ['eclipse', 'Eclipse (light)']
 ] as const);
-export const EDITOR_FONTS: readonly string[] = Object.freeze(['DM Mono', 'JetBrains Mono', 'Fira Code', 'Source Code Pro', 'IBM Plex Mono']);
+/* Source Code Pro is not offered: its served subsets would carry its Reserved Font Name (test/licence-notices.test.js). A kept choice of it falls back to the default. */
+export const EDITOR_FONTS: readonly string[] = Object.freeze(['DM Mono', 'JetBrains Mono', 'Fira Code', 'IBM Plex Mono']);
 
 /* The sizes the editor's text may take, in pixels: the settings' slider's own range. */
 export const FONT_SIZES = Object.freeze({ min: 11, max: 20 });

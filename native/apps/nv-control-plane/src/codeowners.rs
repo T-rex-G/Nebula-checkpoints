@@ -45,8 +45,10 @@ pub const EVALUATION_BUDGET: u64 = 1 << 26;
 pub const EVALUATION_SLOTS: usize = 2;
 /// How long a request waits for an evaluation slot before it is refused 503.
 pub const SLOT_WAIT: Duration = Duration::from_secs(2);
-/// The largest request body this route reads: the file at its cap, written as
-/// JSON (escapes can lengthen it), and the paths.
+/// The largest request body this route reads. It holds the file at its cap
+/// and 100 paths of 1,024 units as JSON writes ordinary text; a request that
+/// meets every other bound but escapes nearly every unit (six bytes each)
+/// can exceed it, and is refused 413 like any body over the limit.
 pub const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 
 /// The evaluation slots one router shares: how many evaluations run at once,

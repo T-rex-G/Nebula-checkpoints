@@ -1616,7 +1616,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - 100 paths;
   - 1,024 units a path;
   - an unsupported contract version;
-  - unknown fields;
+  - unknown fields (400 `INVALID_REQUEST`, the code malformed JSON also gets);
   - an evaluation budget of 2^26 word-steps, refused before any work;
   - 2 evaluation slots, waited for at most 2 s (503 `EVALUATION_BUSY`);
   - 16 requests in flight across all connections, waited for on the request's own clock;
@@ -1675,7 +1675,8 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - A 256 KiB file of stars takes the reference more than 120 s; native answers in under 1 ms (prefilter).
   - Question marks take the reference about 1.1 s; native takes about 1 ms.
   - The unfiltered worst case is bounded by the 2^26 budget, about 0.8 s.
-- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client. It exits 0 on SIGTERM within 10 s, even with a client stalled mid-request. One hundred connections each holding a 2 MiB body keep it under 40 MB resident.
+- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client. It exits 0 on SIGTERM within its 15 s shutdown grace, even with a client stalled mid-request (measured 9.7 s with a stall in the head or the body; a head that completes late can use the whole grace). One hundred connections each holding a 2 MiB body keep it under 40 MB resident.
+  - Answers are a different case: the largest a request can ask for is a few megabytes (the rules echoed back, and up to 20 owners for each of 100 paths). 64 clients that never read such answers can hold a few hundred megabytes, about 384 MB as measured in NX-1R, until their connections' 40 s run out. Memory is bounded by the connection count, the answer size and the lifetime together, not by the body limit alone.
 
 **Instead of:**
 

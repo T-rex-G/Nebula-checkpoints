@@ -10,16 +10,19 @@
 //! time and the number of requests in flight. Every refusal is a
 //! `PublicErrorBody` with a support reference echoed in a header.
 
+pub mod codeowners;
+
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use nv_contracts::envelope::{
     CORRELATION_HEADER, FailureFacts, PublicErrorBody, public_error_body,
 };
@@ -30,8 +33,9 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-/// The largest request body any route accepts, in bytes.
-pub const BODY_LIMIT_BYTES: usize = 64 * 1024;
+/// The largest request body any route reads, in bytes: the CODEOWNERS
+/// evaluation's. Routes that read no body never read past it either.
+pub const BODY_LIMIT_BYTES: usize = codeowners::BODY_LIMIT_BYTES;
 /// Requests handled at once; further requests wait for a slot within the timeout.
 pub const CONCURRENCY_LIMIT: usize = 64;
 /// How long a request may take before it is answered 408.
@@ -136,6 +140,10 @@ pub fn router() -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/native/v1/version", get(version))
+        .route(
+            "/api/native/v1/codeowners/evaluate",
+            post(codeowners::evaluate).layer(DefaultBodyLimit::max(codeowners::BODY_LIMIT_BYTES)),
+        )
         .fallback(not_found)
         .layer(
             ServiceBuilder::new()

@@ -26,3 +26,6 @@ design-review/
 visual-check/
 .scratch/
 *.tar.gz
+
+# Native (Cargo) build output
+/target/

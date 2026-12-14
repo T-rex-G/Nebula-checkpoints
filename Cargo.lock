@@ -314,6 +314,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv-codeowners"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nv-contracts"
 version = "0.1.0"
 dependencies = [

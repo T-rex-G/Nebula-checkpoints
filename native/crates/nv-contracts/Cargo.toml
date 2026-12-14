@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
+regex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

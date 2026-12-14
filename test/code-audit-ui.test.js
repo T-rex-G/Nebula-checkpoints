@@ -421,7 +421,14 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
       if (before) Object.defineProperty(globalThis, 'localStorage', before);
       else delete globalThis.localStorage;
     }
-    assert.strictEqual(memory.readPrevious('sandbox/demo'), null, 'no storage reads as no record');
+    /* No storage at all, whatever the runtime offers: Node 26 has a web storage global of its own, and warns when it is read. */
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+    try {
+      assert.strictEqual(memory.readPrevious('sandbox/demo'), null, 'no storage reads as no record');
+    } finally {
+      if (before) Object.defineProperty(globalThis, 'localStorage', before);
+      else delete globalThis.localStorage;
+    }
     assert.strictEqual(memory.diffSentence({ newIds: new Set(['a']), resolved: 2, previousAt: 'not a time' }), '1 new finding, 2 resolved.', 'a time that is none is not said');
     assert.strictEqual(memory.diff(result, { engine: 'site:3', ids: [] }), null, 'a site check is not compared with a repository audit');
   }

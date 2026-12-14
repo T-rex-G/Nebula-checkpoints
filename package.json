@@ -6,7 +6,7 @@
   "main": "apps/api/src/main.ts",
   "type": "commonjs",
   "engines": {
-    "node": "22.23.5"
+    "node": "26.15.0"
   },
   "scripts": {
     "start": "node apps/api/src/main.ts",

@@ -999,7 +999,7 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 
 ## ADR-095 — Node 22 stays the qualified runtime; Node 24 LTS is the next production target
 
-**Status:** Proposed for the owner's decision before final qualification, 18 October 2026. Amended 25 October 2026: the mission's runtime moves to Node 22.23.4, the October security release on the same line (see *Amendment* below). Amended 12 November 2026: it moves to Node 22.23.5, the November security release (see the second amendment). Node 24 remains the next production target, as recommended.
+**Status:** Proposed for the owner's decision before final qualification, 18 October 2026. Amended 25 October 2026: the mission's runtime moves to Node 22.23.4, the October security release on the same line (see *Amendment* below). Amended 12 November 2026: it moves to Node 22.23.5, the November security release (see the second amendment). Node 24 remains the next production target, as recommended. Amended 14 December 2026: the founder set Node 26.15.0 LTS as the target, with no Node 24 step (see the last amendment).
 
 **Question:** Is Node 24 LTS a better long-term production target than Node 22?
 
@@ -1133,6 +1133,26 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 - **What it does not change:**
   - The production service runs `5326d2b` on Node 22.23.1 until a deploy the owner approves: without the July, October and November fixes.
   - Recommendation 3 stands: Node 24 LTS after this mission, before the end of the first quarter of 2027.
+
+**Amendment, 14 December 2026 — Node 26.15.0 LTS (founder decision).** The founder set the target to the current, security-patched Node 26 LTS directly, with no Node 24 step in between. This replaces recommendations 3 and 4.
+
+- **The release:** 26.15.0 "Lithium" (nodejs.org release index, 7 December 2026), an LTS security release.
+  - Its checksum file is clear-signed by release key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`, and the Linux x64 tarball matches it.
+  - It carries the December fixes listed for 22.24.0 (HTTP/2, TLS renegotiation, IPv6 SAN matching, PEM headers; llhttp, OpenSSL 3.5.10, undici, zstd).
+  - Node 26 is supported until 30 April 2029.
+- **What moved, in one commit:**
+  - `.nvmrc`, `engines.node` and the lockfile root;
+  - every `setup-node` step, the native job's included, which the package contract now holds to `.nvmrc`;
+  - the candidate qualifier and the qualification validator;
+  - the contract tests, which also refuse 22.23.5, 22.24.0 and 26.14.0 by name.
+- **Compatibility:**
+  - The only native addons in the tree, rolldown and lightningcss, are Node-API builds.
+  - Node 26 exposes a `localStorage` global that warns when read. `test/code-audit-ui.test.js` now gives its "no storage" case no storage of its own, the same on both runtimes.
+  - The evidence of this change is in the delivery's ledger entry.
+- **The fallback:** `nx1r/node-22.24.0` (`04a47694`) stays as the patched Node 22 fallback. It is used only on a recorded Node 26 blocker.
+- **Not changed:**
+  - No production runtime moves until the owner approves a deploy.
+  - Express stays 4.x (ADR-096) and TypeScript stays 5.9.3.
 
 ## ADR-096 — Express 4 stays the HTTP foundation of this mission; Express 5 follows it
 

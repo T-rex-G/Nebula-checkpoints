@@ -360,8 +360,21 @@ if (!read('docs/architecture/ARCHITECTURE_DECISIONS.md').includes(adr58)) {
 assert.deepStrictEqual(privacyOmissions, [], `Privacy lifecycle binding omissions:\n- ${privacyOmissions.join('\n- ')}`);
 assert.strictEqual(pkg.name, 'nebulavisory');
 assert.strictEqual(pkg.version, '5.3.0-alpha.17.0');
-assert.strictEqual(pkg.engines.node, '22.23.5');
-assert.strictEqual(read('.nvmrc'), '22.23.5\n');
+assert.strictEqual(pkg.engines.node, '26.15.0');
+assert.strictEqual(read('.nvmrc'), '26.15.0\n');
+/* One runtime everywhere: every job of every workflow sets up the version .nvmrc names, so no job is left on an older release. */
+{
+  const pinned = read('.nvmrc').trim();
+  const workflows = require('fs').readdirSync(path.join(__dirname, '..', '.github', 'workflows')).filter(name => /\.ya?ml$/.test(name));
+  assert(workflows.length > 0, 'no workflow was found to check');
+  for (const name of workflows) {
+    const text = read(`.github/workflows/${name}`);
+    const steps = (text.match(/uses: actions\/setup-node@/g) || []).length;
+    const versions = [...text.matchAll(/node-version:\s*['"]?([^'"\s]+)['"]?/g)].map(match => match[1]);
+    assert.strictEqual(versions.length, steps, `${name}: every setup-node step must name its version (${steps} steps, ${versions.length} versions)`);
+    for (const version of versions) assert.strictEqual(version, pinned, `${name} sets up Node ${version}, not the ${pinned} that .nvmrc names`);
+  }
+}
 assert.strictEqual(pkg.scripts['package:release'], 'node scripts/package-release.js');
 assert.strictEqual(pkg.scripts['foundation:gate'], 'node scripts/foundation-gate.js');
 assert.strictEqual(pkg.scripts['test:e2e:evidence'], 'playwright test --reporter=json');

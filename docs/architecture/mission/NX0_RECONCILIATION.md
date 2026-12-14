@@ -219,7 +219,8 @@ Not run on the new runtimes, and left to Part A below:
      - the Express 4 `url.parse` and guarded-transport probes give identical results;
      - worker memory and cold start stay within budget.
    - **Part B** is the pin move, full CI and a Render staging rehearsal, all owner-approved. The production cutover target is before 2027-03-31.
-3. **Node 24 only on a recorded blocker.** A blocker is any one of:
+   *Superseded on 14 December 2026:* the founder set Node 26.15.0 LTS as the target, with no Node 24 step. The Node 22.24.0 branch is the patched fallback (ADR-095, last amendment).
+3. **Node 24 only on a recorded blocker** (superseded, see above). A blocker is any one of:
    - an oracle difference with no bounded fix;
    - a required dependency that fails on 26;
    - Render unable to run 26;

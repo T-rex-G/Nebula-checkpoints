@@ -44,7 +44,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run docs:check
@@ -152,7 +152,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       # apt's downloads for the browsers come back from the Actions cache, so
@@ -222,7 +222,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run package:release -- "${RUNNER_TEMP}/release"
@@ -259,7 +259,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - name: Restore the browsers' system packages
@@ -335,7 +335,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run build:web
@@ -361,7 +361,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
       - name: Restore the crates.io downloads
         id: cargo-downloads
         timeout-minutes: 5

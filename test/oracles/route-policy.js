@@ -36,6 +36,7 @@ const MIDDLEWARE_SIGNATURES = Object.freeze([
   ['api-no-store', /writeOfflineCacheHeaders|^apiNoStore\(/],
   ['api-same-origin', /APP_HEADER_REQUIRED|^apiSameOrigin\(/],
   ['api-rate-admission', /rateLimitIdentity|^apiRateAdmission\(/],
+  ['account-route-policy', /^accountRoutePolicy\(/],
   ['json-body', /^express\.json\(|^jsonBody\(/],
   ['api-maintenance', /SERVICE_IN_MAINTENANCE|^apiMaintenance\(/],
   ['staging-access', /^stagingAccess\(/],

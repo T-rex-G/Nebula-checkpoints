@@ -1,11 +1,12 @@
 {
   "name": "nebulavisory",
   "version": "5.3.0-alpha.17.0",
+  "private": true,
   "description": "NebulaVisory — a visual Git security, governance, recovery and large-file operations platform with verified live intelligence.",
   "main": "apps/api/src/main.ts",
   "type": "commonjs",
   "engines": {
-    "node": "22.23.5"
+    "node": "26.15.0"
   },
   "scripts": {
     "start": "node apps/api/src/main.ts",
@@ -34,7 +35,7 @@
     "check:secrets": "node scripts/check-secrets.js",
     "test:release": "node test/package-release.test.js",
     "test:migrations": "node test/migrations-postgres.test.js",
-    "test:multi-instance": "node test/multi-instance-contract.test.js && node test/corona-safety-persistence-server.test.js && node test/session-account-selection-server.test.js && node test/identity-isolation-server.test.js && node test/identity-directory-postgres.test.js && node test/alpha-access-outage-server.test.js && node test/alpha-disconnect-replay-server.test.js && node test/runtime-role-postgres.test.js && node test/account-workspaces-postgres.test.js && node test/account-session-lifecycle-postgres.test.js && node test/account-session-server.test.js && node test/database-readiness-server.test.js && node test/connection-isolation-postgres.test.js && node test/transaction-safety-postgres.test.js && node test/transaction-outcome-postgres.test.js && node test/rate-admission-server.test.js && node test/rate-limit-store-postgres.test.js",
+    "test:multi-instance": "node test/multi-instance-contract.test.js && node test/corona-safety-persistence-server.test.js && node test/session-account-selection-server.test.js && node test/identity-isolation-server.test.js && node test/identity-directory-postgres.test.js && node test/alpha-access-outage-server.test.js && node test/alpha-disconnect-replay-server.test.js && node test/runtime-role-postgres.test.js && node test/account-workspaces-postgres.test.js && node test/account-session-lifecycle-postgres.test.js && node test/account-session-server.test.js && node test/account-route-policy-server.test.js && node test/database-readiness-server.test.js && node test/connection-isolation-postgres.test.js && node test/transaction-safety-postgres.test.js && node test/transaction-outcome-postgres.test.js && node test/rate-admission-server.test.js && node test/rate-limit-store-postgres.test.js",
     "test:server-compiled": "node scripts/test-server-runtime.js compiled",
     "test:exposure-store": "node test/exposure-store.test.js && node test/exposure-recording-postgres.test.js",
     "test:code-audit-history": "node test/code-audit-history.test.js && node test/code-audit-triage-store.test.js && node test/workspace-security-posture-postgres.test.js",
@@ -58,7 +59,6 @@
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@fontsource-variable/source-code-pro": "5.3.0",
     "@fontsource/dm-mono": "5.3.0",
     "@fontsource/ibm-plex-mono": "5.3.0",
     "axe-core": "4.12.1",

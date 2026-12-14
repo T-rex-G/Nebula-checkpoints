@@ -35,8 +35,13 @@ export interface SerializedOwnershipRule {
   readonly owners: string[];
 }
 
+/*
+ * Every character a regular expression treats specially, `*` and `?` included,
+ * so an escaped `\*` is a literal star and never a quantifier: `a*b` becomes
+ * `a\*b`, and `docs` is left as it is.
+ */
 function escapeRegex(text: string): string {
-  return text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function patternRegex(raw: string): RegExp | null {

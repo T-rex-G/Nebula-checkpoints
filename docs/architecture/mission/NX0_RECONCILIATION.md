@@ -1,0 +1,353 @@
+# NX-0 reconciliation and NX-1 checkpoint record
+
+This file holds the Genesis NX-0 reconciliation and the facts behind the NX-1 native foundation (ADR-106). The machine-readable ledger is [NX0_LEDGER.json](NX0_LEDGER.json). It holds 28 obligations and 361 retain/retire/refactor/defer rows. Each row gives a location, the current behaviour, a replacement or verification, and notes.
+
+- **Baseline:** accepted main `f9eebcbff5fccbbbbb898c6662f740a38a67faf1` (the PR #87 merge). Every `path:line` cited here and in the ledger is at that commit. The NX-1 checkpoint changes no file under `apps/` or `db/`. In `packages/contracts/src/codeowners.ts`, only `escapeRegex` changed.
+- **Recorded:** 2026-12-14, locally. Nothing here has been pushed, deployed or run against a hosted service.
+- **Method:** read-only source traces, the GitHub REST API for this repository's pull requests and Actions runs, and local runs. Each ledger row and obligation cites its source.
+- **Not authority:** this record grants nothing. Publication, remote qualification, merge, cutover and release remain the owner's decisions.
+
+## 1. Obligations
+
+Status counts: 3 completed, 19 pending, 6 unverified, 0 superseded-with-approval.
+
+The identifiers A2, A3, A5–A7, B7, B8, C1 and G2–G9 appear nowhere in the repository: not in its files, its history, its branch names or PRs #60–#87. Their source is the owner's external register. Each was traced by content to the decisions and code cited in the ledger. Unrelated `A6`, `C1` and `G1`–`G9` labels elsewhere in the repository belong to other schemes.
+
+| ID | Status | NX increment | Basis |
+|---|---|---|---|
+| A1 | completed | NX-3 parity | Owner merge of PR #87; ADR-105. Controlled development only. |
+| A1-V1 | unverified | NX-2 / NX-3; close before NX-8 | No dedicated sign-in body bound; the global `express.json` limit is 30 MB (`http/pipeline/static-files.ts:13-16`). |
+| A1-V2 | unverified | NX-2 / NX-3 | Lookup cost of untagged legacy cookies in guards was not measured. |
+| A1-V3 | unverified | NX-4 / NX-3 | Webhook counter reachability in configured deployments was assessed by reading only. |
+| A1-V4 | unverified | NX-3; load proof NX-8 | Local eviction under load has no load test. |
+| A2 | pending | NX-8 | Key monitor runs are suspended until 2027-01-14; no live trust-set comparison has run. |
+| A3 | pending | NX-8; decisions feed NX-2 | Production identity (issuer, MFA, registration, session policy, step-up) is undecided. |
+| A4 | completed | NX-3 parity | Owner merge of PR #86; ADR-104. |
+| A4-L1 | pending | NX-3 | A retry under a new key can create a governance record twice (ADR-104, line 1524). |
+| A4-L2 | pending | NX-3; NX-8 | Migrations need the direct database host. |
+| A4-L3 | unverified | NX-8 | The hosted pooler is not qualified; PgBouncer 9/9 was local only. |
+| LEGACY-INVITE | pending | NX-2 | An invite redeemed by a COMMIT with an unknown outcome stays spent. |
+| A5 | pending | NX-4 gate | A session ended at the provider closes only at the next confirmation, about 905 s at worst. |
+| A6 | pending | NX-3; enforced NX-8 | Channel binding is requested and logged; nothing refuses a connection without it. |
+| A7 | pending | NX-3; enforced NX-8 | TLS hostname verification is logged only. |
+| G0 | unverified | NX-0 / NX-1 | No Phase Q, Phase H or G0 acceptance record exists. |
+| INF-01 | pending | NX-1; owner; NX-8 | The infrastructure record is "not yet evidenced" (`PHASE_R_Q_PLAN.md:377`). |
+| G1a | completed | into NX-2 / NX-3 | "G1a approved" (ADR-102); development identity instance only. |
+| G1b | pending | NX-3 | "G1b has not started" (PR #85). |
+| G2 | pending | NX-4 | Definition outside the repository. |
+| G3–G5 | pending | NX-6 | Definition outside the repository. |
+| G6 | pending | NX-7 | Definition outside the repository. |
+| G7–G8 | pending | NX-8 | Definition outside the repository. |
+| G9 | pending | later | Definition outside the repository. |
+| B7 | pending | NX-8 | Off-provider backup and restore qualification: a backup held outside the hosting provider, and a restore proven from it. The owner deferred the repository backup on 6 December; whether B7 also covers the database needs the owner. A git bundle, or a restore to a Neon branch (runbook 07), is not B7 evidence. |
+| B8 | pending | NX-2 proof; NX-8 gate | Manual screen-reader audit "Not executed" (`PUBLIC_ALPHA_MANUAL_AUDIT.md:3`). |
+| C1 | pending | NX-2 / NX-4 | No standard OAuth rehearsal and no owner scope decision are recorded. |
+| DRILLS | pending | NX-8 | Live, hosted and restore drills passed on 8 December on the PR #82 head only; they do not carry over to `f9eebcbf`. |
+
+## 2. Retain, retire, refactor, defer
+
+The ledger classifies 284 server surfaces and 77 client surfaces:
+
+- **Server:** 204 routes, 41 capabilities, 14 credentials, 13 jobs, 7 permissions and 5 webhooks.
+- **Client:** UI, caches, storage, workers, migrations, dependencies, tests, docs and runbooks.
+
+| Disposition | Server | Client | Meaning |
+|---|---|---|---|
+| retain | 36 | 21 | Kept as is. |
+| refactor | 160 | 26 | Kept, rebound to the workspace context or moved, with a named parity test. |
+| retire | 59 | 22 | Removed only after the named replacement or verification is proven. |
+| defer | 29 | 8 | Kept unchanged until a named increment decides. |
+
+**Retire first:**
+
+- Personal-access-token sign-in (`POST /api/login`, `CL-UI-01`) and standalone OAuth (`/api/oauth/login`, `/api/oauth/callback`).
+- Generic GitHub writes, upload and LFS.
+- Offline source caches, the IndexedDB commit queue and its replay.
+- Provider notification routes (retired or refactored).
+
+**Preserve:**
+
+- The GitHub App callback (`GET /api/github-app/oauth/callback`) and setup (`GET /api/github-app/setup`) keep working, but are refactored, not retained as they are: both read a provider session in their handler, and the callback keeps the App user token in that session (`github-app-routes.ts:297-303`), against N4.2's "no user token in any row, cookie or log". N4.2 re-anchors them on the workspace.
+- Evidence, signed snapshots and emergency manifests are refactored, not removed.
+- Restore, reset and recovery routes are refactored or deferred, never retired.
+- Read paths and the authentication and recovery primitives are kept.
+
+**Client facts that constrain retirement:**
+
+- `codemirror`, `marked`, `dompurify` and `archiver` also serve retained features.
+- The private offline cache holds repository source.
+- The IndexedDB queue and drafts hold plaintext.
+- Old clients replay queued commits on boot.
+- Deleting IndexedDB is blocked while connections are open.
+
+The purge (N2.5) has to be proven against an upgraded old client. No row deletes anything: a retire row names the evidence that must exist first.
+
+## 3. Provider and session coupling
+
+1. **Two exclusive modes.** With the identity provider enabled, GitHub sign-in and the GitHub App are off (`server-settings.ts:176-177`). Of the 169 provider-session routes, 167 then answer 401. `POST /api/github-app/connect` and `POST /api/github-app/refresh` answer 404 `GITHUB_APP_DISABLED` instead, because their feature guard runs before authentication (`github-app-routes.ts:240`, `:400`). An account reaches 6 routes.
+2. **The web app needs a GitHub identity to start.** `apps/web/src/app/session.ts:226` calls `requireGithubIdentity(await api('/api/me'))`, and `/api/me` sits behind the provider-session guard.
+3. **`accountAuth` is a provider-session guard** (`request-guards.ts:146-159`). The real account-session guard is private to its module.
+4. **Two ownership roots with no link.** One is principal → personal workspace (migration 036). The other is the GitHub-derived `identity_key` scope (migration 034, carried by 24 migrations).
+5. **The repository is the tenant.** Governance and triage are keyed `provider:authority:owner/repo` (`packages/contracts/src/scope.ts:18-25`). Roles come from GitHub collaborator permission. No stable provider repository id is stored.
+6. **The App install starts from the sign-in being retired.** `/api/github-app/connect` refuses unless the credential is a token or OAuth user (`github-app-routes.ts:240-249`). The installation is stored as a session account, not a workspace integration.
+7. **Installation tokens are broad.** They are minted with an empty body (`github-app.ts:317-334`), so they cover every repository and permission of the installation. They are cached by provider identity. No `installation*` webhook is handled.
+8. **A1 and A4 are reusable.** Rate admission already counts the principal in account mode. Transaction custody is identity-agnostic.
+
+## 4. Shortest safe path
+
+Strangle at the guard and the ownership root, not at the provider client:
+
+- The GitHub-mode deployment stays the frozen behavioural reference until an owner-approved cutover.
+- No request ever carries both session families.
+- Schema changes are expand-only, and no kept row is re-keyed.
+
+| Principle | Decision |
+|---|---|
+| P1 | One exported `workspaceContext` guard (principal, workspace, role, membership generation). It reuses the A1 per-request session lookup, so admission still costs one read. No membership generation is stored yet (no field in `AccountSessionState`, no column in 036): until N3.1 adds one, the guard fences by the principal's status and epoch, which the session read already joins. |
+| P2 | The workspace owns integrations and assets, in new tenant-keyed tables with stable provider ids. Legacy `identity_key` rows remain retention partitions. |
+| P3 | Re-anchor the App flow to the workspace. Pending legs are server-side and single-use. Ownership is proven once by the App's own user leg. The integration and its audit are persisted in one transaction. |
+| P4 | Tokens are minted for the authorized `repository_ids` with read-only `permissions`. They are cached by `(integration, generation)`, and the generation is checked before use and before publishing. |
+| P5 | One App-level webhook endpoint handles `installation.*`, `installation_repositories.*` and repository rename, transfer and delete, with polling reconciliation. Per-repository hook creation (a provider write) retires. |
+| P6 | New governance, triage and evidence rows carry `workspace_id` and `asset_id`, not `owner/repo`. |
+
+## 5. NX-2, NX-3, NX-4 order
+
+```mermaid
+graph TD
+  P0["NX-1 workspace-contract prototype (not built)"] --> N22
+  N21["N2.1 workspaceContext guard"] --> N22["N2.2 contract endpoint v1, read-only"]
+  N22 --> N23["N2.3 web entry without /api/me"]
+  N21 --> N24["N2.4 route disposition + account-mode oracle"]
+  N23 --> N25["N2.5 browser legacy storage purge"]
+  N24 --> N30["N3.0 ADR: workspace = tenant, repository = asset"]
+  P0 --> N30
+  N30 --> N31["N3.1 expand-only schema: roles, integrations, assets"]
+  N31 --> N32["N3.2 pure authorization kernel, Rust + TS differential"]
+  NX1["NX-1 native workspace"] --> N33["N3.3 SQLx custody parity (A4)"]
+  N33 --> N34["N3.4 admission parity (A1)"]
+  N32 --> N35["N3.5 native read-only authority, shadowed; owner-gated"]
+  N34 --> N35
+  N41["N4.1 read-only App permission manifest"] --> N42
+  N21 --> N42["N4.2 workspace-anchored App connect and callback"]
+  N31 --> N42
+  N32 --> N42
+  N42 --> N43["N4.3 asset selection with stable repository ids"]
+  N43 --> N44["N4.4 narrowed, generation-checked token broker"]
+  N42 --> N45["N4.5 App webhook lifecycle + reconciliation"]
+  N44 --> N46["N4.6 disconnect, revoke, fence, retain"]
+  N45 --> N46
+```
+
+**Critical path:** N2.1 → N2.4 → N3.0 → N3.1 → N3.2 → N4.2 → N4.3 → N4.4 → N4.6, with N4.1 as a second root of N4.2. (Corrected in NX-2: the earlier path skipped N2.4 and N4.3 and omitted N4.1.)
+
+- **P0 was not built.** NX-1 delivered the CODEOWNERS and contract slices and the control plane; no workspace-contract prototype exists. N2.2 and N3.0 start without it.
+
+- The native parity nodes (N3.3–N3.5) gate native authority, not the NX-4 design.
+- NX-3's SQLx work must *require* channel binding (A6) and hostname verification (A7), not just log them.
+- If NX-4 cannot wait for N3.5, it is built in whichever runtime owns workspace writes at the time. There are never two authorities.
+
+| Node | Must be proven |
+|---|---|
+| N2.1 | The existing account-session tests stay green. A superseded value asks for re-verification. A suspended principal is refused on the next request. A foreign workspace gets the same 404 as an unknown one. The statement count equals ADR-105's figure. A GitHub session cookie opens nothing. |
+| N2.2 | Schema-valid output for every fixture, with a TS vs Rust differential. An unknown input is `unavailable`, never `verified`. `no-store`. Cross-workspace gives 404. |
+| N2.3 | Sign-in without a provider reaches a truthful empty workspace. No capability is shown before the contract answers. A cached identity never grants offline access. Manual accessibility (B8). |
+| N2.4 | Retired routes are denied in account mode with pinned status and code. No provider write route is reachable. Pinned: until a row retires, account mode answers with the S1 route policy (401 `AUTH_REQUIRED` for provider-session routes, 404 for the rest); a retired route answers 410 problem+json with code `ROUTE_RETIRED` and makes no provider call. An old client marks a queued item as an error on 410 and never replays it (`offline-queue.ts:137-139`). |
+| N2.5 | An upgraded old client purges caches, the IndexedDB queue and `nv_me`. Queued commits are never replayed. |
+| N3.1 | The runtime role cannot bypass row-level security. Cross-workspace access is refused. The previous release still serves on the expanded schema. |
+| N3.2 | Property tests: no allow without active membership, a stale generation denies, unknown input denies. TS vs Rust differential. No framework or database types in the crate. |
+| N3.3 / N3.4 | The PostgreSQL scenarios behind ADR-104 and ADR-105, ported to SQLx against a real database. Exactly one implementation counts per deployment. |
+| N4.2–N4.6 | Replay, cross-session and cross-workspace refusals. No user token in any row, cookie or log. Narrowed token bodies. Generation fencing. Disconnect denies at once, and an unconfirmed provider revocation is reported. |
+
+## 6. Runtime bridge
+
+The retained gates ran in a clean worktree of `f9eebcbf`, against a disposable PostgreSQL 16.15 (CI uses 17). Each Node tarball matched its entry in the `SHASUMS256.txt` that release key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356` clearsigned.
+
+| Runtime | Unit programs | Migrations | Multi-instance | Composition | Database resilience | Compiled server | Web build |
+|---|---|---|---|---|---|---|---|
+| 22.23.5 (pinned) | 416 / 417, the one rerun passing | pass | pass | pass | pass | 48 / 48 | deterministic |
+| 22.24.0 (9 Dec security release) | 416 / 417 | pass | pass | pass | pass | 48 / 48 | deterministic |
+| 26.15.0 (Active LTS) | 416 / 417 | pass | pass | pass | pass | 48 / 48 | deterministic |
+
+The web build's `servedAssetsSha256` is `3eb5bec2f103672f0174cad40976befd1499b0930a605db48031ac4f2bd810f3` on all three runtimes.
+
+The unit gate on each runtime includes:
+- the route-policy oracle (194 routes and 13 pipeline steps in recorded order);
+- the HTTP framing server tests (23 framings refused, 4 answered);
+- the in-tree Uranus benchmark (337 cases, precision 92%, recall 100%).
+
+The results are the same on all three runtimes.
+
+Not run on the new runtimes, and left to Part A below:
+- the browser suites (`test:e2e`, `test:integration`, `test:restore-integration`);
+- the out-of-tree Uranus cohorts (OWASP Benchmark, Juice Shop);
+- the Express and guarded-transport probes;
+- the memory and cold-start measurements.
+
+**Unit results:**
+
+- On 22.24.0 and 26.15.0, the one failure is the deliberate pin: `test/qualify-candidate-archive.test.js`, "candidate qualification requires Node v22.23.5". No other program differs.
+- On 22.23.5, the first run failed `test/work-continuity.test.js`: "Accepted continuity commit/tree pair is not present in HEAD ancestry". Run again on the same tree, that program passed. It passed in both other runs and in the clean-tree gate of the candidate. It is recorded as one transient failure, not as a pass.
+- No new warning appears on 22.24.0.
+- Node 26 adds one: `ExperimentalWarning: localStorage is not available`.
+  - Node 26 exposes a `localStorage` global by default.
+  - `test/code-audit-ui.test.js:424` restores that global, then reads it through `apps/web/src/features/uranus/audit-memory.ts:39`.
+  - The answer is `null` on both runtimes.
+  - Before the Node 26 pin moves, the test must isolate the global, or the gate must run without web storage.
+
+**Lifecycle (nodejs.org, 2026-12-14):**
+
+- Node 22 reaches end of life on 2027-04-30.
+- Node 24 is in maintenance until 2028-04-30.
+- Node 26 is Active LTS until 2027-10-27, with end of life on 2029-04-30.
+- 22.24.0, 24.24.0 and 26.15.0 fix four high-severity Node-core issues: an HTTP/2 use-after-free, TLS renegotiation, IPv6 SAN matching and PEM headers. They also update llhttp, OpenSSL, undici and zstd.
+
+**Plan:**
+
+1. **Security bridge (separate change).** Move the pin from 22.23.5 to 22.24.0 in one commit, in every place that enforces it:
+   - `.nvmrc`, `engines` and the lockfile root;
+   - the 12 `setup-node` steps;
+   - the candidate qualifier and the alpha validator;
+   - the test literals, adding 22.23.5 to the refused list;
+   - the regenerated Uranus ruleset digest.
+
+   It deploys only when the owner decides. Which Node production runs today was not verified.
+2. **Node 26 (separable qualification).**
+   - **Part A** changes the runtime alone, with the pins unchanged. It passes only if all of these hold:
+     - only the pin tests fail;
+     - the route-policy, negative-request, framing and Uranus oracles are identical;
+     - no new warnings appear;
+     - the Express 4 `url.parse` and guarded-transport probes give identical results;
+     - worker memory and cold start stay within budget.
+   - **Part B** is the pin move, full CI and a Render staging rehearsal, all owner-approved. The production cutover target is before 2027-03-31.
+   *Superseded on 14 December 2026:* the founder set Node 26.15.0 LTS as the target, with no Node 24 step. The Node 22.24.0 branch is the patched fallback (ADR-095, last amendment).
+3. **Node 24 only on a recorded blocker** (superseded, see above). A blocker is any one of:
+   - an oracle difference with no bounded fix;
+   - a required dependency that fails on 26;
+   - Render unable to run 26;
+   - resource budgets exceeded;
+   - Render staging not reached by 2027-03-15.
+4. **Express.**
+   - Express 4.x reaches end of life on 2027-12-31; 4.22.3 is the latest 4.x. ADR-096's "no end date set" is now stale.
+   - Express 5 is a bridge and never ships in the same change as a runtime move. It is qualified with ADR-096's recipe when any one of these holds:
+     - by 2027-06-30, the ledger cannot show every retained Express route moved or retired by 2027-09-30;
+     - a 4.x vulnerability has no 4.x fix;
+     - Node 26 needs a patch inside Express 4;
+     - customer service would otherwise run on an unsupported runtime.
+5. **TypeScript stays 5.9.3.**
+   - Uranus, the compiled-server build and the ruleset digest use the 5.x compiler API.
+   - TypeScript 7.0 has no API, and 7.1 has a different, disposable one.
+   - Any 7.x adoption goes under a separate alias, with 5.9.3 frozen under `typescript`.
+
+## 7. CI
+
+**Root cause.**
+
+- On CI #1330 (`integration`) and alpha.17 #582 (`browser-matrix`), `packages.microsoft.com` answered 403 for the runner image's Microsoft source.
+- apt treats that answer as "no longer signed" and fails the whole update.
+- Reruns in other regions passed.
+
+**Fix (local commit `4911ad62`):**
+
+- `ci/install-browser.sh` removes the unused Microsoft list beside the Chrome list.
+- `ci/install-postgres-client.sh` refreshes only its own PGDG source, with `--error-on=any`.
+- No signature check, required step or evidence is weakened.
+- `test/public-alpha-workflow-contract.test.js` pins all of it:
+  - the whole scoped refresh: an empty parts directory, `List-Cleanup=0`, and nothing after the command;
+  - both forms of each excluded list (`.list` and deb822 `.sources`);
+  - the verification bypasses in every spelling, with case, punctuation and spacing folded.
+- Thirteen mutations each fail the test, including every one an adversarial review found passing the first version.
+- A local apt 2.8.4 simulation passed 13 of 13 cases.
+- Remote qualification on hosted runners needs the owner.
+
+**Profile** (55–60 recent runs):
+
+- The CI critical path is `verify` (about 11 min), then the slowest of 12 browser shards (usually shard 1 or 7, at 11–16 min).
+- Push runs that queued (#1321, #1323, #1326, #1328) took 30–36 min. Push runs that did not (#1320, #1325, #1330) took 24–28 min, like PR runs (24–27 min). The gap is queueing at the 20 concurrent-job limit: push, PR and alpha.17 all run on one SHA.
+- The alpha.17 critical path is its serial `automated` job, median 106 min. The candidate build-and-freeze step takes about 96 min of that.
+- The last 100 runs used 1,599 jobs and 14,941 billed minutes, about 1,807 a day.
+
+**Recommended, not done:**
+
+- Run candidate slices as a matrix over the frozen, digest-checked bytes.
+- Restrict `push` to `main`, once it is confirmed that no required check depends on the push event.
+- Rebalance browser shards by measured duration.
+
+## 8. Licences and advisories
+
+**npm:**
+
+- 307 locked packages, all from `registry.npmjs.org`, all with integrity hashes.
+- 292 are allowed after review. Eight of them, 7 OFL-1.1 fonts and BlueOak-1.0.0 (`minimatch`), are outside the constitution's generally allowed list and need explicit review records. 14 MPL-2.0 packages need review; `dompurify` is dual-licensed (elect Apache-2.0).
+- None is GPL, AGPL, SSPL, BSL, unknown or missing.
+- `axe-core` (MPL-2.0) runs server-side, unmodified, and is not bundled into the web app.
+
+**Cargo:**
+
+- `cargo deny --locked check` passes advisories, bans, licences and sources.
+- The RustSec database is at `9af89d8d` (2026-12-11).
+- There are no git sources; `openssl`, `openssl-sys` and `native-tls` are banned.
+- The workspace forbids `unsafe_code`.
+
+**Gaps:**
+
+- A product SBOM is generated: `scripts/sbom.js` writes CycloneDX 1.5 for the npm and Cargo graphs, each component marked shipped or build-or-test, bound to the commit, both lock files and the artifact digests (NX-1R).
+- `licenses.txt` now carries what the packages' own files leave out (NX-2, `apps/web/licence-notices.mjs`, held by `test/licence-notices.test.js`):
+  - **DOMPurify.** It is taken under Apache-2.0, one of the two licences it offers (MPL-2.0 OR Apache-2.0).
+  - **Adapted code.** Striped Waves by Sabo Sugi, adapted in `apps/web/src/visualizations/light-waves.ts`, with the author's MIT notice as the source keeps it. CodePen states that public pens are MIT licensed.
+- **Source Code Pro is no longer served.** Its files' own copyright reads "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’", and the files were Fontsource's subsets under that name. Under OFL FAQ 2.6, subsetting is modification, and a modified version may not use a reserved name without the holder's permission. No upstream permission covering these subsets was established, so the font was removed rather than its use argued:
+  - its `@font-face`, its place among the editor fonts, its package and its licence note are gone;
+  - a reader's kept choice of it falls back to the default editor font;
+  - `test/licence-notices.test.js` now fails if any file a stylesheet serves, or its package's licence, names a Reserved Font Name.
+
+  The remaining six served faces (Geist, Geist Mono, JetBrains Mono, Fira Code, DM Mono, IBM Plex Mono) name none in their files or packaged licences. IBM's own upstream Plex licence was not read here, so whether it reserves a name is unchecked.
+- **Platform packages.** The 24 locked platform packages not installed here are:
+  - 15 MIT;
+  - 9 MPL-2.0, all `lightningcss` build binaries marked dev.
+
+  Their licences are read from the lock file.
+- **Benchmark fixtures: written in this repository.** `test/fixtures/uranus-benchmark/**` holds 337 cases in 512 files (3,924 lines). Every file was added by one of six commits, each by the project's coding agent. Each commit's message describes its cases as written for the repair it made, mostly as paired unsafe and safe cases, some held out until after the repair:
+
+  | Commit | Cases | Files | What the commit says it wrote |
+  |---|---|---|---|
+  | `7ecd2ef3` | 138 | 151 | The first corpus, in six languages, each case stating in its own comments what must be found (`expect:`, `known-fp:`) |
+  | `5ff3958e` | 31 | 31 | Paired cases for context-specific sanitisers |
+  | `5770a8fb` | 84 | 158 | Paired cases for cross-function and cross-file flow, then held-out pairs written afterwards |
+  | `74a3aee3` | 39 | 97 | Ownership-check (ACC-002) pairs, then held-out pairs |
+  | `a0b15a83` | 14 | 44 | Ownership through a service layer, then held-out pairs |
+  | `12bc473f` | 31 | 31 | Each fix the external OWASP Benchmark run found, written first as an internal unsafe and safe case |
+
+  Later edits came from three commits (`12bc473f`, `a99f1e1b`, `b761f86a`), by the coding agents and the owner. The files carry:
+  - no licence, copyright, author or generator header;
+  - no upstream project name;
+  - only `example.com` addresses and one standard XML parser feature URI.
+
+  They average under eight lines and carry this repository's own `expect:` annotations, which `scripts/uranus-benchmark.js` reads. No generator produced them.
+  - **Classification:** first-party, written for this repository. No group is of unknown origin, so none is replaced, and the benchmark keeps its 337 cases and its figures.
+  - **Limit:** this rests on the repository's history and the files' content. A short snippet that matches public code by coincidence or memory cannot be excluded by inspection. This is no legal certification.
+- **The OWASP Benchmark itself is not distributed.** `scripts/uranus-owasp-benchmark.js` scores a local checkout of it, read as data and named in its header as not vendored because of its GPL licence. `test/fixtures/owasp-mini/**` (11 files, `12bc473f`) is a miniature in the Benchmark's file layout and names, written for `test/uranus-owasp-benchmark.test.js`. Its own CSV says "nothing here is taken from the Benchmark". Its files are 75 to 630 bytes, carry no Benchmark header, and hold one-statement cases. Only the layout, the test names and the CSV column header follow the Benchmark, so that the scorer can read it.
+- `package.json` is `"private": true` (NX-1R), so npm refuses to publish it, and it declares no licence.
+- The repository is public and carries no licence.
+
+## 9. Stale continuity records
+
+- `WORK_CONTINUITY.json`:
+  - its `nextAuthorizedAction` still names PR #81, which merged on 2026-10-18;
+  - its recorded baseline is still the August alpha.17 one;
+  - no gate records the 8 December runs.
+- `docs/current/PROJECT_STATE.md` and `CONTINUATION_PROMPT.md` are generated from that record.
+- `ROADMAP.md` and `SIX_SYSTEM_HARDENING.md` still describe PR #81 as open.
+- `PHASE_R_Q_PLAN.md` is still "proposed".
+- The mission inventories are at `3bf017a8`.
+
+These records carry authority statements, so they are left for the owner to restate rather than rewritten here. Adding enterprise gates to the record needs a schema change (`src/work-continuity.js:208-267`).
+
+## 10. Decisions that belong to the owner
+
+- **Destination for the native work.** The NX-1 commits are local only, and `origin` is the public repository.
+- **Remote qualification** of the CI fix and of the Node 22.24.0 bridge.
+- **Node 26 Part B** and the production cutover date.
+- **The scope of B7:** the repository, the database, or both.
+- **The external register text** for A2, A3, A5–A7, B7, B8, C1 and G2–G9.
+- **G0 and INF-01 acceptance.**
+- **CI plan choices:** push triggers and the candidate matrix.
+- **Licence and publication:** `"private": true`, the licence position and secret scanning.

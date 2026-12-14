@@ -31,7 +31,16 @@ if [[ ! -x "${pg_bin}/pg_dump" || ! -x "${pg_bin}/pg_restore" ]]; then
   sudo install -m 0644 "${key_directory}/pgdg.gpg" /etc/apt/keyrings/nebulavisory-pgdg.gpg
   printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | \
     sudo tee /etc/apt/sources.list.d/nebulavisory-pgdg.list > /dev/null
-  sudo apt-get update -qq --error-on=any
+  # Refresh only this repository's index. --error-on=any keeps every PGDG
+  # failure fatal; the image's other sources are not this script's to refresh
+  # (on 13 December one of them, Microsoft's, refused runners its signed index
+  # and failed unrelated jobs). List-Cleanup=0 keeps their indexes on disk for
+  # resolving dependencies; a dependency they cannot supply fails the install.
+  pgdg_only="$(mktemp -d)"
+  sudo apt-get update -qq --error-on=any \
+    -o Dir::Etc::SourceList=/etc/apt/sources.list.d/nebulavisory-pgdg.list \
+    -o Dir::Etc::SourceParts="${pgdg_only}" -o APT::Get::List-Cleanup=0
+  rmdir "${pgdg_only}"
   sudo apt-get install -y postgresql-client-17
 fi
 "${pg_bin}/pg_dump" --version | grep -qE 'PostgreSQL\) 17\.'

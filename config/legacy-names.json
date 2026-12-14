@@ -14,6 +14,7 @@
       "docs/architecture/mission/LEDGER.md",
       "docs/architecture/mission/BASELINE.md",
       "docs/architecture/mission/FRONTEND_SURFACE.json",
+      "docs/architecture/mission/NX0_LEDGER.json",
       "docs/qualification/URANUS_2_5.md",
       "docs/qualification/URANUS_3_0.md",
       "docs/qualification/URANUS_INTEGRATION_HANDOFF.md",
@@ -390,6 +391,7 @@
         "test/transport.test.js"
       ],
       "alsoIn": [
+        "native/crates/nv-contracts/src/envelope.rs",
         "test/oracles/route-policy.js",
         "test/public-errors-server-contract.test.js"
       ]

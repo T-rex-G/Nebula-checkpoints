@@ -39,7 +39,8 @@ const GATES = Object.freeze({
       browser: always,
       release: always,
       integration: always,
-      'server-compiled': always
+      'server-compiled': always,
+      native: always
     })
   }),
   alpha17: Object.freeze({

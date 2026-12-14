@@ -1,0 +1,2258 @@
+{
+ "schemaVersion": 1,
+ "description": "Account-mode answers for every /api route, recorded through the real server as the runtime role before the account route policy existed (NX-2 S1), at 8eed1516. The policy must give the same status, code and redirect for every cell. Paths are asked as test/account-route-policy-server.test.js fills them.",
+ "contexts": {
+  "anonymous": "no cookie",
+  "account": "a live, verified account session"
+ },
+ "providerRequests": 0,
+ "githubSessions": 0,
+ "routes": [
+  {
+   "method": "GET",
+   "path": "/api/alpha/status",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/alpha/redeem",
+   "anonymous": {
+    "status": 404,
+    "code": "Not found"
+   },
+   "account": {
+    "status": 404,
+    "code": "Not found"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/alpha/end",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/login",
+   "anonymous": {
+    "status": 403,
+    "code": "LEGACY_SIGN_IN_CLOSED"
+   },
+   "account": {
+    "status": 403,
+    "code": "LEGACY_SIGN_IN_CLOSED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/accounts",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/accounts/switch-idx",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/accounts/remove",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/accounts/switch",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/account",
+   "anonymous": {
+    "status": 401,
+    "code": "ACCOUNT_SIGNED_OUT"
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/account/keys",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspaces/current",
+   "anonymous": {
+    "status": 401,
+    "code": "ACCOUNT_SIGNED_OUT"
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspaces/:workspaceId",
+   "anonymous": {
+    "status": 401,
+    "code": "ACCOUNT_SIGNED_OUT"
+   },
+   "account": {
+    "status": 404,
+    "code": "WORKSPACE_NOT_FOUND"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/config",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/capabilities",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/account/capabilities",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/github-app/connect",
+   "anonymous": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   },
+   "account": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/github-app/oauth/callback",
+   "anonymous": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   },
+   "account": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/github-app/setup",
+   "anonymous": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   },
+   "account": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/github-app/status",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/github-app/refresh",
+   "anonymous": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   },
+   "account": {
+    "status": 404,
+    "code": "GITHUB_APP_DISABLED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/github-app/disconnect",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/security/scanner-status",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/security/csrf",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/security/step-up",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/oauth/login",
+   "anonymous": {
+    "status": 404,
+    "code": "OAuth not configured"
+   },
+   "account": {
+    "status": 404,
+    "code": "OAuth not configured"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/oauth/callback",
+   "anonymous": {
+    "status": 302,
+    "code": null,
+    "location": "/?oauth=state_mismatch"
+   },
+   "account": {
+    "status": 302,
+    "code": null,
+    "location": "/?oauth=state_mismatch"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/alpha/privacy",
+   "anonymous": {
+    "status": 404,
+    "code": "Not found"
+   },
+   "account": {
+    "status": 404,
+    "code": "Not found"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/alpha/feedback",
+   "anonymous": {
+    "status": 404,
+    "code": "Not found"
+   },
+   "account": {
+    "status": 404,
+    "code": "Not found"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/logout",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/alpha/providers/disconnect-all",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/alpha/delete",
+   "anonymous": {
+    "status": 404,
+    "code": "Not found"
+   },
+   "account": {
+    "status": 404,
+    "code": "Not found"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/me",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/rate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspace/posture",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspace/security-posture",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspace/findings",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/codeowners",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/templates",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/templates/:templateId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/baselines/generate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/digital-twin",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/notifications/preferences",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/api/repo/:owner/:repo/governance/notifications/preferences",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/notifications",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/notifications/read",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/webhooks",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/webhooks",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/repo/:owner/:repo/governance/webhooks/:webhookId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/webhooks/:webhookId/rotate-secret",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/governance/webhooks/:webhookId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/webhooks/:webhookId/deliveries",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/exports",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/exports",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/exports/:exportId/verify",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/exports/:exportId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/decisions/verify",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/decisions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/validate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId/validate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId/submit",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/simulate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/review",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/reviewers/me",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/decisions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/exceptions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/exceptions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/exceptions/:exceptionId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/exceptions/:exceptionId/decision",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/scans",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/scans/:scanId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/scans",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/clear",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/scans/:scanId/cancel",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/findings",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/scans/:scanId/observations",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/findings/:fingerprint/verify",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/findings/:fingerprint/verifications",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/findings/:fingerprint/probe-readability",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/exposure/findings/:fingerprint/readability-probes",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/exposure/findings/:fingerprint/accept-risk",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/exceptions/:exceptionId/revoke",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/activations",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/activate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/rollback",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/governance/archive",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/deactivate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/archive",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/restore",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/withdraw",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/governance/reset",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repos",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repos",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/zip",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/branches",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/branches/:name",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/compare",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/tree",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/files",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/file",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/raw",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/api/repo/:owner/:repo/file",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/file",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/rename",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/batch",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/commits",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/commit/:sha",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/revert",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/restore",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/restore-paths",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/snapshot",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/reset",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/search",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/pulls",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/pulls/:num",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/pulls",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/api/repo/:owner/:repo/pulls/:num/merge",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/issues",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/issues/:num",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/issues",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/issues/:num/comments",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/repo/:owner/:repo/issues/:num",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/notifications",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/star",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/api/repo/:owner/:repo/star",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/star",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/pulls/:num/reviews",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/actions/:runId/jobs",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/actions/:runId/rerun",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/search",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/actions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/releases",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/releases",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/blob",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/upload",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/move-dir",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/safety",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/safety",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/refs-snapshot",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/snapshot-compare",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/restore-preview",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/signed-snapshot",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/emergency-manifest",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/signed-snapshots",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/restore-refs",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/activity",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/activity/recent",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/access-surface",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/history",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/history/:auditId",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/watch",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/code-audit/history/clear",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/triage",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/code-audit/findings/:findingId/triage",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/code-audit/findings/:findingId/reopen",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/findings/:findingId/triage-events",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/code-audit/score",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/metrics",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/code-audit/gate",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/site-rendered/status",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/site-rendered",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/site-rendered",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/site-rendered",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/site-check",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/site-check",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/branch-protection",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/audit-deps",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/live-events/status",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/repo/:owner/:repo/live-events/connect",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/repo/:owner/:repo/live-events",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/intelligence/events",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/live-events/stream",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/repo/:owner/:repo/evidence",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/security/sessions",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/security/revoke-others",
+   "anonymous": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   },
+   "account": {
+    "status": 401,
+    "code": "AUTH_REQUIRED"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/version",
+   "anonymous": {
+    "status": 200,
+    "code": null
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  }
+ ]
+}

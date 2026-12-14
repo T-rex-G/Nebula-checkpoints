@@ -523,7 +523,7 @@ assert(/^on:\n(?:[\s\S]*\n)?  pull_request:/m.test(workflow), 'pull_request trig
 assert(/^  workflow_dispatch:/m.test(workflow), 'workflow_dispatch trigger is required');
 assert(!/^\s{2}push:/m.test(workflow), 'qualification must not run on push');
 assert(/^permissions:\n  contents: read$/m.test(workflow), 'default permissions must be contents: read');
-assert(/node-version:\s*['"]?22\.23\.5['"]?/m.test(workflow), 'exact Node 22.23.5 setup is required');
+assert(/node-version:\s*['"]?26\.15\.0['"]?/m.test(workflow), 'exact Node 26.15.0 setup is required');
 assert(!/group:[^\n]*github\.run_id/.test(workflow), 'live runs must not use a run-unique concurrency group');
 assert(workflow.includes('live-shared-targets'), 'all live dispatches must share one concurrency group');
 assert(/^  cancel-in-progress: false$/m.test(workflow), 'a running destructive qualification must not be cancelled');
@@ -637,6 +637,33 @@ assert(/bounded \d+ \d+ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -
   'the packages must be fetched, bounded and retried, before dpkg installs them');
 assert(/npx playwright install-deps --dry-run "\$\{browsers\[@\]\}"\n$/.test(browserInstaller), "the install must end with Playwright's dry run reporting nothing missing");
 assert(!browserInstaller.includes('install --with-deps "'), "apt must not run under Playwright's installer, which bounds nothing");
+/*
+ * The runner's unused third-party repositories are excluded by name before the
+ * index refresh, Microsoft's with Google's: on 13 December Microsoft refused two
+ * runners its signed index and the refresh failed every attempt. Exclusion is
+ * all it is: no verification option is relaxed in either provisioning script.
+ */
+const exclusion = /^sudo rm -f ((?:[^\n]*\\\n)*[^\n]*)$/m.exec(browserInstaller.split('bounded 3')[0]);
+for (const listed of ['google-chrome.list', 'google-chrome.sources', 'microsoft-prod.list', 'microsoft-prod.sources']) {
+  assert(exclusion && exclusion[1].split(/\s+/).includes(`/etc/apt/sources.list.d/${listed}`),
+    `the unused ${listed} must be excluded before the index refresh, in its one-line and its deb822 form`);
+}
+const postgresInstaller = fs.readFileSync(path.join(__dirname, '..', 'ci', 'install-postgres-client.sh'), 'utf8');
+/*
+ * Compared with case, punctuation and spacing folded away, so a command-line
+ * flag (--allow-unauthenticated), its configuration key
+ * (APT::Get::AllowUnauthenticated) and an apt.conf line all read the same.
+ */
+const folded = text => text.toLowerCase().replace(/[^a-z0-9=]/g, '');
+for (const weakening of ['trusted=yes', 'allowinsecure', 'allowdowngradetoinsecure', 'allowunauthenticated', 'allowweak',
+  'checkvaliduntil', 'forceyes', 'verifypeer', 'verifyhost', 'nocheckcertificate']) {
+  assert(!folded(browserInstaller).includes(weakening) && !folded(postgresInstaller).includes(weakening),
+    `provisioning must not relax apt verification (${weakening})`);
+}
+assert(/\n\s+pgdg_only="\$\(mktemp -d\)"\n\s+sudo apt-get update -qq --error-on=any \\\n\s+-o Dir::Etc::SourceList=\/etc\/apt\/sources\.list\.d\/nebulavisory-pgdg\.list \\\n\s+-o Dir::Etc::SourceParts="\$\{pgdg_only\}" -o APT::Get::List-Cleanup=0\n/.test(postgresInstaller),
+  "the PostgreSQL client's refresh must read its own repository only (an empty parts directory), keep the other indexes, and fail on any error of its own");
+assert(postgresInstaller.includes('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8') && postgresInstaller.includes('signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg'),
+  "the PostgreSQL repository must stay pinned to its signing key's fingerprint");
 assert(automated.includes('bash ci/install-browser.sh chromium webkit'),
   'the extracted candidate must have both browsers for the real integration gate');
 assert(!browserInstaller.includes('PLAYWRIGHT_BROWSERS_PATH='),
@@ -922,7 +949,7 @@ for (const name of ['github-live', 'hosted-live', 'hosted-drills']) {
   assert(!block.includes('${{ inputs.subject_sha256 }}'), `${name} must not interpolate an untrusted subject input`);
   assert(!block.includes('${{ inputs.source_commit }}'), `${name} must not interpolate an untrusted source input`);
   assert(block.includes(`actions/setup-node@${actionPins['actions/setup-node']}`), `${name} must pin Node before candidate execution`);
-  assert(/node-version:\s*['"]?22\.23\.5['"]?/.test(block), `${name} must execute with Node 22.23.5`);
+  assert(/node-version:\s*['"]?26\.15\.0['"]?/.test(block), `${name} must execute with Node 26.15.0`);
   const preflightIndex = block.indexOf('Verify signed live target');
   const firstSecretIndex = block.indexOf('${{ secrets.');
   assert(preflightIndex >= 0, `${name} must run a signed-target preflight`);

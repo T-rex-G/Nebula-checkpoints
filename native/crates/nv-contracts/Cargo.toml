@@ -1,0 +1,18 @@
+[package]
+name = "nv-contracts"
+version = "0.1.0"
+description = "Versioned wire contracts shared by native Nebulavisory services: the public error envelope and identifier formats, ported from packages/contracts."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -53,7 +53,10 @@ check('what is kept is read back only as what it may be', () => {
   assert.deepStrictEqual(settingsFrom(null, true), { motion: false }, 'nothing kept, and the system asks for less motion: it starts off');
   assert.deepStrictEqual(settingsFrom(null, false), {});
   assert.deepStrictEqual(settingsFrom({}, true), {}, 'kept settings are the reader\'s choice over the system\'s');
-  assert(EDITOR_THEMES.every(([id, name]) => typeof id === 'string' && typeof name === 'string') && EDITOR_FONTS.length === 5);
+  assert(EDITOR_THEMES.every(([id, name]) => typeof id === 'string' && typeof name === 'string') && EDITOR_FONTS.length === 4);
+  assert(!EDITOR_FONTS.includes('Source Code Pro'), 'Source Code Pro is no longer offered (test/licence-notices.test.js)');
+  assert.deepStrictEqual(settingsFrom({ fontSize: 15, editorFont: 'Source Code Pro' }, false), { fontSize: 15 },
+    'a kept choice of it is read past, and the page takes its default font');
 });
 
 check('a reveal grows from the control\'s centre far enough to cover the screen', () => {
@@ -174,6 +177,30 @@ check('choices made faster than a reveal end on the last one made', () => {
   r.look.toggleTheme();
   r.frame();
   assert.deepStrictEqual([r.look.choice(), r.root.dataset.theme], ['light', 'light']);
+});
+
+check('one reveal runs at a time: a change asked for while it runs is made at once, under it', async () => {
+  const p = page();
+  p.look.load();
+  let finish;
+  const transitions = [];
+  p.deps.startViewTransition = change => {
+    transitions.push('transition');
+    change();
+    return { ready: Promise.resolve(), finished: new Promise(resolve => { finish = resolve; }) };
+  };
+  p.look.toggleTheme();
+  assert.deepStrictEqual([p.root.dataset.theme, transitions.length], ['light', 1]);
+  /* The first reveal still runs: the press turns the theme back without a second one over it. */
+  p.look.toggleTheme();
+  assert.deepStrictEqual([p.root.dataset.theme, p.look.choice(), transitions.length], ['dark', 'dark', 1]);
+  p.look.setAppearance('light');
+  assert.deepStrictEqual([p.root.dataset.theme, transitions.length], ['light', 1]);
+  /* Once it has finished, the next change is revealed again. */
+  finish();
+  await null; await null;
+  p.look.toggleTheme();
+  assert.deepStrictEqual([p.root.dataset.theme, transitions.length], ['dark', 2]);
 });
 
 check('kept settings that are not settings leave the defaults, and blocked storage changes nothing', () => {

@@ -61,8 +61,20 @@ export function registerPublicFileRoutes(app: Application, deps: PublicFileRoute
   }
 }
 
-export function registerWebShellRoutes(app: Application, deps: { readonly webBuild: WebBuildFiles }): void {
+/*
+ * Where accounts sign in (NX-2 S1) the application's page is not the way in:
+ * its boot reads a GitHub session and flushes queued commits. Its routes answer
+ * with the account page's address instead, so a bookmark, a deep link or a
+ * page an older service worker asks for over the network lands on /account.
+ */
+const toAccount = (res: Response): void => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.redirect(302, '/account');
+};
+
+export function registerWebShellRoutes(app: Application, deps: { readonly webBuild: WebBuildFiles; readonly accountEntry?: boolean }): void {
   app.get(['/','/index.html'], (req: Request, res: Response) => {
+    if (deps.accountEntry) { toAccount(res); return; }
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(deps.webBuild.index);
   });
@@ -80,7 +92,7 @@ export function registerWebShellRoutes(app: Application, deps: { readonly webBui
  * /.git/HEAD, /package.json -- and answering it with the app's own page at 200
  * reads, to every scanner, as the file being there.
  */
-export function registerShellFallback(app: Application, deps: { readonly webBuild: WebBuildFiles }): void {
+export function registerShellFallback(app: Application, deps: { readonly webBuild: WebBuildFiles; readonly accountEntry?: boolean }): void {
   app.get('*', (req: Request, res: Response) => {
     if (req.path.startsWith('/api/')) { res.status(404).json({ error: 'Not found' }); return; }
     if (/(^|\/)\.[^/]*|\.[a-z0-9]{1,8}$/i.test(req.path)) {
@@ -88,6 +100,7 @@ export function registerShellFallback(app: Application, deps: { readonly webBuil
       res.status(404).type('text/plain').send('Not found\n');
       return;
     }
+    if (deps.accountEntry) { toAccount(res); return; }
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(deps.webBuild.index);
   });

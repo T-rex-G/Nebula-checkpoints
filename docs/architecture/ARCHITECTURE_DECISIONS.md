@@ -999,7 +999,7 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 
 ## ADR-095 — Node 22 stays the qualified runtime; Node 24 LTS is the next production target
 
-**Status:** Proposed for the owner's decision before final qualification, 18 October 2026. Amended 25 October 2026: the mission's runtime moves to Node 22.23.4, the October security release on the same line (see *Amendment* below). Amended 12 November 2026: it moves to Node 22.23.5, the November security release (see the second amendment). Node 24 remains the next production target, as recommended.
+**Status:** Proposed for the owner's decision before final qualification, 18 October 2026. Amended 25 October 2026: the mission's runtime moves to Node 22.23.4, the October security release on the same line (see *Amendment* below). Amended 12 November 2026: it moves to Node 22.23.5, the November security release (see the second amendment). Node 24 remains the next production target, as recommended. Amended 14 December 2026: the founder set Node 26.15.0 LTS as the target, with no Node 24 step (see the last amendment).
 
 **Question:** Is Node 24 LTS a better long-term production target than Node 22?
 
@@ -1133,6 +1133,27 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
 - **What it does not change:**
   - The production service runs `5326d2b` on Node 22.23.1 until a deploy the owner approves: without the July, October and November fixes.
   - Recommendation 3 stands: Node 24 LTS after this mission, before the end of the first quarter of 2027.
+
+**Amendment, 14 December 2026 — Node 26.15.0 LTS (founder decision).** The founder set the target to the current, security-patched Node 26 LTS directly, with no Node 24 step in between. This replaces recommendations 3 and 4.
+
+- **The release:** 26.15.0 "Lithium" (nodejs.org release index, 7 December 2026), an LTS security release.
+  - Its checksum file is clear-signed by release key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`, and the Linux x64 tarball matches it.
+  - It carries the December fixes listed for 22.24.0 (HTTP/2, TLS renegotiation, IPv6 SAN matching, PEM headers; llhttp, OpenSSL 3.5.10, undici, zstd).
+  - Node 26 is supported until 30 April 2029.
+- **What moved, in one commit:**
+  - `.nvmrc`, `engines.node` and the lockfile root;
+  - every `setup-node` step, the native job's included, which the package contract now holds to `.nvmrc`;
+  - the candidate qualifier and the qualification validator;
+  - the contract tests, which also refuse 22.23.5, 22.24.0 and 26.14.0 by name;
+  - the Uranus ruleset digest, whose provenance names `.nvmrc` (`scripts/uranus-ruleset.js --write`). The 22.24.0 fallback branch still lacks this refresh, so `test/uranus-ruleset.test.js` and `test/uranus-finding-ids.test.js` fail there until it is made.
+- **Compatibility:**
+  - The only native addons in the tree, rolldown and lightningcss, are Node-API builds.
+  - Node 26 exposes a `localStorage` global that warns when read. `test/code-audit-ui.test.js` now gives its "no storage" case no storage of its own, the same on both runtimes.
+  - The evidence of this change is in the delivery's ledger entry.
+- **The fallback:** `nx1r/node-22.24.0` (`04a47694`) stays as the patched Node 22 fallback. It is used only on a recorded Node 26 blocker.
+- **Not changed:**
+  - No production runtime moves until the owner approves a deploy.
+  - Express stays 4.x (ADR-096) and TypeScript stays 5.9.3.
 
 ## ADR-096 — Express 4 stays the HTTP foundation of this mission; Express 5 follows it
 
@@ -1561,3 +1582,212 @@ No id, role, accessible name or data attribute of any control changed. The walk 
 - **Held by tests.** `test/rate-admission-server.test.js` (PostgreSQL, two instances, synthetic accounts and addresses): 35 checks, one of the first thirty holding before this decision. `test/rate-limit-store-postgres.test.js` (PostgreSQL): exact limits under 600 and 1,000 concurrent requests from two pools, 2,000 requests of cross traffic without a deadlock or a lost count, the aggregate counting only what callers admitted, windows on the database's clock, overflow and a held row refusing. `test/rate-limit-server-contract.test.js`: the step's ordering, memory, deferral and failures with a recording counter. `test/rate-attribution.test.js`, `test/rate-limit-network.test.js`, `test/rate-limit-store.test.js`, `test/rate-limit-identity.test.js`, `test/pulsar-webhook-intake.test.js`, `test/account-session-routes.test.js`, `test/account-session-server.test.js`.
 - **Cost.** One statement a request as before; an account request on an account route seven statements as before, one more read on other routes; a sign-in attempt whose token does not verify none, where it cost one. Measured locally, a fraction of a millisecond at the median.
 - **What it leaves.** Where GitHub signs people in, a sealed session is counted as itself even after its database row is gone, and each new GitHub sign-in is a new session, so a GitHub account with several sessions has several allowances -- bounded by its network's aggregate, closed where accounts sign in, and left for that sign-in's retirement. The local bounds are per instance by design; the limits are not.
+
+## ADR-106 — Native code earns a behaviour by differential proof beside its TypeScript reference, and holds no authority until the owner moves it
+
+**Status:** Genesis NX-1. A local candidate only: it is not pushed, not deployed, and grants nothing. The workflow has a `native` job (NX-1R), but no hosted runner has run it. The owner decides where it is published, whether and where CI runs it, and any later move of authority. Recorded with the NX-0 reconciliation in `docs/architecture/mission/NX0_RECONCILIATION.md` and `NX0_LEDGER.json`.
+
+**Context:** The constitution places new authority in Rust, but only after a behaviour is proven, and only one behaviour at a time. The TypeScript service stays the reference: a port is right only when it gives the reference's answer to the same input.
+
+The first slice is CODEOWNERS evaluation (`packages/contracts/src/codeowners.ts`), because it is:
+- read-only, with no clock and no provider call;
+- already a contract shared by the server and the page;
+- exposed to hostile input.
+
+The reference matches with backtracking regular expressions. A 256 KiB file of stars or question marks costs it seconds, or more than two minutes.
+
+**Decision -- the workspace:**
+
+- **One virtual Cargo workspace** at the repository root, with members under `native/`:
+  - `nv-contracts`: the public error envelope (version 2) and identifier formats.
+  - `nv-codeowners`: the slice.
+  - `nv-control-plane`: a loopback service.
+- **The build.**
+  - The compiler is pinned in `rust-toolchain.toml` (Rust 1.100.1, edition 2024, resolver 3).
+  - Every dependency is an exact `=` version from crates.io, `Cargo.lock` is committed, and every gate runs `--locked`.
+  - Crates are `publish = false` and declare no licence; licensing is the owner's decision.
+- **The lints.** `unsafe_code` is forbidden. Clippy denies `all`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects` and `as_conversions`.
+- **The dependency policy** (`deny.toml`):
+  - admits only permissive licences and crates.io sources;
+  - fails on yanked versions and reports unmaintained crates across the whole graph;
+  - bans `openssl`, `openssl-sys` and `native-tls`, so rustls is the only TLS stack.
+
+**Decision -- the slice (`nv-codeowners`):**
+
+- **Same answers as the reference.** It parses, serializes, revives and answers owners exactly as the reference does: the last matching rule wins, and anchoring, directories, `*`, `**`, `?`, escapes and skipped lines all follow the reference. Whitespace, trimming and line splitting count UTF-16 code units, as JavaScript does.
+- **Linear-time matching.** A pattern compiles to a bit-parallel automaton. Its cost, words × path units, is known before any work. A required-literal and minimum-length prefilter answers most non-matches at once.
+- **The reference's bounds:** 2,000 rules, 512 UTF-16 units a pattern, 20 owners a rule.
+- **One named divergence.** Reviving a pattern longer than 512 units is refused (`PatternTooLong`), where the reference would compile it.
+- **Malformed input.** A text with a lone UTF-16 surrogate cannot cross the native JSON boundary and is refused as malformed.
+- **The contract version stays 1**, because the wire shape is unchanged. The TypeScript constant is read nowhere else. The native service checks each request against its own copy.
+
+**Decision -- the reference was wrong once, and was fixed first:**
+
+- In the reference, an escaped `\*` or `\?` became a regular-expression quantifier. `\*.js` threw "Nothing to repeat", and the whole evaluate endpoint failed.
+- `escapeRegex` now escapes both characters, and `test/codeowners.test.js` pins the fix.
+- The native port was then held to the corrected reference.
+
+**Decision -- the service (`nv-control-plane`):**
+
+- **Loopback only.** `NV_NATIVE_LISTEN` must be a loopback address; any other is refused at start.
+- **Routes:** `GET /healthz`, `GET /api/native/v1/version` and `POST /api/native/v1/codeowners/evaluate`.
+- **Bounds, each refused with its own status and code** (`Limits::DEFAULT` and the route's constants):
+  - a 2 MiB body (413 `PAYLOAD_TOO_LARGE`, whether `Content-Length` declares it or the stream exceeds it);
+  - 256 KiB of CODEOWNERS text;
+  - 100 paths;
+  - 1,024 units a path;
+  - an unsupported contract version;
+  - unknown fields (400 `INVALID_REQUEST`, the code malformed JSON also gets);
+  - an evaluation budget of 2^26 word-steps, refused before any work;
+  - 2 evaluation slots, waited for at most 2 s (503 `EVALUATION_BUSY`);
+  - 16 requests in flight across all connections, waited for on the request's own clock;
+  - a 10 s timeout (408 `REQUEST_TIMEOUT`);
+  - a method a route does not answer (405 `METHOD_NOT_ALLOWED`, with `Allow`).
+- **Below HTTP** (hyper's HTTP/1 connection with its timer):
+  - at most 64 connections open, and at most 64 more held by the kernel in the listen backlog (NX-1R); beyond the backlog the kernel takes no more, and a client's connect retries until it gives up;
+  - 10 s for a request head, and for an idle connection;
+  - a head of at most 16 KiB (431);
+  - a connection lives at most 30 s (NX-1R). Then it is asked to close after its current request, and dropped if it has not closed within 10 s more. A client that never reads its answer gives its place back within 40 s.
+  - Shutdown stops accepting, lets answered requests finish, and returns within 15 s.
+- **Time, stage by stage.** No single clock bounds a request from connect to answer; each stage has its own:
+  - in the backlog, until a place frees: at most 40 s, the longest a place is held;
+  - then the head: at most 10 s;
+  - then the request, its wait for one of the 16 places, its body and its evaluation together: at most 10 s (408);
+  - the evaluation itself is bounded by its cost budget, and its slot by a 2 s wait (503);
+  - writing the answer: within the connection's lifetime.
+
+  So a request the service accepts is answered or refused within about 60 s, plus the client's own connect retries. That figure is the sum of the configured bounds, not a measurement, and no single clock enforces it. Measured once: with 100 clients each holding a 2 MiB body one byte short, request 101 was answered in 16.1 s, at 39.5 MB resident. How those 16.1 s divide between the stages is inferred from the bounds above; the service records no per-stage times.
+- **A client that closes its sending side** once its request is complete still gets its answer (`half_close`, set in the NX-2 delivery). Before, hyper closed such a connection on the end of input and the answer was lost while the evaluation ran on. `tests/serve.rs` pins it, and the test fails without the setting.
+- **Refusals the service writes** use the ported public error body, the ones middleware and routing write included. A body that cannot be read at all is 400 `BODY_UNREADABLE`, not 413.
+  - Two refusals happen before the service sees a request, and they have an empty body: hyper answers a head it cannot parse with 400, and a head over 16 KiB with 431.
+- **Hardened after review.** An adversarial review found five bounds weaker than this record said:
+  - the request limit was one per connection, because axum re-applies route layers per connection;
+  - no request head had a deadline, so a stalled client also held SIGTERM;
+  - the declared-length 413 and the 405 and 408 refusals carried no public body;
+  - the slots queued instead of refusing.
+  Rerunning its probes found a sixth: tower's limit waits in `poll_ready`, which no timeout measures, so a request waited 56 s. `tests/serve.rs` pins each bound over real sockets, and each test fails on the earlier code.
+- **Requalified in NX-1R.** A second independent review found the bounds stopped at the request:
+  - a client that never read its answer held its connection forever;
+  - the accept queue was the kernel's default;
+  - the paths were held in full before their count was checked;
+  - a non-UTF-8 listen address was read as absent;
+  - an unreadable body was called too large.
+
+  It also found two weaknesses in the differentials: a lost carry between the matcher's 64-unit words, and a whitespace table missing ten units, each passing every gate as a mutant. Each is fixed and pinned by a test, and each mutant now fails the differential and `cargo test`.
+- **No authority.** The service holds no session, tenant, provider or database write authority, and no TypeScript route calls it.
+
+**Decision -- proof:**
+
+- **CODEOWNERS** (`native/differential/codeowners.cjs`):
+  - A seeded synthetic corpus plus 30 handmade cases goes to the reference and to the native evaluator. The answers are compared as canonical JSON.
+  - On each of three seeds: 0 differences over 50,030 cases and 300,114 paths.
+  - 148 cases are kept as an ASCII golden file that `cargo test` replays. The harness also checks that file against the reference.
+- **Contracts** (`native/differential/contracts.cjs`), the same comparison for `publicErrorBody` and every identifier format:
+  - On each of three seeds: 0 differences over 100,000 cases.
+  - One named divergence is counted: a 300-unit cut inside a surrogate pair. The reference keeps a lone high surrogate; native keeps neither half.
+  - Twelve malformed or unsupported inputs must each be refused explicitly.
+  - Five deliberate mutations of the port were each caught: the text bound, a credential pattern and three whitespace characters.
+  - The named divergence is recognised only when the id and the answer's shape match exactly. A run that compares no case fails.
+- **Other tests.** Property tests run 3 × 2,000 cases. HTTP tests cover every bound and the refusal of malformed input.
+
+**Measurements** (4 vCPU, local; reproduced by `native/differential/codeowners-bench.cjs` and `control-plane-load.cjs`):
+
+- **A typical file** (200 rules, 100 paths): native parses in about 0.25 ms, against 0.8–1.5 ms for the reference. It uses 2.4 MB resident, against about 62 MB. Matching is comparable.
+- **Hostile files:**
+  - A 256 KiB file of stars takes the reference more than 120 s; native answers in under 1 ms (prefilter).
+  - Question marks take the reference about 1.1 s; native takes about 1 ms.
+  - The unfiltered worst case is bounded by the 2^26 budget, about 0.8 s.
+- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client. It exits 0 on SIGTERM within its 15 s shutdown grace, even with a client stalled mid-request (measured 9.7 s with a stall in the head or the body; a head that completes late can use the whole grace). One hundred connections each holding a 2 MiB body keep it under 40 MB resident.
+  - Answers are a different case: the largest a request can ask for is a few megabytes (the rules echoed back, and up to 20 owners for each of 100 paths). 64 clients that never read such answers can hold a few hundred megabytes, about 384 MB as measured in NX-1R, until their connections' 40 s run out. Memory is bounded by the connection count, the answer size and the lifetime together, not by the body limit alone.
+
+**Instead of:**
+
+- **A regular-expression engine for patterns.** It passed the differential, but parsed ten times slower and used 276 MB on a hostile file.
+- **Wiring the service into the TypeScript request path now.** That would create a second authority before parity exists for sessions, tenancy or admission.
+- **Copying the TypeScript bounds silently.** The divergences are named instead.
+
+**Consequence:**
+
+- **Held by:**
+  - `cargo fmt --all --check`;
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`;
+  - `cargo test --locked --workspace`;
+  - `cargo deny --locked check`;
+  - both differential scripts.
+
+  The `native` job of `.github/workflows/ci.yml` runs them, with the locked release builds, and prints the digests of what it built.
+  - `ci-gate` waits for it, and `ci/aggregate-gate.js` fails the run unless it succeeded.
+  - `ci/install-rust.sh` provisions it: rustup-init pinned by SHA-256, the toolchain `rust-toolchain.toml` names, and cargo-deny 0.22.3 built `--locked`.
+  - `test/native-ci-contract.test.js` holds both files to this, and shows each weakening is refused.
+  - No hosted runner has run the job. Where native CI runs, and at what cost, is the owner's decision.
+- **What it leaves:**
+  - The TypeScript reference still answers every product request.
+  - Moving CODEOWNERS evaluation behind the native service is a later, owner-gated step. It needs its own shadow comparison on real traffic shapes.
+  - Changing the toolchain pin is a reviewed change, recorded here.
+
+## ADR-107 — Account mode has a front door of its own: the session's workspace, a route policy that refuses by default, and the account page as the way in
+
+**Status:** Accepted for the NX-2 first slice (S1), 14 December 2026. The owner's review of the pull request decides its merge.
+
+**Context:** Where accounts sign in (ADR-102), the account had a session and a personal workspace. But:
+
+- the application's page was still the way in, and its boot reads a GitHub session and flushes queued commits;
+- 177 `/api` routes behind a GitHub session, the App flow and token sign-in answered only by accident of their own guards, after the body was read;
+- the workspace routes read a workspace the path named, through the principal's membership, rather than the one the session's row names.
+
+**Decision:** Where `NV_IDENTITY_PROVIDER=clerk`:
+
+- **The workspace context.** `workspaceContext` (exported by `identity-access`) admits the account session as `accountSession` does. It then reads the membership of the workspace the session's own row names, once, and leaves `{principalId, workspaceId, kind, role}` on the request.
+  - It reads no header, query, path or body.
+  - `/api/workspaces/:workspaceId` answers only the session's own id. Any other answers exactly as one that does not exist.
+  - Membership generation is not stored yet (N3.1), so the guard fences by the principal's status and epoch, which the session read already joins.
+- **The route policy.** `accountRoutePolicy` stands on `/api` directly after rate admission, before the body parser, any guard or the database.
+  - `composition/account-route-table.ts` decides each of the 189 routes the server registers. Twelve are allowed: the account's six routes, configuration, capabilities, version, alpha status, the inert OAuth callback and alpha end.
+  - Each refusal is the answer the route gave in account mode before the policy existed, recorded through the real server (`test/oracles/account-negative-matrix.json`):
+    - 167 routes answer 401 `AUTH_REQUIRED`;
+    - the App flow answers 404 `GITHUB_APP_DISABLED`;
+    - token sign-in answers 403 `LEGACY_SIGN_IN_CLOSED`;
+    - OAuth login and the alpha routes answer 404.
+  - A path or method the table does not name is the API's 404. `OPTIONS` on `/api` is now 404 too.
+  - The rules are registered in the table's order, which is the order the server registers its routes. A parameterised allow therefore cannot answer for a literal route the server reaches first. A test holds the two orders equal, and checks each of the 189 routes against a copy of the server's own dispatch.
+  - Where accounts are off, the step is open.
+- **The entry.** `/`, `/index.html` and every page route answer 302 `/account`, `no-store`. The static step treats `index.html` as a routed page in account mode, so no other spelling of it serves the application. Files stay files.
+- **The page** says what the workspace holds: no assets, no integration, no repository access, no security check. It promises no release and offers no capability.
+  - When the session is confirmed again, only the session's end changes: the page is not rebuilt and focus does not move. The end names its day when it is not today.
+
+**What is preserved:**
+
+- **GitHub mode** is unchanged: the route oracles move only by the step and the workspace routes' guard.
+- **A1.** Refused traffic is still counted, and a flood on a refused route reaches 429. The guard's reads are the two the routes made before.
+- **A4.** No new statement, transaction or write.
+- **G1a.** The verifier, the single-use token, the cookie, sign-out (unguarded, counted by its lineage) and suspension at the next read are unchanged.
+- **CSRF.** The same-origin rule still answers first, and no unsafe route is added.
+
+**What stays open (not closed by S1):**
+
+- **Legacy webhooks.** `/hooks/github/:hookId` is outside `/api`. It still accepts deliveries for hooks registered in GitHub mode on the same database (N4.5). A1-V3 is unverified.
+- **Old browsers.** The account page registers no service worker, and the server refuses every queued write with 401. An old client's service worker, its caches and its IndexedDB queue are not purged (N2.5). Retirement is not claimed.
+- **Provider state.** Provider sessions, their sealed tokens in `nv_sessions` and the App user token kept in the provider session (`github-app-routes.ts:297-303`) stay as GitHub mode uses them. They are refused in account mode, and none is retired.
+- **Retire rows.** The 81 rows are denied in account mode only. None closes, and the 410 `ROUTE_RETIRED` pin (N2.4) is recorded but not implemented.
+- **Ledger rows touched:**
+  - the three workspace and account reads (guard changed);
+  - CL-UI-03 and CL-UI-04 (partial).
+
+**NX-2 nodes, as built:**
+
+| Node | Status |
+|---|---|
+| N2.1 | Done |
+| N2.3 | Partly done: the entry and the truthful empty workspace. The manual accessibility audit (B8) is not run, though the automated checks are. |
+| N2.4 | Partly done: account-mode denial with pinned answers; retirement statuses are pinned only in the record |
+| N2.2 | Not started |
+| N2.5 | Not started |
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `test/account-route-policy.test.js` | Totality, each of a dropped, invented and repeated decision caught, matching, refusal before the parser, the open step, an empty table; the table in registration order, a shadowing case, and agreement with the server's dispatch on all 189 routes |
+| `test/account-route-policy-server.test.js` | The pinned matrix; 177 refused routes under six more contexts; early denial and the not-ready database; workspace ids and hints; lapsed, superseded, signed-out and suspended values; the entry, and no other spelling of `index.html`; the flood; no provider request, row or cookie |
+| `test/account-view.test.js`, `test/e2e/account-workspace.spec.js` | The page, axe, keyboard, 320 px reflow and reduced motion on desktop and phone; a confirmed session keeps the page and focus |
+| `test/account-session-server.test.js` | Passes unedited |

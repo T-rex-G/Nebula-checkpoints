@@ -9,6 +9,7 @@ import { defineConfig } from 'vite';
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { ADAPTED_CODE, PACKAGE_NOTES, legalNotice } from './licence-notices.mjs';
 
 const require = createRequire(import.meta.url);
 const { PRODUCT_NAME } = require('../api/src/platform/release/version.ts');
@@ -73,9 +74,15 @@ export default defineConfig({
         const file = fs.readdirSync(directory).find(entry => /^(licen[sc]e|copying)(\.(md|txt))?$/i.test(entry));
         packages.set(name, { version: manifest.version, licence: manifest.license, text: file ? fs.readFileSync(path.join(directory, file), 'utf8').trim() : '' });
       }
+      const rule = `\n\n${'-'.repeat(72)}\n\n`;
       const body = [...packages].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, entry]) =>
-        `${name} ${entry.version} (${entry.licence})\n\n${entry.text}`).join(`\n\n${'-'.repeat(72)}\n\n`);
-      this.emitFile({ type: 'asset', fileName: 'licenses.txt', source: `${PRODUCT_NAME} bundles the following packages.\n\n${body}\n` });
+        `${name} ${entry.version} (${entry.licence})\n\n${entry.text}${PACKAGE_NOTES[name] ? `\n\nNote: ${PACKAGE_NOTES[name]}` : ''}`).join(rule);
+      /* Code of our own that adapts someone else's, with the author's notice its source keeps. */
+      const adapted = ADAPTED_CODE.map(entry => `${entry.what}\n\n${legalNotice(fs.readFileSync(path.join(import.meta.dirname, entry.file), 'utf8'))}`).join(rule);
+      this.emitFile({
+        type: 'asset', fileName: 'licenses.txt',
+        source: `${PRODUCT_NAME} bundles the following packages.\n\n${body}\n\n${'='.repeat(72)}\n\nIt also bundles code adapted from other authors.\n\n${adapted}\n`
+      });
     }
   }, {
     name: 'nebulavisory-stylesheet',

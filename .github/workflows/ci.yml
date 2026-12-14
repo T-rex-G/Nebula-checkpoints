@@ -44,7 +44,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run docs:check
@@ -152,7 +152,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       # apt's downloads for the browsers come back from the Actions cache, so
@@ -222,7 +222,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run package:release -- "${RUNNER_TEMP}/release"
@@ -259,7 +259,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - name: Restore the browsers' system packages
@@ -335,12 +335,65 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.23.5'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci
       - run: npm run build:web
       - run: npm run build:server:check
       - run: npm run test:server-compiled
+
+  # The native workspace of ADR-106, held to the same gates locally and here:
+  # formatting, Clippy with warnings denied, every test, cargo-deny's
+  # advisories, bans, licences and sources, the release binary built on its
+  # own (built with the examples it would unify features and differ), and the
+  # two differentials against the TypeScript reference, which fail on a
+  # mismatch, on a refusal of the wrong kind, on a stale golden file and on a
+  # run that compares nothing. The digests of what was built are printed, not
+  # uploaded. Only the crates.io downloads are cached, under a key that names
+  # every input exactly: Cargo checks each download against Cargo.lock, so a
+  # cache can save time but cannot change what is built.
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26.15.0'
+      - name: Restore the crates.io downloads
+        id: cargo-downloads
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}
+      - run: bash ci/install-rust.sh
+        timeout-minutes: 15
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo deny --locked check
+      - run: cargo build --release --locked -p nv-control-plane --bin nv-control-plane
+      - run: cargo build --release --locked -p nv-contracts --examples
+      - run: cargo build --release --locked -p nv-codeowners --examples
+      - run: node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl
+      - run: node native/differential/contracts.cjs
+      - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
+      - name: Keep the crates.io downloads for the next run
+        if: always() && steps.cargo-downloads.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}
 
   # One verdict for the run (ci/aggregate-gate.js): every job above must have
   # succeeded. It runs last and whatever happened before it, so a job that
@@ -356,7 +409,7 @@ jobs:
   ci-gate:
     name: ci-gate${{ github.event_name != 'pull_request' && format(' ({0})', github.event_name) || '' }}
     if: always()
-    needs: [verify, browser, release, integration, server-compiled]
+    needs: [verify, browser, release, integration, server-compiled, native]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

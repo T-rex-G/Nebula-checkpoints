@@ -1,0 +1,17 @@
+[package]
+name = "nv-codeowners"
+version = "0.1.0"
+description = "CODEOWNERS parsing and path ownership, ported from packages/contracts/src/codeowners.ts with bit-parallel matching."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

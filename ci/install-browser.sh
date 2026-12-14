@@ -5,7 +5,15 @@ set -euo pipefail
 # tests use Playwright's pinned Chromium download, not that system package.
 # Exclude the unused repository so its index publication/hash failures cannot
 # block installation of Chromium's Ubuntu dependencies. Apt verification stays on.
-sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
+#
+# Microsoft's repository (packages-microsoft-prod) is excluded for the same
+# reason: nothing here installs from it. On 13 December it refused two runners'
+# requests for its signed index (403), apt treats a signed index that no longer
+# verifies as an error, and the refresh below failed all three attempts on both.
+# A package that ever moved there would fail loudly: apt cannot locate it and
+# the final dry run reports it missing.
+sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources \
+  /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
 browsers=("$@")
 if ((${#browsers[@]} == 0)); then browsers=(chromium); fi
 
@@ -21,11 +29,12 @@ if ((${#browsers[@]} == 0)); then browsers=(chromium); fi
 echo 'Acquire::Retries "3"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20";' |
   sudo tee /etc/apt/apt.conf.d/99nebula-network > /dev/null
 bounded() {
-  local tries=$1 seconds=$2 attempt
+  local tries=$1 seconds=$2 attempt status
   shift 2
   for ((attempt = 1; attempt <= tries; attempt++)); do
-    if timeout --kill-after=10 "$seconds" "$@"; then return 0; fi
-    echo "attempt ${attempt} of ${tries} failed or passed ${seconds}s: $*" >&2
+    if timeout --kill-after=10 "$seconds" "$@"; then return 0; else status=$?; fi
+    # 124 (137 after the kill) is the wall clock; any other status is the command's own.
+    echo "attempt ${attempt} of ${tries} exited ${status} (124: passed ${seconds}s): $*" >&2
     sleep $((attempt * 5))
   done
   return 1

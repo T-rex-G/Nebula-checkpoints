@@ -22,8 +22,8 @@ const INTENDED_CHANGES = Object.freeze({
     ['GET /api/account', ['accountSession']],
     ['DELETE /api/account/session', []],
     ['GET /api/account/keys', []],
-    ['GET /api/workspaces/current', ['accountSession']],
-    ['GET /api/workspaces/:workspaceId', ['accountSession']],
+    ['GET /api/workspaces/current', ['workspaceContext']],
+    ['GET /api/workspaces/:workspaceId', ['workspaceContext']],
     ['GET /account', []]
   ].map(([route, guards]) => [route, Object.freeze({
     guards: Object.freeze(guards), publicByPosition: false, heldBy: 'test/account-session-server.test.js',
@@ -45,6 +45,11 @@ const INTENDED_CHANGES = Object.freeze({
       mount: '/', after: 'security-headers', heldBy: 'test/staging-access-server.test.js',
       reason: 'A development deployment that runs accounts is reachable only with an operator-issued credential, ' +
         'enforced before every route, probe, file and page except liveness (ADR-103). Off unless configured; required where accounts run hosted.'
+    }),
+    'account-route-policy': Object.freeze({
+      mount: '/api', after: 'api-rate-admission', heldBy: 'test/account-route-policy-server.test.js',
+      reason: 'Where accounts sign in, every /api route is allowed through or refused with the answer it gives there, after admission and ' +
+        'before the body, any guard or the database; a route the table does not name is the API\'s 404 (NX-2 S1). Open where accounts are off.'
     }),
     'api-database-readiness': Object.freeze({
       mount: '/api', after: 'api-maintenance', heldBy: 'test/database-readiness-server.test.js',

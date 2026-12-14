@@ -45,6 +45,11 @@ const UNAVAILABLE: Readonly<Record<'configuration' | 'provider' | 'service', Cop
   service: { title: 'NebulaVisory is not answering', lead: 'Your sign-in is safe. Try again in a moment.' }
 });
 
+/* The workspace's sections, in the order the page shows them, by the id each one's heading names. */
+export const WORKSPACE_SECTIONS: readonly (readonly [string, string])[] = Object.freeze([
+  ['acctWorkspace', 'Workspace'], ['acctAssets', 'Assets'], ['acctIntegrations', 'Integrations'], ['acctSecurity', 'Security'], ['acctSession', 'Account']
+]);
+
 function element<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = doc.createElement(tag);
   if (className) node.className = className;
@@ -55,6 +60,18 @@ function element<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, c
 function formatTime(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
+/* When the session ends: its time, and its day as well when that is not today -- a session lasts twelve hours. */
+function formatEnd(value: string, today: Date = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const time = formatTime(value);
+  return date.toDateString() === today.toDateString() ? time : `${date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+function sessionText(state: Extract<AccountState, { kind: 'signed-in' }>): string {
+  return `Confirmed with Clerk until ${formatTime(state.body.session.verifiedUntil)} · ends ${formatEnd(state.body.session.expiresAt)}`;
 }
 
 function formatDate(value: string): string {
@@ -75,6 +92,8 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
   const body = panel('acctBody');
   let clerk: ClerkLike | null = null;
   let mounted = false;
+  /* The signed-in workspace on the page, and where its session's times are written. */
+  let shown: { readonly workspace: string; readonly session: HTMLElement } | null = null;
 
   function heading(copy: Copy, announce: boolean): void {
     title.textContent = copy.title;
@@ -112,35 +131,86 @@ export function createAccountView(doc: Document, handlers: AccountViewHandlers) 
     return row;
   }
 
-  function workspace(state: Extract<AccountState, { kind: 'signed-in' }>): HTMLElement[] {
-    const card = element(doc, 'section', 'acct-card');
-    card.setAttribute('aria-labelledby', 'acctWorkspaceTitle');
+  /* A section of the workspace: its heading is what the navigation and a screen reader name it by. */
+  function section(id: string, titleText: string, quiet: boolean): { readonly node: HTMLElement; readonly head: HTMLElement } {
+    const node = element(doc, 'section', quiet ? 'acct-card acct-card-quiet' : 'acct-card');
+    node.id = id;
+    node.setAttribute('aria-labelledby', `${id}Title`);
     const head = element(doc, 'div', 'acct-card-head');
-    const name = element(doc, 'h2', 'acct-card-title', 'Personal workspace');
-    name.id = 'acctWorkspaceTitle';
-    head.append(name, element(doc, 'span', 'acct-badge', state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role));
+    const name = element(doc, 'h2', 'acct-card-title', titleText);
+    name.id = `${id}Title`;
+    head.append(name);
+    node.append(head);
+    return { node, head };
+  }
+
+  /* What the workspace holds, said as it is: nothing, and no capability that would need what it does not have. */
+  function empty(id: string, titleText: string, note: string): HTMLElement {
+    const part = section(id, titleText, true);
+    part.node.append(element(doc, 'p', 'acct-note', note));
+    return part.node;
+  }
+
+  function navigation(): HTMLElement {
+    const nav = element(doc, 'nav', 'acct-nav');
+    nav.setAttribute('aria-label', 'Workspace');
+    const list = element(doc, 'ul', 'acct-nav-list');
+    list.append(...WORKSPACE_SECTIONS.map(([target, label]) => {
+      const item = element(doc, 'li', 'acct-nav-item');
+      const link = element(doc, 'a', 'acct-nav-link', label);
+      link.href = `#${target}`;
+      item.append(link);
+      return item;
+    }));
+    nav.append(list);
+    return nav;
+  }
+
+  function workspace(state: Extract<AccountState, { kind: 'signed-in' }>): HTMLElement[] {
+    const overview = section('acctWorkspace', 'Personal workspace', false);
+    overview.head.append(element(doc, 'span', 'acct-badge', state.body.workspace.role === 'owner' ? 'Owner' : state.body.workspace.role));
     const facts = element(doc, 'dl', 'acct-facts');
     facts.append(
-      fact('Signed in as', state.email || 'Your Clerk account'),
       fact('Created', formatDate(state.body.workspace.createdAt)),
       fact('Workspace ID', state.body.workspace.id, true),
-      fact('Session', `Confirmed with Clerk until ${formatTime(state.body.session.verifiedUntil)} · ends ${formatTime(state.body.session.expiresAt)}`)
+      fact('Members', 'You alone')
     );
-    card.append(head, facts);
+    overview.node.append(facts);
 
-    const next = element(doc, 'section', 'acct-card acct-card-quiet');
-    next.setAttribute('aria-labelledby', 'acctNextTitle');
-    const nextTitle = element(doc, 'h2', 'acct-card-title', 'Connect GitHub');
-    nextTitle.id = 'acctNextTitle';
-    next.append(nextTitle, element(doc, 'p', 'acct-note',
-      'Repositories arrive with the GitHub App connection, the next release. Signing in gives no repository access, and only you can open this workspace.'));
-
+    const session = section('acctSession', 'Account and session', false);
+    const sessionFacts = element(doc, 'dl', 'acct-facts');
+    /* The session's times change at every confirmation; they are written in place, not announced. */
+    const sessionValue = element(doc, 'dd', 'acct-fact-value', sessionText(state));
+    sessionValue.setAttribute('aria-live', 'off');
+    const sessionRow = element(doc, 'div', 'acct-fact');
+    sessionRow.append(element(doc, 'dt', 'acct-fact-label', 'Session'), sessionValue);
+    sessionFacts.append(fact('Signed in as', state.email || 'Your Clerk account'), sessionRow);
+    shown = { workspace: state.body.workspace.id, session: sessionValue };
     const actions = element(doc, 'div', 'acct-actions');
     actions.append(button('Sign out', 'secondary', handlers.signOut));
-    return [card, next, actions];
+    session.node.append(sessionFacts, actions);
+
+    return [
+      navigation(),
+      overview.node,
+      empty('acctAssets', 'Assets', 'No assets yet. This workspace holds no repositories.'),
+      empty('acctIntegrations', 'Integrations', 'No integrations are connected. This workspace has no repository access.'),
+      empty('acctSecurity', 'Security checks', 'No security checks run in this workspace. Each one reads a repository, and this workspace has none.'),
+      session.node
+    ];
   }
 
   function render(state: AccountState): void {
+    /*
+     * The same workspace confirmed again (every few minutes): the page stays as
+     * the person left it, focus and place included, and only the session's
+     * times change. Anything else draws the page anew.
+     */
+    if (state.kind === 'signed-in' && shown && shown.workspace === state.body.workspace.id) {
+      shown.session.textContent = sessionText(state);
+      return;
+    }
+    shown = null;
     status.hidden = true;
     body.replaceChildren();
     switch (state.kind) {

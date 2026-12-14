@@ -1,0 +1,69 @@
+# Genesis NX-1 native workspace (constitution §4.1, §5).
+#
+# One virtual workspace for every native crate. Members live under native/ so
+# the retained TypeScript gates, which scan src/, apps/ and test/, are not
+# changed by the native work. Nothing here is a deployable product surface yet:
+# the control plane binds to loopback only and holds no session, tenant,
+# provider or database write authority.
+[workspace]
+resolver = "3"
+members = [
+    "native/crates/nv-contracts",
+    "native/crates/nv-codeowners",
+    "native/apps/nv-control-plane",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+# No licence is declared: the repository's licensing is an owner decision
+# (constitution §4.3). deny.toml treats these crates as private.
+
+[workspace.dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio", "tracing", "matched-path"] }
+tokio = { version = "=1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower = { version = "=0.5.3", default-features = false, features = ["util", "limit", "timeout"] }
+tower-http = { version = "=0.7.1", default-features = false, features = ["limit", "timeout", "trace"] }
+serde = { version = "=1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
+tracing = { version = "=0.1.44", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "json", "env-filter"] }
+http-body-util = { version = "=0.1.5", default-features = false }
+# The serve loop's HTTP/1 connection and its timer: the same versions and
+# features axum already builds, used directly for the header-read timeout and
+# the connection bound that axum::serve does not offer.
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["http1", "server", "service", "tokio"] }
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+nv-contracts = { path = "native/crates/nv-contracts" }
+nv-codeowners = { path = "native/crates/nv-codeowners" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+todo = "deny"
+unimplemented = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = "symbols"

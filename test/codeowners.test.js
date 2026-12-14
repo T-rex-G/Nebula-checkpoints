@@ -57,6 +57,22 @@ assert.deepStrictEqual(of(''), []);
   assert.deepStrictEqual(owners.ownersOf(owners.parse('docs/** @deep\n'), 'docs/build/b.md'), ['@deep'], 'docs/** does');
 }
 
+/*
+ * An escaped `*` or `?` is that character, not a wildcard and not a regular
+ * expression quantifier: one such line once made the whole file fail to parse.
+ */
+{
+  const escaped = owners.parse('* @all\n\\*.js @star\nab\\? @question\nlib/\\*x @lib\n');
+  const owner = path => owners.ownersOf(escaped, path);
+  assert.deepStrictEqual(owner('*.js'), ['@star']);
+  assert.deepStrictEqual(owner('app.js'), ['@all'], 'an escaped star does not match other names');
+  assert.deepStrictEqual(owner('ab?'), ['@question']);
+  assert.deepStrictEqual(owner('a'), ['@all'], 'an escaped ? does not make the character before it optional');
+  assert.deepStrictEqual(owner('lib/*x'), ['@lib']);
+  assert.deepStrictEqual(owner('libx'), ['@all']);
+  assert.strictEqual(owners.revive([{ pattern: '\\*x', owners: ['@a'] }]).length, 1, 'revive does not throw either');
+}
+
 /* Across the wire and back, the same answers. */
 {
   const revived = owners.revive(JSON.parse(JSON.stringify(owners.serialize(rules))));

@@ -714,4 +714,8 @@ assert.deepStrictEqual(
   'every discovered test program is run by the unit gate or left, by name, to a gate CI runs'
 );
 
+/* The root package is not for the registry: npm refuses to publish a manifest marked private (EPRIVATE). No licence is declared here; that is the owner's decision. */
+assert.strictEqual(pkg.private, true, 'the root package must stay private so it cannot be published to a registry by mistake');
+assert.strictEqual(pkg.license, undefined, 'the repository licence is the owner\'s decision and is not declared in package.json');
+
 console.log('package contract tests passed');

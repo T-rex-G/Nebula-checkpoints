@@ -54,6 +54,14 @@ fn every_golden_case_matches_the_reference() {
         );
         compared = compared.saturating_add(1);
     }
+    // Every entry the header names, so a pruned file fails here too; the
+    // harness's --check-golden compares the whole file with what it writes.
+    let named = header.get("entries").and_then(Value::as_u64);
+    assert_eq!(
+        named,
+        u64::try_from(compared).ok(),
+        "the header names {named:?} entries, the file holds {compared}"
+    );
     assert!(compared >= 100, "the golden file holds {compared} cases");
 }
 

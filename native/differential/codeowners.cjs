@@ -30,13 +30,20 @@ const reference = require(REFERENCE);
 
 function option(name, fallback) {
   const index = process.argv.indexOf(name);
-  return index > 0 && index + 1 < process.argv.length ? process.argv[index + 1] : fallback;
+  if (index < 0) return fallback;
+  const value = process.argv[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`${name} needs a value`);
+    process.exit(2);
+  }
+  return value;
 }
 
 const CASES = Number(option('--cases', '5000'));
 const SEED = Number(option('--seed', '20261214'));
-if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED)) {
-  console.error('--cases must be a positive integer and --seed an integer');
+/* The generator keeps 32 bits of the seed: a seed outside them would alias another one. */
+if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED) || SEED < 0 || SEED > 0xFFFFFFFF) {
+  console.error('--cases must be a positive integer and --seed an integer from 0 to 4294967295');
   process.exit(2);
 }
 const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/codeowners_jsonl')));
@@ -65,12 +72,24 @@ const ATOMS = ['*', '**', '?', '/', '\\', '\\*', '\\?', '\\#', '#', '!', '[', ']
 const OWNERS = ['@octocat', '@org/team', '@a', '@-bad', '@a/b/c', 'user@example.com', 'a@b@c', `@${'a'.repeat(39)}`,
   `@${'a'.repeat(40)}`, 'x', '#comment', 'é@\u{1F600}', '@not-an-owner!', '@o.k', '@org/t.e_a-m'];
 const SEPARATORS = [' ', '\t', '  ', ' ', '　', '\ufeff', ' \u2028 ', '\u000b'];
+/*
+ * Every other ECMAScript whitespace unit separates too (trim and \s must agree
+ * with the native table on each), and three that look like whitespace but are
+ * not -- U+0085, U+180E, U+200B -- must not.
+ */
+SEPARATORS.push('\u000c', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007',
+  '\u2008', '\u2009', '\u200a', '\u2029', '\u202f', '\u205f', ' \u0085 ', ' \u180e ', ' \u200b ');
 const SEGMENTS = ['a', 'b', 'x.js', 'docs', 'src', 'logs', 'build', '*.js', 'é', '\u{1F600}', 'a b', '#n', '\u2028', '.', 'c?', '\\', 'ab'];
 const BREAKS = ['\n', '\r\n', '\r\r\n', '\n\n'];
 
 function randomPattern() {
   for (;;) {
-    const pattern = times(count(1, 6), () => pick(ATOMS)).join('');
+    /*
+     * Literal runs of up to 140 units before some atoms move wildcards and
+     * groups across the native matcher's 64-unit word boundaries, where its
+     * carries are; instantiate() fills them, so paths reach them too.
+     */
+    const pattern = times(count(1, 6), () => (random() < 0.35 ? pick(['a', 'b', 'x']).repeat(count(0, 140)) : '') + pick(ATOMS)).join('');
     if ((pattern.match(/\*/g) || []).length <= 5) return pattern;
   }
 }
@@ -258,11 +277,23 @@ function main() {
   const actual = nativeAnswers(input);
   const nativeMs = Number(process.hrtime.bigint() - nativeStarted) / 1e6;
 
+  /*
+   * One named divergence (ADR-106): revive refuses a pattern over 512 UTF-16
+   * units, where the reference keeps it. A difference counts as that only
+   * when every part of it holds; any other difference is a mismatch.
+   */
+  const revivePatternTooLong = (item, reference, native) =>
+    'list' in item && !reference.error && Array.isArray(item.list) &&
+    item.list.some(entry => entry && typeof entry.pattern === 'string' && entry.pattern.length > 512) &&
+    JSON.stringify(native) === JSON.stringify({ error: 'PatternTooLong', id: item.id });
   const mismatches = [];
+  let divergences = 0;
   cases.forEach((item, index) => {
     const want = JSON.stringify(canonical(expected[index]));
     const got = JSON.stringify(canonical(actual[index]));
-    if (want !== got) mismatches.push({ case: item, reference: expected[index], native: actual[index] });
+    if (want === got) return;
+    if (revivePatternTooLong(item, expected[index], actual[index])) divergences += 1;
+    else mismatches.push({ case: item, reference: expected[index], native: actual[index] });
   });
   const paths = cases.reduce((sum, item) => sum + item.paths.length, 0);
   const owned = expected.reduce((sum, answer) => sum + (answer.owners || []).filter(list => list.length).length, 0);
@@ -279,6 +310,7 @@ function main() {
     referenceErrors: expected.filter(answer => answer.error).length,
     nativeAnswers: actual.length,
     mismatches: mismatches.length,
+    namedDivergences: { revivePatternTooLong: divergences },
     referenceMs: Math.round(referenceMs),
     nativeMsIncludingSpawn: Math.round(nativeMs),
     node: process.version
@@ -286,26 +318,36 @@ function main() {
   console.log(JSON.stringify(summary, null, 2));
   for (const mismatch of mismatches.slice(0, 5)) console.error(JSON.stringify(mismatch));
 
-  const write = option('--write-golden', null);
-  if (write) {
-    /* Small entries only: the two 2,050-rule cases are covered by Rust tests of the bound. */
+  /*
+   * The golden file is what this run would write: small entries only (the two
+   * 2,050-rule cases are covered by Rust tests of the bound), the reference's
+   * answers, and a header naming their count and digest. --check-golden
+   * compares the file with it byte for byte, so an entry pruned, reordered or
+   * made stale fails, and so does an empty file.
+   */
+  const golden = () => {
     const chosen = cases
       .filter(item => item.id.startsWith('h') || Number(item.id.slice(1)) < GOLDEN_RANDOM_CASES)
       .filter(item => JSON.stringify(item).length <= GOLDEN_MAX_CASE_BYTES);
-    const header = { reference: summary.reference, referenceSha256: summary.referenceSha256, seed: SEED, generator: 'native/differential/codeowners.cjs' };
     const body = chosen.map(item => asciiJson({ case: item, expected: referenceAnswer(item) }));
-    fs.writeFileSync(write, `${[asciiJson(header), ...body].join('\n')}\n`);
-  }
+    const header = {
+      reference: summary.reference, referenceSha256: summary.referenceSha256, seed: SEED,
+      generator: 'native/differential/codeowners.cjs', entries: body.length, entriesSha256: digest(`${body.join('\n')}\n`)
+    };
+    return `${[asciiJson(header), ...body].join('\n')}\n`;
+  };
+  const write = option('--write-golden', null);
+  if (write) fs.writeFileSync(write, golden());
   const check = option('--check-golden', null);
-  let stale = 0;
+  let goldenDiffers = false;
   if (check) {
-    const [, ...entries] = fs.readFileSync(check, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-    for (const entry of entries) {
-      if (JSON.stringify(canonical(referenceAnswer(entry.case))) !== JSON.stringify(canonical(entry.expected))) stale += 1;
-    }
-    console.log(JSON.stringify({ golden: path.relative(ROOT, check), entries: entries.length, staleAgainstReference: stale }));
+    const want = golden();
+    const have = fs.readFileSync(check, 'utf8');
+    goldenDiffers = have !== want;
+    const entries = have.split('\n').filter(Boolean).length - 1;
+    console.log(JSON.stringify({ golden: path.relative(ROOT, check), entries, expectedEntries: want.split('\n').filter(Boolean).length - 1, current: !goldenDiffers }));
   }
-  if (mismatches.length || actual.length !== cases.length || stale) process.exit(1);
+  if (mismatches.length || actual.length !== cases.length || goldenDiffers) process.exit(1);
 }
 
 main();

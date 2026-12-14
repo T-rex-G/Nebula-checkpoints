@@ -37,8 +37,9 @@ function option(name, fallback) {
 
 const CASES = Number(option('--cases', '20000'));
 const SEED = Number(option('--seed', '20261214'));
-if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED)) {
-  console.error('--cases must be a positive integer and --seed an integer');
+/* The generator keeps 32 bits of the seed: a seed outside them would alias another one. */
+if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED) || SEED < 0 || SEED > 0xFFFFFFFF) {
+  console.error('--cases must be a positive integer and --seed an integer from 0 to 4294967295');
   process.exit(2);
 }
 const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/contracts_jsonl')));
@@ -235,8 +236,12 @@ function main() {
     const id = `c${index}`;
     compared.push(random() < 0.6 ? envelopeCase(id) : { id, op: 'text', value: idLike() });
   }
-  /* Inputs a lone surrogate would make unrepresentable are moved to the refused set. */
+  /*
+   * Inputs a lone surrogate makes unrepresentable are moved to the refused
+   * set: each is still sent, and each must be refused as InvalidJson.
+   */
   const representable = compared.filter(item => !containsLone(item));
+  const lone = compared.filter(containsLone);
   const refusedJson = [
     '{"id":"lone","op":"text","value":"\\ud800"}',
     '{"id":"lone2","op":"envelope","facts":{"message":"x\\udc00"}}',
@@ -255,7 +260,8 @@ function main() {
   const input = [
     ...representable.map(item => JSON.stringify(item)),
     ...refusedCases.map(item => JSON.stringify(item)),
-    ...refusedJson
+    ...refusedJson,
+    ...lone.map(item => JSON.stringify(item))
   ].join('\n');
 
   const started = process.hrtime.bigint();
@@ -285,7 +291,8 @@ function main() {
   const refusals = actual.slice(representable.length);
   const wantRefusals = [
     ...refusedCases.map(item => ({ id: item.id, error: 'InvalidCase' })),
-    ...refusedJson.map(() => ({ id: null, error: 'InvalidJson' }))
+    ...refusedJson.map(() => ({ id: null, error: 'InvalidJson' })),
+    ...lone.map(() => ({ id: null, error: 'InvalidJson' }))
   ];
   const refusalMismatches = wantRefusals
     .filter((want, index) => JSON.stringify(canonical(refusals[index])) !== JSON.stringify(canonical(want)));
@@ -293,6 +300,7 @@ function main() {
   const summary = {
     reference: ['packages/contracts/src/api-envelope.ts', 'packages/contracts/src/ids.ts'],
     seed: SEED,
+    corpusSha256: require('crypto').createHash('sha256').update(input).digest('hex'),
     cases: CASES,
     compared: representable.length,
     envelopeCases: representable.filter(item => item.op === 'envelope').length,

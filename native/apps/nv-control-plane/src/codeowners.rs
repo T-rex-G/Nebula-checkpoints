@@ -11,10 +11,13 @@
 //! TypeScript route applies to the repository file), the number and length of
 //! paths, and the evaluation's cost, known from the parsed rules before any
 //! path is matched. Parsing and matching run on the blocking pool, at most
-//! [`EVALUATION_SLOTS`] at a time.
+//! [`EVALUATION_SLOTS`] at a time; a request that cannot get a slot within
+//! [`SLOT_WAIT`] is refused 503 rather than queued without end.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+use std::time::Duration;
 
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -40,12 +43,41 @@ pub const MAX_PATH_UNITS: usize = 1024;
 pub const EVALUATION_BUDGET: u64 = 1 << 26;
 /// Evaluations running at once; others wait for a slot.
 pub const EVALUATION_SLOTS: usize = 2;
+/// How long a request waits for an evaluation slot before it is refused 503.
+pub const SLOT_WAIT: Duration = Duration::from_secs(2);
 /// The largest request body this route reads: the file at its cap, written as
 /// JSON (escapes can lengthen it), and the paths.
 pub const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 
-static SLOTS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(EVALUATION_SLOTS)));
+/// The evaluation slots one router shares: how many evaluations run at once,
+/// and how long a request waits for one.
+#[derive(Debug, Clone)]
+pub struct Slots {
+    permits: Arc<Semaphore>,
+    wait: Duration,
+}
+
+impl Slots {
+    #[must_use]
+    pub fn new(count: usize, wait: Duration) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(count)),
+            wait,
+        }
+    }
+
+    /// The slots themselves, so a test can hold one.
+    #[must_use]
+    pub fn permits(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.permits)
+    }
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self::new(EVALUATION_SLOTS, SLOT_WAIT)
+    }
+}
 
 /// The request, version 1. Unknown fields are refused, not ignored.
 #[derive(Debug, Deserialize)]
@@ -111,6 +143,11 @@ const UNAVAILABLE: Refusal = refusal(
     "EVALUATION_UNAVAILABLE",
     "The evaluation could not be completed.",
 );
+const BUSY: Refusal = refusal(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "EVALUATION_BUSY",
+    "Every evaluation slot is in use. Retry shortly.",
+);
 const UNREPRESENTABLE: Refusal = refusal(
     StatusCode::BAD_REQUEST,
     "CODEOWNERS_UNREPRESENTABLE",
@@ -161,7 +198,10 @@ fn evaluate_now(request: EvaluateRequest) -> Result<EvaluateAnswer, Refusal> {
 }
 
 /// The route's handler.
-pub async fn evaluate(request: Result<axum::Json<EvaluateRequest>, JsonRejection>) -> Response {
+pub async fn evaluate(
+    State(slots): State<Slots>,
+    request: Result<axum::Json<EvaluateRequest>, JsonRejection>,
+) -> Response {
     let request = match request {
         Ok(axum::Json(request)) => request,
         Err(rejection) => return json_refusal(&rejection).into_response(),
@@ -169,8 +209,10 @@ pub async fn evaluate(request: Result<axum::Json<EvaluateRequest>, JsonRejection
     if let Err(refused) = admit(&request) {
         return refused.into_response();
     }
-    let Ok(permit) = Arc::clone(&SLOTS).acquire_owned().await else {
-        return UNAVAILABLE.into_response();
+    let permit = match tokio::time::timeout(slots.wait, slots.permits.acquire_owned()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return UNAVAILABLE.into_response(),
+        Err(_) => return BUSY.into_response(),
     };
     let outcome = tokio::task::spawn_blocking(move || {
         let answer = evaluate_now(request);

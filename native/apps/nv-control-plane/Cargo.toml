@@ -10,6 +10,8 @@ publish.workspace = true
 nv-contracts.workspace = true
 nv-codeowners.workspace = true
 axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true
@@ -20,7 +22,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
 
 [lints]
 workspace = true

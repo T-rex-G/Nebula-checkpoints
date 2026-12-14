@@ -6,10 +6,13 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use nv_contracts::envelope::CORRELATION_HEADER;
 use nv_contracts::ids::is_correlation_id;
+use std::time::Duration;
+
+use axum::Router;
 use nv_control_plane::codeowners::{
-    CODEOWNERS_MAX_BYTES, EVALUATION_BUDGET, MAX_PATH_UNITS, MAX_PATHS,
+    CODEOWNERS_MAX_BYTES, EVALUATION_BUDGET, MAX_PATH_UNITS, MAX_PATHS, Slots,
 };
-use nv_control_plane::{BODY_LIMIT_BYTES, router};
+use nv_control_plane::{BODY_LIMIT_BYTES, Limits, bounded, router, routes};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -19,7 +22,11 @@ const HOSTILE_COST: u64 = 508 * 9 * 100 * 1024;
 const _: () = assert!(EVALUATION_BUDGET < HOSTILE_COST);
 
 async fn send(request: Request<Body>) -> (StatusCode, Option<String>, Value) {
-    let response = router().oneshot(request).await.unwrap_or_default();
+    send_to(router(), request).await
+}
+
+async fn send_to(app: Router, request: Request<Body>) -> (StatusCode, Option<String>, Value) {
+    let response = app.oneshot(request).await.unwrap_or_default();
     let status = response.status();
     let reference = response
         .headers()
@@ -107,13 +114,31 @@ async fn unknown_routes_and_methods_are_refused() {
         StatusCode::NOT_FOUND,
         "NOT_FOUND",
     );
-    let (status, _, _) = send(
-        Request::get(EVALUATE)
-            .body(Body::empty())
-            .unwrap_or_default(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let response = router()
+        .oneshot(
+            Request::get(EVALUATE)
+                .body(Body::empty())
+                .unwrap_or_default(),
+        )
+        .await
+        .unwrap_or_default();
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|value| value.to_str().ok()),
+        Some("POST")
+    );
+    assert_refusal(
+        send(
+            Request::get(EVALUATE)
+                .body(Body::empty())
+                .unwrap_or_default(),
+        )
+        .await,
+        StatusCode::METHOD_NOT_ALLOWED,
+        "METHOD_NOT_ALLOWED",
+    );
 }
 
 #[tokio::test]
@@ -213,12 +238,42 @@ async fn every_bound_has_its_refusal() {
         "PATH_TOO_LONG",
     );
 
+    // Streamed past the limit: the extractor refuses it.
     let body = vec![b' '; BODY_LIMIT_BYTES + 1];
     assert_refusal(
         send(post_json(body)).await,
         StatusCode::PAYLOAD_TOO_LARGE,
         "PAYLOAD_TOO_LARGE",
     );
+    // Declared past the limit, as every ordinary client declares it: refused
+    // before a byte is read, with the same public body.
+    let declared = Request::post(EVALUATE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_LENGTH, BODY_LIMIT_BYTES + 1)
+        .body(Body::from(vec![b' '; BODY_LIMIT_BYTES + 1]))
+        .unwrap_or_default();
+    assert_refusal(
+        send(declared).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "PAYLOAD_TOO_LARGE",
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_get_an_evaluation_slot_is_refused_not_queued() {
+    let slots = Slots::new(1, Duration::from_millis(50));
+    let app = || bounded(routes(slots.clone()), &Limits::DEFAULT);
+    let request = || {
+        post_json(json!({ "contractVersion": 1, "codeowners": "* @o", "paths": ["a"] }).to_string())
+    };
+    let held = slots.permits().acquire_owned().await;
+    assert_refusal(
+        send_to(app(), request()).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "EVALUATION_BUSY",
+    );
+    drop(held);
+    assert_eq!(send_to(app(), request()).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -235,5 +290,5 @@ async fn work_beyond_the_budget_is_refused_before_it_starts() {
         StatusCode::PAYLOAD_TOO_LARGE,
         "EVALUATION_TOO_LARGE",
     );
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

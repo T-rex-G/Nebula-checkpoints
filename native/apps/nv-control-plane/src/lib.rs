@@ -6,29 +6,38 @@
 //! listen anywhere but a loopback address. Nothing routes production traffic
 //! here; the TypeScript server remains the only authority.
 //!
-//! Every request is bounded before a handler sees it: body size, wall-clock
-//! time and the number of requests in flight. Every refusal is a
-//! `PublicErrorBody` with a support reference echoed in a header.
+//! Every request is bounded before a handler sees it, by [`Limits`]: the
+//! connections open at once, the time a request head may take, the body's
+//! size, the request's wall-clock time and the requests in flight across all
+//! connections together. Every refusal is a `PublicErrorBody` with a support
+//! reference echoed in a header, including the ones middleware and routing
+//! produce (405, 408, 413).
 
 pub mod codeowners;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use nv_contracts::envelope::{
     CORRELATION_HEADER, FailureFacts, PublicErrorBody, public_error_body,
 };
 use serde::Serialize;
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, watch};
 use tower::ServiceBuilder;
-use tower::limit::ConcurrencyLimitLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -36,10 +45,41 @@ use tower_http::trace::TraceLayer;
 /// The largest request body any route reads, in bytes: the CODEOWNERS
 /// evaluation's. Routes that read no body never read past it either.
 pub const BODY_LIMIT_BYTES: usize = codeowners::BODY_LIMIT_BYTES;
-/// Requests handled at once; further requests wait for a slot within the timeout.
-pub const CONCURRENCY_LIMIT: usize = 64;
-/// How long a request may take before it is answered 408.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The service's bounds. `main` serves with [`Limits::DEFAULT`]; tests
+/// shorten the clocks and the counts to observe each bound.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Requests handled at once, across every connection together. Others
+    /// wait for a place within `request_timeout`.
+    pub concurrency: usize,
+    /// How long a request may take, its wait for a place included, before it
+    /// is answered 408.
+    pub request_timeout: Duration,
+    /// Connections open at once. Further connections wait in the listen
+    /// backlog until one closes.
+    pub max_connections: usize,
+    /// How long a client may take to send a request head, and how long a
+    /// connection may sit idle before one, before it is closed.
+    pub header_read_timeout: Duration,
+    /// The largest request head, in bytes (at least 8 KiB).
+    pub max_head_bytes: usize,
+    /// How long shutdown waits for open connections before it returns anyway.
+    pub shutdown_grace: Duration,
+}
+
+impl Limits {
+    /// The bounds the service runs with. At these numbers the request bodies
+    /// held at once stay under 32 MiB (16 places of 2 MiB).
+    pub const DEFAULT: Self = Self {
+        concurrency: 16,
+        request_timeout: Duration::from_secs(10),
+        max_connections: 64,
+        header_read_timeout: Duration::from_secs(10),
+        max_head_bytes: 16 * 1024,
+        shutdown_grace: Duration::from_secs(15),
+    };
+}
 
 /// The service's identity, as `/api/native/v1/version` reports it.
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +127,12 @@ impl IntoResponse for Refusal {
     }
 }
 
+const PAYLOAD_TOO_LARGE: Refusal = Refusal {
+    status: StatusCode::PAYLOAD_TOO_LARGE,
+    code: "PAYLOAD_TOO_LARGE",
+    message: "The request body is larger than this route accepts.",
+};
+
 /// Maps a JSON extraction failure to a refusal without echoing its detail.
 #[must_use]
 pub fn json_refusal(rejection: &JsonRejection) -> Refusal {
@@ -96,15 +142,41 @@ pub fn json_refusal(rejection: &JsonRejection) -> Refusal {
             code: "UNSUPPORTED_MEDIA_TYPE",
             message: "The request body must be JSON.",
         },
-        JsonRejection::BytesRejection(_) => Refusal {
-            status: StatusCode::PAYLOAD_TOO_LARGE,
-            code: "PAYLOAD_TOO_LARGE",
-            message: "The request body is larger than this route accepts.",
-        },
+        JsonRejection::BytesRejection(_) => PAYLOAD_TOO_LARGE,
         _ => Refusal {
             status: StatusCode::BAD_REQUEST,
             code: "INVALID_REQUEST",
             message: "The request body is not a valid request for this route.",
+        },
+    }
+}
+
+/// The refusal for a status that middleware or routing chose: the request
+/// timeout (408), the body limit read from `Content-Length` (413) and a
+/// method a route does not answer (405).
+#[must_use]
+pub fn refusal_for(status: StatusCode) -> Refusal {
+    match status {
+        StatusCode::METHOD_NOT_ALLOWED => Refusal {
+            status,
+            code: "METHOD_NOT_ALLOWED",
+            message: "This route does not answer that method.",
+        },
+        StatusCode::REQUEST_TIMEOUT => Refusal {
+            status,
+            code: "REQUEST_TIMEOUT",
+            message: "The request was not completed within the time this service allows.",
+        },
+        StatusCode::PAYLOAD_TOO_LARGE => PAYLOAD_TOO_LARGE,
+        _ if status.is_server_error() => Refusal {
+            status,
+            code: "SERVICE_UNAVAILABLE",
+            message: "The request could not be completed.",
+        },
+        _ => Refusal {
+            status,
+            code: "REQUEST_REFUSED",
+            message: "The request was refused.",
         },
     }
 }
@@ -117,6 +189,33 @@ pub fn mint_correlation_id() -> String {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
     format!("nvx-{:016x}", hasher.finish())
+}
+
+/// Turns an error answer that carries no support reference into the public
+/// body for its status, keeping the `Allow` header a 405 names.
+async fn public_refusal(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    let status = response.status();
+    let refused = status.is_client_error() || status.is_server_error();
+    if !refused || response.headers().contains_key(CORRELATION_HEADER) {
+        return response;
+    }
+    let allow = response.headers().get(header::ALLOW).cloned();
+    let mut replaced = refusal_for(status).into_response();
+    if let Some(allow) = allow {
+        replaced.headers_mut().insert(header::ALLOW, allow);
+    }
+    replaced
+}
+
+/// Holds one of the shared places for the request's life. It waits inside the
+/// request's call, so the wait runs on the request timeout's clock; a tower
+/// concurrency limit would wait in `poll_ready`, which no timeout measures.
+async fn in_flight(State(places): State<Arc<Semaphore>>, request: Request, next: Next) -> Response {
+    match places.acquire_owned().await {
+        Ok(_place) => next.run(request).await,
+        Err(_) => refusal_for(StatusCode::SERVICE_UNAVAILABLE).into_response(),
+    }
 }
 
 async fn healthz() -> &'static str {
@@ -135,8 +234,8 @@ async fn not_found() -> Refusal {
     }
 }
 
-/// Everything the service answers, with its bounds applied.
-pub fn router() -> Router {
+/// The routes, before the bounds, with the evaluation slots they share.
+pub fn routes(slots: codeowners::Slots) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/native/v1/version", get(version))
@@ -144,15 +243,101 @@ pub fn router() -> Router {
             "/api/native/v1/codeowners/evaluate",
             post(codeowners::evaluate).layer(DefaultBodyLimit::max(codeowners::BODY_LIMIT_BYTES)),
         )
+        .with_state(slots)
         .fallback(not_found)
-        .layer(
-            ServiceBuilder::new()
-                .layer(TraceLayer::new_for_http())
-                .layer(TimeoutLayer::with_status_code(
-                    StatusCode::REQUEST_TIMEOUT,
-                    REQUEST_TIMEOUT,
-                ))
-                .layer(ConcurrencyLimitLayer::new(CONCURRENCY_LIMIT))
-                .layer(RequestBodyLimitLayer::new(BODY_LIMIT_BYTES)),
-        )
+}
+
+/// Applies `limits` to `routes`. The concurrency bound is one semaphore that
+/// every connection shares (axum re-applies route layers for each connection,
+/// so a per-layer limit would bound nothing), taken inside the timeout.
+pub fn bounded(routes: Router, limits: &Limits) -> Router {
+    let places = Arc::new(Semaphore::new(limits.concurrency));
+    routes.layer(
+        ServiceBuilder::new()
+            .layer(from_fn(public_refusal))
+            .layer(TraceLayer::new_for_http())
+            .layer(TimeoutLayer::with_status_code(
+                StatusCode::REQUEST_TIMEOUT,
+                limits.request_timeout,
+            ))
+            .layer(from_fn_with_state(places, in_flight))
+            .layer(RequestBodyLimitLayer::new(BODY_LIMIT_BYTES)),
+    )
+}
+
+/// Everything the service answers, with its default bounds applied.
+pub fn router() -> Router {
+    bounded(routes(codeowners::Slots::default()), &Limits::DEFAULT)
+}
+
+/// Serves `app` on `listener` until `shutdown` completes. Then it stops
+/// accepting, asks every open connection to close once its request is
+/// answered, and returns when they have, or after `limits.shutdown_grace`.
+///
+/// Each connection is HTTP/1 with hyper's header-read timer, which also
+/// closes a connection that sits idle; at most `limits.max_connections` are
+/// open at once.
+pub async fn serve(
+    listener: TcpListener,
+    app: Router,
+    limits: &Limits,
+    shutdown: impl Future<Output = ()>,
+) {
+    // Turn every handler into a route once, not per connection.
+    let app: Router = app.with_state(());
+    let connections = Arc::new(Semaphore::new(limits.max_connections));
+    let (stop, stopping) = watch::channel(());
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.header_read_timeout)
+        .max_buf_size(limits.max_head_bytes);
+    tokio::pin!(shutdown);
+    loop {
+        let permit = tokio::select! {
+            () = &mut shutdown => break,
+            permit = Arc::clone(&connections).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
+        let stream = tokio::select! {
+            () = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // Usually a transient lack of file descriptors: wait, then retry.
+                    tracing::warn!(%error, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            },
+        };
+        let connection =
+            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
+        let mut stopping = stopping.clone();
+        tokio::spawn(async move {
+            let _open = permit;
+            tokio::pin!(connection);
+            let outcome = tokio::select! {
+                outcome = connection.as_mut() => outcome,
+                _ = stopping.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    connection.await
+                }
+            };
+            if let Err(error) = outcome {
+                tracing::debug!(%error, "connection closed with an error");
+            }
+        });
+    }
+    drop(listener);
+    stop.send_replace(());
+    let every = u32::try_from(limits.max_connections).unwrap_or(u32::MAX);
+    if tokio::time::timeout(limits.shutdown_grace, connections.acquire_many(every))
+        .await
+        .is_err()
+    {
+        tracing::warn!("connections still open after the shutdown grace; stopping anyway");
+    }
 }

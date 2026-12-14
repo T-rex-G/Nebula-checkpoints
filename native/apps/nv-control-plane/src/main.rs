@@ -64,14 +64,13 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(%address, "nv-control-plane listening");
-    match axum::serve(listener, nv_control_plane::router())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-    {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            tracing::error!(%error, "server stopped");
-            ExitCode::FAILURE
-        }
-    }
+    nv_control_plane::serve(
+        listener,
+        nv_control_plane::router(),
+        &nv_control_plane::Limits::DEFAULT,
+        shutdown_signal(),
+    )
+    .await;
+    tracing::info!("nv-control-plane stopped");
+    ExitCode::SUCCESS
 }

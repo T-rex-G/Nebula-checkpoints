@@ -1004,7 +1004,7 @@
       "rw": "write",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule; also assert no nv_sessions row/cookie is created",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule; also assert no nv_sessions row/cookie is created",
       "notes": "Session write stores the PAT sealed in nv_sessions.data. Basis: §3 Retire PAT entry. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1212,7 +1212,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
       "notes": "GET status is read; listed write because redeem/end mutate. Basis: §3 Retire invitation/sandbox entry. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1228,7 +1228,7 @@
       "rw": "write",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
       "notes": "GET status is read; listed write because redeem/end mutate. Basis: §3 Retire invitation/sandbox entry. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1244,7 +1244,7 @@
       "rw": "write",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Sequence after the account session is the only /api gate (alphaAccessBoundary alpha-access-routes.ts:30 currently gates all /api).",
       "notes": "GET status is read; listed write because redeem/end mutate. Basis: §3 Retire invitation/sandbox entry. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1276,7 +1276,7 @@
       "rw": "write",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Existing feedback rows follow the alpha data disposition, not this route. Basis: §3 Retire invitation/sandbox entry (judgment). Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1339,9 +1339,9 @@
       "guard_chain": "requireGithubAppFeature",
       "rw": "write",
       "provider_write": "none",
-      "disposition": "retain",
-      "replacement_or_verification": "test/github-app-server-contract.test.js; add replay and user-mismatch negative tests if absent",
-      "notes": "Requires a provider session in handler (githubAppCallbackContext ~207-218); must be re-anchored on account session. Basis: §3 Preserve callback, anti-replay, ownership verification."
+      "disposition": "refactor",
+      "replacement_or_verification": "Re-anchor on the account workspace at N4.2, keeping the signed single-use state and the ownership checks; keep no App user token in any session row (the callback keeps it in the provider session today, github-app-routes.ts:297-303). test/github-app-server-contract.test.js; add replay and user-mismatch negative tests if absent",
+      "notes": "Requires a provider session in handler (githubAppCallbackContext ~207-218); must be re-anchored on account session. Basis: §3 Preserve callback, anti-replay, ownership verification. Corrected in NX-2 S1: was \"retain\", which contradicted these notes and N4.2."
     },
     {
       "surface": "route",
@@ -1355,9 +1355,9 @@
       "guard_chain": "requireGithubAppFeature",
       "rw": "write",
       "provider_write": "none",
-      "disposition": "retain",
-      "replacement_or_verification": "test/github-app-server-contract.test.js; ownership negative test",
-      "notes": "Same provider-session anchoring issue as callback. Basis: §3 Preserve ownership verification."
+      "disposition": "refactor",
+      "replacement_or_verification": "Re-anchor on the account workspace at N4.2, keeping the signed single-use state and the ownership checks; keep no App user token in any session row (the callback keeps it in the provider session today, github-app-routes.ts:297-303). test/github-app-server-contract.test.js; ownership negative test",
+      "notes": "Same provider-session anchoring issue as callback. Basis: §3 Preserve ownership verification. Corrected in NX-2 S1: was \"retain\", which contradicted these notes and N4.2."
     },
     {
       "surface": "route",
@@ -1420,7 +1420,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Redirect sets state cookie. Basis: §3 Retire legacy standalone GitHub OAuth sign-in. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1436,7 +1436,7 @@
       "rw": "write",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule; assert no exchange request is sent",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule; assert no exchange request is sent",
       "notes": "Stores the OAuth user token sealed in the session. Basis: §3 Retire legacy OAuth sign-in. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -1452,7 +1452,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Retire with upload; keep the scanner primitive (do not delete security primitives). Basis: §3 Retire smart upload (judgment). Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -2540,7 +2540,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Replacement: App-level webhook delivery (not built yet)",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. Replacement: App-level webhook delivery (not built yet)",
       "notes": "Judgment: App webhooks make per-repo hook creation unnecessary; sequence after the App receiver exists or live events stop. Basis: §3 Pulsar retain/refactor; no general provider mutation. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3052,7 +3052,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire general PR writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3068,7 +3068,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Step-up required (security-foundation.ts:406+). Basis: §3 Retire general PR writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3116,7 +3116,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire general issue writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3132,7 +3132,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire general issue writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3148,7 +3148,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire general issue writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3164,7 +3164,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire personal notifications. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3180,7 +3180,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire stars. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3196,7 +3196,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire stars. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3212,7 +3212,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire stars. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3228,7 +3228,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire general PR writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3260,7 +3260,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire workflow reruns. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3324,7 +3324,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire release writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3404,7 +3404,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire code edit/rename/folder move/delete/batch commits. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3420,7 +3420,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire code edit/rename/folder move/delete/batch commits. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3436,7 +3436,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire code edit/rename/folder move/delete/batch commits. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3452,7 +3452,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire code edit/rename/folder move/delete/batch commits. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3484,7 +3484,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire code edit/rename/folder move/delete/batch commits. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3564,7 +3564,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire generic repo create. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3596,7 +3596,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Step-up required (security-foundation.ts:406+). Basis: §3 Retire generic repo delete. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3612,7 +3612,7 @@
       "rw": "read",
       "provider_write": "none",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire generic ZIP download. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3628,7 +3628,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire branch writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3644,7 +3644,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "Basis: §3 Retire branch writes. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3676,7 +3676,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. test/upload-planning.test.js, test/upload-scan.test.js, test/upload-transport-choice.test.js",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. test/upload-planning.test.js, test/upload-scan.test.js, test/upload-transport-choice.test.js",
       "notes": "Basis: §3 Retire smart upload / native push. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -3692,7 +3692,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. test/upload-planning.test.js, test/upload-scan.test.js, test/upload-transport-choice.test.js",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule. test/upload-planning.test.js, test/upload-scan.test.js, test/upload-transport-choice.test.js",
       "notes": "Keep upload scanner and parsers (shared primitives). Basis: §3 Retire smart upload/LFS upload/native push. Disposition is analyst judgment (inference) against the constitution table."
     },
     {
@@ -4243,9 +4243,9 @@
       "guard": "n/a",
       "rw": "write",
       "provider_write": "none",
-      "disposition": "retain",
-      "replacement_or_verification": "github-app-server-contract tests",
-      "notes": ""
+      "disposition": "refactor",
+      "replacement_or_verification": "Keep the records; refactor ownership to the workspace (036) with CL-MIG-03, which records the same tables. github-app-server-contract tests",
+      "notes": "Corrected in NX-2 S1: was \"retain\", against CL-MIG-03."
     },
     {
       "surface": "credential",
@@ -4376,7 +4376,7 @@
       "rw": "n/a",
       "provider_write": "none",
       "disposition": "refactor",
-      "replacement_or_verification": "Build in NX-2 with signature, delivery-id replay guard and installation ownership checks",
+      "replacement_or_verification": "Build at N4.5 (NX-4) with signature, delivery-id replay guard and installation ownership checks",
       "notes": "Gap."
     },
     {
@@ -4388,7 +4388,7 @@
       "rw": "write",
       "provider_write": "direct",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": "See route entry."
     },
     {
@@ -4580,7 +4580,7 @@
       "rw": "n/a",
       "provider_write": "gates provider writes",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": ""
     },
     {
@@ -4592,7 +4592,7 @@
       "rw": "n/a",
       "provider_write": "gates provider writes",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": ""
     },
     {
@@ -4628,7 +4628,7 @@
       "rw": "n/a",
       "provider_write": "gates provider writes",
       "disposition": "retire",
-      "replacement_or_verification": "NEW negative-denial test: route absent or refused (404/410 or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
+      "replacement_or_verification": "NEW negative-denial test: route absent or refused (410 problem+json with code ROUTE_RETIRED, or capability Unavailable), and no provider transport/mutation-gateway call is made (assert gh/fetch spy not called); replace the legacy positive-write test per §3 ledger rule",
       "notes": ""
     },
     {
@@ -4709,7 +4709,7 @@
       "location": "apps/web/src/features/access/session.ts:98; apps/web/src/features/access/login-screen.ts:35-37; apps/web/src/app/session.ts:277-278; server apps/api/src/modules/identity-access/http/account-routes.ts:77",
       "current_behavior": "PAT entry. signIn() posts /api/login {token, provider:'github'}. The login screen links to fine-grained token creation. The server seals the token into the provider session.",
       "disposition": "retire",
-      "replacement_or_verification": "Replacement: G1a account sign-in (apps/web/src/account/account-view.ts) plus a workspace-owned read-only GitHub App connection (constitution 5.3, 2.1). Server: /api/login answers 410 (or 403) problem+json for any token body, writes no session and makes no provider call. Client: the token form and guidance are removed. The '#tokenInput' entry in the boundary PURGED_FIELDS stays one release longer for old pages. Verification: negative tests replace test/e2e/github-only.spec.js:9 and test/e2e/page-session.spec.js:38 (no token field; POST /api/login is denied and sets no cookie).",
+      "replacement_or_verification": "Replacement: G1a account sign-in (apps/web/src/account/account-view.ts) plus a workspace-owned read-only GitHub App connection (constitution 5.3, 2.1). Server: /api/login answers 410 problem+json for any token body, writes no session and makes no provider call. Client: the token form and guidance are removed. The '#tokenInput' entry in the boundary PURGED_FIELDS stays one release longer for old pages. Verification: negative tests replace test/e2e/github-only.spec.js:9 and test/e2e/page-session.spec.js:38 (no token field; POST /api/login is denied and sets no cookie).",
       "notes": "Retention: PATs live server-side only, sealed inside nv_sessions.data (db/migrations/001; provider-sessions.ts:209,214). The client never persists the token; verified only to the extent that sessionStorage 'nv_me' holds the identity JSON from /api/me (app/session.ts:228,344). Server rows are covered by CL-MIG-01. NX-2 owns ingress retirement per the mission."
     },
     {

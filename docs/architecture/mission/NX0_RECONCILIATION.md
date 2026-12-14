@@ -39,7 +39,7 @@ The identifiers A2, A3, A5–A7, B7, B8, C1 and G2–G9 appear nowhere in the re
 | G6 | pending | NX-7 | Definition outside the repository. |
 | G7–G8 | pending | NX-8 | Definition outside the repository. |
 | G9 | pending | later | Definition outside the repository. |
-| B7 | pending | NX-8 | The owner deferred the repository backup on 6 December. Whether B7 also covers the database needs the owner. |
+| B7 | pending | NX-8 | Off-provider backup and restore qualification: a backup held outside the hosting provider, and a restore proven from it. The owner deferred the repository backup on 6 December; whether B7 also covers the database needs the owner. A git bundle, or a restore to a Neon branch (runbook 07), is not B7 evidence. |
 | B8 | pending | NX-2 proof; NX-8 gate | Manual screen-reader audit "Not executed" (`PUBLIC_ALPHA_MANUAL_AUDIT.md:3`). |
 | C1 | pending | NX-2 / NX-4 | No standard OAuth rehearsal and no owner scope decision are recorded. |
 | DRILLS | pending | NX-8 | Live, hosted and restore drills passed on 8 December on the PR #82 head only; they do not carry over to `f9eebcbf`. |
@@ -67,7 +67,7 @@ The ledger classifies 284 server surfaces and 77 client surfaces:
 
 **Preserve:**
 
-- The GitHub App callback (`GET /api/github-app/oauth/callback`) is retained.
+- The GitHub App callback (`GET /api/github-app/oauth/callback`) and setup (`GET /api/github-app/setup`) keep working, but are refactored, not retained as they are: both read a provider session in their handler, and the callback keeps the App user token in that session (`github-app-routes.ts:297-303`), against N4.2's "no user token in any row, cookie or log". N4.2 re-anchors them on the workspace.
 - Evidence, signed snapshots and emergency manifests are refactored, not removed.
 - Restore, reset and recovery routes are refactored or deferred, never retired.
 - Read paths and the authentication and recovery primitives are kept.
@@ -103,7 +103,7 @@ Strangle at the guard and the ownership root, not at the provider client:
 
 | Principle | Decision |
 |---|---|
-| P1 | One exported `workspaceContext` guard (principal, workspace, role, membership generation). It reuses the A1 per-request session lookup, so admission still costs one read. |
+| P1 | One exported `workspaceContext` guard (principal, workspace, role, membership generation). It reuses the A1 per-request session lookup, so admission still costs one read. No membership generation is stored yet (no field in `AccountSessionState`, no column in 036): until N3.1 adds one, the guard fences by the principal's status and epoch, which the session read already joins. |
 | P2 | The workspace owns integrations and assets, in new tenant-keyed tables with stable provider ids. Legacy `identity_key` rows remain retention partitions. |
 | P3 | Re-anchor the App flow to the workspace. Pending legs are server-side and single-use. Ownership is proven once by the App's own user leg. The integration and its audit are persisted in one transaction. |
 | P4 | Tokens are minted for the authorized `repository_ids` with read-only `permissions`. They are cached by `(integration, generation)`, and the generation is checked before use and before publishing. |
@@ -114,7 +114,7 @@ Strangle at the guard and the ownership root, not at the provider client:
 
 ```mermaid
 graph TD
-  P0["NX-1 workspace-contract prototype"] --> N22
+  P0["NX-1 workspace-contract prototype (not built)"] --> N22
   N21["N2.1 workspaceContext guard"] --> N22["N2.2 contract endpoint v1, read-only"]
   N22 --> N23["N2.3 web entry without /api/me"]
   N21 --> N24["N2.4 route disposition + account-mode oracle"]
@@ -138,7 +138,9 @@ graph TD
   N45 --> N46
 ```
 
-**Critical path:** N2.1 → N3.0 → N3.1 → N3.2 → N4.2 → N4.4 → N4.6.
+**Critical path:** N2.1 → N2.4 → N3.0 → N3.1 → N3.2 → N4.2 → N4.3 → N4.4 → N4.6, with N4.1 as a second root of N4.2. (Corrected in NX-2: the earlier path skipped N2.4 and N4.3 and omitted N4.1.)
+
+- **P0 was not built.** NX-1 delivered the CODEOWNERS and contract slices and the control plane; no workspace-contract prototype exists. N2.2 and N3.0 start without it.
 
 - The native parity nodes (N3.3–N3.5) gate native authority, not the NX-4 design.
 - NX-3's SQLx work must *require* channel binding (A6) and hostname verification (A7), not just log them.
@@ -149,7 +151,7 @@ graph TD
 | N2.1 | The existing account-session tests stay green. A superseded value asks for re-verification. A suspended principal is refused on the next request. A foreign workspace gets the same 404 as an unknown one. The statement count equals ADR-105's figure. A GitHub session cookie opens nothing. |
 | N2.2 | Schema-valid output for every fixture, with a TS vs Rust differential. An unknown input is `unavailable`, never `verified`. `no-store`. Cross-workspace gives 404. |
 | N2.3 | Sign-in without a provider reaches a truthful empty workspace. No capability is shown before the contract answers. A cached identity never grants offline access. Manual accessibility (B8). |
-| N2.4 | Retired routes are denied in account mode with pinned status and code. No provider write route is reachable. |
+| N2.4 | Retired routes are denied in account mode with pinned status and code. No provider write route is reachable. Pinned: until a row retires, account mode answers with the S1 route policy (401 `AUTH_REQUIRED` for provider-session routes, 404 for the rest); a retired route answers 410 problem+json with code `ROUTE_RETIRED` and makes no provider call. An old client marks a queued item as an error on 410 and never replays it (`offline-queue.ts:137-139`). |
 | N2.5 | An upgraded old client purges caches, the IndexedDB queue and `nv_me`. Queued commits are never replayed. |
 | N3.1 | The runtime role cannot bypass row-level security. Cross-workspace access is refused. The previous release still serves on the expanded schema. |
 | N3.2 | Property tests: no allow without active membership, a stale generation denies, unknown input denies. TS vs Rust differential. No framework or database types in the crate. |
@@ -287,10 +289,10 @@ Not run on the new runtimes, and left to Part A below:
 
 **Gaps:**
 
-- No product SBOM is generated.
+- A product SBOM is generated: `scripts/sbom.js` writes CycloneDX 1.5 for the npm and Cargo graphs, each component marked shipped or build-or-test, bound to the commit, both lock files and the artifact digests (NX-1R).
 - Adapted MIT code in `apps/web/src/visualizations/light-waves.ts` keeps its notice in the bundle but is missing from `licenses.txt`. Its CodePen licence grant is unverified.
 - `test/fixtures/uranus-benchmark/**` has no provenance note.
-- `package.json` has neither `"private": true` nor a licence field.
+- `package.json` is `"private": true` (NX-1R), so npm refuses to publish it, and it declares no licence.
 - The repository is public and carries no licence. Its secret scanning and push protection are off.
 
 ## 9. Stale continuity records

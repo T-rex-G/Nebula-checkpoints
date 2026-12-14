@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * Differential comparison of nv-contracts against its TypeScript reference
+ * (packages/contracts/src/api-envelope.ts and ids.ts).
+ *
+ * A seeded corpus of synthetic cases goes to `publicErrorBody` and the format
+ * checks in this process, and to the native `contracts_jsonl` example in a
+ * child process; the answers are compared as canonical JSON. Exits 1 on any
+ * difference that is not a named divergence, or on any unsupported or
+ * malformed case the native side does not refuse explicitly.
+ *
+ *   cargo build --release --locked -p nv-contracts --example contracts_jsonl
+ *   node native/differential/contracts.cjs [--cases N] [--seed S] [--native PATH]
+ *
+ * Named divergences (counted, never hidden):
+ *   utf16-truncation-splits-pair  a 300-unit slice ends inside a surrogate
+ *     pair: the reference keeps a lone high surrogate, which a Rust string
+ *     cannot hold, so the native text is the reference text without it.
+ * Refused input (asserted, not compared):
+ *   a lone surrogate cannot cross the native JSON boundary (InvalidJson), and a
+ *   fact of the wrong type is not a native fact (InvalidCase).
+ */
+
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const envelope = require(path.join(ROOT, 'packages/contracts/src/api-envelope.ts'));
+const ids = require(path.join(ROOT, 'packages/contracts/src/ids.ts'));
+
+function option(name, fallback) {
+  const index = process.argv.indexOf(name);
+  return index > 0 && index + 1 < process.argv.length ? process.argv[index + 1] : fallback;
+}
+
+const CASES = Number(option('--cases', '20000'));
+const SEED = Number(option('--seed', '20261214'));
+const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/contracts_jsonl')));
+const MINTED = 'nvx-00000000000000ff';
+
+/* mulberry32, as in codeowners.cjs. */
+function generator(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const random = generator(SEED);
+const pick = list => list[Math.floor(random() * list.length)];
+const count = (low, high) => low + Math.floor(random() * (high - low + 1));
+const times = (n, make) => Array.from({ length: n }, make);
+const hex = n => times(n, () => pick('0123456789abcdef')).join('');
+
+/* Whitespace and near-whitespace the two sides must agree on; escapes only. */
+const SPACES = [' ', '\t', '\n', '\r', '\u000b', '\u000c', '\u00a0', '\u1680', '\u2000', '\u200a', '\u2028', '\u2029',
+  '\u202f', '\u205f', '\u3000', '\ufeff', '\u0085', '\u180e', '\u200b'];
+const CONTROLS = ['\u0000', '\u0001', '\u001f', '\u007f', '\u0080', '\u009f'];
+const SIGNALS = ['ghp_', 'GHO_', 'ghu_', 'ghs_', 'ghr_', 'ghx_', 'glpat-', 'GLPAT-', 'token=', 'Token :', 'access_token:',
+  'ACCESS TOKEN=', 'access-token =', 'authorization:', 'Authorization :', 'bearer ', 'Bearer\u00a0', 'BEARER\u2028',
+  'bearer', 'pass=', 'password:', 'PASSWORD =', 'passwd=', 'private_key', 'Private Key', 'private-key', 'privatekey',
+  'client_secret', 'Client Secret', 'clientsecret', 'session_cookie', 'session cookie', 'postgres://', 'POSTGRESQL://',
+  'postgresql:/', 'pa\u017f\u017fword=', 'to\u212aen=', 'token\u2028=', 'token\u0085='];
+const WORDS = ['Repository', 'not', 'found', 'the', 'provider', 'refused', '\u00e9', '\u00df', '\u{1F600}', '\u{10FFFF}', 'x',
+  'retry', '0', 'false', 'null', '<b>', '&amp;', '"quoted"', '\\'];
+const CODE_HEADS = ['A', 'Z', 'a', '1', '_', '\u00c9', ''];
+const CODE_TAIL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_';
+
+function code() {
+  switch (count(0, 5)) {
+    case 0: return pick(['NOT_FOUND', 'RATE_LIMITED', 'OPERATION_FAILED', 'ACCOUNT_REVERIFY']);
+    case 1: return `A${times(pick([1, 2, 80, 81]), () => pick(CODE_TAIL)).join('')}`;
+    case 2: return pick(CODE_HEADS) + times(count(0, 6), () => pick(CODE_TAIL)).join('');
+    case 3: return pick(['not_found', 'NOT FOUND', 'NOT-FOUND', 'NOT_FOUND\n', ' NOT_FOUND', 'NOT_FOUND\u00e9', 'AB']);
+    case 4: return undefined;
+    default: return null;
+  }
+}
+
+/* A keyword, a run of space-like characters, then its separator: probes the whitespace class itself. */
+function spacedSignal() {
+  const keyword = pick(['token', 'access token', 'authorization', 'bearer', 'pass', 'password', 'TOKEN', 'Bearer']);
+  return `${keyword}${times(count(0, 3), () => pick(SPACES)).join('')}${pick(['=', ':', 'x', ''])}`;
+}
+
+function phrase(maxWords) {
+  return times(count(0, maxWords), () => {
+    const roll = random();
+    if (roll < 0.08) return pick(SIGNALS);
+    if (roll < 0.15) return spacedSignal();
+    if (roll < 0.25) return pick(SPACES);
+    if (roll < 0.3) return pick(CONTROLS);
+    return pick(WORDS);
+  }).join(pick(['', ' ', ' ', pick(SPACES)]));
+}
+
+/* Text near the 300-unit bound, with a surrogate pair placed to straddle it sometimes. */
+function longText() {
+  const lead = count(0, 3) === 0 ? pick(SPACES) : '';
+  const fill = 'a'.repeat(count(290, 305));
+  return `${lead}${fill}${pick(['\u{1F600}', '\u00e9', '\u{1F600}\u{1F600}', pick(SPACES), ''])}${phrase(3)}`;
+}
+
+function text() {
+  return count(0, 6) === 0 ? longText() : phrase(8);
+}
+
+function maybe(make) {
+  const roll = random();
+  if (roll < 0.15) return undefined;
+  if (roll < 0.2) return null;
+  return make();
+}
+
+function correlation() {
+  return pick([
+    () => `nvx-${hex(16)}`,
+    () => `nvx-${hex(15)}`,
+    () => `nvx-${hex(17)}`,
+    () => `NVX-${hex(16)}`,
+    () => `nvx-${hex(16).toUpperCase()}`,
+    () => `nvx-${hex(16)}\n`,
+    () => ` nvx-${hex(16)}`,
+    () => '',
+    () => undefined,
+    () => null
+  ])();
+}
+
+function idLike() {
+  return pick([
+    () => hex(64),
+    () => hex(64).toUpperCase(),
+    () => hex(63),
+    () => hex(65),
+    () => hex(40),
+    () => `${hex(40)}\n`,
+    () => `${hex(8)}-${hex(4)}-${pick('0123456789')}${hex(3)}-${pick('89abcdef')}${hex(3)}-${hex(12)}`,
+    () => `nvx-${hex(16)}`,
+    () => pick('abcz0') + times(count(0, 66), () => pick('abcz09._-A ')).join(''),
+    () => pick(['.', '..', 'a b', 'a\n', '\u00e9', 'repo.name', 'Repo_Name-1', '', '-', '\u{1F600}']),
+    () => code() || 'X',
+    () => text()
+  ])();
+}
+
+function envelopeCase(id) {
+  const facts = {};
+  const message = maybe(text);
+  if (message !== undefined) facts.message = message;
+  const errorCode = code();
+  if (errorCode !== undefined) facts.code = errorCode;
+  const changed = pick([true, false, undefined, null]);
+  if (changed !== undefined) facts.providerChanged = changed;
+  const safe = maybe(() => pick([text(), '', '   ', '\u0001\u0002', pick(SPACES)]));
+  if (safe !== undefined) facts.safeState = safe;
+  const next = maybe(() => pick([text(), '', '\t', '\u007f']));
+  if (next !== undefined) facts.nextAction = next;
+  const item = { id, op: 'envelope', facts };
+  const ref = correlation();
+  if (ref !== undefined) item.correlationId = ref;
+  return item;
+}
+
+const hasLoneSurrogate = value => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value);
+function containsLone(value) {
+  if (typeof value === 'string') return hasLoneSurrogate(value);
+  if (value && typeof value === 'object') return Object.values(value).some(containsLone);
+  return false;
+}
+
+function referenceAnswer(item) {
+  if (item.op === 'text') {
+    const value = item.value;
+    return {
+      id: item.id,
+      checks: {
+        errorCode: envelope.ERROR_CODE_FORMAT.test(value),
+        secretSignal: envelope.SECRET_SIGNAL.test(value),
+        sha256Hex: ids.isSha256Hex(value),
+        commitSha: ids.isCommitSha(value),
+        recordId: ids.isRecordId(value),
+        mutationId: ids.isMutationId(value),
+        correlationId: ids.isCorrelationId(value),
+        policyKey: ids.isPolicyKey(value),
+        repositorySegment: ids.REPOSITORY_SEGMENT.test(value)
+      }
+    };
+  }
+  const body = envelope.publicErrorBody(item.facts, { correlationId: item.correlationId }, () => MINTED);
+  return { id: item.id, body: { ...body } };
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+/* The one named divergence: the reference text minus a trailing lone high surrogate. */
+function splitPairDivergence(expected, actual) {
+  if (!expected.body || !actual.body) return false;
+  let differs = false;
+  for (const key of Object.keys(expected.body)) {
+    const want = expected.body[key];
+    const got = actual.body[key];
+    if (want === got) continue;
+    if (typeof want !== 'string' || !/[\ud800-\udbff]$/.test(want) || want.slice(0, -1) !== got) return false;
+    differs = true;
+  }
+  return differs;
+}
+
+function main() {
+  const compared = [];
+  for (let index = 0; index < CASES; index += 1) {
+    const id = `c${index}`;
+    compared.push(random() < 0.6 ? envelopeCase(id) : { id, op: 'text', value: idLike() });
+  }
+  /* Inputs a lone surrogate would make unrepresentable are moved to the refused set. */
+  const representable = compared.filter(item => !containsLone(item));
+  const refusedJson = [
+    '{"id":"lone","op":"text","value":"\\ud800"}',
+    '{"id":"lone2","op":"envelope","facts":{"message":"x\\udc00"}}',
+    '{"id":', 'not json'
+  ];
+  const refusedCases = [
+    { id: 'u1', op: 'envelope', facts: { message: 42 } },
+    { id: 'u2', op: 'envelope', facts: { providerChanged: 'true' } },
+    { id: 'u3', op: 'envelope', facts: { code: ['NOT_FOUND'] } },
+    { id: 'u4', op: 'envelope', facts: {}, correlationId: 7 },
+    { id: 'u5', op: 'envelope' },
+    { id: 'u6', op: 'text', value: 1 },
+    { id: 'u7', op: 'unknown' },
+    { id: 'u8' }
+  ];
+  const input = [
+    ...representable.map(item => JSON.stringify(item)),
+    ...refusedCases.map(item => JSON.stringify(item)),
+    ...refusedJson
+  ].join('\n');
+
+  const started = process.hrtime.bigint();
+  const expected = representable.map(referenceAnswer);
+  const referenceMs = Number(process.hrtime.bigint() - started) / 1e6;
+  const nativeStarted = process.hrtime.bigint();
+  const run = spawnSync(NATIVE, [], { input: `${input}\n`, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 120000 });
+  const nativeMs = Number(process.hrtime.bigint() - nativeStarted) / 1e6;
+  if (run.error || run.status !== 0) {
+    console.error(`native run failed: ${run.error ? run.error.message : `exit ${run.status}`}\n${run.stderr}`);
+    process.exit(2);
+  }
+  const actual = run.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
+
+  const mismatches = [];
+  let divergences = 0;
+  representable.forEach((item, index) => {
+    const want = expected[index];
+    const got = actual[index];
+    if (JSON.stringify(canonical(want)) === JSON.stringify(canonical(got))) return;
+    if (got && splitPairDivergence(want, got)) {
+      divergences += 1;
+      return;
+    }
+    mismatches.push({ case: item, expected: want, actual: got });
+  });
+  const refusals = actual.slice(representable.length);
+  const wantRefusals = [
+    ...refusedCases.map(item => ({ id: item.id, error: 'InvalidCase' })),
+    ...refusedJson.map(() => ({ id: null, error: 'InvalidJson' }))
+  ];
+  const refusalMismatches = wantRefusals
+    .filter((want, index) => JSON.stringify(canonical(refusals[index])) !== JSON.stringify(canonical(want)));
+
+  const summary = {
+    reference: ['packages/contracts/src/api-envelope.ts', 'packages/contracts/src/ids.ts'],
+    seed: SEED,
+    cases: CASES,
+    compared: representable.length,
+    envelopeCases: representable.filter(item => item.op === 'envelope').length,
+    textCases: representable.filter(item => item.op === 'text').length,
+    movedToRefusedForLoneSurrogate: CASES - representable.length,
+    mismatches: mismatches.length,
+    namedDivergences: { 'utf16-truncation-splits-pair': divergences },
+    refusedExplicitly: refusals.length - refusalMismatches.length,
+    refusalsExpected: wantRefusals.length,
+    referenceMs: Math.round(referenceMs),
+    nativeMsIncludingSpawn: Math.round(nativeMs),
+    node: process.version
+  };
+  console.log(JSON.stringify(summary, null, 2));
+  for (const mismatch of mismatches.slice(0, 5)) console.error(JSON.stringify(mismatch));
+  for (const refusal of refusalMismatches) console.error(JSON.stringify({ refusalExpected: refusal }));
+  if (mismatches.length || refusalMismatches.length || actual.length !== representable.length + wantRefusals.length) process.exit(1);
+}
+
+main();

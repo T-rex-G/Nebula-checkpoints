@@ -1,7 +1,7 @@
 # Genesis NX-1: the native workspace builds with one pinned stable compiler.
 # Rust 1.100.1 is the current stable release (channel manifest dated 2026-11-27).
 # Changing it is a reviewed change: rebuild, re-run the full native gate and
-# record the new version in native/README.md.
+# record the new version in ADR-106 (docs/architecture/ARCHITECTURE_DECISIONS.md).
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"

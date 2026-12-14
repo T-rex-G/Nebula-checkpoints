@@ -2,7 +2,7 @@
 //!
 //! Every type and rule here is ported from `packages/contracts/src` and keeps
 //! that module's behaviour. The TypeScript modules remain the reference until a
-//! differential comparison (native/tools/nv-differential) shows the port gives
+//! differential comparison (native/differential/) shows the port gives
 //! the same answer on the same input; where JavaScript semantics cannot be
 //! reproduced (a lone UTF-16 surrogate), the difference is named in the item's
 //! documentation and in the differential report rather than hidden.

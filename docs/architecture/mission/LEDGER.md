@@ -4576,7 +4576,9 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - a default-deny account-mode route policy decides 189 routes from a recorded matrix;
   - `/account` is the entry;
   - the workspace page states only what is true.
-- **Licences:** `licenses.txt` carries Source Code Pro's own copyright, the DOMPurify election and the adapted Striped Waves notice. The font's Reserved Font Name question and the benchmark fixtures' origin go to the owner's licence review.
+- **Licences:** `licenses.txt` carries the DOMPurify election and the adapted Striped Waves notice.
+  - Source Code Pro is no longer served: its subsets would carry its Reserved Font Name, and no permission for them was established. A test now refuses any served font that names one.
+  - The 337 Uranus benchmark cases are recorded as written in this repository, commit by commit (NX0 reconciliation §8). None is replaced.
 - **Checks:** recorded in the pull request and the private handoff. The final gate covers unit, PostgreSQL 16 and 17, the compiled server, browser and native.
 - **Not done:**
   - NX-2 nodes N2.2 and N2.5;

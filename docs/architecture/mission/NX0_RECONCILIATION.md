@@ -292,19 +292,39 @@ Not run on the new runtimes, and left to Part A below:
 
 - A product SBOM is generated: `scripts/sbom.js` writes CycloneDX 1.5 for the npm and Cargo graphs, each component marked shipped or build-or-test, bound to the commit, both lock files and the artifact digests (NX-1R).
 - `licenses.txt` now carries what the packages' own files leave out (NX-2, `apps/web/licence-notices.mjs`, held by `test/licence-notices.test.js`):
-  - **Source Code Pro.** The font files' own copyright, "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’", read from each file's name table. Fontsource's licence file names Google Inc.
   - **DOMPurify.** It is taken under Apache-2.0, one of the two licences it offers (MPL-2.0 OR Apache-2.0).
   - **Adapted code.** Striped Waves by Sabo Sugi, adapted in `apps/web/src/visualizations/light-waves.ts`, with the author's MIT notice as the source keeps it. CodePen states that public pens are MIT licensed.
-- **Open for the owner's licence review:** the served Source Code Pro files are Fontsource's subsets under the font's name. Under OFL FAQ 2.6, subsetting is modification and normally does not allow a Reserved Font Name. This was already on main before NX-2, and no technical check settles it.
+- **Source Code Pro is no longer served.** Its files' own copyright reads "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’", and the files were Fontsource's subsets under that name. Under OFL FAQ 2.6, subsetting is modification, and a modified version may not use a reserved name without the holder's permission. No upstream permission covering these subsets was established, so the font was removed rather than its use argued:
+  - its `@font-face`, its place among the editor fonts, its package and its licence note are gone;
+  - a reader's kept choice of it falls back to the default editor font;
+  - `test/licence-notices.test.js` now fails if any file a stylesheet serves, or its package's licence, names a Reserved Font Name.
+
+  The remaining six served faces (Geist, Geist Mono, JetBrains Mono, Fira Code, DM Mono, IBM Plex Mono) name none in their files or packaged licences. IBM's own upstream Plex licence was not read here, so whether it reserves a name is unchecked.
 - **Platform packages.** The 24 locked platform packages not installed here are:
   - 15 MIT;
   - 9 MPL-2.0, all `lightningcss` build binaries marked dev.
 
   Their licences are read from the lock file.
-- **Benchmark fixtures.** The origin of `test/fixtures/uranus-benchmark/**` (337 cases) is recorded nowhere. A resemblance to an OWASP benchmark is no evidence of where they came from, and no provenance is claimed.
-  - They are test inputs: no page or bundle includes them, and nothing serves them.
-  - They sit in the public source tree.
-  - Before any wider distribution, establish their source and its terms, or replace them.
+- **Benchmark fixtures: written in this repository.** `test/fixtures/uranus-benchmark/**` holds 337 cases in 512 files (3,924 lines). Every file was added by one of six commits, each by the project's coding agent. Each commit's message describes its cases as written for the repair it made, mostly as paired unsafe and safe cases, some held out until after the repair:
+
+  | Commit | Cases | Files | What the commit says it wrote |
+  |---|---|---|---|
+  | `7ecd2ef3` | 138 | 151 | The first corpus, in six languages, each case stating in its own comments what must be found (`expect:`, `known-fp:`) |
+  | `5ff3958e` | 31 | 31 | Paired cases for context-specific sanitisers |
+  | `5770a8fb` | 84 | 158 | Paired cases for cross-function and cross-file flow, then held-out pairs written afterwards |
+  | `74a3aee3` | 39 | 97 | Ownership-check (ACC-002) pairs, then held-out pairs |
+  | `a0b15a83` | 14 | 44 | Ownership through a service layer, then held-out pairs |
+  | `12bc473f` | 31 | 31 | Each fix the external OWASP Benchmark run found, written first as an internal unsafe and safe case |
+
+  Later edits came from three commits (`12bc473f`, `a99f1e1b`, `b761f86a`), by the coding agents and the owner. The files carry:
+  - no licence, copyright, author or generator header;
+  - no upstream project name;
+  - only `example.com` addresses and one standard XML parser feature URI.
+
+  They average under eight lines and carry this repository's own `expect:` annotations, which `scripts/uranus-benchmark.js` reads. No generator produced them.
+  - **Classification:** first-party, written for this repository. No group is of unknown origin, so none is replaced, and the benchmark keeps its 337 cases and its figures.
+  - **Limit:** this rests on the repository's history and the files' content. A short snippet that matches public code by coincidence or memory cannot be excluded by inspection. This is no legal certification.
+- **The OWASP Benchmark itself is not distributed.** `scripts/uranus-owasp-benchmark.js` scores a local checkout of it, read as data and named in its header as not vendored because of its GPL licence. `test/fixtures/owasp-mini/**` (11 files, `12bc473f`) is a miniature in the Benchmark's file layout and names, written for `test/uranus-owasp-benchmark.test.js`. Its own CSV says "nothing here is taken from the Benchmark". Its files are 75 to 630 bytes, carry no Benchmark header, and hold one-statement cases. Only the layout, the test names and the CSV column header follow the Benchmark, so that the scorer can read it.
 - `package.json` is `"private": true` (NX-1R), so npm refuses to publish it, and it declares no licence.
 - The repository is public and carries no licence.
 

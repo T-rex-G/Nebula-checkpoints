@@ -11,19 +11,23 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
+  accountRoutePolicy, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
   maintenanceMode, retireLegacyCookies, securityHeaders, stagingAccess, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
+import { sendFailure } from '../http/errors.ts';
+import { ACCOUNT_ROUTE_TABLE } from './account-route-table.ts';
 import { describeStagingAccess } from '../platform/config/staging-access.ts';
 import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
-import { accountCookieName, accountSessionLineage, accountSessionValueIssued } from '../modules/identity-access/index.ts';
+import { accountCookieName, accountSessionLineage, accountSessionValueIssued, githubSignInClosedRefusal } from '../modules/identity-access/index.ts';
 import { createRequestAttribution } from './rate-attribution.ts';
 import type { Release, Settings } from './configuration.ts';
 import type { Core } from './core.ts';
 
 export function registerPipeline(app: Application, release: Release, settings: Settings, core: Core) {
   const { secrets, databaseConfigured } = settings;
+  /* Whether this deployment signs accounts in (NV_IDENTITY_PROVIDER): its API is the account's, and its pages lead to /account. */
+  const accountsSignIn = Boolean(core.accountSessions && core.accountVerifier);
   app.disable('x-powered-by');
   app.use(retireLegacyCookies(process.env));
   app.use(correlationId());
@@ -63,6 +67,19 @@ export function registerPipeline(app: Application, release: Release, settings: S
     } : null
   });
   app.use('/api', apiRateAdmission({ classify: rateAttribution.classify, counter: core.apiRateLimitStore, distributed: databaseConfigured }));
+  /*
+   * Account mode's route policy (NX-2 S1): where accounts sign in, every /api
+   * route is allowed through or refused here, counted by admission first and
+   * before the body is read, any guard runs or the database is asked; a route
+   * the table does not name is the API's 404. Open where accounts are off.
+   */
+  app.use('/api', accountRoutePolicy(accountsSignIn ? ACCOUNT_ROUTE_TABLE : null, {
+    'provider-session': res => res.status(401).json({ error: 'Not signed in', code: 'AUTH_REQUIRED' }),
+    'github-sign-in': res => sendFailure(res, githubSignInClosedRefusal()),
+    'github-app': res => res.status(404).json({ error: 'GitHub App authentication is not configured', code: 'GITHUB_APP_DISABLED' }),
+    oauth: res => res.status(404).json({ error: 'OAuth not configured' }),
+    'not-found': res => res.status(404).json({ error: 'Not found' })
+  }));
   /* Maintenance mode, read once at startup (http/pipeline/maintenance.ts says why). */
   const maintenance = maintenanceMode(process.env);
   /*
@@ -90,7 +107,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
   });
   registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
   app.use(jsonBody());
-  registerWebShellRoutes(app, { webBuild: release.webBuild });
+  registerWebShellRoutes(app, { webBuild: release.webBuild, accountEntry: accountsSignIn });
   app.use('/api', apiMaintenance(maintenance));
   /* The API answers only while the database it was verified against is ready (ADR-103). */
   app.use('/api', apiDatabaseReadiness({

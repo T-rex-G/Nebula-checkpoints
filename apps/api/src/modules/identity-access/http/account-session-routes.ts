@@ -4,13 +4,14 @@
  * Registered only when the deployment signs accounts in with an identity
  * provider (NV_IDENTITY_PROVIDER=clerk); otherwise none of these routes
  * exists. They stand behind the API pipeline like every other: same-origin,
- * rate admission and the JSON body limit apply before any of them runs.
+ * rate admission, the account route policy and the JSON body limit apply
+ * before any of them runs.
  *
  *   POST   /api/account/session         a provider session token for a session
  *   GET    /api/account                 who the session is, and its workspace
  *   DELETE /api/account/session         signs out
  *   GET    /api/workspaces/current      the session's workspace
- *   GET    /api/workspaces/:workspaceId a workspace the account is a member of
+ *   GET    /api/workspaces/:workspaceId the session's workspace, by its id
  *   GET    /api/account/keys            the keys the deployment trusts, by kid and thumbprint
  *
  * The session is a random value in an HTTP-only, same-site Strict cookie of
@@ -20,9 +21,13 @@
  * confirmation replaced while its session lives -- another tab's request,
  * sent before the confirmation's answer reached the browser -- and its answer
  * leaves the cookie alone, so it never makes the browser forget the value
- * that replaced it. Only a value that opens nothing at all is cleared. A
- * workspace the account is not a member of answers exactly as one that does
- * not exist.
+ * that replaced it. Only a value that opens nothing at all is cleared.
+ *
+ * The workspace a request acts in is the one the session's own row names,
+ * read once through the principal's membership (workspaceContext, NX-2 S1).
+ * Nothing the client sends chooses it: a path may name a workspace, and only
+ * the session's own is answered. Any other -- another account's, one that
+ * does not exist, an id in another spelling -- answers exactly alike.
  */
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import { member } from '../../../platform/values/fields.ts';
@@ -39,6 +44,8 @@ export const ACCOUNT_COOKIE = 'nv_account';
 export const ACCOUNT_COOKIE_SECURE = '__Host-nv_account';
 /* Where the guard leaves the session it admitted on the request. */
 export const ACCOUNT_SESSION = Symbol('account session');
+/* Where the workspace guard leaves the workspace the request acts in. */
+export const WORKSPACE_CONTEXT = Symbol('workspace context');
 /* The session cookie's name where cookies are marked Secure, and where they are not. */
 export const accountCookieName = (production: boolean): string => (production ? ACCOUNT_COOKIE_SECURE : ACCOUNT_COOKIE);
 
@@ -62,14 +69,99 @@ export interface AccountSessionRouteDeps {
   readonly admitSignIn: (req: Request, res: Response, verified: VerifiedClerkToken) => Promise<boolean>;
 }
 
-type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState };
+/* What the guards need: the session and membership reads, the cookie, and how to refuse. */
+export type AccountGuardDeps = Pick<AccountSessionRouteDeps, 'fail' | 'readCookie' | 'production' | 'sessionFor'> & {
+  readonly sessions: Pick<AccountSessions, 'session' | 'workspace'>;
+};
+
+/* The workspace a request acts in: the session's own, as its membership reads. */
+export interface WorkspaceContext {
+  readonly principalId: string;
+  readonly workspaceId: string;
+  readonly kind: string;
+  readonly role: string;
+  readonly createdAt: string;
+}
+
+type AccountRequest = Request & { [ACCOUNT_SESSION]?: AccountSessionState; [WORKSPACE_CONTEXT]?: WorkspaceContext };
 
 const refusal = (status: number, code: string, message: string) => Object.assign(new Error(message), { status, code });
 const SIGNED_OUT = () => refusal(401, 'ACCOUNT_SIGNED_OUT', 'Sign in to continue.');
 const REVERIFY = () => refusal(401, 'ACCOUNT_REVERIFY', 'Confirm your sign-in to continue.');
 const NOT_FOUND = () => refusal(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
 
-function workspaceBody(workspace: AccountWorkspace) {
+/* The workspace context the guard left on the request, or null where it did not admit it. */
+export function workspaceContextOf(req: Request): WorkspaceContext | null {
+  return (req as AccountRequest)[WORKSPACE_CONTEXT] ?? null;
+}
+
+/* The session cookie, with the attributes every account answer gives it. */
+function accountCookie(production: () => boolean) {
+  const name = (): string => accountCookieName(production());
+  const write = (res: Response, value: string, maxAge: number): void => {
+    const secure = production() ? '; Secure' : '';
+    res.append('Set-Cookie', `${name()}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
+  };
+  return { name, write, clear: (res: Response): void => write(res, '', 0) };
+}
+
+/*
+ * The account guards (NX-2 S1).
+ *
+ * accountSession admits the session the request's cookie opens: signed out
+ * (the cookie cleared when its value opens nothing), asked to verify again
+ * (the cookie kept), or admitted.
+ *
+ * workspaceContext admits the session the same way, then reads the membership
+ * of the workspace the session's row names, once, and leaves that workspace on
+ * the request. It reads no header, query, path or body. A session whose
+ * workspace it is no member of reads as a workspace that does not exist.
+ */
+export function createAccountGuards(deps: AccountGuardDeps): { readonly accountSession: RequestHandler; readonly workspaceContext: RequestHandler } {
+  const cookie = accountCookie(deps.production);
+  const sessionOf = (req: Request, value: string) => (deps.sessionFor ? deps.sessionFor(req, value) : deps.sessions.session(value));
+
+  const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const value = deps.readCookie(req, cookie.name());
+      const state = value ? await sessionOf(req, value) : null;
+      if (!state) {
+        if (value) cookie.clear(res);
+        deps.fail(res, SIGNED_OUT());
+        return;
+      }
+      if ('superseded' in state || !state.verified) {
+        deps.fail(res, REVERIFY());
+        return;
+      }
+      (req as AccountRequest)[ACCOUNT_SESSION] = state;
+      next();
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  };
+
+  const workspaceContext: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
+    void accountSession(req, res, async () => {
+      try {
+        const state = (req as AccountRequest)[ACCOUNT_SESSION];
+        if (!state) throw SIGNED_OUT();
+        const workspace = await deps.sessions.workspace(state.principalId, state.workspaceId);
+        if (!workspace) throw NOT_FOUND();
+        (req as AccountRequest)[WORKSPACE_CONTEXT] = Object.freeze({
+          principalId: state.principalId, workspaceId: workspace.workspaceId, kind: workspace.kind, role: workspace.role, createdAt: workspace.createdAt
+        });
+        next();
+      } catch (error) {
+        deps.fail(res, error);
+      }
+    });
+  };
+
+  return Object.freeze({ accountSession, workspaceContext });
+}
+
+function workspaceBody(workspace: Pick<AccountWorkspace, 'workspaceId' | 'kind' | 'role' | 'createdAt'>) {
   return { id: workspace.workspaceId, kind: workspace.kind, role: workspace.role, createdAt: workspace.createdAt };
 }
 
@@ -87,38 +179,17 @@ function accountBody(account: AccountView, session: { readonly expiresAt: string
 
 export function registerAccountSessionRoutes(app: Application, deps: AccountSessionRouteDeps): void {
   if (typeof deps.admitSignIn !== 'function') throw new TypeError('The account sign-in route needs its turn under the rate limit (ADR-105)');
-  const cookieName = () => accountCookieName(deps.production());
-  const sessionOf = (req: Request, value: string) => (deps.sessionFor ? deps.sessionFor(req, value) : deps.sessions.session(value));
-  function writeCookie(res: Response, value: string, maxAge: number): void {
-    const secure = deps.production() ? '; Secure' : '';
-    res.append('Set-Cookie', `${cookieName()}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`);
-  }
-  const clearCookie = (res: Response) => writeCookie(res, '', 0);
-
-  /* The session the request's cookie opens: signed out, asked to verify again, or admitted. */
-  const accountSession: RequestHandler = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const value = deps.readCookie(req, cookieName());
-      const state = value ? await sessionOf(req, value) : null;
-      if (!state) {
-        if (value) clearCookie(res);
-        deps.fail(res, SIGNED_OUT());
-        return;
-      }
-      if ('superseded' in state || !state.verified) {
-        deps.fail(res, REVERIFY());
-        return;
-      }
-      (req as AccountRequest)[ACCOUNT_SESSION] = state;
-      next();
-    } catch (error) {
-      deps.fail(res, error);
-    }
-  };
+  const cookie = accountCookie(deps.production);
+  const { accountSession, workspaceContext } = createAccountGuards(deps);
   const admitted = (req: Request): AccountSessionState => {
     const state = (req as AccountRequest)[ACCOUNT_SESSION];
     if (!state) throw SIGNED_OUT();
     return state;
+  };
+  const acting = (req: Request): WorkspaceContext => {
+    const context = workspaceContextOf(req);
+    if (!context) throw SIGNED_OUT();
+    return context;
   };
 
   app.post('/api/account/session', async (req: Request, res: Response) => {
@@ -137,8 +208,8 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
         return;
       }
       if (!(await deps.admitSignIn(req, res, verified))) return;
-      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, cookieName()) });
-      writeCookie(res, signedIn.sessionValue, Math.max(1, Math.ceil((Date.parse(signedIn.expiresAt) - Date.now()) / 1000)));
+      const signedIn = await deps.sessions.signIn({ signIn: verified, token: supplied, presented: deps.readCookie(req, cookie.name()) });
+      cookie.write(res, signedIn.sessionValue, Math.max(1, Math.ceil((Date.parse(signedIn.expiresAt) - Date.now()) / 1000)));
       res.json(accountBody(signedIn.account, { ...signedIn, providerSession: verified.providerSession }));
     } catch (error) {
       const code = String(member(error, 'code') || '');
@@ -161,8 +232,8 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   /* Signing out needs no live session: one whose value was replaced since, or that asks to be confirmed, is ended all the same, and the cookie goes either way. */
   app.delete('/api/account/session', async (req: Request, res: Response) => {
     try {
-      await deps.sessions.signOut(deps.readCookie(req, cookieName()));
-      clearCookie(res);
+      await deps.sessions.signOut(deps.readCookie(req, cookie.name()));
+      cookie.clear(res);
       res.status(204).end();
     } catch (error) {
       deps.fail(res, error);
@@ -182,23 +253,20 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
     res.json({ issuer: deps.verifier.issuer, keys: deps.verifier.trustSet.map(key => ({ kid: key.kid, thumbprint: key.thumbprint })) });
   });
 
-  app.get('/api/workspaces/current', accountSession, async (req: Request, res: Response) => {
+  app.get('/api/workspaces/current', workspaceContext, (req: Request, res: Response) => {
     try {
-      const state = admitted(req);
-      const workspace = await deps.sessions.workspace(state.principalId, state.workspaceId);
-      if (!workspace) throw NOT_FOUND();
-      res.json({ workspace: workspaceBody(workspace) });
+      res.json({ workspace: workspaceBody(acting(req)) });
     } catch (error) {
       deps.fail(res, error);
     }
   });
 
-  app.get('/api/workspaces/:workspaceId', accountSession, async (req: Request, res: Response) => {
+  /* The path names a workspace; only the session's own is answered, compared as the database writes its id. */
+  app.get('/api/workspaces/:workspaceId', workspaceContext, (req: Request, res: Response) => {
     try {
-      const state = admitted(req);
-      const workspace = await deps.sessions.workspace(state.principalId, req.params.workspaceId);
-      if (!workspace) throw NOT_FOUND();
-      res.json({ workspace: workspaceBody(workspace) });
+      const context = acting(req);
+      if (req.params.workspaceId !== context.workspaceId) throw NOT_FOUND();
+      res.json({ workspace: workspaceBody(context) });
     } catch (error) {
       deps.fail(res, error);
     }

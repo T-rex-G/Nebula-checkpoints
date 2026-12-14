@@ -1,0 +1,233 @@
+/*
+ * The account-mode route table (NX-2 S1): one decision for every /api route
+ * the server registers, applied by http/pipeline/account-route-policy.ts where
+ * accounts sign in. A refusal is the answer the route itself gave there before
+ * the table existed, recorded route by route through the real server
+ * (test/oracles/account-negative-matrix.json), so an old client reads the same
+ * answer, now given before the body is read.
+ *
+ * test/account-route-policy.test.js holds the table to the route inventory: a
+ * route added without a decision, or a decision left for a route that is
+ * gone, fails it. Nothing here grants anything: an allowed route still runs
+ * its own guards.
+ */
+import type { AccountRouteDecision, AccountRouteMethod, AccountRouteRule } from '../http/pipeline/index.ts';
+
+const rules = (decision: AccountRouteDecision, routes: readonly (readonly [AccountRouteMethod, string])[]): AccountRouteRule[] =>
+  routes.map(([method, path]) => Object.freeze({ method, path, decision }));
+
+export const ACCOUNT_ROUTE_TABLE: readonly AccountRouteRule[] = Object.freeze([
+  /* The account's own surface (G1a): its sign-in, its session and workspace, and the trust set the operator's monitor reads. */
+  ...rules('allow', [
+    ['POST', '/api/account/session'],
+    ['DELETE', '/api/account/session'],
+    ['GET', '/api/account'],
+    ['GET', '/api/account/keys'],
+    ['GET', '/api/workspaces/current'],
+    ['GET', '/api/workspaces/:workspaceId']
+  ]),
+  /* What a page reads before anyone signs in: the deployment's configuration, capabilities, version and alpha status. */
+  ...rules('allow', [
+    ['GET', '/api/config'],
+    ['GET', '/api/capabilities'],
+    ['GET', '/api/version'],
+    ['GET', '/api/alpha/status']
+  ]),
+  /* Inert where accounts sign in: the OAuth callback returns to the page saying sign-in is unavailable and exchanges nothing; ending an alpha session only clears its cookie. */
+  ...rules('allow', [
+    ['GET', '/api/oauth/callback'],
+    ['POST', '/api/alpha/end']
+  ]),
+  /* GitHub sign-in with a token: closed, and it says where to sign in instead. */
+  ...rules('github-sign-in', [
+    ['POST', '/api/login']
+  ]),
+  /* The GitHub App flow: closed where accounts sign in until it is re-anchored on the workspace (N4.2). */
+  ...rules('github-app', [
+    ['POST', '/api/github-app/connect'],
+    ['GET', '/api/github-app/oauth/callback'],
+    ['GET', '/api/github-app/setup'],
+    ['POST', '/api/github-app/refresh']
+  ]),
+  /* GitHub's OAuth app: not configured where accounts sign in. */
+  ...rules('oauth', [
+    ['GET', '/api/oauth/login']
+  ]),
+  /* The invitation alpha: config refuses it alongside accounts. */
+  ...rules('not-found', [
+    ['POST', '/api/alpha/redeem'],
+    ['GET', '/api/alpha/privacy'],
+    ['POST', '/api/alpha/feedback'],
+    ['POST', '/api/alpha/delete']
+  ]),
+  /* Every route behind a GitHub session, in registration order: no GitHub session can exist where accounts sign in. */
+  ...rules('provider-session', [
+    ['GET', '/api/accounts'],
+    ['POST', '/api/accounts/switch-idx'],
+    ['POST', '/api/accounts/remove'],
+    ['POST', '/api/accounts/switch'],
+    ['GET', '/api/account/capabilities'],
+    ['GET', '/api/github-app/status'],
+    ['POST', '/api/github-app/disconnect'],
+    ['GET', '/api/security/scanner-status'],
+    ['GET', '/api/security/csrf'],
+    ['POST', '/api/security/step-up'],
+    ['POST', '/api/logout'],
+    ['POST', '/api/alpha/providers/disconnect-all'],
+    ['GET', '/api/me'],
+    ['GET', '/api/rate'],
+    ['GET', '/api/workspace/posture'],
+    ['GET', '/api/workspace/security-posture'],
+    ['GET', '/api/workspace/findings'],
+    ['GET', '/api/repo/:owner/:repo/codeowners'],
+    ['GET', '/api/repo/:owner/:repo/governance/templates'],
+    ['GET', '/api/repo/:owner/:repo/governance/templates/:templateId'],
+    ['POST', '/api/repo/:owner/:repo/governance/baselines/generate'],
+    ['GET', '/api/repo/:owner/:repo/governance/digital-twin'],
+    ['GET', '/api/repo/:owner/:repo/governance/notifications/preferences'],
+    ['PUT', '/api/repo/:owner/:repo/governance/notifications/preferences'],
+    ['GET', '/api/repo/:owner/:repo/governance/notifications'],
+    ['POST', '/api/repo/:owner/:repo/governance/notifications/read'],
+    ['GET', '/api/repo/:owner/:repo/governance/webhooks'],
+    ['POST', '/api/repo/:owner/:repo/governance/webhooks'],
+    ['PATCH', '/api/repo/:owner/:repo/governance/webhooks/:webhookId'],
+    ['POST', '/api/repo/:owner/:repo/governance/webhooks/:webhookId/rotate-secret'],
+    ['DELETE', '/api/repo/:owner/:repo/governance/webhooks/:webhookId'],
+    ['GET', '/api/repo/:owner/:repo/governance/webhooks/:webhookId/deliveries'],
+    ['GET', '/api/repo/:owner/:repo/governance/exports'],
+    ['POST', '/api/repo/:owner/:repo/governance/exports'],
+    ['GET', '/api/repo/:owner/:repo/governance/exports/:exportId/verify'],
+    ['GET', '/api/repo/:owner/:repo/governance/exports/:exportId'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies'],
+    ['GET', '/api/repo/:owner/:repo/governance/decisions/verify'],
+    ['GET', '/api/repo/:owner/:repo/governance/decisions'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/validate'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId'],
+    ['PATCH', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId/validate'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId/submit'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/versions'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/simulate'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/review'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/reviewers/me'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/decisions'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/exceptions'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/exceptions'],
+    ['GET', '/api/repo/:owner/:repo/governance/exceptions/:exceptionId'],
+    ['POST', '/api/repo/:owner/:repo/governance/exceptions/:exceptionId/decision'],
+    ['POST', '/api/repo/:owner/:repo/exposure/scans'],
+    ['GET', '/api/repo/:owner/:repo/exposure/scans/:scanId'],
+    ['GET', '/api/repo/:owner/:repo/exposure/scans'],
+    ['POST', '/api/repo/:owner/:repo/exposure/clear'],
+    ['POST', '/api/repo/:owner/:repo/exposure/scans/:scanId/cancel'],
+    ['GET', '/api/repo/:owner/:repo/exposure/findings'],
+    ['GET', '/api/repo/:owner/:repo/exposure/scans/:scanId/observations'],
+    ['POST', '/api/repo/:owner/:repo/exposure/findings/:fingerprint/verify'],
+    ['GET', '/api/repo/:owner/:repo/exposure/findings/:fingerprint/verifications'],
+    ['POST', '/api/repo/:owner/:repo/exposure/findings/:fingerprint/probe-readability'],
+    ['GET', '/api/repo/:owner/:repo/exposure/findings/:fingerprint/readability-probes'],
+    ['POST', '/api/repo/:owner/:repo/exposure/findings/:fingerprint/accept-risk'],
+    ['POST', '/api/repo/:owner/:repo/governance/exceptions/:exceptionId/revoke'],
+    ['GET', '/api/repo/:owner/:repo/governance/policies/:policyId/activations'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/activate'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/rollback'],
+    ['GET', '/api/repo/:owner/:repo/governance/archive'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/deactivate'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/archive'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/restore'],
+    ['DELETE', '/api/repo/:owner/:repo/governance/policies/:policyId/drafts/:draftId'],
+    ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/withdraw'],
+    ['POST', '/api/repo/:owner/:repo/governance/reset'],
+    ['GET', '/api/repos'],
+    ['POST', '/api/repos'],
+    ['GET', '/api/repo/:owner/:repo'],
+    ['DELETE', '/api/repo/:owner/:repo'],
+    ['GET', '/api/repo/:owner/:repo/zip'],
+    ['POST', '/api/repo/:owner/:repo/branches'],
+    ['DELETE', '/api/repo/:owner/:repo/branches/:name'],
+    ['GET', '/api/repo/:owner/:repo/compare'],
+    ['GET', '/api/repo/:owner/:repo/tree'],
+    ['GET', '/api/repo/:owner/:repo/files'],
+    ['GET', '/api/repo/:owner/:repo/file'],
+    ['GET', '/api/repo/:owner/:repo/raw'],
+    ['PUT', '/api/repo/:owner/:repo/file'],
+    ['DELETE', '/api/repo/:owner/:repo/file'],
+    ['POST', '/api/repo/:owner/:repo/rename'],
+    ['POST', '/api/repo/:owner/:repo/batch'],
+    ['GET', '/api/repo/:owner/:repo/commits'],
+    ['GET', '/api/repo/:owner/:repo/commit/:sha'],
+    ['POST', '/api/repo/:owner/:repo/revert'],
+    ['POST', '/api/repo/:owner/:repo/restore'],
+    ['POST', '/api/repo/:owner/:repo/restore-paths'],
+    ['GET', '/api/repo/:owner/:repo/snapshot'],
+    ['POST', '/api/repo/:owner/:repo/reset'],
+    ['GET', '/api/repo/:owner/:repo/search'],
+    ['GET', '/api/repo/:owner/:repo/pulls'],
+    ['GET', '/api/repo/:owner/:repo/pulls/:num'],
+    ['POST', '/api/repo/:owner/:repo/pulls'],
+    ['PUT', '/api/repo/:owner/:repo/pulls/:num/merge'],
+    ['GET', '/api/repo/:owner/:repo/issues'],
+    ['GET', '/api/repo/:owner/:repo/issues/:num'],
+    ['POST', '/api/repo/:owner/:repo/issues'],
+    ['POST', '/api/repo/:owner/:repo/issues/:num/comments'],
+    ['PATCH', '/api/repo/:owner/:repo/issues/:num'],
+    ['GET', '/api/notifications'],
+    ['GET', '/api/repo/:owner/:repo/star'],
+    ['PUT', '/api/repo/:owner/:repo/star'],
+    ['DELETE', '/api/repo/:owner/:repo/star'],
+    ['POST', '/api/repo/:owner/:repo/pulls/:num/reviews'],
+    ['GET', '/api/repo/:owner/:repo/actions/:runId/jobs'],
+    ['POST', '/api/repo/:owner/:repo/actions/:runId/rerun'],
+    ['GET', '/api/search'],
+    ['GET', '/api/repo/:owner/:repo/actions'],
+    ['GET', '/api/repo/:owner/:repo/releases'],
+    ['POST', '/api/repo/:owner/:repo/releases'],
+    ['POST', '/api/repo/:owner/:repo/blob'],
+    ['POST', '/api/repo/:owner/:repo/upload'],
+    ['POST', '/api/repo/:owner/:repo/move-dir'],
+    ['GET', '/api/safety'],
+    ['POST', '/api/safety'],
+    ['GET', '/api/repo/:owner/:repo/refs-snapshot'],
+    ['POST', '/api/repo/:owner/:repo/snapshot-compare'],
+    ['POST', '/api/repo/:owner/:repo/restore-preview'],
+    ['POST', '/api/repo/:owner/:repo/signed-snapshot'],
+    ['POST', '/api/repo/:owner/:repo/emergency-manifest'],
+    ['GET', '/api/repo/:owner/:repo/signed-snapshots'],
+    ['POST', '/api/repo/:owner/:repo/restore-refs'],
+    ['GET', '/api/repo/:owner/:repo/activity'],
+    ['GET', '/api/activity/recent'],
+    ['GET', '/api/repo/:owner/:repo/access-surface'],
+    ['GET', '/api/repo/:owner/:repo/code-audit'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/history'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/history/:auditId'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/watch'],
+    ['POST', '/api/repo/:owner/:repo/code-audit/history/clear'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/triage'],
+    ['POST', '/api/repo/:owner/:repo/code-audit/findings/:findingId/triage'],
+    ['POST', '/api/repo/:owner/:repo/code-audit/findings/:findingId/reopen'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/findings/:findingId/triage-events'],
+    ['POST', '/api/code-audit/score'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/metrics'],
+    ['GET', '/api/repo/:owner/:repo/code-audit/gate'],
+    ['GET', '/api/site-rendered/status'],
+    ['POST', '/api/site-rendered'],
+    ['GET', '/api/site-rendered'],
+    ['DELETE', '/api/site-rendered'],
+    ['GET', '/api/site-check'],
+    ['GET', '/api/repo/:owner/:repo/site-check'],
+    ['GET', '/api/repo/:owner/:repo/branch-protection'],
+    ['GET', '/api/repo/:owner/:repo/audit-deps'],
+    ['GET', '/api/repo/:owner/:repo/live-events/status'],
+    ['POST', '/api/repo/:owner/:repo/live-events/connect'],
+    ['DELETE', '/api/repo/:owner/:repo/live-events'],
+    ['GET', '/api/repo/:owner/:repo/intelligence/events'],
+    ['GET', '/api/repo/:owner/:repo/live-events/stream'],
+    ['GET', '/api/repo/:owner/:repo/evidence'],
+    ['GET', '/api/security/sessions'],
+    ['POST', '/api/security/revoke-others']
+  ])
+]);

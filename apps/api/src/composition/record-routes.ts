@@ -83,6 +83,6 @@ export function registerRepositoryRecords(app: Application, release: Release, se
     product: PRODUCT_NAME, releaseTreeSha256: release.releaseTreeSha256, servedAssetsSha256: release.webBuild.servedAssetsSha256,
     serverRuntime: { mode: release.runtime.mode, buildSha256: release.runtime.buildSha256 }
   });
-  registerShellFallback(app, { webBuild: release.webBuild });
+  registerShellFallback(app, { webBuild: release.webBuild, accountEntry: Boolean(core.accountSessions && core.accountVerifier) });
   return { jobs: { site: parallax.site, rendered: parallax.rendered } };
 }

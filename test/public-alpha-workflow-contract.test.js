@@ -643,15 +643,25 @@ assert(!browserInstaller.includes('install --with-deps "'), "apt must not run un
  * runners its signed index and the refresh failed every attempt. Exclusion is
  * all it is: no verification option is relaxed in either provisioning script.
  */
-assert(/^sudo rm -f [^\n]*google-chrome\.list[^\n]*\\\n\s+[^\n#]*microsoft-prod\.list/m.test(browserInstaller.split('bounded 3')[0]),
-  'the unused Google and Microsoft repositories must be excluded before the index refresh');
+const exclusion = /^sudo rm -f ((?:[^\n]*\\\n)*[^\n]*)$/m.exec(browserInstaller.split('bounded 3')[0]);
+for (const listed of ['google-chrome.list', 'google-chrome.sources', 'microsoft-prod.list', 'microsoft-prod.sources']) {
+  assert(exclusion && exclusion[1].split(/\s+/).includes(`/etc/apt/sources.list.d/${listed}`),
+    `the unused ${listed} must be excluded before the index refresh, in its one-line and its deb822 form`);
+}
 const postgresInstaller = fs.readFileSync(path.join(__dirname, '..', 'ci', 'install-postgres-client.sh'), 'utf8');
-for (const weakening of ['trusted=yes', 'allow-insecure', 'AllowDowngradeToInsecureRepositories', 'allow-unauthenticated', 'Check-Valid-Until']) {
-  assert(!browserInstaller.includes(weakening) && !postgresInstaller.includes(weakening),
+/*
+ * Compared with case, punctuation and spacing folded away, so a command-line
+ * flag (--allow-unauthenticated), its configuration key
+ * (APT::Get::AllowUnauthenticated) and an apt.conf line all read the same.
+ */
+const folded = text => text.toLowerCase().replace(/[^a-z0-9=]/g, '');
+for (const weakening of ['trusted=yes', 'allowinsecure', 'allowdowngradetoinsecure', 'allowunauthenticated', 'allowweak',
+  'checkvaliduntil', 'forceyes', 'verifypeer', 'verifyhost', 'nocheckcertificate']) {
+  assert(!folded(browserInstaller).includes(weakening) && !folded(postgresInstaller).includes(weakening),
     `provisioning must not relax apt verification (${weakening})`);
 }
-assert(/apt-get update -qq --error-on=any \\\n\s+-o Dir::Etc::SourceList=\/etc\/apt\/sources\.list\.d\/nebulavisory-pgdg\.list/.test(postgresInstaller),
-  "the PostgreSQL client's refresh must be its own repository's, with every failure of it fatal");
+assert(/\n\s+pgdg_only="\$\(mktemp -d\)"\n\s+sudo apt-get update -qq --error-on=any \\\n\s+-o Dir::Etc::SourceList=\/etc\/apt\/sources\.list\.d\/nebulavisory-pgdg\.list \\\n\s+-o Dir::Etc::SourceParts="\$\{pgdg_only\}" -o APT::Get::List-Cleanup=0\n/.test(postgresInstaller),
+  "the PostgreSQL client's refresh must read its own repository only (an empty parts directory), keep the other indexes, and fail on any error of its own");
 assert(postgresInstaller.includes('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8') && postgresInstaller.includes('signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg'),
   "the PostgreSQL repository must stay pinned to its signing key's fingerprint");
 assert(automated.includes('bash ci/install-browser.sh chromium webkit'),

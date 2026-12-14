@@ -1561,3 +1561,108 @@ No id, role, accessible name or data attribute of any control changed. The walk 
 - **Held by tests.** `test/rate-admission-server.test.js` (PostgreSQL, two instances, synthetic accounts and addresses): 35 checks, one of the first thirty holding before this decision. `test/rate-limit-store-postgres.test.js` (PostgreSQL): exact limits under 600 and 1,000 concurrent requests from two pools, 2,000 requests of cross traffic without a deadlock or a lost count, the aggregate counting only what callers admitted, windows on the database's clock, overflow and a held row refusing. `test/rate-limit-server-contract.test.js`: the step's ordering, memory, deferral and failures with a recording counter. `test/rate-attribution.test.js`, `test/rate-limit-network.test.js`, `test/rate-limit-store.test.js`, `test/rate-limit-identity.test.js`, `test/pulsar-webhook-intake.test.js`, `test/account-session-routes.test.js`, `test/account-session-server.test.js`.
 - **Cost.** One statement a request as before; an account request on an account route seven statements as before, one more read on other routes; a sign-in attempt whose token does not verify none, where it cost one. Measured locally, a fraction of a millisecond at the median.
 - **What it leaves.** Where GitHub signs people in, a sealed session is counted as itself even after its database row is gone, and each new GitHub sign-in is a new session, so a GitHub account with several sessions has several allowances -- bounded by its network's aggregate, closed where accounts sign in, and left for that sign-in's retirement. The local bounds are per instance by design; the limits are not.
+
+## ADR-106 — Native code earns a behaviour by differential proof beside its TypeScript reference, and holds no authority until the owner moves it
+
+**Status:** Genesis NX-1. A local candidate only: it is not pushed, not wired into CI, not deployed, and grants nothing. The owner decides where it is published, whether CI runs it, and any later move of authority. Recorded with the NX-0 reconciliation in `docs/architecture/mission/NX0_RECONCILIATION.md` and `NX0_LEDGER.json`.
+
+**Context:** The constitution places new authority in Rust, but only after a behaviour is proven, and only one behaviour at a time. The TypeScript service stays the reference: a port is right only when it gives the reference's answer to the same input.
+
+The first slice is CODEOWNERS evaluation (`packages/contracts/src/codeowners.ts`), because it is:
+- read-only, with no clock and no provider call;
+- already a contract shared by the server and the page;
+- exposed to hostile input.
+
+The reference matches with backtracking regular expressions. A 256 KiB file of stars or question marks costs it seconds, or more than two minutes.
+
+**Decision -- the workspace:**
+
+- **One virtual Cargo workspace** at the repository root, with members under `native/`:
+  - `nv-contracts`: the public error envelope (version 2) and identifier formats.
+  - `nv-codeowners`: the slice.
+  - `nv-control-plane`: a loopback service.
+- **The build.**
+  - The compiler is pinned in `rust-toolchain.toml` (Rust 1.100.1, edition 2024, resolver 3).
+  - Every dependency is an exact `=` version from crates.io, `Cargo.lock` is committed, and every gate runs `--locked`.
+  - Crates are `publish = false` and declare no licence; licensing is the owner's decision.
+- **The lints.** `unsafe_code` is forbidden. Clippy denies `all`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects` and `as_conversions`.
+- **The dependency policy** (`deny.toml`):
+  - admits only permissive licences and crates.io sources;
+  - fails on yanked versions and reports unmaintained crates across the whole graph;
+  - bans `openssl`, `openssl-sys` and `native-tls`, so rustls is the only TLS stack.
+
+**Decision -- the slice (`nv-codeowners`):**
+
+- **Same answers as the reference.** It parses, serializes, revives and answers owners exactly as the reference does: the last matching rule wins, and anchoring, directories, `*`, `**`, `?`, escapes and skipped lines all follow the reference. Whitespace, trimming and line splitting count UTF-16 code units, as JavaScript does.
+- **Linear-time matching.** A pattern compiles to a bit-parallel automaton. Its cost, words × path units, is known before any work. A required-literal and minimum-length prefilter answers most non-matches at once.
+- **The reference's bounds:** 2,000 rules, 512 UTF-16 units a pattern, 20 owners a rule.
+- **One named divergence.** Reviving a pattern longer than 512 units is refused (`PatternTooLong`), where the reference would compile it.
+- **Malformed input.** A text with a lone UTF-16 surrogate cannot cross the native JSON boundary and is refused as malformed.
+- **The contract version stays 1**, because the wire shape is unchanged. The TypeScript constant is read nowhere else. The native service checks each request against its own copy.
+
+**Decision -- the reference was wrong once, and was fixed first:**
+
+- In the reference, an escaped `\*` or `\?` became a regular-expression quantifier. `\*.js` threw "Nothing to repeat", and the whole evaluate endpoint failed.
+- `escapeRegex` now escapes both characters, and `test/codeowners.test.js` pins the fix.
+- The native port was then held to the corrected reference.
+
+**Decision -- the service (`nv-control-plane`):**
+
+- **Loopback only.** `NV_NATIVE_LISTEN` must be a loopback address; any other is refused at start.
+- **Routes:** `GET /healthz`, `GET /api/native/v1/version` and `POST /api/native/v1/codeowners/evaluate`.
+- **Bounds, each refused with its own status and code:**
+  - a 2 MiB body;
+  - 256 KiB of CODEOWNERS text;
+  - 100 paths;
+  - 1,024 units a path;
+  - an unsupported contract version;
+  - unknown fields;
+  - an evaluation budget of 2^26 word-steps, refused before any work;
+  - 2 evaluation slots (503 when full);
+  - 64 concurrent requests;
+  - a 10 s timeout.
+- **Refusals** use the ported public error body.
+- **No authority.** The service holds no session, tenant, provider or database write authority, and no TypeScript route calls it.
+
+**Decision -- proof:**
+
+- **CODEOWNERS** (`native/differential/codeowners.cjs`):
+  - A seeded synthetic corpus plus 30 handmade cases goes to the reference and to the native evaluator. The answers are compared as canonical JSON.
+  - On each of three seeds: 0 differences over 50,030 cases and 300,114 paths.
+  - 148 cases are kept as an ASCII golden file that `cargo test` replays. The harness also checks that file against the reference.
+- **Contracts** (`native/differential/contracts.cjs`), the same comparison for `publicErrorBody` and every identifier format:
+  - On each of three seeds: 0 differences over 100,000 cases.
+  - One named divergence is counted: a 300-unit cut inside a surrogate pair. The reference keeps a lone high surrogate; native keeps neither half.
+  - Twelve malformed or unsupported inputs must each be refused explicitly.
+  - Five deliberate mutations of the port were each caught: the text bound, a credential pattern and three whitespace characters.
+- **Other tests.** Property tests run 3 × 2,000 cases. HTTP tests cover every bound and the refusal of malformed input.
+
+**Measurements** (4 vCPU, local; reproduced by `native/differential/codeowners-bench.cjs` and `control-plane-load.cjs`):
+
+- **A typical file** (200 rules, 100 paths): native parses in about 0.25 ms, against 0.8–1.5 ms for the reference. It uses 2.4 MB resident, against about 62 MB. Matching is comparable.
+- **Hostile files:**
+  - A 256 KiB file of stars takes the reference more than 120 s; native answers in under 1 ms (prefilter).
+  - Question marks take the reference about 1.1 s; native takes about 1 ms.
+  - The unfiltered worst case is bounded by the 2^26 budget, about 0.8 s.
+- **The service:** it starts in 14–17 ms and idles at about 4 MB. It answers a typical request in 1.5 ms at the median with one client, and exits 0 on SIGTERM.
+
+**Instead of:**
+
+- **A regular-expression engine for patterns.** It passed the differential, but parsed ten times slower and used 276 MB on a hostile file.
+- **Wiring the service into the TypeScript request path now.** That would create a second authority before parity exists for sessions, tenancy or admission.
+- **Copying the TypeScript bounds silently.** The divergences are named instead.
+
+**Consequence:**
+
+- **Held by:**
+  - `cargo fmt --all --check`;
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`;
+  - `cargo test --locked --workspace`;
+  - `cargo deny --locked check`;
+  - both differential scripts.
+
+  None of these runs in CI yet: where native CI runs, and at what cost, is the owner's decision.
+- **What it leaves:**
+  - The TypeScript reference still answers every product request.
+  - Moving CODEOWNERS evaluation behind the native service is a later, owner-gated step. It needs its own shadow comparison on real traffic shapes.
+  - Changing the toolchain pin is a reviewed change, recorded here.

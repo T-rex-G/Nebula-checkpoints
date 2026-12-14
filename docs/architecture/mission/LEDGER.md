@@ -4529,3 +4529,29 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   4. **`check:deployment` has the purpose `maintenance`:** the candidate's digests, maintenance in `/healthz` and `/readyz`, and a closed API. It cannot pass on an open deployment, nor the other purposes on a closed one.
 - **What it did not do.** Maintenance does not stop the service's own housekeeping; a database nothing writes to needs the service suspended. The deployment check behind the switch does not read the database's migration.
 - **Checks.** `test/maintenance-mode.test.js` on the real server, `test/http-pipeline.test.js`, `test/deployment-readiness.test.js` and the two Blueprint contract tests, with mutants over each rule; the gates of M10 again.
+
+### NX-0 / NX-1 — Genesis reconciliation and the native foundation (local candidate)
+
+- **Baseline:** `f9eebcbf`, the PR #87 merge.
+- **Reconciled** ([NX0_RECONCILIATION.md](NX0_RECONCILIATION.md), [NX0_LEDGER.json](NX0_LEDGER.json)):
+  - 28 obligations;
+  - 361 retain/retire/refactor/defer rows;
+  - the provider/session coupling;
+  - the NX-2/3/4 order;
+  - the runtime bridge;
+  - the CI root cause;
+  - licences.
+- **Built.**
+  1. **The CODEOWNERS reference fixed first:** an escaped `\*` or `\?` is a literal.
+  2. **A Cargo workspace under `native/`,** with a pinned toolchain and a dependency policy: `nv-contracts`, `nv-codeowners`, and a loopback-only `nv-control-plane` (ADR-106).
+  3. **Two differential harnesses** against the TypeScript reference.
+  4. **The CI apt fix:** the unused Microsoft source is dropped, and the PGDG refresh is scoped to its own list.
+- **What it did not do.**
+  - Nothing is pushed, deployed or wired into CI.
+  - The Node pin is unchanged. 22.24.0 and 26.15.0 were qualified locally, apart from the browser suites.
+  - The continuity record is not restated; that is the owner's.
+- **Checks.**
+  - `cargo fmt`, clippy, test and deny.
+  - Both differentials, over three seeds: 0 differences outside the named divergences.
+  - Mutation checks of the contracts harness and of the workflow contract.
+  - On 22.23.5, 22.24.0 and 26.15.0: the retained unit and PostgreSQL gates, the compiled server, and the web-build determinism check.

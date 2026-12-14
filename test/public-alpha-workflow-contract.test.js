@@ -637,6 +637,23 @@ assert(/bounded \d+ \d+ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -
   'the packages must be fetched, bounded and retried, before dpkg installs them');
 assert(/npx playwright install-deps --dry-run "\$\{browsers\[@\]\}"\n$/.test(browserInstaller), "the install must end with Playwright's dry run reporting nothing missing");
 assert(!browserInstaller.includes('install --with-deps "'), "apt must not run under Playwright's installer, which bounds nothing");
+/*
+ * The runner's unused third-party repositories are excluded by name before the
+ * index refresh, Microsoft's with Google's: on 13 December Microsoft refused two
+ * runners its signed index and the refresh failed every attempt. Exclusion is
+ * all it is: no verification option is relaxed in either provisioning script.
+ */
+assert(/^sudo rm -f [^\n]*google-chrome\.list[^\n]*\\\n\s+[^\n#]*microsoft-prod\.list/m.test(browserInstaller.split('bounded 3')[0]),
+  'the unused Google and Microsoft repositories must be excluded before the index refresh');
+const postgresInstaller = fs.readFileSync(path.join(__dirname, '..', 'ci', 'install-postgres-client.sh'), 'utf8');
+for (const weakening of ['trusted=yes', 'allow-insecure', 'AllowDowngradeToInsecureRepositories', 'allow-unauthenticated', 'Check-Valid-Until']) {
+  assert(!browserInstaller.includes(weakening) && !postgresInstaller.includes(weakening),
+    `provisioning must not relax apt verification (${weakening})`);
+}
+assert(/apt-get update -qq --error-on=any \\\n\s+-o Dir::Etc::SourceList=\/etc\/apt\/sources\.list\.d\/nebulavisory-pgdg\.list/.test(postgresInstaller),
+  "the PostgreSQL client's refresh must be its own repository's, with every failure of it fatal");
+assert(postgresInstaller.includes('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8') && postgresInstaller.includes('signed-by=/etc/apt/keyrings/nebulavisory-pgdg.gpg'),
+  "the PostgreSQL repository must stay pinned to its signing key's fingerprint");
 assert(automated.includes('bash ci/install-browser.sh chromium webkit'),
   'the extracted candidate must have both browsers for the real integration gate');
 assert(!browserInstaller.includes('PLAYWRIGHT_BROWSERS_PATH='),

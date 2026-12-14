@@ -342,7 +342,13 @@ function main() {
   let goldenDiffers = false;
   if (check) {
     const want = golden();
-    const have = fs.readFileSync(check, 'utf8');
+    let have;
+    try {
+      have = fs.readFileSync(check, 'utf8');
+    } catch (error) {
+      console.error(`--check-golden cannot read ${check}: ${error.code || error.message}`);
+      process.exit(2);
+    }
     goldenDiffers = have !== want;
     const entries = have.split('\n').filter(Boolean).length - 1;
     console.log(JSON.stringify({ golden: path.relative(ROOT, check), entries, expectedEntries: want.split('\n').filter(Boolean).length - 1, current: !goldenDiffers }));

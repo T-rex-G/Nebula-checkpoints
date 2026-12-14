@@ -4555,3 +4555,31 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - Both differentials, over three seeds: 0 differences outside the named divergences.
   - Mutation checks of the contracts harness and of the workflow contract.
   - On 22.23.5, 22.24.0 and 26.15.0: the retained unit and PostgreSQL gates, the compiled server, and the web-build determinism check.
+
+### NX-1R closure, Node 26 and NX-2 S1 — the account-first workspace (draft pull request)
+
+- **Baseline:** `f9eebcbf`. NX-1R ended at `4ef4f464`; the founder holds its verified recovery bundle.
+- **Founder decisions (14 December):**
+  - one public monorepo;
+  - normal publication of this reviewed branch as a draft pull request;
+  - Node 26 LTS directly;
+  - NX-2 S1 authorized;
+  - no merge or deployment without the owner.
+- **Foundation closure:**
+  - the native control plane answers a client that half-closes (ADR-106);
+  - the 60 s figure is a sum of bounds, not a measurement;
+  - the theme tests' failure was a renderer crash on Chromium 158 when a second reveal started over a running one, and the page now runs one reveal at a time;
+  - the nine record errors are corrected in the reconciliation and the ledger.
+- **Runtime:** Node 26.15.0 "Lithium" (ADR-095, last amendment). The Uranus ruleset digest moves with `.nvmrc`. `nx1r/node-22.24.0` stays the patched fallback.
+- **NX-2 S1 (ADR-107):**
+  - `workspaceContext` reads the workspace from the session's row;
+  - a default-deny account-mode route policy decides 189 routes from a recorded matrix;
+  - `/account` is the entry;
+  - the workspace page states only what is true.
+- **Licences:** `licenses.txt` carries Source Code Pro's own copyright, the DOMPurify election and the adapted Striped Waves notice. The font's Reserved Font Name question and the benchmark fixtures' origin go to the owner's licence review.
+- **Checks:** recorded in the pull request and the private handoff. The final gate covers unit, PostgreSQL 16 and 17, the compiled server, browser and native.
+- **Not done:**
+  - NX-2 nodes N2.2 and N2.5;
+  - retirement of any ledger row;
+  - B7 and B8;
+  - any hosted or production change.

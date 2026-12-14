@@ -1724,3 +1724,68 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - The TypeScript reference still answers every product request.
   - Moving CODEOWNERS evaluation behind the native service is a later, owner-gated step. It needs its own shadow comparison on real traffic shapes.
   - Changing the toolchain pin is a reviewed change, recorded here.
+
+## ADR-107 — Account mode has a front door of its own: the session's workspace, a route policy that refuses by default, and the account page as the way in
+
+**Status:** Accepted for the NX-2 first slice (S1), 14 December 2026. The owner's review of the pull request decides its merge.
+
+**Context:** Where accounts sign in (ADR-102), the account had a session and a personal workspace. But:
+
+- the application's page was still the way in, and its boot reads a GitHub session and flushes queued commits;
+- 177 `/api` routes behind a GitHub session, the App flow and token sign-in answered only by accident of their own guards, after the body was read;
+- the workspace routes read a workspace the path named, through the principal's membership, rather than the one the session's row names.
+
+**Decision:** Where `NV_IDENTITY_PROVIDER=clerk`:
+
+- **The workspace context.** `workspaceContext` (exported by `identity-access`) admits the account session as `accountSession` does. It then reads the membership of the workspace the session's own row names, once, and leaves `{principalId, workspaceId, kind, role}` on the request.
+  - It reads no header, query, path or body.
+  - `/api/workspaces/:workspaceId` answers only the session's own id. Any other answers exactly as one that does not exist.
+  - Membership generation is not stored yet (N3.1), so the guard fences by the principal's status and epoch, which the session read already joins.
+- **The route policy.** `accountRoutePolicy` stands on `/api` directly after rate admission, before the body parser, any guard or the database.
+  - `composition/account-route-table.ts` decides each of the 189 routes the server registers. Twelve are allowed: the account's six routes, configuration, capabilities, version, alpha status, the inert OAuth callback and alpha end.
+  - Each refusal is the answer the route gave in account mode before the policy existed, recorded through the real server (`test/oracles/account-negative-matrix.json`):
+    - 167 routes answer 401 `AUTH_REQUIRED`;
+    - the App flow answers 404 `GITHUB_APP_DISABLED`;
+    - token sign-in answers 403 `LEGACY_SIGN_IN_CLOSED`;
+    - OAuth login and the alpha routes answer 404.
+  - A path or method the table does not name is the API's 404. `OPTIONS` on `/api` is now 404 too.
+  - Where accounts are off, the step is open.
+- **The entry.** `/`, `/index.html` and every page route answer 302 `/account`, `no-store`. Files stay files.
+- **The page** says what the workspace holds: no assets, no integration, no repository access, no security check. It promises no release and offers no capability.
+
+**What is preserved:**
+
+- **GitHub mode** is unchanged: the route oracles move only by the step and the workspace routes' guard.
+- **A1.** Refused traffic is still counted, and a flood on a refused route reaches 429. The guard's reads are the two the routes made before.
+- **A4.** No new statement, transaction or write.
+- **G1a.** The verifier, the single-use token, the cookie, sign-out (unguarded, counted by its lineage) and suspension at the next read are unchanged.
+- **CSRF.** The same-origin rule still answers first, and no unsafe route is added.
+
+**What stays open (not closed by S1):**
+
+- **Legacy webhooks.** `/hooks/github/:hookId` is outside `/api`. It still accepts deliveries for hooks registered in GitHub mode on the same database (N4.5). A1-V3 is unverified.
+- **Old browsers.** The account page registers no service worker, and the server refuses every queued write with 401. An old client's service worker, its caches and its IndexedDB queue are not purged (N2.5). Retirement is not claimed.
+- **Provider state.** Provider sessions, their sealed tokens in `nv_sessions` and the App user token kept in the provider session (`github-app-routes.ts:297-303`) stay as GitHub mode uses them. They are refused in account mode, and none is retired.
+- **Retire rows.** The 81 rows are denied in account mode only. None closes, and the 410 `ROUTE_RETIRED` pin (N2.4) is recorded but not implemented.
+- **Ledger rows touched:**
+  - the three workspace and account reads (guard changed);
+  - CL-UI-03 and CL-UI-04 (partial).
+
+**NX-2 nodes, as built:**
+
+| Node | Status |
+|---|---|
+| N2.1 | Done |
+| N2.3 | Partly done: the entry and the truthful empty workspace. The manual accessibility audit (B8) is not run, though the automated checks are. |
+| N2.4 | Partly done: account-mode denial with pinned answers; retirement statuses are pinned only in the record |
+| N2.2 | Not started |
+| N2.5 | Not started |
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `test/account-route-policy.test.js` | Totality, each of a dropped, invented and repeated decision caught, matching, refusal before the parser, the open step, an empty table |
+| `test/account-route-policy-server.test.js` | The pinned matrix; 177 refused routes under six more contexts; early denial and the not-ready database; workspace ids and hints; lapsed, superseded, signed-out and suspended values; the entry; the flood; no provider request, row or cookie |
+| `test/account-view.test.js`, `test/e2e/account-workspace.spec.js` | The page, axe, keyboard, 320 px reflow and reduced motion on desktop and phone |
+| `test/account-session-server.test.js` | Passes unedited |

@@ -1791,3 +1791,71 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/account-route-policy-server.test.js` | The pinned matrix; 177 refused routes under six more contexts; early denial and the not-ready database; workspace ids and hints; lapsed, superseded, signed-out and suspended values; the entry, and no other spelling of `index.html`; the flood; no provider request, row or cookie |
 | `test/account-view.test.js`, `test/e2e/account-workspace.spec.js` | The page, axe, keyboard, 320 px reflow and reduced motion on desktop and phone; a confirmed session keeps the page and focus |
 | `test/account-session-server.test.js` | Passes unedited |
+
+## ADR-108 — The signed-in workspace is one shell over the workspace contract, and what the product no longer has answers as retired
+
+**Status:** Accepted for NX-2, on a draft pull request. The owner decides the merge.
+
+**Context.** ADR-107 gave account mode a front door: the session's workspace, a default-deny route policy and `/account`. NX-2 still needed four things:
+
+- the workspace contract (N2.2);
+- a signed-in workspace a person can move around in (N2.3);
+- retirement of what the product no longer offers (N2.4);
+- a way off the application's page for a browser that kept it (N2.5).
+
+**Decision.**
+
+1. **The contract.** `GET /api/workspaces/current/contract`, version 1, behind `workspaceContext` and never stored.
+   - It is built from the session's row, the membership's role and the features the deployment serves.
+   - It names 17 capabilities in five families. Each is in one of five states: available, not configured, unknown, unavailable or denied.
+   - A workspace kind or role it does not recognise leaves only the session.
+   - The TypeScript reference (`packages/contracts/src/workspace-contract.ts`) has a Rust twin (`native/crates/nv-contracts/src/workspace.rs`) held to it by the differential.
+2. **One shell, one router.** The account page draws the workspace shell in its panel's place once the server opens a workspace.
+   - One table, `apps/web/src/account/workspace-routes.ts`, is the only router.
+   - The server serves the same entry at `/workspace` and at lower-case paths under it. That grants nothing: what any address may show is the API's answer.
+   - No capability is shown before the contract answers.
+   - A page whose capability is not available says so, and says that nothing was checked there. No page shows an empty result that reads as a clean one, and no page shows counts or scores.
+   - Links, back, forward, refresh and direct addresses land on the page they name. The page heading takes focus.
+   - A closed workspace moves its address to `/account`. A refused session goes back to the account flow, once.
+   - React and the shell load only when a workspace opens.
+3. **Retired, not refused.** Where accounts sign in, the 25 workbench and Pulsar routes the NX-0 ledger retires answer 410 `ROUTE_RETIRED` as problem details, to every caller.
+   - The answer comes after admission and before the body is read.
+   - The route table's `retired` decision is held to the ledger.
+   - GitHub's deliveries to the application's hooks (`/hooks`) are refused the same way, by a step that runs before the raw body parser.
+   - `docs/architecture/mission/NX2_RETIREMENT_DELTA.json` states, for each of the 81 retire rows, where it stands, what is open and which test holds it.
+4. **Stale clients.** Where accounts sign in, `/sw.js` is a worker that takes over and deletes the application's `nv-` caches. It then unregisters and reloads its tabs, and answers no request.
+   - The account page removes the application's cached identity (`nv_me`).
+   - Commits the application queued in IndexedDB are kept where they are, unread and unsent. An old page that tries to send one meets 410, marks it failed and never sends it again.
+   - Deleting the queue is an owner's decision: it is a person's unsent work.
+
+**What stays open.**
+
+- **The GitHub profile.** A deployment without an identity provider is unchanged. It still serves the retired routes and its page still offers editing.
+  - Only one of the 81 retire rows is retired in every profile.
+  - The read-only rewrite of that page (the CL-UI rows) is open.
+- **The capability document.** `/api/capabilities` still describes features by deployment profile, not by account mode.
+- **Browser storage at rest.** The IndexedDB queue and the editor drafts in localStorage are not deleted.
+- **Worker replacement in a real browser.** It is not automated, because Playwright cannot answer the browser's own update request for a service worker. The worker is held by a test against stand-in worker globals and by the server test.
+- **Manual accessibility review (B8).** It is flagged for a person. The automated checks pass: axe, keyboard and visible focus, 320 px reflow and reduced motion, on desktop and phone.
+
+**NX-2 nodes, as built:**
+
+| Node | Status |
+|---|---|
+| N2.1 | Done (ADR-107) |
+| N2.2 | Done: version 1, schema-valid fixtures, TypeScript against Rust, unknown never available, `no-store`, the session's own workspace only |
+| N2.3 | Done except the manual review (B8): truthful workspace, nothing shown before the contract, no cached identity read |
+| N2.4 | Done where accounts sign in: 25 routes answer 410 `ROUTE_RETIRED`, and the rest keep their pinned S1 answers. Not done in the GitHub profile. |
+| N2.5 | Partly done: caches, worker, `nv_me` and no replay are done. The IndexedDB queue is deliberately not purged, pending an owner decision. |
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `test/workspace-contract.test.js`, `native/differential/contracts.cjs` | The contract's fixtures and refusals, and its Rust twin |
+| `test/workspace-routes.test.js` | The page table, its addresses against the server's, the contract reader, and every state's words |
+| `test/e2e/account-workspace.spec.js` | The built shell in Chromium on desktop and phone: axe, keyboard, the menu, deep links, back and forward, the server's answers, 320 px and reduced motion |
+| `test/account-route-policy.test.js`, `test/account-route-policy-server.test.js` | The retired routes are the ledger's; 410 before the body; the pinned matrix |
+| `test/account-session-server.test.js` | `/workspace` served and file-like addresses not; the retiring worker; the refused hook delivery |
+| `test/retiring-service-worker.test.js`, `test/page-offline-queue.test.js` | The worker against stand-in globals; a 410 is never replayed |
+| `test/retirement-delta.test.js` | The delta against the ledger and the route table |

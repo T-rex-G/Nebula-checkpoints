@@ -153,7 +153,14 @@ function workspaceHost(deps: WorkspaceShellDeps) {
   });
 }
 
+/* The application's cached identity (N2.5): never read on this page, and not left behind by it. */
+const LEGACY_IDENTITY = 'nv_me';
+function forgetLegacyIdentity(): void {
+  [() => window.sessionStorage, () => window.localStorage].forEach(store => { try { store().removeItem(LEGACY_IDENTITY); } catch { /* a store that cannot be used keeps nothing */ } });
+}
+
 async function boot(): Promise<void> {
+  forgetLegacyIdentity();
   let retry = () => { window.location.reload(); };
   const view = createAccountView(document, { signOut: () => { void flowSignOut(); }, retry: () => retry() });
   let flowSignOut: () => Promise<void> = async () => {};

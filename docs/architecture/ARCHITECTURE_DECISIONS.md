@@ -1564,7 +1564,7 @@ No id, role, accessible name or data attribute of any control changed. The walk 
 
 ## ADR-106 — Native code earns a behaviour by differential proof beside its TypeScript reference, and holds no authority until the owner moves it
 
-**Status:** Genesis NX-1. A local candidate only: it is not pushed, not wired into CI, not deployed, and grants nothing. The owner decides where it is published, whether CI runs it, and any later move of authority. Recorded with the NX-0 reconciliation in `docs/architecture/mission/NX0_RECONCILIATION.md` and `NX0_LEDGER.json`.
+**Status:** Genesis NX-1. A local candidate only: it is not pushed, not deployed, and grants nothing. The workflow has a `native` job (NX-1R), but no hosted runner has run it. The owner decides where it is published, whether and where CI runs it, and any later move of authority. Recorded with the NX-0 reconciliation in `docs/architecture/mission/NX0_RECONCILIATION.md` and `NX0_LEDGER.json`.
 
 **Context:** The constitution places new authority in Rust, but only after a behaviour is proven, and only one behaviour at a time. The TypeScript service stays the reference: a port is right only when it gives the reference's answer to the same input.
 
@@ -1674,7 +1674,11 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - `cargo deny --locked check`;
   - both differential scripts.
 
-  None of these runs in CI yet: where native CI runs, and at what cost, is the owner's decision.
+  The `native` job of `.github/workflows/ci.yml` runs them, with the locked release builds, and prints the digests of what it built.
+  - `ci-gate` waits for it, and `ci/aggregate-gate.js` fails the run unless it succeeded.
+  - `ci/install-rust.sh` provisions it: rustup-init pinned by SHA-256, the toolchain `rust-toolchain.toml` names, and cargo-deny 0.22.3 built `--locked`.
+  - `test/native-ci-contract.test.js` holds both files to this, and shows each weakening is refused.
+  - No hosted runner has run the job. Where native CI runs, and at what cost, is the owner's decision.
 - **What it leaves:**
   - The TypeScript reference still answers every product request.
   - Moving CODEOWNERS evaluation behind the native service is a later, owner-gated step. It needs its own shadow comparison on real traffic shapes.

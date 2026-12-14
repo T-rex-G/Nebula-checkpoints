@@ -1623,17 +1623,35 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
   - a 10 s timeout (408 `REQUEST_TIMEOUT`);
   - a method a route does not answer (405 `METHOD_NOT_ALLOWED`, with `Allow`).
 - **Below HTTP** (hyper's HTTP/1 connection with its timer):
-  - at most 64 connections open; further connections wait in the listen backlog;
+  - at most 64 connections open, and at most 64 more held by the kernel in the listen backlog (NX-1R); beyond the backlog the kernel takes no more, and a client's connect retries until it gives up;
   - 10 s for a request head, and for an idle connection;
-  - a head of at most 16 KiB (431).
+  - a head of at most 16 KiB (431);
+  - a connection lives at most 30 s (NX-1R). Then it is asked to close after its current request, and dropped if it has not closed within 10 s more. A client that never reads its answer gives its place back within 40 s.
   - Shutdown stops accepting, lets answered requests finish, and returns within 15 s.
-- **Refusals** use the ported public error body, including the ones middleware and routing write.
+- **Time, stage by stage.** No single clock bounds a request from connect to answer; each stage has its own:
+  - in the backlog, until a place frees: at most 40 s, the longest a place is held;
+  - then the head: at most 10 s;
+  - then the request, its wait for one of the 16 places, its body and its evaluation together: at most 10 s (408);
+  - the evaluation itself is bounded by its cost budget, and its slot by a 2 s wait (503);
+  - writing the answer: within the connection's lifetime.
+
+  So a request the service accepts is answered or refused within about 60 s, plus the client's own connect retries. Measured: with 100 clients each holding a 2 MiB body one byte short, request 101 was answered in 16.1 s, at 39.5 MB resident.
+- **Refusals the service writes** use the ported public error body, the ones middleware and routing write included. A body that cannot be read at all is 400 `BODY_UNREADABLE`, not 413.
+  - Two refusals happen before the service sees a request, and they have an empty body: hyper answers a head it cannot parse with 400, and a head over 16 KiB with 431.
 - **Hardened after review.** An adversarial review found five bounds weaker than this record said:
   - the request limit was one per connection, because axum re-applies route layers per connection;
   - no request head had a deadline, so a stalled client also held SIGTERM;
   - the declared-length 413 and the 405 and 408 refusals carried no public body;
   - the slots queued instead of refusing.
   Rerunning its probes found a sixth: tower's limit waits in `poll_ready`, which no timeout measures, so a request waited 56 s. `tests/serve.rs` pins each bound over real sockets, and each test fails on the earlier code.
+- **Requalified in NX-1R.** A second independent review found the bounds stopped at the request:
+  - a client that never read its answer held its connection forever;
+  - the accept queue was the kernel's default;
+  - the paths were held in full before their count was checked;
+  - a non-UTF-8 listen address was read as absent;
+  - an unreadable body was called too large.
+
+  It also found two weaknesses in the differentials: a lost carry between the matcher's 64-unit words, and a whitespace table missing ten units, each passing every gate as a mutant. Each is fixed and pinned by a test, and each mutant now fails the differential and `cargo test`.
 - **No authority.** The service holds no session, tenant, provider or database write authority, and no TypeScript route calls it.
 
 **Decision -- proof:**

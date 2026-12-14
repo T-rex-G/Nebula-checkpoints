@@ -96,6 +96,7 @@ Records of what was done under the earlier name, kept as written: immutable hist
 - `docs/architecture/mission/LEDGER.md`
 - `docs/architecture/mission/BASELINE.md`
 - `docs/architecture/mission/FRONTEND_SURFACE.json`
+- `docs/architecture/mission/NX0_LEDGER.json`
 - `docs/qualification/URANUS_2_5.md`
 - `docs/qualification/URANUS_3_0.md`
 - `docs/qualification/URANUS_INTEGRATION_HANDOFF.md`

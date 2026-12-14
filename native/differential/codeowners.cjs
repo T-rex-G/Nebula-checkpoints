@@ -35,6 +35,10 @@ function option(name, fallback) {
 
 const CASES = Number(option('--cases', '5000'));
 const SEED = Number(option('--seed', '20261214'));
+if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED)) {
+  console.error('--cases must be a positive integer and --seed an integer');
+  process.exit(2);
+}
 const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/codeowners_jsonl')));
 const GOLDEN_RANDOM_CASES = 120;
 const GOLDEN_MAX_CASE_BYTES = 8192;

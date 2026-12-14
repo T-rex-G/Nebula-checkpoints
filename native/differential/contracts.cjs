@@ -37,6 +37,10 @@ function option(name, fallback) {
 
 const CASES = Number(option('--cases', '20000'));
 const SEED = Number(option('--seed', '20261214'));
+if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED)) {
+  console.error('--cases must be a positive integer and --seed an integer');
+  process.exit(2);
+}
 const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/contracts_jsonl')));
 const MINTED = 'nvx-00000000000000ff';
 
@@ -206,8 +210,14 @@ function canonical(value) {
 }
 
 /* The one named divergence: the reference text minus a trailing lone high surrogate. */
+function sameKeys(left, right) {
+  return JSON.stringify(Object.keys(left).sort()) === JSON.stringify(Object.keys(right).sort());
+}
+
+/* Only the text may differ: the id, the answer's shape and every other field must match. */
 function splitPairDivergence(expected, actual) {
-  if (!expected.body || !actual.body) return false;
+  if (!expected.body || !actual.body || actual.id !== expected.id) return false;
+  if (!sameKeys(expected, actual) || !sameKeys(expected.body, actual.body)) return false;
   let differs = false;
   for (const key of Object.keys(expected.body)) {
     const want = expected.body[key];
@@ -299,7 +309,8 @@ function main() {
   console.log(JSON.stringify(summary, null, 2));
   for (const mismatch of mismatches.slice(0, 5)) console.error(JSON.stringify(mismatch));
   for (const refusal of refusalMismatches) console.error(JSON.stringify({ refusalExpected: refusal }));
-  if (mismatches.length || refusalMismatches.length || actual.length !== representable.length + wantRefusals.length) process.exit(1);
+  if (!representable.length || mismatches.length || refusalMismatches.length
+    || actual.length !== representable.length + wantRefusals.length) process.exit(1);
 }
 
 main();

@@ -17,19 +17,26 @@ const INTENDED_CHANGES = Object.freeze({
     'GET /vendor/*': 'The page imports its libraries and fonts from their pinned packages and its build bundles them; ' +
       'the copies in public/vendor and the route that served them, with its CDN fallback, are retired (ADR-091, Phase G).'
   }),
-  addedRoutes: Object.freeze(Object.fromEntries([
-    ['POST /api/account/session', []],
-    ['GET /api/account', ['accountSession']],
-    ['DELETE /api/account/session', []],
-    ['GET /api/account/keys', []],
-    ['GET /api/workspaces/current', ['workspaceContext']],
-    ['GET /api/workspaces/:workspaceId', ['workspaceContext']],
-    ['GET /account', []]
-  ].map(([route, guards]) => [route, Object.freeze({
-    guards: Object.freeze(guards), publicByPosition: false, heldBy: 'test/account-session-server.test.js',
-    reason: 'An account signs in with an identity provider on its own page, holds a session of its own and reads its personal workspace (G1a, ADR-102). ' +
-      'Registered only with NV_IDENTITY_PROVIDER=clerk.'
-  })]))),
+  addedRoutes: Object.freeze({
+    ...Object.fromEntries([
+      ['POST /api/account/session', []],
+      ['GET /api/account', ['accountSession']],
+      ['DELETE /api/account/session', []],
+      ['GET /api/account/keys', []],
+      ['GET /api/workspaces/current', ['workspaceContext']],
+      ['GET /api/workspaces/:workspaceId', ['workspaceContext']],
+      ['GET /account', []]
+    ].map(([route, guards]) => [route, Object.freeze({
+      guards: Object.freeze(guards), publicByPosition: false, heldBy: 'test/account-session-server.test.js',
+      reason: 'An account signs in with an identity provider on its own page, holds a session of its own and reads its personal workspace (G1a, ADR-102). ' +
+        'Registered only with NV_IDENTITY_PROVIDER=clerk.'
+    })])),
+    'GET /api/workspaces/current/contract': Object.freeze({
+      guards: Object.freeze(['workspaceContext']), publicByPosition: false, heldBy: 'test/account-route-policy-server.test.js',
+      reason: 'The workspace contract (NX-2 N2.2): what the signed-in workspace may show, built from the session\'s own row and the ' +
+        'features the deployment serves, never cached. Registered only with NV_IDENTITY_PROVIDER=clerk.'
+    })
+  }),
   removedMiddleware: Object.freeze({
     'stripped-public-assets': 'The browser build removes source comments and names every file by its content; ' +
       'the run-time stripper served files that no longer exist (Phase B2).'

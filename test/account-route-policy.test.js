@@ -58,7 +58,8 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
   const allowed = ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'allow').map(key).sort();
   assert.deepEqual(allowed, [
     'DELETE /api/account/session', 'GET /api/account', 'GET /api/account/keys', 'GET /api/alpha/status', 'GET /api/capabilities', 'GET /api/config',
-    'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId', 'GET /api/workspaces/current', 'POST /api/account/session',
+    'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId', 'GET /api/workspaces/current',
+    'GET /api/workspaces/current/contract', 'POST /api/account/session',
     'POST /api/alpha/end'
   ]);
   const guarded = new Map(inventory.map(route => [key(route), route.guards]));

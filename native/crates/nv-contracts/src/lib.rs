@@ -13,6 +13,7 @@
 pub mod envelope;
 pub mod ids;
 pub mod text;
+pub mod workspace;
 
 /// The native contract surface's own version, sent with every native answer.
 pub const NATIVE_CONTRACT_VERSION: u32 = 1;

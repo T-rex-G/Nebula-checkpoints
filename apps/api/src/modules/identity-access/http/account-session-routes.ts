@@ -36,6 +36,7 @@ import { member } from '../../../platform/values/fields.ts';
 import type { ClerkTrustedKey, VerifiedClerkToken } from '../domain/clerk-session-token.ts';
 import type { AccountSessionState, AccountSessions, AccountView, AccountWorkspace } from '../persistence/account-sessions.ts';
 import type { AccountSessionLookup } from '../application/account-session-lookup.ts';
+import { workspaceContract } from '../../../../../../packages/contracts/src/workspace-contract.ts';
 
 /*
  * The session's cookie. In production it carries the __Host- prefix: the
@@ -67,6 +68,8 @@ export interface AccountSessionRouteDeps {
    * with no turn to take would sign in whoever asked, as often as they asked.
    */
   readonly admitSignIn: (req: Request, res: Response, verified: VerifiedClerkToken) => Promise<boolean>;
+  /* The features this deployment serves in account mode, for the workspace contract (N2.2). None by default. */
+  readonly offered?: readonly string[];
 }
 
 /* What the guards need: the session and membership reads, the cookie, and how to refuse. */
@@ -262,6 +265,25 @@ export function registerAccountSessionRoutes(app: Application, deps: AccountSess
   app.get('/api/workspaces/current', workspaceContext, (req: Request, res: Response) => {
     try {
       res.json({ workspace: workspaceBody(acting(req)) });
+    } catch (error) {
+      deps.fail(res, error);
+    }
+  });
+
+  /*
+   * The workspace contract (N2.2): what the signed-in workspace may show, built from the session's own row, its membership
+   * and the features this deployment serves. Nothing in the request chooses any of it, and it is never cached.
+   */
+  app.get('/api/workspaces/current/contract', workspaceContext, (req: Request, res: Response) => {
+    try {
+      const context = acting(req);
+      const state = admitted(req);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(workspaceContract({
+        workspace: workspaceBody(context),
+        session: { expiresAt: state.expiresAt, verifiedUntil: state.verifiedUntil },
+        offered: deps.offered ?? []
+      }));
     } catch (error) {
       deps.fail(res, error);
     }

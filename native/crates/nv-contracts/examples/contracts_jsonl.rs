@@ -6,7 +6,11 @@
 //! safeState?, nextAction?}, "correlationId"?: …}`, answered with
 //! `{"id": …, "body": <PublicErrorBody>}`, or
 //! `{"id": …, "op": "text", "value": "…"}`, answered with every format check
-//! and the credential signal for that text. A fact that is absent or `null` is
+//! and the credential signal for that text, or
+//! `{"id": …, "op": "workspace", "facts": {workspace: {id, kind, role,
+//! createdAt}, session: {expiresAt, verifiedUntil}, offered: [..]}}`, answered
+//! with `{"id": …, "body": <WorkspaceContract>}` or, for malformed facts,
+//! `{"id": …, "refused": "<field>"}`. A fact that is absent or `null` is
 //! absent; any other shape is refused as `InvalidCase`, because native failures
 //! are typed. A fresh support reference is always `nvx-00000000000000ff`, so
 //! both sides mint the same one. `native/differential/contracts.cjs` sends the
@@ -19,9 +23,45 @@ use nv_contracts::ids::{
     is_commit_sha, is_correlation_id, is_mutation_id, is_policy_key, is_record_id,
     is_repository_segment, is_sha256_hex,
 };
+use nv_contracts::workspace::{WorkspaceFacts, workspace_contract};
 use serde_json::{Value, json};
 
 const MINTED: &str = "nvx-00000000000000ff";
+
+/// A string field of an object; anything else is not a native fact.
+fn string_at<'a>(value: &'a Value, key: &str) -> Result<&'a str, ()> {
+    value.get(key).and_then(Value::as_str).ok_or(())
+}
+
+/// The contract, or the field the facts are refused for. Facts of the wrong JSON shape are not native facts.
+fn workspace(case: &Value, id: &Value) -> Result<Value, ()> {
+    let facts = case.get("facts").ok_or(())?;
+    let place = facts.get("workspace").ok_or(())?;
+    let session = facts.get("session").ok_or(())?;
+    let offered: Vec<&str> = facts
+        .get("offered")
+        .and_then(Value::as_array)
+        .ok_or(())?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()
+        .ok_or(())?;
+    let typed = WorkspaceFacts {
+        id: string_at(place, "id")?,
+        kind: string_at(place, "kind")?,
+        role: string_at(place, "role")?,
+        created_at: string_at(place, "createdAt")?,
+        expires_at: string_at(session, "expiresAt")?,
+        verified_until: string_at(session, "verifiedUntil")?,
+        offered: &offered,
+    };
+    match workspace_contract(&typed) {
+        Ok(contract) => serde_json::to_value(contract)
+            .map(|body| json!({ "id": id, "body": body }))
+            .map_err(|_| ()),
+        Err(invalid) => Ok(json!({ "id": id, "refused": invalid.field() })),
+    }
+}
 
 /// A text fact: absent, or a string. Anything else is not a native fact.
 fn text_fact<'a>(facts: &'a Value, key: &str) -> Result<Option<&'a str>, ()> {
@@ -71,6 +111,7 @@ fn answer(case: &Value) -> Value {
     let reply = match case.get("op").and_then(Value::as_str) {
         Some("envelope") => envelope(case).map(|body| json!({ "id": id, "body": body })),
         Some("text") => text(case).map(|checks| json!({ "id": id, "checks": checks })),
+        Some("workspace") => workspace(case, &id),
         _ => Err(()),
     };
     reply.unwrap_or_else(|()| json!({ "id": id, "error": "InvalidCase" }))

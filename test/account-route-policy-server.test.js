@@ -260,6 +260,29 @@ async function main() {
       }
       const account = await ask(`/api/account?workspaceId=${FOREIGN}`, { cookie: A });
       assert.equal(account.body.workspace.id, OWN);
+
+      /* The workspace contract (N2.2): the session's own workspace, never cached, and only the overview and the session available here. */
+      const contract = await ask('/api/workspaces/current/contract', { cookie: A });
+      assert.equal(contract.status, 200);
+      assert.equal(contract.headers.get('cache-control'), 'no-store');
+      assert.deepEqual([contract.body.version, contract.body.workspace.id, contract.body.workspace.recognised], [1, OWN, true]);
+      assert.deepEqual(contract.body.capabilities.filter(capability => capability.state === 'available').map(capability => capability.id),
+        ['workspace.overview', 'account.session'], 'this deployment serves nothing more');
+      assert(contract.body.capabilities.filter(capability => capability.state !== 'available')
+        .every(capability => capability.state === 'unavailable' && capability.reason === 'not_offered'), 'and says so for the rest');
+      assert(Date.parse(contract.body.session.verifiedUntil) <= Date.parse(contract.body.session.expiresAt));
+      for (const hint of [{ headers: { 'x-workspace-id': FOREIGN } }, { query: `?workspaceId=${FOREIGN}` }, { query: `?workspace=${FOREIGN}` }]) {
+        const answer = await ask(`/api/workspaces/current/contract${hint.query || ''}`, { cookie: A, headers: hint.headers || {} });
+        assert.equal(answer.body.workspace.id, OWN, `a hint chooses nothing for the contract: ${JSON.stringify(hint)}`);
+      }
+      assert.equal((await ask('/api/workspaces/current/contract', { cookie: beta.cookie })).body.workspace.id, FOREIGN, 'the other account gets its own');
+      for (const id of [OWN, FOREIGN]) {
+        const answer = await ask(`/api/workspaces/${id}/contract`, { cookie: A });
+        assert.deepEqual([answer.status, answer.body.error], [404, 'Not found'], `no contract is read by workspace id (${id === OWN ? 'own' : 'foreign'})`);
+      }
+      for (const method of ['POST', 'PUT', 'DELETE']) {
+        assert.equal((await ask('/api/workspaces/current/contract', { method, cookie: A, body: {} })).status, 404, `${method} on the contract is the API's 404`);
+      }
     }
 
     /* 6. Lifecycle: lapsed and superseded values are asked to verify again and keep their cookie; signed-out and suspended ones are refused. */

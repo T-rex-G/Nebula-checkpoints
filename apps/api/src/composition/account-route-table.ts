@@ -43,6 +43,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['DELETE', '/api/account/session', 'allow'],
   ['GET', '/api/account/keys', 'allow'],
   ['GET', '/api/workspaces/current', 'allow'],
+  ['GET', '/api/workspaces/current/contract', 'allow'],
   ['GET', '/api/workspaces/:workspaceId', 'allow'],
   ['GET', '/api/config', 'allow'],
   ['GET', '/api/capabilities', 'allow'],

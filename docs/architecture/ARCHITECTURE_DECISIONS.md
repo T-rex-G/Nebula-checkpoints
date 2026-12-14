@@ -1144,7 +1144,8 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
   - `.nvmrc`, `engines.node` and the lockfile root;
   - every `setup-node` step, the native job's included, which the package contract now holds to `.nvmrc`;
   - the candidate qualifier and the qualification validator;
-  - the contract tests, which also refuse 22.23.5, 22.24.0 and 26.14.0 by name.
+  - the contract tests, which also refuse 22.23.5, 22.24.0 and 26.14.0 by name;
+  - the Uranus ruleset digest, whose provenance names `.nvmrc` (`scripts/uranus-ruleset.js --write`). The 22.24.0 fallback branch still lacks this refresh, so `test/uranus-ruleset.test.js` and `test/uranus-finding-ids.test.js` fail there until it is made.
 - **Compatibility:**
   - The only native addons in the tree, rolldown and lightningcss, are Node-API builds.
   - Node 26 exposes a `localStorage` global that warns when read. `test/code-audit-ui.test.js` now gives its "no storage" case no storage of its own, the same on both runtimes.

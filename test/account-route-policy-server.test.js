@@ -234,9 +234,13 @@ async function main() {
     /* 4. Early denial: a refused write declaring 20 MiB, of which 1 KiB is sent, is answered at once. */
     {
       const { answer, elapsed } = await stalledWrite(server.port, '/api/repo/sandbox/demo/batch', A);
-      assert.match(answer, /^HTTP\/1\.1 401 /, `answered before the body: ${answer.slice(0, 120)}`);
-      assert.match(answer, /"code":"AUTH_REQUIRED"/);
+      assert.match(answer, /^HTTP\/1\.1 410 /, `a retired write is answered before its body: ${answer.slice(0, 120)}`);
+      assert.match(answer, /content-type: application\/problem\+json/i, 'as problem details');
+      assert.match(answer, /"code":"ROUTE_RETIRED"/);
       assert(elapsed !== null && elapsed < 3000, `answered in ${elapsed} ms, without waiting for the body`);
+      const refused = await stalledWrite(server.port, '/api/repo/sandbox/demo/revert', A);
+      assert.match(refused.answer, /^HTTP\/1\.1 401 /, `a refused write is answered before its body too: ${refused.answer.slice(0, 120)}`);
+      assert.match(refused.answer, /"code":"AUTH_REQUIRED"/);
       const unknown = await stalledWrite(server.port, '/api/never/registered', null);
       assert.match(unknown.answer, /^HTTP\/1\.1 404 /, 'a route the table does not name is answered before its body too');
     }

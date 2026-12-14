@@ -61,6 +61,11 @@ const INTENDED_CHANGES = Object.freeze({
       reason: 'Where accounts sign in, every /api route is allowed through or refused with the answer it gives there, after admission and ' +
         'before the body, any guard or the database; a route the table does not name is the API\'s 404 (NX-2 S1). Open where accounts are off.'
     }),
+    'retired-hook-intake': Object.freeze({
+      mount: '/hooks', after: 'account-route-policy', heldBy: 'test/account-session-server.test.js',
+      reason: 'Where accounts sign in, GitHub\'s deliveries to the hooks the application created are refused with 410 ROUTE_RETIRED before ' +
+        'their body is read: hook creation is retired there (NX-2). Open where accounts are off.'
+    }),
     'api-database-readiness': Object.freeze({
       mount: '/api', after: 'api-maintenance', heldBy: 'test/database-readiness-server.test.js',
       reason: 'The API refuses with 503 while the database is not ready or its schema does not match the release, ' +

@@ -10,6 +10,7 @@
  */
 import path from 'node:path';
 import type { Application, Request, Response } from 'express';
+import { RETIRING_SERVICE_WORKER } from './retiring-service-worker.ts';
 
 export interface WebBuildFiles {
   readonly index: string;
@@ -78,10 +79,11 @@ export function registerWebShellRoutes(app: Application, deps: { readonly webBui
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(deps.webBuild.index);
   });
+  /* Where accounts sign in, a browser that kept the application's worker gets the one that retires it (N2.5). */
   app.get('/sw.js', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Service-Worker-Allowed', '/');
-    res.type('application/javascript').send(deps.webBuild.serviceWorker);
+    res.type('application/javascript').send(deps.accountEntry ? RETIRING_SERVICE_WORKER : deps.webBuild.serviceWorker);
   });
 }
 

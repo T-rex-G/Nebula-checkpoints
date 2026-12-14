@@ -1,0 +1,1194 @@
+{
+ "schemaVersion": 1,
+ "title": "NX-2 retirement delta: the 81 retire rows of the NX-0 ledger, as they stand",
+ "basis": "docs/architecture/mission/NX0_LEDGER.json (disposition retire), apps/api/src/composition/account-route-table.ts",
+ "readme": "Where each retire row stands in the supported product -- a deployment where accounts sign in -- and, separately, whether it is retired in every profile. Nothing here was deleted: code, tables and browser data stay until an owner decides. test/retirement-delta.test.js holds every row to the ledger and every route row to the route table.",
+ "statuses": {
+  "retired-410": "Answers 410 ROUTE_RETIRED (problem+json) to every caller where accounts sign in, before the body is read.",
+  "refused": "Refused where accounts sign in, with the answer an older page reads; not retired.",
+  "inert": "Allowed where accounts sign in, and exchanges nothing there.",
+  "not-offered": "Neither the page nor the workspace contract offers it where accounts sign in, and nothing it needs answers.",
+  "not-requested": "No flow that would ask for it runs where accounts sign in.",
+  "retired-stale-client": "A stale browser is moved off it where accounts sign in.",
+  "retained-at-rest": "Kept where it is, unread and unsent; deleting it is an owner decision.",
+  "retained": "Kept on purpose until the condition the ledger names.",
+  "already-retired": "Retired before NX-2, in every profile."
+ },
+ "summary": {
+  "rows": 81,
+  "byStatus": {
+   "already-retired": 1,
+   "inert": 3,
+   "not-offered": 35,
+   "not-requested": 3,
+   "refused": 7,
+   "retained": 1,
+   "retained-at-rest": 3,
+   "retired-410": 26,
+   "retired-stale-client": 2
+  },
+  "everyProfile": 1
+ },
+ "rows": [
+  {
+   "id": "POST /api/login",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Refused where accounts sign in (github-sign-in), with the answer an older page reads.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "GET /api/alpha/status",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "inert",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Allowed where accounts sign in, and exchanges nothing there: it reports the alpha off, clears a cookie, or returns to the page saying sign-in is unavailable.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "POST /api/alpha/redeem",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Refused where accounts sign in (not-found), with the answer an older page reads.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "POST /api/alpha/end",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "inert",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Allowed where accounts sign in, and exchanges nothing there: it reports the alpha off, clears a cookie, or returns to the page saying sign-in is unavailable.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "POST /api/alpha/feedback",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Refused where accounts sign in (not-found), with the answer an older page reads.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "GET /api/oauth/login",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Refused where accounts sign in (oauth), with the answer an older page reads.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "GET /api/oauth/callback",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "inert",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Allowed where accounts sign in, and exchanges nothing there: it reports the alpha off, clears a cookie, or returns to the page saying sign-in is unavailable.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "GET /api/security/scanner-status",
+   "surface": "route",
+   "owner": "identity-access",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Refused where accounts sign in (provider-session), with the answer an older page reads.",
+   "open": "The GitHub profile still uses it for its own sign-in."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/live-events/connect",
+   "surface": "route",
+   "owner": "pulsar",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/pulls",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "PUT /api/repo/:owner/:repo/pulls/:num/merge",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/issues",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/issues/:num/comments",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "PATCH /api/repo/:owner/:repo/issues/:num",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "GET /api/notifications",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "GET /api/repo/:owner/:repo/star",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "PUT /api/repo/:owner/:repo/star",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "DELETE /api/repo/:owner/:repo/star",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/pulls/:num/reviews",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/actions/:runId/rerun",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/releases",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "PUT /api/repo/:owner/:repo/file",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "DELETE /api/repo/:owner/:repo/file",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/rename",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/batch",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/move-dir",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repos",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "DELETE /api/repo/:owner/:repo",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "GET /api/repo/:owner/:repo/zip",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/branches",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "DELETE /api/repo/:owner/:repo/branches/:name",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/blob",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "POST /api/repo/:owner/:repo/upload",
+   "surface": "route",
+   "owner": "workbench",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "410 ROUTE_RETIRED (problem+json) where accounts sign in, after admission and before the body.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "github/hosted-alpha/branches.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/file.batch",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/file.delete",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/file.rename",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/file.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/folder.move",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/issues.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/lfs",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/native-push",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/notifications",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/pulls.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/releases.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/repository.create",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/repository.delete",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/stars.read",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/stars.write",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/upload-security",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "github/hosted-alpha/workflows.rerun",
+   "surface": "capability",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/workspace-contract.test.js",
+    "test/workspace-routes.test.js",
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No route it gates answers where accounts sign in (each is retired or refused), and the workspace contract offers no such capability.",
+   "open": "The release capability document (/api/capabilities) still describes the feature by deployment profile, not by account mode; marking it Unavailable there, and docs/current/PROVIDER_CAPABILITIES.md, are open."
+  },
+  {
+   "id": "Sealed cookie session (no DB)",
+   "surface": "credential",
+   "owner": "",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-session-server.test.js",
+    "test/account-route-policy-server.test.js"
+   ],
+   "note": "A GitHub session cookie opens nothing where accounts sign in; account sessions are database-backed.",
+   "open": "Without a database the GitHub profile still seals its session, provider token included, into the cookie."
+  },
+  {
+   "id": "Legacy OAuth client id/secret (env)",
+   "surface": "credential",
+   "owner": "",
+   "status": "refused",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "OAuth sign-in answers 404 where accounts sign in.",
+   "open": "The GitHub profile still reads GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET."
+  },
+  {
+   "id": "Workspace credential tables (017)",
+   "surface": "credential",
+   "owner": "",
+   "status": "already-retired",
+   "everyProfile": true,
+   "evidence": [
+    "db/migrations/018_remove_retired_identity_tables.sql"
+   ],
+   "note": "Dropped by migration 018 with a data guard; migration history kept."
+  },
+  {
+   "id": "Per-repo hook creation (live-events/connect)",
+   "surface": "webhook",
+   "owner": "",
+   "status": "retired-410",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json",
+    "test/account-session-server.test.js"
+   ],
+   "note": "Hook creation (live-events/connect) answers 410, and GitHub's deliveries to /hooks/github/:hookId are refused with 410 before their body is read.",
+   "open": "The GitHub profile (no NV_IDENTITY_PROVIDER) still registers and serves it; retiring it there waits on the legacy page's read-only rewrite (the CL-UI rows)."
+  },
+  {
+   "id": "Upload temp upkeep",
+   "surface": "job",
+   "owner": "",
+   "status": "retained",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "Nothing creates an upload where accounts sign in (blob and upload answer 410); the upkeep only removes what earlier uploads left.",
+   "open": "Retire once the upload temp directory is empty, as the ledger asks."
+  },
+  {
+   "id": "OAuth scopes repo / repo delete_repo",
+   "surface": "permission",
+   "owner": "",
+   "status": "not-requested",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No OAuth, token or repository-delete flow runs where accounts sign in: sign-in with a token is closed (403), OAuth answers 404, repository delete 410.",
+   "open": "The GitHub profile still requests it."
+  },
+  {
+   "id": "PAT (user-chosen scopes)",
+   "surface": "permission",
+   "owner": "",
+   "status": "not-requested",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No OAuth, token or repository-delete flow runs where accounts sign in: sign-in with a token is closed (403), OAuth answers 404, repository delete 410.",
+   "open": "The GitHub profile still requests it."
+  },
+  {
+   "id": "Administration write for repository delete (App)",
+   "surface": "permission",
+   "owner": "",
+   "status": "not-requested",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "No OAuth, token or repository-delete flow runs where accounts sign in: sign-in with a token is closed (403), OAuth answers 404, repository delete 410.",
+   "open": "The GitHub profile still requests it."
+  },
+  {
+   "id": "CL-UI-01",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-02",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-06",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-08",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-09",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-10",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-11",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-12",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-13",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-14",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-15",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-16",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-17",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-18",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-19",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-20",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-UI-22",
+   "surface": "ui",
+   "owner": "",
+   "status": "not-offered",
+   "everyProfile": false,
+   "evidence": [
+    "test/account-route-policy-server.test.js",
+    "test/workspace-routes.test.js",
+    "test/e2e/account-workspace.spec.js"
+   ],
+   "note": "The application page is not served where accounts sign in (/ and its deep links lead to /account), and the workspace shell offers no such control.",
+   "open": "The GitHub profile's page still offers it; its read-only rewrite is open."
+  },
+  {
+   "id": "CL-CACHE-01",
+   "surface": "cache",
+   "owner": "",
+   "status": "retired-stale-client",
+   "everyProfile": false,
+   "evidence": [
+    "test/retiring-service-worker.test.js",
+    "test/account-session-server.test.js"
+   ],
+   "note": "Where accounts sign in, /sw.js is a worker that deletes the application's nv- caches, unregisters, and reloads its tabs.",
+   "open": "The GitHub profile still keeps it."
+  },
+  {
+   "id": "CL-STORAGE-01",
+   "surface": "storage",
+   "owner": "",
+   "status": "retained-at-rest",
+   "everyProfile": false,
+   "evidence": [
+    "test/retiring-service-worker.test.js"
+   ],
+   "note": "Kept in the browser, unsent and unread: no page served where accounts sign in opens it, and the routes it was written for are retired.",
+   "open": "Deleting it is irreversible for the person whose browser holds it: an owner decision, with a disposition window, as the ledger proposes."
+  },
+  {
+   "id": "CL-STORAGE-02",
+   "surface": "storage",
+   "owner": "",
+   "status": "retained-at-rest",
+   "everyProfile": false,
+   "evidence": [
+    "test/retiring-service-worker.test.js"
+   ],
+   "note": "Kept in the browser, unsent and unread: no page served where accounts sign in opens it, and the routes it was written for are retired.",
+   "open": "Deleting it is irreversible for the person whose browser holds it: an owner decision, with a disposition window, as the ledger proposes."
+  },
+  {
+   "id": "CL-STORAGE-03",
+   "surface": "storage",
+   "owner": "",
+   "status": "retained-at-rest",
+   "everyProfile": false,
+   "evidence": [
+    "test/retiring-service-worker.test.js"
+   ],
+   "note": "Kept in the browser, unsent and unread: no page served where accounts sign in opens it, and the routes it was written for are retired.",
+   "open": "Deleting it is irreversible for the person whose browser holds it: an owner decision, with a disposition window, as the ledger proposes."
+  },
+  {
+   "id": "CL-WORKER-04",
+   "surface": "worker",
+   "owner": "",
+   "status": "retired-stale-client",
+   "everyProfile": false,
+   "evidence": [
+    "test/retiring-service-worker.test.js",
+    "test/account-route-policy-server.test.js",
+    "test/oracles/account-negative-matrix.json"
+   ],
+   "note": "The page that replays the queue is not served where accounts sign in, the retiring worker removes the copy an offline browser kept, and a replayed commit meets 410.",
+   "open": "The GitHub profile's page still replays its queue."
+  }
+ ]
+}

@@ -29,7 +29,14 @@ export type AccountRouteRefusal =
   /* 404: GitHub's OAuth app, not configured where accounts sign in. */
   | 'oauth'
   /* 404: the invitation alpha, which config refuses alongside accounts. */
-  | 'not-found';
+  | 'not-found'
+  /*
+   * 410 ROUTE_RETIRED, as problem+json: a route the product no longer has
+   * (NX-2, the retire rows of docs/architecture/mission/NX0_LEDGER.json) --
+   * editing, committing, branch and repository management, uploads, personal
+   * notifications. Gone for every caller, signed in or not, old page or new.
+   */
+  | 'retired';
 export type AccountRouteDecision = 'allow' | AccountRouteRefusal;
 export type AccountRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -42,6 +49,27 @@ export interface AccountRouteRule {
 
 /* How each refusal is written: the bodies the routes write today, so an old client reads the same answer. */
 export type AccountRouteRefusals = Readonly<Record<AccountRouteRefusal, (res: Response) => unknown>>;
+
+/*
+ * The answer to a retired route: problem details (RFC 9457), with the code a
+ * client tells it apart by and the error line an older page shows. Gone is
+ * gone: it does not depend on who asks, and it is never stored.
+ */
+export const ROUTE_RETIRED = Object.freeze({
+  type: 'about:blank', title: 'Gone', status: 410, code: 'ROUTE_RETIRED',
+  error: 'This route is retired.',
+  detail: 'This deployment no longer offers this operation. Your workspace is at /workspace.'
+});
+
+export function sendRouteRetired(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(ROUTE_RETIRED.status).type('application/problem+json').json(ROUTE_RETIRED);
+}
+
+/* Where accounts sign in, every request to the application's webhook intake (/hooks) meets the retired answer; elsewhere the step is open. */
+export function retiredHookIntake(accountsSignIn: boolean): RequestHandler {
+  return accountsSignIn ? (req: Request, res: Response) => { sendRouteRetired(res); } : (req: Request, res: Response, next: NextFunction) => next();
+}
 
 const VERBS: Readonly<Record<AccountRouteMethod, 'get' | 'post' | 'put' | 'patch' | 'delete'>> = Object.freeze({
   GET: 'get', POST: 'post', PUT: 'put', PATCH: 'patch', DELETE: 'delete'

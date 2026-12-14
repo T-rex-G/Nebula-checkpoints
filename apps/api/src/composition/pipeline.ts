@@ -11,7 +11,7 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  accountRoutePolicy, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
+  accountRoutePolicy, retiredHookIntake, sendRouteRetired, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
   maintenanceMode, retireLegacyCookies, securityHeaders, stagingAccess, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
 import { sendFailure } from '../http/errors.ts';
@@ -78,8 +78,15 @@ export function registerPipeline(app: Application, release: Release, settings: S
     'github-sign-in': res => sendFailure(res, githubSignInClosedRefusal()),
     'github-app': res => res.status(404).json({ error: 'GitHub App authentication is not configured', code: 'GITHUB_APP_DISABLED' }),
     oauth: res => res.status(404).json({ error: 'OAuth not configured' }),
-    'not-found': res => res.status(404).json({ error: 'Not found' })
+    'not-found': res => res.status(404).json({ error: 'Not found' }),
+    retired: sendRouteRetired
   }));
+  /*
+   * Where accounts sign in, GitHub's deliveries to the hooks the application
+   * created are refused as retired, before their body is read: no hook can be
+   * created there (NX-2). Open where accounts are off.
+   */
+  app.use('/hooks', retiredHookIntake(accountsSignIn));
   /* Maintenance mode, read once at startup (http/pipeline/maintenance.ts says why). */
   const maintenance = maintenanceMode(process.env);
   /*

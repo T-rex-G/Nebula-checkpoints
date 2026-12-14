@@ -67,8 +67,14 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     const guards = guarded.get(key(rule));
     assert(!guards.some(guard => /^(auth|accountAuth|providerSessionAccess|requireGithubAppFeature)$/.test(guard)), `${key(rule)} is behind no GitHub guard`);
   }
+  /* The routes the NX-0 ledger retires from the workbench and Pulsar are retired, and only those (NX-2). */
+  const ledger = require('../docs/architecture/mission/NX0_LEDGER.json');
+  const retiring = new Set(ledger.surfaces.filter(row => row.disposition === 'retire' && row.surface === 'route' && ['workbench', 'pulsar'].includes(row.owner)).map(row => row.id));
+  assert.equal(retiring.size, 25);
+  assert.deepEqual(ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'retired').map(key).sort(), [...retiring].sort(), 'the retired routes are the ledger\'s');
   for (const route of inventory.filter(one => /^(auth|accountAuth|providerSessionAccess)$/.test(one.guards[0] || ''))) {
-    assert.equal(ACCOUNT_ROUTE_TABLE.find(rule => key(rule) === key(route)).decision, 'provider-session', `${key(route)} is refused as a GitHub session route`);
+    const expected = retiring.has(key(route)) ? 'retired' : 'provider-session';
+    assert.equal(ACCOUNT_ROUTE_TABLE.find(rule => key(rule) === key(route)).decision, expected, `${key(route)} is refused as ${expected === 'retired' ? 'a retired route' : 'a GitHub session route'}`);
   }
 }
 
@@ -78,7 +84,8 @@ const ANSWERS = {
   'github-sign-in': res => res.status(403).json({ code: 'LEGACY_SIGN_IN_CLOSED' }),
   'github-app': res => res.status(404).json({ code: 'GITHUB_APP_DISABLED' }),
   oauth: res => res.status(404).json({ error: 'OAuth not configured' }),
-  'not-found': res => res.status(404).json({ error: 'Not found' })
+  'not-found': res => res.status(404).json({ error: 'Not found' }),
+  retired: res => res.status(410).json({ code: 'ROUTE_RETIRED' })
 };
 
 async function serve(rules) {

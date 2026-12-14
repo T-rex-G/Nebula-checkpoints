@@ -117,6 +117,7 @@ async function main() {
     assert.doesNotMatch(String(plainPage.body), /nv-clerk-publishable-key/, 'without a provider, /account is the application, not the account page');
     assert.doesNotMatch(plainPage.headers.get('content-security-policy'), /clerk/);
     assert.equal((await plain('/account.html')).status, 404);
+    assert.doesNotMatch(String((await plain('/sw.js')).body), /registration\.unregister\(\)/, 'without a provider, /sw.js is the application\'s own worker');
     const github = await plain('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
     assert.equal(github.status, 200, JSON.stringify(github.body));
     assert.match(github.cookie, /^nv_session=/);
@@ -188,6 +189,19 @@ async function main() {
       const raw = await ask(address);
       assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${address} is not the page`);
     }
+    /*
+     * A stale client (N2.5): a browser that kept the application's service
+     * worker is given one that retires it -- it unregisters, and leaves the
+     * commits queued in IndexedDB where they are, unsent -- and GitHub's
+     * deliveries to the hooks the application created are refused before
+     * their body is read.
+     */
+    const worker = await ask('/sw.js');
+    assert.deepEqual([worker.status, worker.headers.get('content-type')?.split(';')[0], worker.headers.get('cache-control')], [200, 'application/javascript', 'no-cache, no-store, must-revalidate']);
+    assert.match(String(worker.body), /registration\.unregister\(\)/, 'the worker served here retires itself');
+    assert.doesNotMatch(String(worker.body), /indexedDB|addEventListener\('fetch'/, 'answers no request and leaves the queue alone');
+    const delivery = await ask('/hooks/github/hook-fixture', { method: 'POST', body: { zen: 'fixture' }, headers: { 'x-hub-signature-256': `sha256=${'0'.repeat(64)}`, 'x-github-event': 'ping' } });
+    assert.deepEqual([delivery.status, delivery.headers.get('content-type')?.split(';')[0], delivery.body.code], [410, 'application/problem+json', 'ROUTE_RETIRED'], 'a delivery is refused as retired');
     const now = () => Math.floor(Date.now() / 1000);
     /* Each token its own, as the page asks the provider for a fresh one for every exchange: an RS256 signature of the same claims in the same second is the same token. */
     const token = (sub, sid, extra = {}) => {
@@ -262,11 +276,14 @@ async function main() {
       for (const route of ['/api/me', '/api/accounts', '/api/repos', '/api/notifications', '/api/safety', '/api/security/sessions', '/api/security/csrf',
         '/api/rate', '/api/workspace/posture', '/api/workspace/findings', '/api/github-app/status']) {
         const answer = await ask(route, { cookie: G });
-        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `a GitHub session begun elsewhere opens nothing here: ${route}`);
+        /* A retired route answers as retired to everyone (NX-2); every other GitHub route, as signed out. */
+        const expected = route === '/api/notifications' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
+        assert.deepEqual([answer.status, answer.body.code], expected, `a GitHub session begun elsewhere opens nothing here: ${route}`);
       }
       for (const [method, route] of [['POST', '/api/logout'], ['POST', '/api/accounts/switch'], ['POST', '/api/security/step-up'], ['POST', '/api/repos']]) {
         const answer = await ask(route, { method, cookie: G, body: {} });
-        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `nor changes anything: ${method} ${route}`);
+        const expected = route === '/api/repos' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
+        assert.deepEqual([answer.status, answer.body.code], expected, `nor changes anything: ${method} ${route}`);
       }
       assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions`)).rows[0].n, 1, 'and no GitHub session was begun here');
       for (const [method, route] of [['GET', '/api/account'], ['GET', '/api/workspaces/current'], ['GET', `/api/workspaces/${alpha.body.workspace.id}`]]) {

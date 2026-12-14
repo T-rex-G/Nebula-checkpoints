@@ -41,15 +41,15 @@ export const CAPABILITY_FAMILIES = Object.freeze(['workspace', 'security', 'agen
 export type WorkspaceCapabilityFamily = (typeof CAPABILITY_FAMILIES)[number];
 
 /* The workspace kinds and roles the database allows (db/migrations/036_account_workspaces.sql). */
-export const WORKSPACE_KINDS = Object.freeze(['personal'] as const);
-export const WORKSPACE_ROLES = Object.freeze(['owner'] as const);
+const WORKSPACE_KINDS = Object.freeze(['personal'] as const);
+const WORKSPACE_ROLES = Object.freeze(['owner'] as const);
 
 /* A workspace id as the database mints it, an RFC 9562 UUID: matches "6f1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f90", refuses "6F1C2A40-9A0B-4C2E-8F3D-0C5B6A7E8F90". */
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /* An instant as the server writes it, UTC to the millisecond or microsecond: matches "2026-12-14T22:10:14.123Z", refuses "2026-12-14 22:10:14". */
 export const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 /* A feature the deployment names: matches "code-security", refuses "Code_Security". */
-export const FEATURE = /^[a-z][a-z0-9-]{0,47}$/;
+const FEATURE = /^[a-z][a-z0-9-]{0,47}$/;
 /* Malformed facts are the server's fault, and are answered as one. */
 const SERVER_FAULT = 500;
 

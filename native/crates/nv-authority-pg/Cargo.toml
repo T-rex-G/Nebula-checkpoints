@@ -1,0 +1,15 @@
+[package]
+name = "nv-authority-pg"
+version = "0.1.0"
+description = "The native authority's PostgreSQL reads (Genesis NX-3): one read-only snapshot of a session, its principal and its membership, under a least-privilege role."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nv-authority.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

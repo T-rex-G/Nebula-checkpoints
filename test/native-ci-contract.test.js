@@ -24,11 +24,14 @@ const GATE_STEPS = [
   'cargo clippy --locked --workspace --all-targets -- -D warnings',
   'cargo test --locked --workspace',
   'cargo deny --locked check',
+  'node ci/native-dependency-policy.js',
   'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
   'cargo build --release --locked -p nv-contracts --examples',
   'cargo build --release --locked -p nv-codeowners --examples',
   'node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl',
   'node native/differential/contracts.cjs',
+  'npm ci',
+  'node native/differential/authority.cjs',
   'sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
 const CACHE_PATHS = ['~/.cargo/registry/index', '~/.cargo/registry/cache'];
@@ -64,6 +67,9 @@ function problems(workflow, install, gates = GATES) {
   if (/^ {4}(if|continue-on-error):/m.test(job)) found.push('the native job can be skipped or excused as a whole');
   if (!/^ {4}timeout-minutes: \d+$/m.test(job)) found.push('the native job has no timeout');
   if (/secrets\.|github\.event|github\.head_ref/.test(job)) found.push('the native job reads credentials or event text');
+  /* The authority store's tests (nv-authority-pg) read a PostgreSQL of their own; without one they fail, never skip. */
+  if (!/^ {4}services:\n {6}postgres:\n {8}image: postgres:17\n/m.test(job)) found.push('the native job has no PostgreSQL service for the authority store tests');
+  if (!/^ {4}env:\n {6}NV_TEST_DATABASE_URL: postgresql:\/\/\S+@localhost:5432\/postgres$/m.test(job)) found.push('the native job does not name its test database');
 
   const steps = stepsOf(job);
   const runs = [];
@@ -104,6 +110,8 @@ function problems(workflow, install, gates = GATES) {
 assert.deepStrictEqual(problems(WORKFLOW, INSTALL), [], 'the native job and its script keep the contract');
 
 /* Each weakening is caught. */
+/* The native job's checkout, told apart from every other job's by the step after it. */
+const NATIVE_CHECKOUT = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4\n        with:\n          node-version: '26.15.0'\n      - name: Restore the crates.io downloads";
 const replace = (text, from, to) => {
   assert(text.includes(from), `mutation anchor missing: ${from}`);
   return text.replace(from, to);
@@ -111,6 +119,8 @@ const replace = (text, from, to) => {
 const workflowMutations = {
   'native dropped from ci-gate': text => replace(text, 'server-compiled, native]', 'server-compiled]'),
   'deny step dropped': text => replace(text, '      - run: cargo deny --locked check\n', ''),
+  'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
+  'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
   'differential excused': text => replace(text, 'run: node native/differential/contracts.cjs', 'run: node native/differential/contracts.cjs || true'),
   'golden check dropped': text => replace(text, 'codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl', 'codeowners.cjs'),
@@ -123,7 +133,9 @@ const workflowMutations = {
   'build output cached': text => replace(text, '            ~/.cargo/registry/cache\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash', '            ~/.cargo/registry/cache\n            target\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash'),
   'job given write access': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n'),
   'job excused as a whole': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n'),
-  'checkout keeps credentials': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n', '  native:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n'),
+  'checkout keeps credentials': text => replace(text, NATIVE_CHECKOUT, NATIVE_CHECKOUT.replace('        with:\n          persist-credentials: false\n', '')),
+  'database removed': text => replace(text, "    # store's tests fail rather than skip.\n    services:\n      postgres:\n        image: postgres:17\n", "    # store's tests fail rather than skip.\n    services: {}\n    unused:\n      postgres:\n        image: postgres:17\n"),
+  'database unnamed': text => replace(text, `          --health-retries 5\n    env:\n      NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres\n    steps:\n${NATIVE_CHECKOUT}`, `          --health-retries 5\n    steps:\n${NATIVE_CHECKOUT}`),
   'job removed': text => replace(text, '\n  native:\n', '\n  native-old:\n')
 };
 const installMutations = {

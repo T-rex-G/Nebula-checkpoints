@@ -1916,3 +1916,69 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/architecture-oracles.test.js`, `test/oracles/intended-changes.js` | The recorded surface with the retirements, the renamed guard and the changed answers stated |
 | `test/retirement-delta.test.js` | Every retired route closed in every profile; every withdrawn row a withdrawn feature |
 | `test/account-session-server.test.js` | Account mode's configuration and capability document, on PostgreSQL |
+
+## ADR-111 — The native authority decides from one read-only snapshot, under a role that can only read, and stays a shadow
+
+**Status:** Accepted for NX-3 on the milestone draft pull request. The TypeScript server stays the only authority. Moving any decision to the native path is the owner's cutover, not this decision's.
+
+**Context.** ADR-106 lets native code earn a behaviour by differential proof beside its TypeScript reference. NX-3 asks for the first behaviour that reads the database: who a request is, which workspace it acts in, and, later, what it may do to an asset. Three questions were mixed in the reference's guards, and the reads that answer them were two round trips, each with its own clock.
+
+**Decision.**
+
+1. **Decisions apart from reads.** `native/crates/nv-authority` decides over typed facts. It does no I/O and reads no clock, and refuses whatever is missing, unknown or malformed. Its three questions are answered in order, each only when the one before admitted:
+   - authentication (`session`): does the value open a live session of an active principal in its current epoch?
+   - membership (`workspace`): is that principal a member of the workspace its own session row names?
+   - asset authority (`asset`, below).
+
+   An admission carries a `Stamp` of the facts it rested on. `recheck` holds a later step to the same facts read again, and refuses a suspension, a sign-out everywhere, a moved workspace or a changed role.
+2. **One snapshot.** `native/crates/nv-authority-pg` reads in one `REPEATABLE READ READ ONLY` transaction:
+   - the session by the value's digest, with its principal's standing;
+   - the rows of its lineage, when the value names one;
+   - only when the session admits, the membership, after setting the request principal for row security. The query also names that principal and workspace itself.
+
+   The database's `now()` is the clock. Every statement is parameterised and static. Nothing from the request but the digest and the lineage reaches the database.
+3. **Custody.** A connection returns to the pool only after its `COMMIT` was seen to complete. A read that fails, outruns its bound or is dropped (a cancelled caller) closes its connection, so no later read meets an open transaction or a request principal left behind. This is the native counterpart of the TypeScript quarantine. The bounds:
+   - pool size and acquire wait;
+   - `statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout` on every connection;
+   - a wall-clock bound on the whole read;
+   - every connection defaults to read-only transactions.
+4. **A role that can only read.** `verify_role` runs before the store serves and refuses a role that:
+   - is a superuser, bypasses row security, creates roles or databases, or replicates;
+   - creates in the schema;
+   - cannot read one of the four tables or call `nv_request_principal()`;
+   - may write, truncate, reference, trigger or (PostgreSQL 17) maintain one of them;
+   - owns one, or acts with its owner's privileges.
+
+   It also refuses when row security is off on the workspace tables. The least privilege is `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces` and `nv_account_workspace_members`. No migration grants it: the role is the operator's, and the tests create it. Row security stays a second wall.
+5. **The route, a shadow.** `GET /api/native/v1/workspaces/current/contract` exists only when `NV_NATIVE_AUTHORITY_DATABASE_URL` names a database. `nv-control-plane` refuses to start when that role fails the check, and never logs the address. The route:
+   - reads the cookie as `readCookie` does: repeated headers joined, the first part named wins, JS `trim`;
+   - answers the reference's status and body for the same rows;
+   - never writes a cookie, never writes the database, and answers 503 where it could not read (the reference's unknown failure is a 500);
+   - is never cached.
+
+   Nothing consumes it.
+6. **Asset authority, designed, not active.** `asset.rs` (version 1) states what NX-4 must prove before any assessment:
+   - the asset, its workspace and grantee;
+   - basis, proof method, purposes, actions and validity;
+   - state and fence, delegation, and revocation progress.
+
+   It decides at admission, before each action and before publication. Active assessment and probing need consent and approval. No store supplies these facts, so in service every asset question is refused; only synthetic tests exercise it.
+7. **Edges held by Cargo.** `ci/native-dependency-policy.js` reads `cargo metadata` and enforces three edges: the decision crates reach no driver, runtime, network or HTTP crate; the store reaches no HTTP crate; and nothing depends on the control plane. sqlx is taken only by the store, without its defaults, as PostgreSQL over tokio: no macros, no migrate, no TLS.
+
+**Consequences.**
+
+- TLS to the database is not built; it is a cutover prerequisite, as are a deployed least-privileged role and the owner's decision.
+- The native read writes no `last_seen_at`. The reference's staleness note stays the reference's.
+- An instant that is not finite (none is written by the server) reads as an absent row, so the native path refuses where the reference might admit, never the reverse.
+- A session naming a workspace its principal is no member of cannot be written (the foreign key), so `WORKSPACE_NOT_FOUND` is held by the decision tests, not by rows.
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `native/crates/nv-authority` (unit) | Value shape and digest, authentication, membership, recheck, asset decisions and every denial |
+| `native/crates/nv-authority-pg/tests/postgres.rs` | On PostgreSQL 16 and 17: decisions on real rows; cross-tenant reads and row security as the reader; revocations racing reads; the role check; pool exhaustion; statement and lock bounds; a cancelled read closing its connection; clean reuse; an unreachable database |
+| `native/differential/authority.cjs` | 23 cases against the server's own persistence, guards and route on one database: same status and body; no cookie, no write, never cached; the control plane refusing the runtime role and the owner |
+| `native/apps/nv-control-plane` (unit) | The cookie read as the reference reads it; every answer uncached and cookie-free |
+| `test/native-dependency-policy.test.js` | Each dependency weakening refused |
+| `test/native-ci-contract.test.js` | The native job's database, dependency policy and differential required |

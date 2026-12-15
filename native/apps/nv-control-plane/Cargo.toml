@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 nv-contracts.workspace = true
 nv-codeowners.workspace = true
+nv-authority.workspace = true
+nv-authority-pg.workspace = true
 axum.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

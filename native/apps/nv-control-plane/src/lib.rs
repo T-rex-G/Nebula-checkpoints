@@ -1,10 +1,13 @@
 //! The native control plane's HTTP composition (Genesis NX-1).
 //!
 //! Scope, deliberately small: a liveness answer, the service's identity, and
-//! the read-only evaluation routes of the slices it hosts. It holds no session,
-//! tenant, provider credential or database connection, and `main` refuses to
-//! listen anywhere but a loopback address. Nothing routes production traffic
-//! here; the TypeScript server remains the only authority.
+//! the read-only evaluation routes of the slices it hosts. It holds no
+//! session, tenant or provider credential, and `main` refuses to listen
+//! anywhere but a loopback address. Only when `NV_NATIVE_AUTHORITY_DATABASE_URL`
+//! names a database does it read one, for the workspace contract
+//! ([`authority`]), through a role it has verified can only read; it writes
+//! nothing there. Nothing routes production traffic here; the TypeScript
+//! server remains the only authority.
 //!
 //! Every request is bounded before a handler sees it, by [`Limits`]: the
 //! connections waiting in the listen backlog and open at once, the time a
@@ -18,6 +21,7 @@
 //! request, and they have an empty body: hyper answers a head it cannot
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
 
+pub mod authority;
 pub mod codeowners;
 
 use std::collections::hash_map::RandomState;
@@ -293,7 +297,19 @@ pub fn bounded(routes: Router, limits: &Limits) -> Router {
 
 /// Everything the service answers, with its default bounds applied.
 pub fn router() -> Router {
-    bounded(routes(codeowners::Slots::default()), &Limits::DEFAULT)
+    router_with(None)
+}
+
+/// [`router`], with the workspace contract route when `authority` is given.
+/// Without it the route is no route at all: nothing answers for a database
+/// the service was not given.
+pub fn router_with(authority: Option<authority::Authority>) -> Router {
+    let routes = routes(codeowners::Slots::default());
+    let routes = match authority {
+        Some(authority) => routes.merge(authority::routes(authority)),
+        None => routes,
+    };
+    bounded(routes, &Limits::DEFAULT)
 }
 
 /// Binds `address` for [`serve`], with the listen backlog `limits` names, so

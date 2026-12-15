@@ -10,6 +10,8 @@ resolver = "3"
 members = [
     "native/crates/nv-contracts",
     "native/crates/nv-codeowners",
+    "native/crates/nv-authority",
+    "native/crates/nv-authority-pg",
     "native/apps/nv-control-plane",
 ]
 
@@ -37,7 +39,20 @@ hyper = { version = "=1.13.1", default-features = false, features = ["http1", "s
 hyper-util = { version = "=0.1.22", default-features = false, features = ["http1", "server", "service", "tokio"] }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+# NX-3's database reads (ADR-111): PostgreSQL over tokio only, held there by
+# ci/native-dependency-policy.js. No macros (no build-time database; sqlx-macros
+# is never built), no migrate feature (db/migrations has one runner, the
+# TypeScript one; sqlx still compiles sqlx-core's migration types, which nothing
+# here calls), no TLS yet (loopback qualification; TLS is a cutover
+# prerequisite), no time or uuid types (instants are read as integers and the
+# database's own text).
+sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
+# The session value's digest (accountSessionHash), the same version sqlx's own
+# authentication already builds.
+sha2 = { version = "=0.11.3", default-features = false }
 nv-contracts = { path = "native/crates/nv-contracts" }
+nv-authority = { path = "native/crates/nv-authority" }
+nv-authority-pg = { path = "native/crates/nv-authority-pg" }
 nv-codeowners = { path = "native/crates/nv-codeowners" }
 
 [workspace.lints.rust]

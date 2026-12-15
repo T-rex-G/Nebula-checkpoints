@@ -1944,7 +1944,8 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
    - every connection defaults to read-only transactions.
 4. **A role that can only read.** `verify_role` runs before the store serves and refuses a role that:
    - is a superuser, bypasses row security, creates roles or databases, or replicates;
-   - creates in the schema;
+   - may create in any schema, or create schemas in the database;
+   - owns any object, holds any privilege on another relation or sequence, or may call a `SECURITY DEFINER` function;
    - cannot read one of the four tables or call `nv_request_principal()`;
    - may write, truncate, reference, trigger or (PostgreSQL 17) maintain one of them, by a grant on the table or on any of its columns;
    - owns one, or is a member of its owner, inherited or not;

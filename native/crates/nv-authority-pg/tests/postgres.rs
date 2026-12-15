@@ -692,6 +692,85 @@ async fn the_role_is_held_to_reading() -> Outcome {
     scratch.drop().await
 }
 
+/// The reader holds nothing in the database beyond reading its four tables.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_role_reaches_nothing_beyond_its_tables() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(
+        "CREATE SCHEMA nv_probe; CREATE TABLE nv_probe.other (id int); CREATE SEQUENCE nv_probe_sequence",
+    )
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    let reader = scratch.reader().await?;
+    assert_eq!(store(&reader, Limits::DEFAULT)?.verify_role().await, Ok(()));
+
+    let create_on_database = format!("GRANT CREATE ON DATABASE {} TO ", scratch.database);
+    let cases: [(Vec<&str>, Vec<RoleProblem>); 6] = [
+        (
+            vec!["GRANT SELECT ON nv_schema_migrations TO "],
+            vec![RoleProblem::ReachesOtherRelations(1)],
+        ),
+        (
+            vec![
+                "GRANT USAGE ON SCHEMA nv_probe TO ",
+                "GRANT SELECT ON nv_probe.other TO ",
+            ],
+            vec![RoleProblem::ReachesOtherRelations(1)],
+        ),
+        (
+            vec!["GRANT UPDATE (id) ON nv_probe.other TO "],
+            vec![RoleProblem::ReachesOtherRelations(1)],
+        ),
+        (
+            vec!["GRANT USAGE ON SEQUENCE nv_probe_sequence TO "],
+            vec![RoleProblem::ReachesOtherRelations(1)],
+        ),
+        (
+            vec!["GRANT CREATE ON SCHEMA nv_probe TO "],
+            vec![RoleProblem::CreatesInSchema],
+        ),
+        (
+            vec![create_on_database.as_str()],
+            vec![RoleProblem::CreatesSchemas],
+        ),
+    ];
+    for (grants, expected) in cases {
+        let address = scratch.role(&[&[READS][..], &grants[..]].concat()).await?;
+        assert_eq!(
+            store(&address, Limits::DEFAULT)?.verify_role().await,
+            Err(StoreError::Role(expected)),
+            "{grants:?}"
+        );
+    }
+
+    let owning = scratch
+        .role(&[READS, "ALTER SEQUENCE nv_probe_sequence OWNER TO "])
+        .await?;
+    let Err(StoreError::Role(problems)) = store(&owning, Limits::DEFAULT)?.verify_role().await
+    else {
+        return Err("a role that owns an object is refused".into());
+    };
+    assert!(problems.contains(&RoleProblem::OwnsObjects), "{problems:?}");
+
+    // A definer function anyone may call runs with its owner's rights: the reader could reach through it.
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql("CREATE FUNCTION nv_probe_definer() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'")
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(
+        store(&reader, Limits::DEFAULT)?.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::CallsDefinerFunctions]))
+    );
+    sqlx::raw_sql("REVOKE EXECUTE ON FUNCTION nv_probe_definer() FROM PUBLIC")
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    assert_eq!(store(&reader, Limits::DEFAULT)?.verify_role().await, Ok(()));
+    scratch.drop().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_pool_refuses_rather_than_waits() -> Outcome {
     let mut scratch = Scratch::new().await?;

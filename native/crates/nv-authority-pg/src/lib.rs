@@ -17,7 +17,9 @@
 //! The role the store connects as must read the four tables and do no more:
 //! [`AuthorityStore::verify_role`] refuses a role that could write them (by a
 //! table or a column grant), owns them, creates in the schema, passes row
-//! security, is a superuser, or is a member of any other role. Row
+//! security, is a superuser, or is a member of any other role; and one that
+//! reaches anything else in the database: another relation or sequence, a
+//! schema it may create in, an object it owns, or a definer function. Row
 //! security on the workspace tables is a second wall, not the first: the
 //! membership read names the session's principal and workspace itself.
 //!
@@ -94,7 +96,18 @@ pub enum RoleProblem {
     CreatesRoles,
     CreatesDatabases,
     Replicates,
+    /// The role may create in some schema of the database, not only its own.
     CreatesInSchema,
+    /// The role may create schemas in the database.
+    CreatesSchemas,
+    /// The role owns some object in the database, and holds every right on it.
+    OwnsObjects,
+    /// The role holds a privilege on this many relations or sequences besides
+    /// the four tables it reads.
+    ReachesOtherRelations(u32),
+    /// The role may call a `SECURITY DEFINER` function, which runs with its
+    /// owner's rights rather than the role's.
+    CallsDefinerFunctions,
     CannotCallRequestPrincipal,
     MissingTable(&'static str),
     CannotRead(&'static str),
@@ -116,8 +129,27 @@ const TABLES: [(&str, bool); 4] = [
     ("nv_account_workspace_members", true),
 ];
 
+/// What the role is and holds across the whole database, outside the system
+/// schemas. `$1` names the four tables, which the table check reads apart.
 const ROLE_ATTRIBUTES: &str = "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication,
-       has_schema_privilege(current_schema(), 'CREATE') AS creates,
+       EXISTS (SELECT 1 FROM pg_namespace n
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND has_schema_privilege(n.oid, 'CREATE')) AS creates,
+       has_database_privilege(current_database(), 'CREATE') AS creates_schemas,
+       EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid
+               UNION ALL SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid
+               UNION ALL SELECT 1 FROM pg_proc p WHERE p.proowner = r.oid
+               UNION ALL SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) AS owns_objects,
+       (SELECT count(*)::int4 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+           AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+           AND NOT (n.nspname = current_schema() AND c.relname = ANY($1::text[]))
+           AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE')
+                    ELSE has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+                         OR has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') END) AS other_relations,
+       EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE p.prosecdef AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND has_function_privilege(p.oid, 'EXECUTE')) AS calls_definer,
        EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid) AS member,
        CASE WHEN to_regprocedure('nv_request_principal()') IS NULL THEN false
             ELSE has_function_privilege(to_regprocedure('nv_request_principal()'), 'EXECUTE') END AS calls
@@ -314,7 +346,9 @@ impl AuthorityStore {
     pub async fn verify_role(&self) -> Result<(), StoreError> {
         let mut problems = Vec::new();
         let mut connection = self.pool.acquire().await.map_err(|e| classify(&e))?;
+        let names: Vec<&str> = TABLES.iter().map(|(table, _)| *table).collect();
         let row = sqlx::query(ROLE_ATTRIBUTES)
+            .bind(names)
             .fetch_one(&mut *connection)
             .await
             .map_err(|e| classify(&e))?;
@@ -326,11 +360,22 @@ impl AuthorityStore {
             ("rolcreatedb", RoleProblem::CreatesDatabases),
             ("rolreplication", RoleProblem::Replicates),
             ("creates", RoleProblem::CreatesInSchema),
+            ("creates_schemas", RoleProblem::CreatesSchemas),
+            ("owns_objects", RoleProblem::OwnsObjects),
+            ("calls_definer", RoleProblem::CallsDefinerFunctions),
             ("member", RoleProblem::MemberOfRole),
         ] {
             if flag(column)? {
                 problems.push(problem);
             }
+        }
+        let others = row
+            .try_get::<i32, _>("other_relations")
+            .map_err(|e| classify(&e))?;
+        if others > 0 {
+            problems.push(RoleProblem::ReachesOtherRelations(
+                u32::try_from(others).unwrap_or(u32::MAX),
+            ));
         }
         if !flag("calls")? {
             problems.push(RoleProblem::CannotCallRequestPrincipal);

@@ -23,7 +23,7 @@ import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'rea
 import { createRoot } from 'react-dom/client';
 
 import { PRODUCT_NAME } from '../../../../packages/contracts/src/product.ts';
-import type { WorkspaceContract } from '../../../../packages/contracts/src/workspace-contract.ts';
+import type { WorkspaceCapability, WorkspaceCapabilityFamily, WorkspaceContract } from '../../../../packages/contracts/src/workspace-contract.ts';
 import type { AccountState, ApiAnswer } from './account-flow.ts';
 import {
   NAVIGATION, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, coverage, documentTitle, explanation, readContract, resolvePage, stateLabel
@@ -71,15 +71,17 @@ function formatDate(value: string): string {
 const familyOf = (target: WorkspacePage): string => NAVIGATION.find(group => group.pages.includes(target))?.label ?? '';
 
 /* A link to a page of the workspace: the browser's own for a modified click, the shell's for a plain one. */
-function PageLink({ to, current, onGo, className, children }: {
-  readonly to: string; readonly current?: boolean; readonly onGo: (to: string) => void; readonly className?: string; readonly children: ReactNode;
+function PageLink({ to, current, onGo, className, name, children }: {
+  readonly to: string; readonly current?: boolean; readonly onGo: (to: string) => void; readonly className?: string;
+  /* The link's name when its text alone does not say all of it; it starts with that text, so the name heard is the name seen. */
+  readonly name?: string; readonly children: ReactNode;
 }): ReactElement {
   const follow = (event: ReactMouseEvent<HTMLAnchorElement>): void => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     onGo(to);
   };
-  return <a href={to} className={className} aria-current={current ? 'page' : undefined} onClick={follow}>{children}</a>;
+  return <a href={to} className={className} aria-label={name} aria-current={current ? 'page' : undefined} onClick={follow}>{children}</a>;
 }
 
 function Fact({ label, children, mono = false }: { readonly label: string; readonly children: ReactNode; readonly mono?: boolean }): ReactElement {
@@ -102,6 +104,24 @@ function SessionFacts({ state }: { readonly state: SignedIn }): ReactElement {
   );
 }
 
+/* A family's mark: monochrome strokes, decoration only -- the family's name says what it is. */
+const FAMILY_ICONS: Readonly<Record<WorkspaceCapabilityFamily, string>> = Object.freeze({
+  workspace: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  security: 'M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z',
+  agents: 'M12 3v3M8 6h8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3zM9.5 11.5h.01M14.5 11.5h.01M9 15h6',
+  management: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0'
+});
+
+function FamilyIcon({ family }: { readonly family: WorkspaceCapabilityFamily }): ReactElement {
+  return <svg className="ws-family-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d={FAMILY_ICONS[family]} /></svg>;
+}
+
+/* What a page's capability is, said: null when it is available, its state otherwise, and unconfirmed when the contract does not say. */
+function sayState(capability: WorkspaceCapability | null): string | null {
+  return capability ? stateLabel(capability) : 'Unconfirmed';
+}
+
 function Overview({ state, contract, onGo }: { readonly state: SignedIn; readonly contract: WorkspaceContract; readonly onGo: (to: string) => void }): ReactElement {
   const { available, total } = coverage(contract);
   const personal = contract.workspace.kind === 'personal';
@@ -120,22 +140,36 @@ function Overview({ state, contract, onGo }: { readonly state: SignedIn; readonl
         <h2 className="ws-card-title" id="wsCapabilitiesTitle">What this workspace can do</h2>
         <p className="ws-text">{available} of {total} capabilities are available in this workspace. The rest have checked nothing here, so none of them has a result to show.</p>
         <div className="ws-coverage">
-          {NAVIGATION.map(group => (
-            <div className="ws-coverage-group" key={group.family}>
-              <p className="ws-coverage-family" id={`wsCoverage-${group.family}`}>{group.label}</p>
-              <ul className="ws-coverage-list" aria-labelledby={`wsCoverage-${group.family}`}>
-                {group.pages.map(target => {
-                  const capability = capabilityOf(contract, target.capability);
-                  return (
-                    <li key={target.path} className="ws-coverage-item">
-                      <PageLink to={target.path} onGo={onGo} className="ws-link">{target.label}</PageLink>
-                      <span className="ws-state">{capability ? stateLabel(capability) ?? 'Available' : 'Unconfirmed'}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
+          {NAVIGATION.map(group => {
+            const pages = group.pages.map(target => ({ target, said: sayState(capabilityOf(contract, target.capability)) }));
+            const open = pages.filter(one => one.said === null);
+            /* What is not there is said once for its family, by state, each page still a link to what it would be for. */
+            const closed = [...new Set(pages.map(one => one.said).filter((said): said is string => said !== null))]
+              .map(said => ({ said, targets: pages.filter(one => one.said === said).map(one => one.target) }));
+            return (
+              <div className="ws-coverage-group" key={group.family}>
+                <p className="ws-coverage-family" id={`wsCoverage-${group.family}`}><FamilyIcon family={group.family} />{group.label}</p>
+                {open.length ? (
+                  <ul className="ws-coverage-list" aria-labelledby={`wsCoverage-${group.family}`}>
+                    {open.map(({ target }) => (
+                      <li key={target.path} className="ws-coverage-item">
+                        <PageLink to={target.path} onGo={onGo} className="ws-link">{target.label}</PageLink>
+                        <span className="ws-state">Available</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {closed.map(({ said, targets }) => (
+                  <p className="ws-coverage-closed" key={said}>
+                    <span className="ws-state">{said}:</span>{' '}
+                    {targets.map((target, index) => (
+                      <span key={target.path}>{index ? ', ' : ''}<PageLink to={target.path} onGo={onGo} className="ws-link ws-link-quiet">{target.label}</PageLink></span>
+                    ))}
+                  </p>
+                ))}
+              </div>
+            );
+          })}
         </div>
       </section>
       <section className="ws-card" aria-labelledby="wsSessionTitle">
@@ -316,16 +350,16 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
       <nav ref={nav} id="wsNav" className="ws-nav" aria-label="Workspace">
         {NAVIGATION.map(group => (
           <div className="ws-nav-group" key={group.family}>
-            <p className="ws-nav-family" id={`wsFamily-${group.family}`}>{group.label}</p>
+            <p className="ws-nav-family" id={`wsFamily-${group.family}`}><FamilyIcon family={group.family} />{group.label}</p>
             <ul className="ws-nav-list" aria-labelledby={`wsFamily-${group.family}`}>
               {group.pages.map(one => {
                 const capability = contract ? capabilityOf(contract, one.capability) : null;
-                const badge = capability ? stateLabel(capability) : null;
+                const said = capability ? stateLabel(capability) : null;
                 return (
                   <li key={one.path}>
-                    <PageLink to={one.path} current={one.path === current} onGo={go} className="ws-nav-link">
+                    <PageLink to={one.path} current={one.path === current} onGo={go} className={said ? 'ws-nav-link ws-nav-link-off' : 'ws-nav-link'}
+                      name={said ? `${one.label}, ${said}` : undefined}>
                       <span className="ws-nav-label">{one.label}</span>
-                      {badge ? <span className="ws-badge">{badge}</span> : null}
                     </PageLink>
                   </li>
                 );
@@ -333,6 +367,8 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
             </ul>
           </div>
         ))}
+        {contract && contract.capabilities.some(one => one.state !== 'available')
+          ? <p className="ws-nav-note">Dimmed pages are not open in this workspace. Each one says why.</p> : null}
       </nav>
       <main id="wsMain" className="ws-main">
         <header className="ws-page-head">

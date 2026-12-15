@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### What is retired is gone everywhere, and the workspace says so plainly
+
+- **The capability document tells the truth (ADR-110).** `/api/capabilities`
+  no longer offers what this release has retired: 17 features and the held
+  recovery writes are served as Unavailable. In account mode every feature is
+  Unavailable, and `/api/config` reports no OAuth and no GitHub App. Each route
+  still refuses on its own; the document only stops promising it.
+- **Retired routes answer 410 in every profile.** The 25 routes of the
+  retirement ledger answer `ROUTE_RETIRED` on the GitHub profile too, not only
+  in account mode. The webhook intake stays, read-only, on the GitHub profile
+  until its retirement point; `NX2_RETIREMENT_DELTA.json` records it.
+- **The held recovery writes refuse before they start.** Restore, restore by path, reset,
+  restore-refs and revert answer 409 `PROVIDER_CAPABILITY_UNAVAILABLE` before
+  any mutation or provider call.
+- **An earlier browser is moved off the old application.** Its service worker
+  is replaced by one that removes itself and the application's caches. Queued
+  commits, kept repositories and drafts stay in the browser, unread and unsent,
+  and the account page says how many there are. Nothing is replayed or deleted.
+- **The workspace navigation is quieter.** A page that is not open here is
+  dimmed instead of badged, one note says why, and its state is in its link's
+  name for a screen reader. The overview says what is not available once per
+  family, each page still a link. Families carry a small monochrome mark.
+
 ### The product is cased Nebulavisory
 
 - **The owner's casing (ADR-109).** Everything that says the product's name

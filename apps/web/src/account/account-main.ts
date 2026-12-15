@@ -20,7 +20,7 @@ import { createAccountFlow, type ApiAnswer, type SignOutIntent } from './account
 import { browserLocks, createExchangeCoordinator, createMintClock } from './exchange-lock.ts';
 import { createAccountView } from './account-view.ts';
 import type { AccountState } from './account-flow.ts';
-import { addressWhenClosed, addressWhenOpen } from './workspace-routes.ts';
+import { createAddressKeeper } from './account-address.ts';
 import type { WorkspaceShellDeps, WorkspaceShellHandle } from './WorkspaceShell.tsx';
 import { legacyNotice, queuedCommits, storedHoldings } from './legacy-browser-data.ts';
 
@@ -87,31 +87,8 @@ function tabIntent(): SignOutIntent {
   };
 }
 
-/* The workspace page to return to after signing in, for this tab only; a store that cannot be used keeps nothing. */
-const RETURN_TO = 'nv-workspace-return';
-const returnTo = Object.freeze({
-  read: (): string | null => { try { return window.sessionStorage.getItem(RETURN_TO); } catch { return null; } },
-  set: (path: string): void => { try { window.sessionStorage.setItem(RETURN_TO, path); } catch { /* not kept */ } },
-  clear: (): void => { try { window.sessionStorage.removeItem(RETURN_TO); } catch { /* nothing kept */ } }
-});
-
-/* The states in which no workspace is open, and none is on its way. */
-const CLOSED: ReadonlySet<AccountState['kind']> = new Set(['signed-out', 'refused', 'signing-out', 'sign-out-failed']);
-
-/* The address the bar shows, for this state: see the comment at the top. Only a person's own sign-in is asked to return. */
-function place(state: AccountState): void {
-  if (state.kind === 'signed-in') {
-    const to = addressWhenOpen(window.location.pathname, returnTo.read());
-    returnTo.clear();
-    if (to) window.history.replaceState(null, '', to);
-    return;
-  }
-  if (!CLOSED.has(state.kind)) return;
-  const move = addressWhenClosed(window.location.pathname);
-  if (state.kind === 'signing-out' || state.kind === 'sign-out-failed') returnTo.clear();
-  else if (move?.remember) returnTo.set(move.remember);
-  if (move) window.history.replaceState(null, '', move.replace);
-}
+/* The address bar, for the flow's state, and the page to return to after signing in (account-address.ts). */
+const address = createAddressKeeper(window);
 
 /*
  * The workspace shell, loaded the first time a workspace opens and kept: an
@@ -194,17 +171,14 @@ async function boot(): Promise<void> {
   /* The browser's tabs take turns to exchange, each a second after the last mint any of them made. */
   const workspace = workspaceHost({ api, signOut: () => { void flowSignOut(); }, reauthenticate: () => { void flow.refresh(); } });
   const flow = createAccountFlow({
-    clerk, api, onState: state => { place(state); view.render(state); workspace.render(state); }, intent: tabIntent(),
+    clerk, api, onState: state => { address.place(state); view.render(state); workspace.render(state); }, intent: tabIntent(),
     coordinate: createExchangeCoordinator({ locks: browserLocks(window.navigator) }),
     lastExchange: createMintClock(() => { try { return window.localStorage; } catch { return null; } })
   });
   flowSignOut = () => flow.signOut();
   retry = () => { void flow.refresh(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flow.resumed(); });
-  /* Back or forward into a workspace address while none is open: the bar goes back to the way in. The shell keeps its own while one is. */
-  window.addEventListener('popstate', () => { if (flow.state().kind !== 'signed-in') place(flow.state()); });
-  /* A page the browser kept and shows again may be from before a sign-out: the session is looked at afresh. */
-  window.addEventListener('pageshow', event => { if (event.persisted) void flow.refresh(); });
+  address.watch(() => flow.state(), () => { void flow.refresh(); });
   await flow.start();
 }
 

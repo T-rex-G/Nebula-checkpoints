@@ -53,8 +53,11 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-nav-link:hover{background:var(--surface-hover);color:var(--text-primary)}
 .ws-nav-link[aria-current="page"]{background:var(--surface-selected);color:var(--text-primary);font-weight:var(--font-weight-medium)}
 .ws-nav-label{min-width:0;overflow-wrap:anywhere}
-.ws-badge{flex:0 0 auto;padding:0 var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-full);font-size:var(--font-size-2xs);
-  font-weight:var(--font-weight-regular);color:var(--text-tertiary);white-space:nowrap}
+/* A page not open here is dimmed, not badged: its state is said once, in the note under the list, and in the link's name to a screen reader. */
+.ws-nav-link-off{color:var(--text-tertiary)}
+.ws-nav-note{margin:0;padding:0 var(--space-3);font-size:var(--font-size-xs);line-height:1.5;color:var(--text-tertiary)}
+.ws-family-icon{flex:0 0 auto;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ws-nav-family,.ws-coverage-family{display:flex;align-items:center;gap:var(--space-2)}
 
 /* -- The page -------------------------------------------------------------------- */
 .ws-main{grid-area:main;min-width:0;width:100%;max-width:60rem;display:grid;align-content:start;gap:var(--space-5);padding:var(--space-6) var(--space-4) var(--space-16)}
@@ -82,6 +85,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-coverage-item{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-3);
   padding:var(--space-1) 0;border-bottom:1px solid var(--border-subtle);font-size:var(--font-size-sm)}
 .ws-state{color:var(--text-tertiary);font-size:var(--font-size-xs)}
+.ws-coverage-closed{margin:0;padding:var(--space-1) 0;font-size:var(--font-size-sm);line-height:1.6;color:var(--text-secondary)}
+.ws-link-quiet{color:var(--text-secondary)}
 .ws-link{color:var(--text-primary);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--border-strong);border-radius:var(--radius-xs);width:max-content;max-width:100%}
 .ws-link:hover{text-decoration-color:currentColor}
 

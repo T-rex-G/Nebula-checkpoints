@@ -127,7 +127,10 @@ test('the overview says what the workspace is and can do, with no critical or se
   await expect(workspace).toContainText('Owner');
   const can = page.getByRole('region', { name: 'What this workspace can do' });
   await expect(can).toContainText(`2 of ${WORKSPACE_CAPABILITIES.length} capabilities are available in this workspace.`);
-  await expect(can.getByText('Not available')).toHaveCount(WORKSPACE_CAPABILITIES.length - 2);
+  /* What is not open is said once for each family that has it, and every page is still a link to what it would be for. */
+  const closedFamilies = new Set(RELEASE.capabilities.filter(one => one.state !== 'available').map(one => one.family));
+  await expect(can.getByText('Not available:', { exact: true })).toHaveCount(closedFamilies.size);
+  await expect(can.getByRole('link')).toHaveCount(WORKSPACE_CAPABILITIES.length);
   await expect(page.getByRole('region', { name: 'Session' })).toContainText('fixture.person@example.test');
   await expect(page.locator('body')).not.toContainText(/coming soon|next release|trust score|0 findings|no findings/i);
   await expect(page.locator('.acct-shell')).toBeHidden();
@@ -135,7 +138,10 @@ test('the overview says what the workspace is and can do, with no critical or se
   if (isPhone(info)) await page.getByRole('button', { name: 'Menu' }).click();
   await expect(nav(page).getByRole('link')).toHaveCount(WORKSPACE_CAPABILITIES.length);
   await expect(nav(page).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
-  await expect(nav(page).getByRole('link', { name: /^Findings/ })).toContainText('Not available');
+  /* A page that is not open is dimmed, with no badge beside it: its state is in its name for a screen reader, and one note says it. */
+  await expect(nav(page).getByRole('link', { name: 'Findings, Not available' })).toHaveClass(/ws-nav-link-off/);
+  await expect(nav(page).getByRole('link', { name: 'Overview' })).not.toHaveClass(/ws-nav-link-off/);
+  await expect(nav(page).getByText('Dimmed pages are not open in this workspace. Each one says why.')).toBeVisible();
   if (isPhone(info)) await page.keyboard.press('Escape');
 
   const results = await new AxeBuilder({ page }).analyze();

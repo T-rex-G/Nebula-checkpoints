@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
-  "product": "NebulaVisory",
+  "product": "Nebulavisory",
   "legacyName": "Nebulaverse-X",
   "decision": "ADR-098",
+  "formerCasing": {
+    "value": "NebulaVisory",
+    "decision": "ADR-109",
+    "reason": "The name as it was cased from ADR-098 until ADR-109. The historical paths and naming records keep it as written, and so do the dated mission records below. No identifier depends on the casing: the slug and every kept identifier are lower case.",
+    "paths": [
+      "docs/architecture/mission/REPORT.md",
+      "docs/architecture/mission/PHASE_R_Q_PLAN.md"
+    ]
+  },
   "historicalPaths": {
     "reason": "Records of what was done under the earlier name, kept as written: immutable history, approved development records, applied migrations, the changelog's earlier entries, the architecture mission's ledger and recorded inventories, the decision log's earlier decisions, and the evidence and qualification records of earlier candidates.",
     "paths": [

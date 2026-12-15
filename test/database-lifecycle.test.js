@@ -55,7 +55,7 @@ function harness(options = {}) {
     databaseUrl: options.databaseUrl === undefined ? URL : options.databaseUrl,
     migrationMode: options.mode || 'apply',
     migrationsDirectory: DIRECTORY,
-    productName: 'NebulaVisory',
+    productName: 'Nebulavisory',
     eventRetentionDays: 90,
     sessionRetentionDays: 35,
     openPool(url, onIdleError, purpose) {
@@ -133,7 +133,7 @@ async function main() {
       assert.strictEqual(state(lifecycle), 'connected');
       assert.deepStrictEqual(calls.slice(4, 5), [['release', 1]], 'the client goes back to the pool');
       const logged = world.logs.filter(entry => entry[0] === 'log').map(json);
-      assert.deepStrictEqual(logged.map(entry => entry.db), ['Applied database migration 023_exposure_verifications', 'NebulaVisory intelligence store ready']);
+      assert.deepStrictEqual(logged.map(entry => entry.db), ['Applied database migration 023_exposure_verifications', 'Nebulavisory intelligence store ready']);
       assert.deepStrictEqual([logged[1].migrationsApplied, logged[1].migrationsTotal], [2, 23]);
       assert(logged.every(entry => /^\d{4}-\d{2}-\d{2}T/.test(entry.t)));
       /* The upkeep: one table after another, a batch a statement, each with its own retention -- through the background pool, opened for it, and never the pool requests use. */
@@ -207,7 +207,7 @@ async function main() {
       assert.strictEqual(h.lifecycle.migration(), '024_next');
       const [log] = world.logs.filter(entry => entry[0] === 'log').map(json);
       assert.deepStrictEqual({ ...log, t: undefined }, {
-        t: undefined, db: 'NebulaVisory migration verification complete', migration: '024_next', missingCount: 0, changedCount: 1, unknownCount: 2
+        t: undefined, db: 'Nebulavisory migration verification complete', migration: '024_next', missingCount: 0, changedCount: 1, unknownCount: 2
       });
       assert(!h.calls.some(call => call[0] === 'run'));
       assert.strictEqual(h.readyCalls(), 1);

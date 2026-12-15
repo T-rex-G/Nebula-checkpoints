@@ -1,6 +1,6 @@
-# Naming inventory: NebulaVisory
+# Naming inventory: Nebulavisory
 
-The product is **NebulaVisory** (ADR-098). Its name is written once, in
+The product is **Nebulavisory** (ADR-098, cased by ADR-109). Its name is written once, in
 `packages/contracts/src/product.ts`, and read from there by the server, the
 page, the build and the tooling. This inventory lists what changed with the
 name and what kept the earlier one, **Nebulaverse-X**, and why.
@@ -11,6 +11,42 @@ earlier name fails until it is classified here.
 Environment variables keep their neutral `NV_` prefix, so none is renamed and
 no deprecated key is introduced. Cookies, browser storage keys and service
 worker caches already used neutral `nv_` and `nv-` names and are unchanged.
+
+## The casing: Nebulavisory (ADR-109)
+
+The owner cased the name **Nebulavisory**. The tables below record the rename
+from Nebulaverse-X as it was applied, under the casing of the time,
+NebulaVisory. Everything they list as renamed now reads Nebulavisory, because
+each reads the one name in `packages/contracts/src/product.ts`, now version 2:
+
+- the interface, its titles and messages;
+- the web manifest's name and short name;
+- the release archive, `Nebulavisory-v<version>.zip`, and the qualification
+  record and closeout file names derived from it;
+- the qualification record's `product` and `/api/version`'s `product`;
+- the user agents the product sends;
+- the commit messages it writes;
+- the SBOM's tool name;
+- the CI and alpha.17 workflow names and the release artifact's name;
+- the project name in `WORK_CONTINUITY.json` and the documentation manifest;
+- the present documents.
+
+Nothing that something outside the product reads depends on the casing. The
+package name, `PRODUCT_SLUG`, the protocol agent, the download names and
+every kept identifier below are lower case and unchanged. Required checks are
+named by job, and no job is renamed. The Uranus detector provenance digest
+covers the product contract, so it moved and was recorded again with
+`node scripts/uranus-ruleset.js --write`.
+
+A deployment built before ADR-109 answers `/api/version` with
+`"product": "NebulaVisory"`. A candidate is compared with its own build, so
+the gates are unaffected; an operator comparing by hand should expect the
+earlier casing from an earlier build.
+
+The earlier casing stays where something was done under it: the historical
+paths, these naming records, and the dated mission records that
+`config/legacy-names.json` lists under `formerCasing`. `test/product-naming.test.js`
+fails if a present file writes it.
 
 ## Renamed
 

@@ -4,7 +4,7 @@
 /*
  * What this deployment is configured for, and what it is missing.
  *
- * The only way to discover what NebulaVisory needed was to start it and see
+ * The only way to discover what Nebulavisory needed was to start it and see
  * which error came first, fix that, and start it again. There are 111
  * environment variables; that loop is a poor way to meet them.
  *

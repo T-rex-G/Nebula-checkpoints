@@ -88,9 +88,16 @@ function woff2Copyright(file) {
       `${name}'s licence reserves a font name`);
   }
   const manifest = require('../package.json');
-  assert(!manifest.dependencies['@fontsource-variable/source-code-pro'], 'Source Code Pro is no longer a dependency');
-  assert(![...served].some(file => file.includes('source-code-pro')), 'and no stylesheet serves it');
-  assert(!PACKAGE_NOTES['@fontsource-variable/source-code-pro'], 'nor does licenses.txt carry a note for it');
+  const lock = require('../package-lock.json');
+  for (const [name, face, file] of [
+    ['@fontsource-variable/source-code-pro', 'Source Code Pro', 'source-code-pro'],
+    ['@fontsource/ibm-plex-mono', 'IBM Plex Mono', 'ibm-plex-mono']
+  ]) {
+    assert(!manifest.dependencies[name] && !(manifest.devDependencies || {})[name], `${face} is no longer a dependency`);
+    assert(!lock.packages[`node_modules/${name}`], `nor is it locked`);
+    assert(![...served].some(entry => entry.includes(file)), `and no stylesheet serves ${face}`);
+    assert(!PACKAGE_NOTES[name], `nor does licenses.txt carry a note for ${face}`);
+  }
 }
 
 /* 2. DOMPurify: the note names a licence its package offers. */

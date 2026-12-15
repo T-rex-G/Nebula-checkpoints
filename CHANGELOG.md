@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### The product is cased Nebulavisory
+
+- **The owner's casing (ADR-109).** Everything that says the product's name
+  now says Nebulavisory: the interface, the release archive, the user agents,
+  the commit messages the product writes and the present documents. The
+  product contract is at version 2. No identifier depends on the casing.
+  The entry below records the rename under the casing of its time.
+- **IBM Plex Mono is no longer distributed.** Its faces, its package and its
+  place among the editor fonts are gone. A reader's kept choice of it falls
+  back to the default editor font.
+
 ### The product is NebulaVisory
 
 - **One name, read from one place.** The interface, its messages, the release

@@ -1,6 +1,6 @@
-# NebulaVisory Founder Vision
+# Nebulavisory Founder Vision
 
-NebulaVisory should make repository security, governance, controlled action,
+Nebulavisory should make repository security, governance, controlled action,
 and recovery understandable in one visual system without pretending that an
 idea, an implemented capability, and a release-qualified capability are the
 same thing.

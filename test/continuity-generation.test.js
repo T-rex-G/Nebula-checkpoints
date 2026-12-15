@@ -24,7 +24,7 @@ const promptPath = path.join(root, 'docs', 'current', 'CONTINUATION_PROMPT.md');
 const state = readContinuity(statePath);
 
 assert.strictEqual(state.schemaVersion, 5);
-assert.strictEqual(state.project, 'NebulaVisory');
+assert.strictEqual(state.project, 'Nebulavisory');
 assert.strictEqual(state.version, pkg.version);
 assert.strictEqual(state.acceptedTree, 'b0945a403beaa4c4242a1d6526aa7c3d80d48f08');
 assert.deepStrictEqual(state.recordedBaseline, {

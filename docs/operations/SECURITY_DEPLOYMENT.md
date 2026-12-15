@@ -2,7 +2,7 @@
 
 ## Controlled-alpha infrastructure
 
-NebulaVisory 5.3.0-alpha.17.0 controlled alpha uses one dedicated Render Free
+Nebulavisory 5.3.0-alpha.17.0 controlled alpha uses one dedicated Render Free
 web service and one dedicated Neon Free PostgreSQL project. The Render blueprint
 does not create a Render database, and neither environment may be reused for
 production repositories or data.
@@ -147,7 +147,7 @@ key. Follow `runbooks/04-credential-exposure.md` for the exact containment order
 
 Verified live webhook connection is opt-in and GitHub-only for the controlled
 alpha. The credential must be able to create/delete repository webhooks.
-NebulaVisory does not expose the generated webhook secret to the browser after
+Nebulavisory does not expose the generated webhook secret to the browser after
 registration.
 
 On Render, the callback uses `RENDER_EXTERNAL_URL`. On other production hosts, set `PUBLIC_BASE_URL` to a canonical HTTPS origin. The server does not trust an arbitrary production `Host` header to construct callbacks.
@@ -196,7 +196,7 @@ For real disaster recovery, store independently encrypted mirror/LFS/metadata ba
 
 ## Protected-file boundary
 
-NebulaVisory policies cannot prevent a maintainer from changing a path through Git CLI, GitHub's website, another application, or a compromised provider token. Synchronizing equivalent GitHub rules is a future production stage.
+Nebulavisory policies cannot prevent a maintainer from changing a path through Git CLI, GitHub's website, another application, or a compromised provider token. Synchronizing equivalent GitHub rules is a future production stage.
 
 ## Upload malware gate and optional YARA
 
@@ -223,7 +223,7 @@ Before public exposure:
 - Export evidence before destructive recovery actions.
 - Use the restore preview and review every reset/recreate action before typing `RESTORE`; the authorization expires after 10 minutes and a changed branch head requires a new preview.
 - Keep optional YARA disabled unless the binary and rules are managed by the deployment administrator.
-- Maintain an independent backup outside NebulaVisory.
+- Maintain an independent backup outside Nebulavisory.
 - Keep upload concurrency and native-push memory limits conservative on Render Free.
 
 Live-provider qualification credentials must belong only to the pre-created

@@ -53,10 +53,12 @@ check('what is kept is read back only as what it may be', () => {
   assert.deepStrictEqual(settingsFrom(null, true), { motion: false }, 'nothing kept, and the system asks for less motion: it starts off');
   assert.deepStrictEqual(settingsFrom(null, false), {});
   assert.deepStrictEqual(settingsFrom({}, true), {}, 'kept settings are the reader\'s choice over the system\'s');
-  assert(EDITOR_THEMES.every(([id, name]) => typeof id === 'string' && typeof name === 'string') && EDITOR_FONTS.length === 4);
-  assert(!EDITOR_FONTS.includes('Source Code Pro'), 'Source Code Pro is no longer offered (test/licence-notices.test.js)');
-  assert.deepStrictEqual(settingsFrom({ fontSize: 15, editorFont: 'Source Code Pro' }, false), { fontSize: 15 },
-    'a kept choice of it is read past, and the page takes its default font');
+  assert(EDITOR_THEMES.every(([id, name]) => typeof id === 'string' && typeof name === 'string'));
+  assert.deepStrictEqual([...EDITOR_FONTS], ['DM Mono', 'JetBrains Mono', 'Fira Code'], 'the editor fonts offered are the ones still served');
+  for (const gone of ['Source Code Pro', 'IBM Plex Mono']) {
+    assert.deepStrictEqual(settingsFrom({ fontSize: 15, editorFont: gone }, false), { fontSize: 15 },
+      `a kept choice of ${gone}, no longer offered, is read past, and the page takes its default font`);
+  }
 });
 
 check('a reveal grows from the control\'s centre far enough to cover the screen', () => {

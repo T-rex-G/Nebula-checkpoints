@@ -1859,3 +1859,23 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/account-session-server.test.js` | `/workspace` served and file-like addresses not; the retiring worker; the refused hook delivery |
 | `test/retiring-service-worker.test.js`, `test/page-offline-queue.test.js` | The worker against stand-in globals; a 410 is never replayed |
 | `test/retirement-delta.test.js` | The delta against the ledger and the route table |
+
+## ADR-109 — The product is cased Nebulavisory
+
+**Status:** Accepted owner decision, 15 December 2026 (NX-2 closure mission, A1). It changes ADR-098's casing and nothing else in it.
+
+**Decision.**
+
+1. **The casing.** `PRODUCT_NAME` is `Nebulavisory`. The product contract moves to version 2; `PRODUCT_SLUG` stays `nebulavisory`.
+2. **What follows from it.** Everything that reads the contract reads the new casing:
+   - the interface, the web manifest, the release archive and the qualification file names;
+   - the qualification record's and `/api/version`'s `product`;
+   - the user agents, the commit messages the product writes, the SBOM's tool name;
+   - the workflow names, the project records and the present documents.
+3. **What does not.** No identifier depends on the casing. The slug, the download names, the protocol agent and every identifier `config/legacy-names.json` keeps are lower case. Required checks are named by job, and no job is renamed.
+4. **The Uranus provenance digest.** It covers the product contract, so it moves. It is recorded again with `node scripts/uranus-ruleset.js --write`. Audits kept under the earlier digest are read as an earlier analyzer's, as for any other move.
+5. **History.** The earlier casing stays in the historical paths, the naming records and the dated mission records listed under `formerCasing`. `test/product-naming.test.js` fails if a present file writes it.
+
+**Reason.** The owner's chosen casing. Records of what was done under the earlier casing are kept as written, so the evidence stays the evidence of its time.
+
+**Consequence.** A build from before this decision answers `/api/version` with `"product": "NebulaVisory"`. Gates compare a candidate with its own build, so they are unaffected; an operator comparing by hand meets the earlier casing only from an earlier build.

@@ -335,7 +335,7 @@ for (const source of privacySyntaxSources) {
 }
 const privacyDocumentation = `${read('docs/release/PUBLIC_ALPHA.md')}\n${read('docs/architecture/ARCHITECTURE.md')}`;
 for (const [label, pattern] of [
-  ['local disconnect action', /Disconnect from NebulaVisory/],
+  ['local disconnect action', /Disconnect from Nebulavisory/],
   ['provider revocation action', /Revoke at provider/],
   ['alpha-session action', /End alpha session/],
   ['alpha deletion action', /Delete alpha data/],
@@ -567,7 +567,7 @@ const alpha17Workflow = read('.github/workflows/public-alpha-alpha17.yml');
 assert(alpha17Workflow.includes('node scripts/qualify-candidate-archive.js'));
 assert(alpha17Workflow.includes('${RUNNER_TEMP}/automated-evidence/public-alpha-matrix.json'));
 assert(unitGate.has('test/provider-route-inventory.test.js'), 'full unit gate must run the exhaustive provider route inventory');
-assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('NebulaVisory'));
+assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('Nebulavisory'));
 assert(read('docs/operations/DEPLOY_RENDER_NEON.md').includes('NV_GOVERNANCE_AUDIT_SECRET'));
 const { shouldInclude } = require('../scripts/package-release');
 for (const forbidden of [
@@ -582,8 +582,8 @@ for (const forbidden of [
   'debug.log', 'release.zip', 'release.zip.sha256',
   '.DS_Store', 'assets/._server.js', '__MACOSX/x',
   'staging/evidence/runtime.json',
-  'evidence/NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json',
-  'reports/NebulaVisory-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md',
+  'evidence/Nebulavisory-v5.3.0-alpha.17.0-Public-Alpha-Qualification.json',
+  'reports/Nebulavisory-v5.3.0-alpha.17.0-Public-Alpha-Closeout.md',
   'logs/provider-credential.log',
   'backups/db-backup-manifest.json'
 ]) assert.strictEqual(shouldInclude(forbidden), false, forbidden);

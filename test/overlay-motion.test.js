@@ -1452,7 +1452,7 @@ check('the access flow survived being given a stage', () => {
   const heading = gate.match(/id="alphaAccessTitle"[^>]*>([\s\S]*?)<\/h1>/);
   assert.ok(heading, 'the gate heading is gone');
   const flattened = heading[1].replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-  assert.strictEqual(flattened, 'Enter the NebulaVisory test orbit',
+  assert.strictEqual(flattened, 'Enter the Nebulavisory test orbit',
     `the screen's accessible name changed to "${flattened}"; the browser suite finds this landmark by it`);
 });
 
@@ -1677,7 +1677,7 @@ check('every exact-match confirmation declines the phone keyboard', () => {
       api: async path => (path.endsWith('/restore-preview') ? { canRestore: true, actions: [{ name: 'main', to: 'a'.repeat(40) }] } : {})
     }).recover();
     const folders = require('../apps/web/src/features/workbench/folder-flows.ts').createFolderFlows({
-      ...dialogs, work: () => work, remember: () => {}, reloadTree: () => {}, productName: 'NebulaVisory', api: async () => ({ files: ['docs/a.md'] })
+      ...dialogs, work: () => work, remember: () => {}, reloadTree: () => {}, productName: 'Nebulavisory', api: async () => ({ files: ['docs/a.md'] })
     });
     await folders.move('docs');
     await folders.remove('docs');

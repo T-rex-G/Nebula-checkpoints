@@ -197,7 +197,7 @@ async function verifyHostedReleaseContract(expected) {
     assert.strictEqual((await probe('/healthz')).status, 200, 'and stays up: the host must not recycle it under the operator');
     assert.strictEqual(child.exitCode, null);
     assert.deepStrictEqual(await applied(), before, 'a verify-mode server applies nothing');
-    assert.match(logs, /"db":"NebulaVisory migration verification complete","migration":"[^"]+","missingCount":1,"changedCount":0,"unknownCount":0/);
+    assert.match(logs, /"db":"Nebulavisory migration verification complete","migration":"[^"]+","missingCount":1,"changedCount":0,"unknownCount":0/);
     assert(!/Applied database migration/.test(logs), 'a verify-mode server never runs the migrator');
 
     /*

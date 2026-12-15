@@ -176,13 +176,13 @@ try {
     roots.push(output);
     const result = runPackager(output);
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
-    const zip = path.join(output, 'NebulaVisory-v5.3.0-alpha.17.0.zip');
+    const zip = path.join(output, 'Nebulavisory-v5.3.0-alpha.17.0.zip');
     digests.push(crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex'));
     if (index === 0) {
       assertZipIntegrity(zip);
       const memberList = zipMembers(zip);
       const expectedMembers = discoverReleaseManifest().map(
-        file => `NebulaVisory-v5.3.0-alpha.17.0/${file.relative}`
+        file => `Nebulavisory-v5.3.0-alpha.17.0/${file.relative}`
       );
       assert.deepStrictEqual(
         memberList,
@@ -191,7 +191,7 @@ try {
       );
       const members = new Set(memberList);
       for (const artifact of foundationArtifacts) {
-        assert(members.has(`NebulaVisory-v5.3.0-alpha.17.0/${artifact}`), `release ZIP missing ${artifact}`);
+        assert(members.has(`Nebulavisory-v5.3.0-alpha.17.0/${artifact}`), `release ZIP missing ${artifact}`);
       }
     }
   }
@@ -209,7 +209,7 @@ try {
     assert.notStrictEqual(result.status, 0, 'packager must fail when generated continuity drifts');
     assert.match(result.stderr, /Generated continuity document is stale/);
     assert(!fs.existsSync(
-      path.join(driftOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip')
+      path.join(driftOutput, 'Nebulavisory-v5.3.0-alpha.17.0.zip')
     ), 'generated drift must fail before archive creation');
   });
   assert.strictEqual(
@@ -224,7 +224,7 @@ try {
   fs.writeFileSync(path.join(nestedOutput, 'existing-output.txt'), 'synthetic nested-output sentinel\n');
   const nestedResult = runPackager(nestedOutput);
   const nestedZipExists = fs.existsSync(
-    path.join(nestedOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip')
+    path.join(nestedOutput, 'Nebulavisory-v5.3.0-alpha.17.0.zip')
   );
   quarantineTestPath(nestedOutput, 'nested-output');
   assert(!fs.existsSync(nestedOutput), 'nested-output sentinel must be quarantined before later manifest checks');
@@ -297,11 +297,11 @@ try {
   withIgnoredSentinels(sentinels => {
     const result = runPackager(ignoredOutput);
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
-    const zip = path.join(ignoredOutput, 'NebulaVisory-v5.3.0-alpha.17.0.zip');
+    const zip = path.join(ignoredOutput, 'Nebulavisory-v5.3.0-alpha.17.0.zip');
     const members = zipMembers(zip);
     for (const sentinel of sentinels) {
       assert(
-        !members.includes(`NebulaVisory-v5.3.0-alpha.17.0/${sentinel}`),
+        !members.includes(`Nebulavisory-v5.3.0-alpha.17.0/${sentinel}`),
         `release ZIP contains ignored sentinel ${sentinel}`
       );
     }

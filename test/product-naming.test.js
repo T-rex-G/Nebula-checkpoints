@@ -1,8 +1,8 @@
 'use strict';
 
 /*
- * The product's name, NebulaVisory, and the identifiers that keep the earlier
- * one (ADR-098).
+ * The product's name, Nebulavisory, and the identifiers that keep the earlier
+ * one (ADR-098, cased by ADR-109).
  *
  *  - The name is written once, in packages/contracts/src/product.ts. The
  *    server's release identity and the page read it from there; the web
@@ -33,7 +33,7 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
 
 /* ---- One name, wherever the product says it ------------------------------------------------- */
 {
-  assert.equal(product.PRODUCT_NAME, 'NebulaVisory');
+  assert.equal(product.PRODUCT_NAME, 'Nebulavisory');
   assert.equal(product.PRODUCT_SLUG, product.PRODUCT_NAME.toLowerCase());
   assert.equal(inventory.product, product.PRODUCT_NAME);
   assert.equal(release.PRODUCT_NAME, product.PRODUCT_NAME, 'the release identity names the product from the contract');
@@ -91,6 +91,28 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
   console.log(`  ok  ${mentions} lines still name the earlier product, each through a kept identifier`);
 }
 
+/*
+ * ---- The former casing only where something was done under it ----------------------------------
+ * ADR-109 cases the name Nebulavisory. The casing it replaces, NebulaVisory, stays only in records of
+ * what was done under it: the historical paths and naming records, and the dated records listed under
+ * formerCasing. Nothing depends on the casing, so no identifier keeps it.
+ */
+{
+  const former = inventory.formerCasing;
+  assert.equal(former.value, 'NebulaVisory');
+  assert.equal(former.value.toLowerCase(), product.PRODUCT_SLUG, 'only the casing changed');
+  assert(inventory.identifiers.every(entry => !entry.value.includes(former.value)), 'no kept identifier depends on the former casing');
+  const kept = [...inventory.historicalPaths.paths, ...inventory.namingRecords.paths, ...former.paths];
+  const covered = file => kept.some(prefix => file === prefix || (prefix.endsWith('/') && file.startsWith(prefix)));
+  for (const file of former.paths) assert(read(file).includes(former.value), `${file} still records the former casing: drop it from formerCasing`);
+  const present = discoverReleaseFiles(root).map(file => file.relative).filter(file => !covered(file)).filter(file => {
+    const bytes = fs.readFileSync(path.join(root, file));
+    return !bytes.includes(0) && bytes.toString('utf8').includes(former.value);
+  });
+  assert.deepEqual(present, [], `present files still write ${former.value}; the product is ${product.PRODUCT_NAME}`);
+  console.log(`  ok  ${former.value} is written only where it records what was done under it`);
+}
+
 /* ---- Each kept identifier still where the inventory says, with its reason ---------------------- */
 {
   const moved = [];
@@ -120,7 +142,8 @@ const inventory = JSON.parse(read('config/legacy-names.json'));
   const { robotsDisallowed, SITE_CHECK_TOKENS } = require('../apps/api/src/modules/parallax/domain/site-markup.ts');
   assert.deepEqual([...SITE_CHECK_TOKENS], [`${product.PRODUCT_SLUG}-sitecheck`, 'nebulaverse-x-sitecheck']);
   const robots = agent => `User-agent: ${agent}\nDisallow: /own\n\nUser-agent: *\nDisallow: /everyone\n`;
-  assert.deepEqual(robotsDisallowed(robots('NebulaVisory-SiteCheck')), ['/own'], 'a group for the new token is obeyed');
+  assert.deepEqual(robotsDisallowed(robots('Nebulavisory-SiteCheck')), ['/own'], 'a group for the new token is obeyed');
+  assert.deepEqual(robotsDisallowed(robots('NebulaVisory-SiteCheck')), ['/own'], 'and one written in the former casing (ADR-109)');
   assert.deepEqual(robotsDisallowed(robots('Nebulaverse-X-SiteCheck')), ['/own'], 'a group for the earlier token is still obeyed');
   assert.deepEqual(robotsDisallowed(robots('otherbot')), ['/everyone'], 'another crawler\'s group is not');
   console.log('  ok  robots.txt groups for the site check\'s new and earlier tokens are both obeyed');

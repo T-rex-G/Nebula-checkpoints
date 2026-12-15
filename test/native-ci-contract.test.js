@@ -30,7 +30,7 @@ const GATE_STEPS = [
   'cargo build --release --locked -p nv-codeowners --examples',
   'node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl',
   'node native/differential/contracts.cjs',
-  'npm ci',
+  'npm ci --ignore-scripts',
   'node native/differential/authority.cjs',
   'sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
@@ -121,6 +121,7 @@ const workflowMutations = {
   'deny step dropped': text => replace(text, '      - run: cargo deny --locked check\n', ''),
   'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
   'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
+  'install scripts run before the crate cache is saved': text => replace(text, '- run: npm ci --ignore-scripts\n', '- run: npm ci\n'),
   'warnings allowed': text => replace(text, '--all-targets -- -D warnings', '--all-targets'),
   'differential excused': text => replace(text, 'run: node native/differential/contracts.cjs', 'run: node native/differential/contracts.cjs || true'),
   'golden check dropped': text => replace(text, 'codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl', 'codeowners.cjs'),

@@ -401,7 +401,8 @@ jobs:
       - run: cargo build --release --locked -p nv-codeowners --examples
       - run: node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl
       - run: node native/differential/contracts.cjs
-      - run: npm ci
+      # No package's install script runs in the job that saves the crate cache.
+      - run: npm ci --ignore-scripts
       - run: node native/differential/authority.cjs
       - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
       - name: Keep the crates.io downloads for the next run

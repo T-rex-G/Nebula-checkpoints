@@ -26,7 +26,10 @@ const BOUNDARIES = Object.freeze([
   '.github/CODEOWNERS', '.github/workflows/ci.yml', 'config/github-main-ruleset.json',
   'apps/api/src/modules/identity-access/index.ts', 'db/migrations/036_account_workspaces.sql',
   'native/crates/nv-authority/src/session.rs', 'ci/native-dependency-policy.js', 'Cargo.lock', 'deny.toml',
-  'scripts/package-release.js', 'apps/api/src/platform/release/release-fingerprint.ts'
+  'scripts/package-release.js', 'apps/api/src/platform/release/release-fingerprint.ts',
+  'apps/api/src/http/pipeline/account-route-policy.ts', 'apps/api/src/composition/withdrawn-capabilities.ts',
+  'packages/contracts/src/capability.ts', 'config/public-alpha-capabilities.json', 'src/capability-registry.js',
+  'apps/api/src/modules/corona/http/recovery-routes.ts'
 ]);
 
 const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -45,8 +48,11 @@ function problems(text, paths) {
   }
   const unowned = paths.filter(file => ownersOf(rules, file).length === 0);
   if (unowned.length) found.push(`${unowned.length} tracked path(s) have no owner, first ${unowned[0]}`);
+  /* A boundary is named by a line of its own, so a second principal is added there and not by rewriting the default. */
+  const named = rules.filter(rule => rule.pattern !== '*');
   for (const boundary of BOUNDARIES) {
     if (JSON.stringify(ownersOf(rules, boundary)) !== JSON.stringify(CONFIRMED)) found.push(`${boundary} is not owned by the confirmed principal`);
+    if (!named.some(rule => rule.regex.test(boundary))) found.push(`${boundary} is left to the default line`);
   }
   return found;
 }
@@ -69,7 +75,8 @@ const mutations = {
   'a line without an owner': source => `${source}\n/docs/\n`,
   'a line that does not parse': source => `${source}\n[abc] @T-rex-G\n`,
   'no default owner': source => source.replace(/^\*\s+@T-rex-G$/m, ''),
-  'a boundary handed elsewhere': source => `${source}\n/db/migrations/ @someone-else\n`
+  'a boundary handed elsewhere': source => `${source}\n/db/migrations/ @someone-else\n`,
+  'a boundary left to the default line': source => source.replace(/^\/apps\/api\/src\/composition\/\s+@T-rex-G$/m, '')
 };
 for (const [name, mutate] of Object.entries(mutations)) {
   const mutated = mutate(text);

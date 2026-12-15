@@ -362,7 +362,7 @@ These records carry authority statements, so they are left for the owner to rest
 The native authority decides `GET /api/native/v1/workspaces/current/contract` from one PostgreSQL snapshot (ADR-111).
 
 - **Crates:** `nv-authority` holds pure decisions: authentication, membership, recheck, and asset authority v1. `nv-authority-pg` is the SQLx 0.9 store. Each read is one `REPEATABLE READ READ ONLY` transaction, bound to its principal with a transaction-local setting. A connection whose read did not commit is closed, never returned to the pool.
-- **Role check:** the store refuses to start as a role that could do more than read four tables. That covers superuser, `BYPASSRLS`, any write privilege, ownership, `CREATE` on the schema, and tables whose row security is off.
+- **Role check:** the store refuses to start as a role that could do more than read four tables. That covers superuser, `BYPASSRLS`, any write privilege on a table or a column, ownership, membership of any other role, `CREATE` on the schema, and tables whose row security is off. The final review found the column and membership gaps; both are closed and tested.
 - **Evidence:**
   - 10 PostgreSQL tests pass on 16.15 and 17.12. They cover other-principal denial, revocation seen by the next read, the role held to reading, a full pool refusing, a statement past its bound, cancel-closes and commit-cleans.
   - The differential (`native/differential/authority.cjs`) runs 23 cases against the TypeScript reference, with the reference's runtime role: 8 answer 200 and 15 answer 401. It shows the native server refuses to start as the runtime role or the owner, and writes no `last_seen_at`.
@@ -378,7 +378,7 @@ The native authority decides `GET /api/native/v1/workspaces/current/contract` fr
 | C2 | Retirement words name no address. The old page disables Commit, Stage, Revert and Restore when their capability is withdrawn. The webhook intake's import closure (8 files) is fenced from the provider client, sessions, repository writes, composition and HTTP | `c47709a5`, `0bdec8c0` |
 | C3 | A queue that cannot be counted is still told. Counting always ends: blocked, refused, aborted, upgrade race and timeout. A late-opened database is closed unread. Return paths, CSRF, cross-tab and service-worker behaviour are already held (`test/e2e/account-address.spec.js`, `test/account-session-server.test.js`, `test/account-boundary.test.js`, `test/retiring-service-worker.test.js`) | `11b09fda` |
 | C4 | The matrix bound is 15 min, from a measured 583 s for 462 programs (run 49576610477). Failing output is kept as 0600 files and uploaded. 16 stressed local runs of the upkeep test passed (22–28 s each), so its CI failure is not reproduced; its output is now kept. Plugin state is kept out of packaging (see R8). The journey's name says what it does | `66f35e68` |
-| C5 | Ledger and obligations preserved. The owner checklist is in 11.6 | — |
+| C5 | Ledger and obligations preserved. The owner checklist is in 11.7 | — |
 
 **Legacy ingress and sealed values (C2 inventory):**
 
@@ -396,7 +396,7 @@ The native authority decides `GET /api/native/v1/workspaces/current/contract` fr
 
 | Finding | Disposition | Commit |
 |---|---|---|
-| R1 | `.github/CODEOWNERS` names only the confirmed owner, `@T-rex-G`, on the whole tree and the trust boundaries. A test holds the syntax, paths and owner. Requiring code-owner review is a hosted rule the owner decides | `a5d81578` |
+| R1 | `.github/CODEOWNERS` names only the confirmed owner, `@T-rex-G`, on the whole tree and on each trust boundary by a line of its own. A test holds the syntax, paths and owner. Requiring code-owner review is a hosted rule the owner decides | `a5d81578` |
 | R2 | `docs/current/OWNERSHIP_MAP.md` maps areas, modules, crates, data families and roles, and a test holds it. The 3bf017a8 inventory is untouched | `a3cb21b3` |
 | R3 | Native: Cargo metadata policy. TypeScript: every loader the graph cannot follow is named. There is one, Uranus's sibling `createRequire`, and a new one stops the test. Type-only imports stay outside the runtime graph | `37bb4478`, `c417a1e1` |
 | R4 | Data owners and roles are in the map. Tables 016 and 034/036/037 are disjoint, and nothing live reads 016. The principal binding, pool cleanup and revoked, unknown and other-tenant denial are proven by the native PostgreSQL tests in 11.1 | `37bb4478`, `a3cb21b3` |
@@ -447,9 +447,22 @@ Other measurements:
   - One store table holds the authority and its epoch.
   - Every decision is written to the audit trail with its stage and reason.
   - The job layer reports revocation progress.
+  - Version 2 of the contract refuses an approval by the grantee itself, and gives a delegation a scope of its own, no wider than its delegator's. The final review found that version 1 checks neither.
   - A policy language (Cedar) is a later candidate only if the typed contract stops being enough.
 
-### 11.6 Owner checklist
+### 11.6 Final review of the changed trust boundaries
+
+One independent read-only review covered the native authority, the restore preview, the withdrawn-capability gating, the browser queue count, the release and qualification tooling, CI and CODEOWNERS. It found no critical, high or medium issue.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `verify_role` passed a role with a column write grant, or a membership of another role (for example one with `BYPASSRLS`) | low | Closed. Column grants and any role membership are refused, and ownership counts non-inherited membership. Two new PostgreSQL cases were shown failing before the fix and pass on 16 and 17 |
+| The native CI job ran npm install scripts before saving the crate cache | low | Closed. It now runs `npm ci --ignore-scripts`, pinned by `test/native-ci-contract.test.js` |
+| CODEOWNERS left route policy, composition, the capability contract and document, the registry and recovery routes to the default line | note | Closed. Each has its own line, and the test requires a boundary to be named by one |
+
+Also noted, not changed: the browser queue count's 3 s bound starts after `databases()`, which has no bound of its own.
+
+### 11.7 Owner checklist
 
 1. Review the NX-3 draft PR. Merging, cutover and NX-4 are the owner's.
 2. B8: the manual screen-reader audit is still not executed.

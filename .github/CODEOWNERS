@@ -26,6 +26,15 @@
 /Cargo.lock                                         @T-rex-G
 /deny.toml                                          @T-rex-G
 
+# What a request may reach, and what a deployment offers: route policy,
+# admission, composition, the capability contract and document, and recovery.
+/apps/api/src/http/pipeline/                        @T-rex-G
+/apps/api/src/composition/                          @T-rex-G
+/packages/contracts/src/capability.ts               @T-rex-G
+/config/public-alpha-capabilities.json              @T-rex-G
+/src/capability-registry.js                         @T-rex-G
+/apps/api/src/modules/corona/http/recovery-routes.ts @T-rex-G
+
 # Release identity and packaging.
 /scripts/package-release.js                         @T-rex-G
 /scripts/qualify-candidate-archive.js               @T-rex-G

@@ -66,7 +66,7 @@ Generated from the document every deployment serves: the release registry with t
 
 ## Next authorized action
 
-Review the six-system hardening and retained GitHub-only product/qualification changes in PR #81; run all automated gates against its exact candidate. Leave the PR open and unmerged for another AI to review. Consult docs/current/SIX_SYSTEM_HARDENING.md for reproduced defects and remaining qualification gaps. Live GitHub, hosted recovery, manual accessibility and final release evidence remain pending; no deployment or cohort opening is authorized.
+Development main carries the merged NX-2 closure (PR #89); the NX-3 milestone (native read-only authority as a non-authoritative shadow, ADR-111, and the continuity and repository-discipline fixes) waits on its draft pull request for the owner's acceptance. Run all automated gates against its exact candidate; do not merge, cut over, deploy or start NX-4 without the owner. The alpha.17 identities above stay the immutable qualified baseline. Live GitHub, real Clerk, real-device, hosted recovery, manual accessibility and final release evidence remain pending; no deployment, cutover or cohort opening is authorized.
 
 No merge, deployment, public cohort opening, or live-provider dispatch is authorized by
 this in-repository state.

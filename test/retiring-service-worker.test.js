@@ -71,6 +71,29 @@ async function main() {
     await pending;
     assert.deepEqual(seen, ['unregister'], 'it unregisters whatever the caches answer');
   }
+
+  /* A refused unregister still reloads the tabs; a refused tab list still settles. */
+  for (const refusing of [{ unregister: true, list: false }, { unregister: false, list: true }]) {
+    const seen = [];
+    const handlers = {};
+    const worker = {
+      addEventListener(type, listener) { handlers[type] = listener; },
+      skipWaiting() { return Promise.resolve(); },
+      registration: { unregister() { seen.push('unregister'); return refusing.unregister ? Promise.reject(new Error('gone')) : Promise.resolve(true); } },
+      clients: {
+        matchAll() {
+          seen.push('matchAll');
+          if (refusing.list) return Promise.reject(new Error('blocked'));
+          return Promise.resolve([{ url: 'https://nv.example/account', navigate(url) { seen.push(`navigate ${url}`); return Promise.resolve(); } }]);
+        }
+      }
+    };
+    vm.runInNewContext(RETIRING_SERVICE_WORKER, { self: worker, caches: { keys: () => Promise.resolve([]), delete: () => Promise.resolve(true) }, Promise });
+    let pending = null;
+    handlers.activate({ waitUntil(promise) { pending = promise; } });
+    await pending;
+    assert.deepEqual(seen, refusing.list ? ['unregister', 'matchAll'] : ['unregister', 'matchAll', 'navigate https://nv.example/account']);
+  }
   assert.doesNotMatch(RETIRING_SERVICE_WORKER, /indexedDB|deleteDatabase|fetch\(|postMessage/, 'it neither reads nor deletes the queue, and sends nothing');
   console.log('retiring service worker tests passed');
 }

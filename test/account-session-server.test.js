@@ -23,6 +23,7 @@
  *     make the browser forget the value that replaced it.
  */
 const assert = require('node:assert/strict');
+const { NOT_CONNECTED } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -283,7 +284,13 @@ async function main() {
       assert.doesNotMatch(callback.setCookie, /nv_session=/);
       assert.doesNotMatch(logs, /"event":"fixture.provider.request"/, 'and GitHub was not asked');
       const config = (await ask('/api/config')).body;
-      assert.deepEqual([config.oauth, config.githubApp.enabled], [false, false], 'as the configuration says');
+      assert.deepEqual([config.oauth, config.githubApp], [false, { enabled: false, webhookConfigured: false }], 'as the configuration says');
+      /* The capability document anyone, or an older page, asks for: every GitHub feature withdrawn, none offered (NX-2 closure). */
+      const capabilities = await ask('/api/capabilities');
+      const described = Object.values(capabilities.body.features);
+      assert(described.length >= 30, 'every feature is still described');
+      assert(described.every(feature => feature.status === 'Unavailable' && feature.evidenceState === 'Unavailable' && feature.reason === NOT_CONNECTED),
+        'and none is offered where accounts sign in');
       for (const route of ['/api/me', '/api/accounts', '/api/repos', '/api/notifications', '/api/safety', '/api/security/sessions', '/api/security/csrf',
         '/api/rate', '/api/workspace/posture', '/api/workspace/findings', '/api/github-app/status']) {
         const answer = await ask(route, { cookie: G });

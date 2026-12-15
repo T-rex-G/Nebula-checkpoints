@@ -285,6 +285,8 @@ try {
     'packages/package.json',
     'packages/contracts/src',
     'config/public-alpha-capabilities.json',
+    /* The features every deployment serves withdrawn, which the project state counts (NX-2 closure). */
+    'apps/api/src/composition/withdrawn-capabilities.ts',
     'scripts/generate-continuity-docs.js',
     'docs/current/PROJECT_STATE.md',
     'docs/current/CONTINUATION_PROMPT.md'

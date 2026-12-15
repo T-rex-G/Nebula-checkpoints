@@ -61,7 +61,7 @@ export function registerHistoryRoutes(app: Application, deps: HistoryRouteDeps):
   });
 
   /* One commit reverted: its inverse applied on top of the branch's current head. */
-  app.post('/api/repo/:owner/:repo/revert', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery'), auth, mutationContext('commit.revert'), async (req: Request, res: Response) => {
+  app.post('/api/repo/:owner/:repo/revert', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery.write'), auth, mutationContext('commit.revert'), async (req: Request, res: Response) => {
     try {
       const requestedSha = bodyField(req, 'sha');
       const requestedBranch = bodyField(req, 'branch');

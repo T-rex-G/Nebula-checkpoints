@@ -123,10 +123,10 @@ async function main() {
       const cookie = login.headers.get('set-cookie').split(';')[0];
       const request = route => fetch(`${origin}/api/repo/Acme/Demo/${route}`, { headers: { cookie }, signal: AbortSignal.timeout(3000) });
       /*
-       * The four capabilities that awaited qualification are promoted: none is
-       * refused as Experimental any more. A mutation still meets the checks
-       * every mutation meets -- this request carries neither the confirmation
-       * nor a CSRF token -- so nothing is created or deleted here.
+       * The four capabilities that awaited qualification were promoted: none is
+       * refused as Experimental. Creating and deleting a repository and the
+       * inbox are retired in every profile since (NX-2 closure), so nothing is
+       * created or deleted here; the live-event status is still served.
        */
       for (const [method, route] of [
         ['POST', '/api/repos'],
@@ -138,13 +138,15 @@ async function main() {
           ...(method === 'POST' ? { body: JSON.stringify({ name: 'never-created' }) } : {}), signal: AbortSignal.timeout(3000) });
         const body = await answer.json().catch(() => ({}));
         assert.notEqual(body.code, 'PROVIDER_CAPABILITY_EXPERIMENTAL', `${method} ${route} is served`);
-        if (method !== 'GET') assert([400, 403].includes(answer.status), `${method} ${route} is still refused without its confirmation and CSRF token (${answer.status})`);
+        if (route !== '/api/repo/Acme/Demo/live-events/status') {
+          assert.deepEqual([answer.status, body.code], [410, 'ROUTE_RETIRED'], `${method} ${route} is retired`);
+        }
       }
       const good = await request('raw?ref=main&path=ok.bin');
       assert.equal(good.status, 200);
       assert.equal((await good.arrayBuffer()).byteLength, 1024);
+      /* The repository archive is retired in every profile (NX-2 closure); a raw file still streams. */
       const routes = ['raw?ref=main&path=broken.bin'];
-      routes.unshift('zip?ref=main');
       for (const route of routes) {
         await assert.rejects(async () => { const response = await request(route); await response.arrayBuffer(); },
           undefined, 'a partial download must fail visibly');

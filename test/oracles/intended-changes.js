@@ -12,7 +12,57 @@
  * and by every test that walks the baseline route inventory, so a retired
  * route is retired everywhere at once.
  */
+/* The NX-0 ledger's deferred repository writes, held under a capability no deployment serves (NX-2 closure). */
+const HELD_WRITES = Object.freeze([
+  'POST /api/repo/:owner/:repo/restore', 'POST /api/repo/:owner/:repo/restore-paths', 'POST /api/repo/:owner/:repo/reset',
+  'POST /api/repo/:owner/:repo/restore-refs', 'POST /api/repo/:owner/:repo/revert'
+]);
+
+/* What api-same-origin answers: it stands before the route policy, so a caller it refuses meets its answer still. */
+const SAME_ORIGIN = Object.freeze(['APP_HEADER_REQUIRED', 'CROSS_SITE_REQUEST']);
+
 const INTENDED_CHANGES = Object.freeze({
+  /*
+   * Routes retired in every profile (NX-2 closure): the account route table's
+   * `retired` decisions, the NX-0 ledger's retire rows. Each stays registered,
+   * its code kept and its handler tested where it is registered directly; the
+   * route policy answers it 410 ROUTE_RETIRED before its body or any guard,
+   * for every caller, so the negative-request matrix expects that answer.
+   */
+  retiredRoutes: Object.freeze(Object.fromEntries([
+    'POST /api/repo/:owner/:repo/live-events/connect', 'POST /api/repo/:owner/:repo/pulls', 'PUT /api/repo/:owner/:repo/pulls/:num/merge',
+    'POST /api/repo/:owner/:repo/issues', 'POST /api/repo/:owner/:repo/issues/:num/comments', 'PATCH /api/repo/:owner/:repo/issues/:num',
+    'GET /api/notifications', 'GET /api/repo/:owner/:repo/star', 'PUT /api/repo/:owner/:repo/star', 'DELETE /api/repo/:owner/:repo/star',
+    'POST /api/repo/:owner/:repo/pulls/:num/reviews', 'POST /api/repo/:owner/:repo/actions/:runId/rerun', 'POST /api/repo/:owner/:repo/releases',
+    'PUT /api/repo/:owner/:repo/file', 'DELETE /api/repo/:owner/:repo/file', 'POST /api/repo/:owner/:repo/rename', 'POST /api/repo/:owner/:repo/batch',
+    'POST /api/repo/:owner/:repo/move-dir', 'POST /api/repos', 'DELETE /api/repo/:owner/:repo', 'GET /api/repo/:owner/:repo/zip',
+    'POST /api/repo/:owner/:repo/branches', 'DELETE /api/repo/:owner/:repo/branches/:name', 'POST /api/repo/:owner/:repo/blob',
+    'POST /api/repo/:owner/:repo/upload'
+  ].map(route => [route, Object.freeze({ status: 410, code: 'ROUTE_RETIRED', answeredBefore: SAME_ORIGIN, heldBy: 'test/account-route-policy.test.js',
+    reason: 'Editing, committing, branch and repository management, uploads, the inbox and stars are retired in every profile (NX-2 closure).' })]))),
+  /*
+   * A guard named differently since the record, with the guard it replaced.
+   * Every other guard in each chain, and its order, is as recorded.
+   */
+  changedGuards: Object.freeze(Object.fromEntries(HELD_WRITES.map(route => [route, Object.freeze({
+    from: "capabilityAccess('recovery')", to: "capabilityAccess('recovery.write')", heldBy: 'test/withdrawn-capabilities.test.js',
+    reason: 'Restoring, resetting and reverting write to a repository. The NX-0 ledger defers them to the owner; until then they check ' +
+      'recovery.write, which every deployment serves withdrawn, so each refuses before any provider call. Reading, comparing and ' +
+      'signing snapshots stay under recovery.'
+  })]))),
+  /*
+   * Routes whose capability every deployment now serves withdrawn: a caller
+   * the steps before that guard let through (same origin, then the session)
+   * meets 409 PROVIDER_CAPABILITY_UNAVAILABLE there, before any later check
+   * or provider call; a caller they refuse meets their answer still.
+   */
+  refusedByWithdrawnCapability: Object.freeze(Object.fromEntries([...HELD_WRITES, 'GET /api/security/scanner-status'].map(route => [route, Object.freeze({
+    status: 409, code: 'PROVIDER_CAPABILITY_UNAVAILABLE', answeredBefore: Object.freeze([...SAME_ORIGIN, 'AUTH_REQUIRED']),
+    heldBy: 'test/withdrawn-capabilities.test.js',
+    reason: route.endsWith('scanner-status')
+      ? 'The upload scanner\'s status checks upload-security, withdrawn with the uploads it describes (NX-2 closure).'
+      : 'A deferred repository write, held under recovery.write (changedGuards).'
+  })]))),
   removedRoutes: Object.freeze({
     'GET /vendor/*': 'The page imports its libraries and fonts from their pinned packages and its build bundles them; ' +
       'the copies in public/vendor and the route that served them, with its CDN fallback, are retired (ADR-091, Phase G).'
@@ -59,7 +109,8 @@ const INTENDED_CHANGES = Object.freeze({
     'account-route-policy': Object.freeze({
       mount: '/api', after: 'api-rate-admission', heldBy: 'test/account-route-policy-server.test.js',
       reason: 'Where accounts sign in, every /api route is allowed through or refused with the answer it gives there, after admission and ' +
-        'before the body, any guard or the database; a route the table does not name is the API\'s 404 (NX-2 S1). Open where accounts are off.'
+        'before the body, any guard or the database; a route the table does not name is the API\'s 404 (NX-2 S1). Where accounts are off ' +
+        'it applies only the table\'s retirements (retiredRoutes below; NX-2 closure).'
     }),
     'retired-hook-intake': Object.freeze({
       mount: '/hooks', after: 'account-route-policy', heldBy: 'test/account-session-server.test.js',
@@ -74,4 +125,12 @@ const INTENDED_CHANGES = Object.freeze({
   })
 });
 
-module.exports = { INTENDED_CHANGES };
+/* A route's guard chain as recorded, with any intended renaming applied: what it must be now. */
+function intendedGuards(route, recorded) {
+  const changed = INTENDED_CHANGES.changedGuards[route];
+  if (!changed) return [...recorded];
+  if (recorded.filter(guard => guard === changed.from).length !== 1) throw new Error(`${route} was not recorded with ${changed.from}`);
+  return recorded.map(guard => (guard === changed.from ? changed.to : guard));
+}
+
+module.exports = { INTENDED_CHANGES, intendedGuards };

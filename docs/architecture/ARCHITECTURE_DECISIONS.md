@@ -1879,3 +1879,40 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 **Reason.** The owner's chosen casing. Records of what was done under the earlier casing are kept as written, so the evidence stays the evidence of its time.
 
 **Consequence.** A build from before this decision answers `/api/version` with `"product": "NebulaVisory"`. Gates compare a candidate with its own build, so they are unaffected; an operator comparing by hand meets the earlier casing only from an earlier build.
+
+## ADR-110 — What is retired is retired in every profile, and the capability document served is the release's with what is gone withdrawn
+
+**Status:** Accepted for the NX-2 closure (A2, A3), on draft pull request #89. The owner decides the merge.
+
+**Context.** ADR-108 retired the NX-0 ledger's 25 routes where accounts sign in. Two contradictions remained:
+
+- the GitHub profile (`NV_IDENTITY_PROVIDER=off`) still served every one of them;
+- `/api/capabilities` described every write as Supported in both modes, because it projected the alpha.17 release document as qualified.
+
+**Decision.**
+
+1. **Retired everywhere.** The route policy applies the account route table's retirements in every profile. Where accounts sign in it decides every route, as before. Elsewhere (`retired-only`) a retired route answers 410 `ROUTE_RETIRED` before its body or any guard, every other request goes on to its own guards, and `OPTIONS` never enters the step. The same ordered table decides both, so no pattern shadows a route it did not shadow before.
+2. **The served capability document.** Every deployment serves the release document with the product's withdrawn features marked Unavailable (`apps/api/src/composition/withdrawn-capabilities.ts`). The projection, the route guards and an older page's caps all read it. `config/public-alpha-capabilities.json` stays as alpha.17 qualified it.
+   - Withdrawn as retired: the 17 capability rows of the delta whose every gated route is retired.
+   - Not withdrawn: `lfs`. It also gates reading LFS objects through the raw route; the upload that checks it is retired.
+3. **Held repository writes.** Restore, restore-paths, reset, restore-refs and revert write to a repository, and the ledger defers them to the owner. They check `recovery.write`, which is withdrawn, so each refuses with 409 before its mutation context, the provider's authorization or any provider call. Reading, comparing and signing snapshots stay under `recovery`.
+4. **Account mode.** Where accounts sign in no GitHub account is connected. `/api/capabilities` describes every feature withdrawn as not connected, and `/api/config` offers neither GitHub sign-in nor the App. What a workspace offers is its contract.
+5. **Retained, read-only, fenced.** The GitHub profile stays for read-only compatibility until NX-4's workspace-bound GitHub App replaces it: reads, its own sign-in, governance and the audits.
+   - Its webhook intake still hears hooks created before the creating route was retired. It can be retired once those hooks are removed from GitHub, a provider-side action not taken here, and the profile with it.
+   - The upload scanner's status is refused there by its withdrawn guard.
+
+**Consequences.**
+
+- The alpha.17 live GitHub qualification exercises write routes. Dispatched against this candidate it would fail by design; its write claims belong to the release record, and rescoping or retiring it before any dispatch is the owner's.
+- An older GitHub-profile page hides a control whose capability is withdrawn; any other write control it still draws is answered 410 with the retired message. Its read-only rewrite (the CL-UI rows) stays open.
+- Handlers stay registered and tested where they are registered directly. Full-server tests assert the retirement instead.
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `test/account-route-policy.test.js` | Both scopes over the real table, by the same ordering; `OPTIONS` untouched; the hook intake per mode |
+| `test/withdrawn-capabilities.test.js` | Withdrawn features against the delta, the routes that check them and the ledger's deferred writes; the served document; account mode |
+| `test/architecture-oracles.test.js`, `test/oracles/intended-changes.js` | The recorded surface with the retirements, the renamed guard and the changed answers stated |
+| `test/retirement-delta.test.js` | Every retired route closed in every profile; every withdrawn row a withdrawn feature |
+| `test/account-session-server.test.js` | Account mode's configuration and capability document, on PostgreSQL |

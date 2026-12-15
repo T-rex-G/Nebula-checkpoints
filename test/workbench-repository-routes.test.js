@@ -20,6 +20,7 @@ const path = require('node:path');
 const express = require('express');
 const workbench = require('../apps/api/src/modules/workbench/index.ts');
 const { locations } = require('./oracles/route-policy');
+const { intendedGuards } = require('./oracles/intended-changes');
 const inventory = require('../docs/architecture/mission/ROUTE_INVENTORY.json');
 
 const root = path.resolve(__dirname, '..');
@@ -45,7 +46,7 @@ const MOVED = [
     assert(route && route.owner === 'workbench', `${key} is the workbench's`);
     const entry = now.get(key);
     assert(entry, `${key} is registered`);
-    assert.deepEqual(entry.guards, route.guards, `${key} keeps its chain`);
+    assert.deepEqual(entry.guards, intendedGuards(key, route.guards), `${key} keeps its chain`);
     assert(entry.at.startsWith('apps/api/src/modules/workbench/http/'), `${key} is registered by the workbench (${entry.at})`);
   }
 }

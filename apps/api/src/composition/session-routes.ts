@@ -8,6 +8,7 @@
  */
 import type { Application } from 'express';
 import { projectCapabilities } from './commonjs.ts';
+import { withdrawEveryCapability } from './withdrawn-capabilities.ts';
 import { GithubAppError, createGithubAppState, verifyGithubAppState } from '../modules/github-provider/index.ts';
 import {
   CSRF_TTL_MS, STEP_UP_TTL_MS, identityKey, isGithubAccount, registerAccountPageRoute, registerAccountRoutes, registerAccountSessionRoutes, registerAlphaAccessRoutes, registerAlphaDisconnectRoutes,
@@ -65,18 +66,27 @@ export function registerSessionSurface(app: Application, release: Release, setti
       production: () => process.env.NODE_ENV === 'production'
     });
   }
+  /*
+   * Where accounts sign in, no GitHub account is connected and none can be
+   * (G1a): the configuration offers neither GitHub sign-in nor the App, and
+   * the capability document is served with every feature withdrawn. What a
+   * workspace offers is its contract, /api/workspaces/current/contract.
+   */
+  const accountsSignIn = Boolean(core.accountSessions && core.accountVerifier);
+  const servedCapabilities = accountsSignIn ? withdrawEveryCapability(release.capabilityDocument) : release.capabilityDocument;
   registerConfigRoutes(app, {
     providerSessionAccess: guards.providerSessionAccess,
     hostedConfig: () => ({
       profile: secrets.hostingProfile, alphaMode: alphaConfig.mode, termsVersion: alphaConfig.termsVersion,
       limits: env.publicAlphaLimits, database: core.database.readiness()
     }),
-    oauth: !!(env.oauth.clientId && env.oauth.clientSecret),
-    githubApp: { enabled: env.githubApp.enabled, webhookConfigured: env.githubApp.enabled && env.githubApp.webhookConfigured },
+    oauth: !accountsSignIn && !!(env.oauth.clientId && env.oauth.clientSecret),
+    githubApp: accountsSignIn ? { enabled: false, webhookConfigured: false }
+      : { enabled: env.githubApp.enabled, webhookConfigured: env.githubApp.enabled && env.githubApp.webhookConfigured },
     /* Published because the browser labels queued files against them; a copy written into the browser would be a second source of truth. */
     uploads: { uploadMaxMb: env.uploadMaxMb, gitDataMaxMb: env.gitDataMaxMb, nativePushMaxMb: env.nativePushMaxMb, contentsMaxMb: limits.contentsMax / BYTES_PER_MB },
     qualificationCapabilities: release.qualificationCapabilities,
-    projectCapabilities: context => projectCapabilities(release.capabilityDocument, context),
+    projectCapabilities: context => projectCapabilities(servedCapabilities, context),
     deployment: DEPLOYMENT_PROFILE,
     accountCapabilityContext: providerCapabilityContext, account: accountOf
   });

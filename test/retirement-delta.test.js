@@ -11,13 +11,16 @@
  *   - a route row's status is what the account route table decides: 410
  *     ROUTE_RETIRED for retired-410, allowed for inert, refused for refused;
  *   - every piece of evidence a row names exists;
- *   - only a row retired in every profile says so, and every other row says
- *     what is still open.
+ *   - a row closed in every profile says so and leaves nothing open; every
+ *     other row says what is still open. Every retired route is closed in
+ *     every profile (NX-2 closure), and a withdrawn capability is exactly one
+ *     the served capability document withdraws.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ACCOUNT_ROUTE_TABLE } = require('../apps/api/src/composition/account-route-table.ts');
+const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
 
 const root = path.join(__dirname, '..');
 const ledger = require('../docs/architecture/mission/NX0_LEDGER.json');
@@ -32,9 +35,16 @@ for (const row of delta.rows) {
   assert(Object.hasOwn(delta.statuses, row.status), `${row.id}: ${row.status} is a status the delta defines`);
   counts[row.status] = (counts[row.status] || 0) + 1;
   for (const evidence of row.evidence) assert(fs.existsSync(path.join(root, evidence)), `${row.id}: ${evidence} exists`);
-  if (row.everyProfile) assert.equal(row.status, 'already-retired', `${row.id}: only what was retired before NX-2 is retired in every profile`);
+  if (row.everyProfile) assert(!Object.hasOwn(row, 'open'), `${row.id}: closed in every profile, so nothing is open`);
   else assert(typeof row.open === 'string' && row.open.length > 0, `${row.id}: says what is still open`);
+  if (row.surface === 'route' && row.status === 'retired-410') assert.equal(row.everyProfile, true, `${row.id}: a retired route is retired in every profile`);
+  if (row.status === 'withdrawn') {
+    assert.equal(row.surface, 'capability', `${row.id}: only a capability is withdrawn`);
+    assert(row.everyProfile && Object.hasOwn(WITHDRAWN_CAPABILITIES, row.id.split('/').pop()), `${row.id}: withdrawn from what every deployment serves`);
+  }
 }
+assert.equal(delta.rows.filter(row => row.status === 'withdrawn').length, Object.keys(WITHDRAWN_CAPABILITIES).filter(feature => feature !== 'recovery.write').length,
+  'every withdrawn feature but the held writes is a capability row withdrawn');
 assert.deepEqual(delta.summary, { rows: 81, byStatus: Object.fromEntries(Object.entries(counts).sort()), everyProfile: delta.rows.filter(row => row.everyProfile).length });
 
 const decided = new Map(ACCOUNT_ROUTE_TABLE.map(rule => [`${rule.method} ${rule.path}`, rule.decision]));

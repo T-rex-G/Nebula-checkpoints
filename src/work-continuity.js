@@ -385,11 +385,13 @@ function failedQualificationRunLines(state) {
 }
 
 function renderProjectState(state) {
-  const { loadCapabilityDocument, projectCapabilities } = require('./capability-registry');
+  const { loadCapabilityDocument, projectCapabilities, withdrawCapabilities } = require('./capability-registry');
+  const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
   validateContinuity(state);
   const baseline = state.recordedBaseline;
   const automated = state.gates.automated;
-  const registry = loadCapabilityDocument(path.join(__dirname, '..', 'config/public-alpha-capabilities.json'));
+  /* What every deployment serves: the release registry with the features the product no longer offers withdrawn (NX-2 closure). */
+  const registry = withdrawCapabilities(loadCapabilityDocument(path.join(__dirname, '..', 'config/public-alpha-capabilities.json')), WITHDRAWN_CAPABILITIES);
   const capabilityRows = Object.keys(registry.providers).sort().map(provider => {
     const features = Object.values(projectCapabilities(registry, { provider, deployment: 'hosted-alpha' }).features);
     const count = (field, value) => features.filter(feature => feature[field] === value).length;
@@ -439,7 +441,7 @@ function renderProjectState(state) {
     '',
     '## Capability registry summary',
     '',
-    'Generated from the current registry. Evidence maturity is not current-candidate qualification.',
+    'Generated from the document every deployment serves: the release registry with the features the product no longer offers withdrawn. Evidence maturity is not current-candidate qualification.',
     '',
     '| Provider | Supported | Experimental | Unavailable | Provider-verified evidence |',
     '|---|---:|---:|---:|---:|',

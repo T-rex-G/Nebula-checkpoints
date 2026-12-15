@@ -18,9 +18,12 @@ const registered = locations(root).filter(entry => entry.kind === 'route');
 /* The source the routes are written in, for what is named inside a handler rather than in its guard chain. */
 const routeSources = [...new Set([...serverFiles(root).map(file => path.join(root, file)), ...registered.map(entry => path.join(root, entry.at.replace(/:\d+$/, '')))])]
   .map(file => [path.relative(root, file), fs.readFileSync(file, 'utf8')]);
-const capabilityDocument = JSON.parse(
-  fs.readFileSync(path.join(root, 'config', 'public-alpha-capabilities.json'), 'utf8')
-);
+/*
+ * The document every deployment serves: the release's, with the features the
+ * product no longer offers withdrawn (NX-2 closure). A route's feature must
+ * be named there, offered or withdrawn, never left to the default.
+ */
+const capabilityDocument = require('../apps/api/src/composition/configuration.ts').loadCapabilities(root, {}).capabilityDocument;
 
 const reviewedExemptions = Object.freeze({
   'GET /api/accounts': 'Local session account inventory; no repository provider transport.',

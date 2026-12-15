@@ -4,6 +4,7 @@ const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 
 const assert = require('assert');
+const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
 const { signedIn } = require('./helpers/signed-in-account');
 const fs = require('fs');
 const os = require('os');
@@ -95,45 +96,39 @@ async function main() {
     assert.strictEqual(new URL(deletionOAuth.headers.get('location')).searchParams.get('scope'), 'repo delete_repo');
     const projected = await check('/api/account/capabilities', { headers: session() }, 200);
     assert.match(projected.response.headers.get('cache-control'), /no-store/);
-    /* Proven by the live-provider harness and promoted: served as any Supported capability is. */
+    /* Proven by the live-provider harness, then retired (NX-2 closure): served withdrawn, to an account as to anyone. */
     for (const feature of ['repository.create', 'repository.delete', 'notifications']) {
-      assert.deepStrictEqual([projected.body.features[feature].status, projected.body.features[feature].evidenceState], ['Supported', 'Provider-verified']);
+      assert.deepStrictEqual([projected.body.features[feature].status, projected.body.features[feature].evidenceState, projected.body.features[feature].reason],
+        ['Unavailable', 'Unavailable', WITHDRAWN_CAPABILITIES[feature]]);
     }
     assert(!JSON.stringify(projected.body).includes(account.token));
     const fine = await check('/api/account/capabilities', { headers: session({ ...account, token: 'github_pat_fixture' }) }, 200);
     assert.strictEqual(fine.body.features.notifications.status, 'Unavailable');
-    assert.strictEqual(fine.body.features['repository.create'].status, 'Supported');
-    const beforeFine = events();
-    await check('/api/notifications', { headers: session({ ...account, token: 'github_pat_fixture' }) }, 409);
-    assert.deepStrictEqual(events(), beforeFine, 'unsupported notification credentials must never reach GitHub');
-    const beforeInvalid = mutations();
-    await check('/api/repos', { method: 'POST', headers: session(), body: JSON.stringify({ name: '../other' }) }, 400);
+    assert.strictEqual(fine.body.features['repository.create'].status, 'Unavailable');
+    /*
+     * Retired in every profile (NX-2 closure): the inbox, creating and deleting
+     * a repository are gone before any guard, credential or provider is read,
+     * whatever the request carries. Their handlers keep their own tests
+     * (test/workbench-repository-routes.test.js registers them directly).
+     */
+    const beforeRetired = events();
     const csrfMissing = session(); delete csrfMissing['x-nv-csrf'];
-    await check('/api/repos', { method: 'POST', headers: csrfMissing, body: JSON.stringify({ name: 'demo' }) }, 403);
-    assert.deepStrictEqual(mutations(), beforeInvalid);
-    const created = await check('/api/repos', { method: 'POST', headers: session(), body: JSON.stringify({ name: 'demo' }) }, 201);
-    assert.strictEqual(created.body.verified, true);
-    assert.strictEqual(created.body.full_name, 'alice/demo');
-    await check('/api/repo/alice/demo', { headers: session() }, 200);
+    for (const [route, options] of [
+      ['/api/notifications', { headers: session({ ...account, token: 'github_pat_fixture' }) }],
+      ['/api/notifications', { headers: session() }],
+      ['/api/repos', { method: 'POST', headers: session(), body: JSON.stringify({ name: '../other' }) }],
+      ['/api/repos', { method: 'POST', headers: csrfMissing, body: JSON.stringify({ name: 'demo' }) }],
+      ['/api/repos', { method: 'POST', headers: session(), body: JSON.stringify({ name: 'demo' }) }],
+      ['/api/repo/alice/demo', { method: 'DELETE', headers: session(account, 'alice/demo'), body: JSON.stringify({ confirmation: 'alice/demo' }) }],
+      ['/api/repo/alice/demo', { method: 'DELETE', headers: session({ ...account, token: 'fixture-read-only' }, 'alice/demo'), body: '{}' }]
+    ]) {
+      const retired = await check(route, options, 410);
+      assert.strictEqual(retired.body.code, 'ROUTE_RETIRED', `${options.method || 'GET'} ${route} is retired`);
+    }
+    assert.deepStrictEqual(events(), beforeRetired, 'a retired route never reaches GitHub, and mutates nothing');
     const search = await check('/api/search?q=hello', { headers: session() }, 200);
     assert.deepStrictEqual(search.body, [{ repo: 'team/project', path: 'README.md' }]);
     assert.strictEqual(new URLSearchParams(events().find(event => event.path === '/search/code').query).get('q'), 'hello');
-    const inbox = await check('/api/notifications', { headers: session() }, 200);
-    assert.strictEqual(inbox.body[0].repo, 'team/project');
-    const beforeDelete = mutations();
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session(account, 'alice/demo'), body: '{}' }, 400);
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session(), body: JSON.stringify({ confirmation: 'alice/demo' }) }, 403);
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session(account, 'alice/other'), body: JSON.stringify({ confirmation: 'alice/demo' }) }, 403);
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session(account, 'alice/demo', { readOnly: true }), body: JSON.stringify({ confirmation: 'alice/demo' }) }, 423);
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session({ ...account, token: 'fixture-read-only' }, 'alice/demo'), body: JSON.stringify({ confirmation: 'alice/demo' }) }, 403);
-    assert.deepStrictEqual(mutations(), beforeDelete, 'refused deletions must not mutate a repository');
-    const authorized = session(account, 'alice/demo');
-    const deleted = await check('/api/repo/alice/demo', { method: 'DELETE', headers: authorized, body: JSON.stringify({ confirmation: 'alice/demo' }) }, 200);
-    assert.strictEqual(deleted.body.ok, true);
-    const afterDelete = mutations();
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: authorized, body: JSON.stringify({ confirmation: 'alice/demo' }) }, 403);
-    assert.deepStrictEqual(mutations(), afterDelete, 'a deletion grant cannot be replayed');
-    await check('/api/repo/alice/demo', { method: 'DELETE', headers: session({ ...account, token: 'fixture-no-deletion' }, 'alice/demo'), body: JSON.stringify({ confirmation: 'alice/demo' }) }, 403);
     console.log('GitHub account operations server integration tests passed');
   } finally {
     child.kill('SIGTERM');

@@ -20,6 +20,7 @@ const path = require('node:path');
 const express = require('express');
 const corona = require('../apps/api/src/modules/corona/index.ts');
 const { locations } = require('./oracles/route-policy');
+const { intendedGuards } = require('./oracles/intended-changes');
 const inventory = require('../docs/architecture/mission/ROUTE_INVENTORY.json');
 
 const root = path.resolve(__dirname, '..');
@@ -33,7 +34,7 @@ const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
   for (const route of owned) {
     const entry = now.get(`${route.method} ${route.path}`);
     assert(entry, `${route.method} ${route.path} is registered`);
-    assert.deepEqual(entry.guards, route.guards, `${route.method} ${route.path} keeps its chain`);
+    assert.deepEqual(entry.guards, intendedGuards(`${route.method} ${route.path}`, route.guards), `${route.method} ${route.path} keeps its chain`);
     assert(entry.at.startsWith('apps/api/src/modules/corona/http/'), `${route.path} is registered by Corona (${entry.at})`);
   }
 }

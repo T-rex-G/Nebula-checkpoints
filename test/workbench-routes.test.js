@@ -5,14 +5,15 @@ const { withLifetime } = require('./fixtures/local-session');
 
 /*
  * The workbench routes the capability probes earned claims for, run through
- * the server against the transcribed GitHub model: the refusals the product
- * adds on top of the provider, which a probe against GitHub cannot show.
+ * the server against the transcribed GitHub model.
  *
- *   - a rename or a folder move onto a path that exists is refused, not an
- *     overwrite the provider would have accepted without a word;
- *   - a rename finds its source past a directory listing's thousand entries,
- *     and refuses a folder by name;
- *   - a merge carries the head the reviewer saw, and a moved head is refused;
+ *   - Renaming, moving a folder, merging and re-running a workflow are
+ *     retired in every profile (NX-2 closure): through the server each is
+ *     gone before any guard, and the repository is unchanged. The refusals
+ *     they added on top of the provider are held where their routes are
+ *     registered (test/workbench-repository-routes.test.js,
+ *     test/workbench-collaboration-routes.test.js).
+ *   - a pull request's detail still carries the head it shows;
  *   - a code search cannot widen its own scope with a qualifier;
  *   - a workflow run id is a number, not a path segment.
  */
@@ -111,84 +112,29 @@ function mergeStepUp(pullNumber) {
     const before = await files();
     assert.deepStrictEqual(before, ['a.txt', 'b.txt', 'docs/one.md', 'docs/sub/two.md', 'guides/one.md']);
 
-    /* ---- Rename ---------------------------------------------------------- */
-    let response = await request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'a.txt', to: 'b.txt', branch: 'main' }));
-    let answer = await body(response);
-    assert.strictEqual(response.status, 409, JSON.stringify(answer));
-    assert.strictEqual(answer.code, 'DESTINATION_EXISTS');
-    assert.match(answer.error, /b\.txt already exists/);
-    assert.deepStrictEqual(await files(), before, 'a refused rename changes nothing');
-
-    response = await request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'a.txt', to: 'b.txt/inner.txt', branch: 'main' }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 409, JSON.stringify(answer));
-    assert.match(answer.error, /b\.txt is a file/);
-
-    response = await request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'docs', to: 'documents', branch: 'main' }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 400, JSON.stringify(answer));
-    assert.strictEqual(answer.code, 'SOURCE_IS_FOLDER');
-
-    response = await request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'a.txt', to: 'a.txt', branch: 'main' }));
-    assert.strictEqual(response.status, 400);
-
-    response = await request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'a.txt', to: 'archive/a.txt', branch: 'main' }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 200, JSON.stringify(answer));
-    assert.match(answer.commit, /^[0-9a-f]{40}$/);
-    /* The commit a write returns is the head the next write is pinned to, as the client does. */
-    const current = answer.commit;
-    assert.deepStrictEqual(await files(), ['archive/a.txt', 'b.txt', 'docs/one.md', 'docs/sub/two.md', 'guides/one.md']);
-
-    /* A stale view is refused rather than applied to a newer head. */
-    response = await request('/api/repo/Acme/Demo/rename', mutation('POST', {
-      from: 'b.txt', to: 'c.txt', branch: 'main', expectedHeadSha: '0'.repeat(40)
-    }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 409, JSON.stringify(answer));
-    assert.strictEqual(answer.code, 'BRANCH_CHANGED');
-
-    /* ---- Folder move ----------------------------------------------------- */
-    response = await request('/api/repo/Acme/Demo/move-dir', mutation('POST', { from: 'docs', to: 'guides', branch: 'main', expectedHeadSha: current }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 409, JSON.stringify(answer));
-    assert.strictEqual(answer.code, 'DESTINATION_EXISTS');
-    assert.match(answer.error, /guides\/one\.md already exists/);
-
-    response = await request('/api/repo/Acme/Demo/move-dir', mutation('POST', { from: 'docs', to: 'manuals', branch: 'main', expectedHeadSha: current }));
-    answer = await body(response);
-    assert.strictEqual(response.status, 200, JSON.stringify(answer));
-    assert.strictEqual(answer.moved, 2);
-    assert.deepStrictEqual(await files(), ['archive/a.txt', 'b.txt', 'guides/one.md', 'manuals/one.md', 'manuals/sub/two.md']);
-
-    /* ---- Merge with a pinned head ---------------------------------------- */
+    /* ---- Retired writes --------------------------------------------------- */
     const pulls = await body(await read('/api/repo/Acme/Demo/pulls?state=open'));
     const pull = pulls.find(item => item.title === 'Route test pull');
     assert(pull, JSON.stringify(pulls));
     const detail = await body(await read(`/api/repo/Acme/Demo/pulls/${pull.number}`));
     assert.match(String(detail.headSha), /^[0-9a-f]{40}$/, 'the pull request detail must carry the head it shows');
-
-    let stepUp = mergeStepUp(pull.number);
-    response = await request(`/api/repo/Acme/Demo/pulls/${pull.number}/merge`,
-      mutation('PUT', { method: 'merge', expectedHeadSha: '9'.repeat(40) }, { 'x-nv-step-up': stepUp.grant }, stepUp.record));
-    answer = await body(response);
-    assert.strictEqual(response.status, 409, JSON.stringify(answer));
-    assert.strictEqual(answer.code, 'PULL_HEAD_CHANGED');
-
-    stepUp = mergeStepUp(pull.number);
-    response = await request(`/api/repo/Acme/Demo/pulls/${pull.number}/merge`,
-      mutation('PUT', { method: 'merge', expectedHeadSha: 'nope' }, { 'x-nv-step-up': stepUp.grant }, stepUp.record));
-    assert.strictEqual(response.status, 400);
-
-    stepUp = mergeStepUp(pull.number);
-    response = await request(`/api/repo/Acme/Demo/pulls/${pull.number}/merge`,
-      mutation('PUT', { method: 'merge', expectedHeadSha: detail.headSha }, { 'x-nv-step-up': stepUp.grant }, stepUp.record));
-    answer = await body(response);
-    assert.strictEqual(response.status, 200, JSON.stringify(answer));
-    assert.match(answer.sha, /^[0-9a-f]{40}$/);
-    assert((await files()).includes('feature.txt'), 'the merge lands the head it was pinned to');
+    const stepUp = mergeStepUp(pull.number);
+    for (const [route, send] of [
+      ['rename', () => request('/api/repo/Acme/Demo/rename', mutation('POST', { from: 'a.txt', to: 'archive/a.txt', branch: 'main' }))],
+      ['folder move', () => request('/api/repo/Acme/Demo/move-dir', mutation('POST', { from: 'docs', to: 'manuals', branch: 'main' }))],
+      ['merge', () => request(`/api/repo/Acme/Demo/pulls/${pull.number}/merge`,
+        mutation('PUT', { method: 'merge', expectedHeadSha: detail.headSha }, { 'x-nv-step-up': stepUp.grant }, stepUp.record))],
+      ['workflow re-run', () => request('/api/repo/Acme/Demo/actions/1/rerun', mutation('POST', {}))]
+    ]) {
+      const response = await send();
+      const answer = await body(response);
+      assert.deepStrictEqual([response.status, answer.code], [410, 'ROUTE_RETIRED'], `a ${route} is retired: ${JSON.stringify(answer)}`);
+    }
+    assert.deepStrictEqual(await files(), before, 'and the repository is unchanged');
 
     /* ---- Search scope ---------------------------------------------------- */
+    let response;
+    let answer;
     for (const widened of ['secret repo:someone/else', 'x user:someone', 'a OR b', 'x org:acme']) {
       response = await read(`/api/repo/Acme/Demo/search?q=${encodeURIComponent(widened)}`);
       answer = await body(response);
@@ -201,9 +147,6 @@ function mergeStepUp(pullNumber) {
     assert(Array.isArray(answer));
 
     /* ---- Workflow run ids ------------------------------------------------ */
-    response = await request('/api/repo/Acme/Demo/actions/..%2F..%2Fhooks/rerun', mutation('POST', {}));
-    assert.strictEqual(response.status, 400);
-    assert.strictEqual((await body(response)).code, 'WORKFLOW_RUN_INVALID');
     response = await read('/api/repo/Acme/Demo/actions/abc/jobs');
     assert.strictEqual(response.status, 400);
 

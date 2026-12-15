@@ -13,7 +13,7 @@
 import { deepFreeze, refuseWithContractError } from './guards.ts';
 import type { Refuse } from './guards.ts';
 
-export const CAPABILITY_CONTRACT_VERSION = 1;
+export const CAPABILITY_CONTRACT_VERSION = 2;
 export const CAPABILITY_SCHEMA_VERSION = '1.0.0';
 export const CAPABILITY_RELEASE = '5.3.0-alpha.17.0';
 

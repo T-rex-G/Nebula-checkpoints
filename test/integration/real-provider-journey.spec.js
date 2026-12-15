@@ -36,22 +36,27 @@ test('browser login, a refused repository edit and sign-out cross the real serve
   expect(sessionRows.rows[0].data).not.toContain(provider.token);
 
   /*
-   * The edit is the old page's: its file write is retired in every profile (NX-2, ADR-110). It is still offered there
-   * until the old page is rewritten read-only, so the journey tries it, and the server refuses it before GitHub is asked.
+   * The edit is the old page's: its file write is retired in every profile (NX-2, ADR-110). The page no longer offers
+   * it (NX-3 C2), so the journey checks that, then sends the write the old page sent, from the signed-in page with its
+   * security token, and the server refuses it before GitHub is asked.
    */
   const changedText = `# Verified ${testInfo.project.name}\n\nWritten through the browser, server, and provider boundary.\nUnicode survives: orbit Ω.\n`;
   await page.locator('.CodeMirror').click();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText(changedText);
-  await ui.screen(page, 'work').getByRole('button', { name: 'Commit', exact: true }).click();
-  const commit = ui.dialog(page, 'Commit changes');
-  await expect(commit).toBeVisible();
-  await ui.field(commit, 'Commit message').fill('Verify real browser integration');
-  const committed = page.waitForResponse(response => response.url() === `${origin}/api/repo/${provider.repository}/file` && response.request().method() === 'PUT');
-  await ui.button(commit, 'Commit ✦').click();
-  const commitResponse = await committed;
-  expect(commitResponse.status(), await commitResponse.text()).toBe(410);
-  expect((await commitResponse.json()).code).toBe('ROUTE_RETIRED');
+  await expect(ui.screen(page, 'work').getByRole('button', { name: 'Commit', exact: true })).toBeDisabled();
+  const commitResponse = await page.evaluate(async ({ repository, content }) => {
+    const app = { 'x-nv': '1' };
+    const token = (await (await fetch('/api/security/csrf', { credentials: 'same-origin', cache: 'no-store', headers: app })).json()).token;
+    const response = await fetch(`/api/repo/${repository}/file`, {
+      method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+      headers: { ...app, 'x-nv-csrf': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'README.md', content, message: 'Verify real browser integration' })
+    });
+    return { status: response.status, body: await response.text() };
+  }, { repository: provider.repository, content: changedText });
+  expect(commitResponse.status, commitResponse.body).toBe(410);
+  expect(JSON.parse(commitResponse.body).code).toBe('ROUTE_RETIRED');
   expect((await provider.readFile('README.md')).text).toContain('Read through the real server.');
   expect(provider.requests.filter(request => request.method !== 'GET').map(request => `${request.method} ${request.path}`)).toEqual([]);
 

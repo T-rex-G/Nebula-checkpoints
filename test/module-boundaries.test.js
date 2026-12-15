@@ -77,7 +77,18 @@ function importsOf(source) {
   const statics = [];
   const dynamics = [];
   const requires = [];
+  /* Loaders whose target the graph cannot read (audit R3): a computed name, or a require made by createRequire. */
+  const loaders = [];
+  const literal = argument => argument && ts.isStringLiteral(argument);
   const visit = node => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword && !literal(node.arguments[0])) loaders.push('computed import()');
+      else if (ts.isIdentifier(callee) && callee.text === 'require' && !literal(node.arguments[0])) loaders.push('computed require()');
+      else if (ts.isIdentifier(callee) && callee.text === 'createRequire') loaders.push('createRequire()');
+      else if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'resolve' && ts.isMetaProperty(callee.expression) &&
+        callee.expression.keywordToken === ts.SyntaxKind.ImportKeyword && !literal(node.arguments[0])) loaders.push('computed import.meta.resolve()');
+    }
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       if (!(ts.isImportDeclaration(node) && node.importClause && node.importClause.isTypeOnly)) statics.push(node.moduleSpecifier.text);
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
@@ -93,7 +104,7 @@ function importsOf(source) {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { statics, dynamics, requires };
+  return { statics, dynamics, requires, loaders };
 }
 
 function resolveRelative(from, specifier) {
@@ -267,6 +278,7 @@ const loads = new Map();
 const packagesOf = new Map();
 const forbiddenPackages = new Map();
 const violations = [];
+const loaderSites = [];
 for (const file of scoped) {
   const name = rel(file);
   const source = parse(file);
@@ -282,7 +294,8 @@ for (const file of scoped) {
       if (!specifier.startsWith('./domain/')) violations.push(`${name}: a module's domain surface re-exports its domain layer and does nothing else`);
     }
   }
-  const { statics, dynamics, requires } = importsOf(source);
+  const { statics, dynamics, requires, loaders } = importsOf(source);
+  loaderSites.push(...loaders.map(loader => `${name}: ${loader}`));
   if (requires.length) violations.push(`${name}: require() in an ES module (${requires.join(', ')})`);
   const targets = [];
   const loaded = [];
@@ -343,6 +356,23 @@ for (const name of edges.keys()) {
 }
 assert.deepStrictEqual(violations, [], `module rules broken:\n- ${violations.join('\n- ')}`);
 assert.deepStrictEqual(stronglyConnected(edges), [], 'a dependency cycle in apps/ or packages/');
+
+/*
+ * The graph above follows written names only (audit R3). A loader it cannot follow is named here with why it is
+ * safe; a new one, or one that is gone, stops the test. Type-only imports are left out of the runtime graph on purpose.
+ */
+const KNOWN_LOADERS = Object.freeze([
+  /* Loads only its sibling uranus-ts-analysis (.ts, or .js when compiled), which import.meta.resolve names above as an edge. */
+  'apps/api/src/modules/uranus/domain/uranus-flow.ts: createRequire()'
+]);
+assert.deepStrictEqual(loaderSites.sort(), [...KNOWN_LOADERS].sort(), 'a loader the import graph cannot follow appeared or went');
+const probe = text => importsOf(ts.createSourceFile('probe.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)).loaders;
+assert.deepStrictEqual(
+  probe("await import(name); require(name); import.meta.resolve(name); createRequire(import.meta.url); await import('./x.ts'); import.meta.resolve('./y.ts');"),
+  ['computed import()', 'computed require()', 'computed import.meta.resolve()', 'createRequire()'],
+  'each loader the graph cannot follow is caught, and a written name is not'
+);
+console.log(`  ok  ${KNOWN_LOADERS.length} loader the graph cannot follow, named; each kind is caught`);
 console.log(`  ok  ${scoped.length} ES modules: no top-level await, no stray entry paths, errors named first, boundaries held, no cycle`);
 
 /*
@@ -427,10 +457,12 @@ console.log('  ok  the WebGL pieces are reached only through their loader, and t
 const legacy = walk(path.join(root, 'src'));
 const legacyEdges = new Map();
 const legacyEntries = [];
+const legacyLoaders = [];
 for (const file of legacy) {
   const source = parse(file);
   for (const literal of entryPathLiterals(source)) legacyEntries.push(`${rel(file)}: names the entry file ${literal}; only apps/api/src/entrypoint.ts may`);
-  const { requires } = importsOf(source);
+  const { requires, loaders } = importsOf(source);
+  legacyLoaders.push(...loaders.map(loader => `${rel(file)}: ${loader}`));
   legacyEdges.set(rel(file), requires.map(specifier => resolveRelative(file, specifier)).filter(Boolean).map(rel)
     .filter(target => /^(?:src|apps|packages)\//.test(target)));
 }
@@ -440,6 +472,7 @@ const legacyReaches = [...legacyEdges].flatMap(([name, targets]) => targets
   .filter(match => match && !MODULE_SURFACES.has(match[2]))
   .map(match => `${name}: reaches into module ${match[1]} past its index (${match[0]})`));
 assert.deepStrictEqual(legacyReaches, [], 'the CommonJS server reaches into a module past its index');
+assert.deepStrictEqual(legacyLoaders, [], 'the CommonJS server loads a module the graph cannot follow');
 const backend = new Map([...[...edges].filter(([name]) => !name.startsWith('apps/web/')), ...legacyEdges]);
 assert.deepStrictEqual(stronglyConnected(backend), RECORDED_CYCLES.map(cycle => [...cycle].sort()),
   'the backend\'s dependency cycles changed: a new one appeared, or a recorded one is gone and must be struck from the list');

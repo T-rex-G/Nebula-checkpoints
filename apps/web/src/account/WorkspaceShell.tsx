@@ -256,8 +256,14 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
       const contract = answer.status === OK ? readContract(answer.body) : null;
       if (contract === 'incompatible') { setStanding({ kind: 'incompatible' }); return; }
       if (!contract) { setStanding({ kind: 'failed' }); return; }
-      /* Another workspace than the session's: the flow looks again rather than show one workspace under another's name. */
-      if (contract.workspace.id !== state.body.workspace.id) { setStanding({ kind: 'loading' }); deps.reauthenticate(); return; }
+      /* Another workspace than the session's: the flow looks again rather than show one workspace under another's name -- once; a second in a row is reported. */
+      if (contract.workspace.id !== state.body.workspace.id) {
+        if (refused.current) { setStanding({ kind: 'failed' }); return; }
+        refused.current = true;
+        setStanding({ kind: 'loading' });
+        deps.reauthenticate();
+        return;
+      }
       refused.current = false;
       setStanding({ kind: 'ready', contract });
     };

@@ -120,6 +120,8 @@ function place(state: AccountState): void {
  */
 function workspaceHost(deps: WorkspaceShellDeps) {
   const host = document.getElementById('nvWorkspace');
+  /* The account page's own title, given back when the workspace closes: the shell names each page in it. */
+  const accountTitle = document.title;
   let shell: Promise<WorkspaceShellHandle | null> | null = null;
   const outOfDate = (): null => {
     if (!host) return null;
@@ -140,7 +142,7 @@ function workspaceHost(deps: WorkspaceShellDeps) {
       if (!host) return;
       const open = state.kind === 'signed-in';
       if (open) document.body.dataset.view = 'workspace';
-      else delete document.body.dataset.view;
+      else { delete document.body.dataset.view; document.title = accountTitle; }
       host.hidden = !open;
       if (!open && !shell) return;
       if (!shell) {

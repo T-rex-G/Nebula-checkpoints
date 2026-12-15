@@ -185,10 +185,21 @@ async function main() {
       assert.deepEqual([served.status, served.headers.get('cache-control'), served.headers.get('content-security-policy')], [200, 'no-cache', policy], `${address} is the account page`);
       assert.equal(served.body, page.body, `${address} is the very same page`);
     }
-    for (const address of ['/workspace/app.js', '/workspace/.env', '/workspace/Findings', '/workspace/findings/../../account.html', '/workspace//findings', '/workspaces']) {
+    for (const address of ['/workspace/app.js', '/workspace/.env', '/workspace/Findings', '/WORKSPACE', '/Workspace/findings', '/ACCOUNT', '/workspace//findings', '/workspaces']) {
       const raw = await ask(address);
       assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${address} is not the page`);
     }
+    /* Dot segments, sent as written -- a fetch would resolve them before sending. */
+    const dotted = await new Promise((resolve, reject) => {
+      const request = require('node:http').get({ host: '127.0.0.1', port, path: '/workspace/findings/../../account.html', headers: { 'x-nv': '1' } }, response => {
+        let text = '';
+        response.on('data', chunk => { text += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, text }));
+      });
+      request.on('error', reject);
+    });
+    assert.notEqual(dotted.status, 200, 'a workspace path with dot segments is not served');
+    assert.doesNotMatch(dotted.text, /nv-clerk-publishable-key/);
     /*
      * A stale client (N2.5): a browser that kept the application's service
      * worker is given one that retires it -- it unregisters, and leaves the

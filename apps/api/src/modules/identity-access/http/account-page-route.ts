@@ -33,6 +33,7 @@ const PROVIDER_IMAGES = 'https://img.clerk.com';
 const PROTECT_HOSTS = 'https://*.protect.clerk.com';
 const PROTECT_ANY_PORT = 'https://*.protect.clerk.com:*';
 /* /workspace/... as the page's own routes spell it: lower-case words and hyphens, nothing else. */
+const ACCOUNT_ADDRESS = /^\/account\/?$/;
 export const WORKSPACE_ADDRESS = /^\/workspace(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*\/?$/;
 
 export interface AccountPageRouteDeps {
@@ -83,10 +84,12 @@ export function registerAccountPageRoute(app: Application, deps: AccountPageRout
     res.setHeader('Cache-Control', 'no-cache');
     res.type('html').send(html);
   };
-  app.get('/account', page);
-  app.get('/workspace', page);
-  app.get('/workspace/*', (req: Request, res: Response, next: NextFunction) => {
-    if (!WORKSPACE_ADDRESS.test(req.path)) { next(); return; }
+  /* Express matches paths without regard to case; the page's addresses are lower case, so any other spelling falls through. */
+  const only = (spelled: RegExp) => (req: Request, res: Response, next: NextFunction): void => {
+    if (!spelled.test(req.path)) { next(); return; }
     page(req, res);
-  });
+  };
+  app.get('/account', only(ACCOUNT_ADDRESS));
+  app.get('/workspace', only(WORKSPACE_ADDRESS));
+  app.get('/workspace/*', only(WORKSPACE_ADDRESS));
 }

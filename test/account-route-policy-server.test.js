@@ -238,6 +238,10 @@ async function main() {
       assert.match(answer, /content-type: application\/problem\+json/i, 'as problem details');
       assert.match(answer, /"code":"ROUTE_RETIRED"/);
       assert(elapsed !== null && elapsed < 3000, `answered in ${elapsed} ms, without waiting for the body`);
+      const delivery = await stalledWrite(server.port, '/hooks/github/stalled-hook', null);
+      assert.match(delivery.answer, /^HTTP\/1\.1 410 /, `a hook delivery is refused before its body: ${delivery.answer.slice(0, 120)}`);
+      assert.match(delivery.answer, /"code":"ROUTE_RETIRED"/);
+      assert(delivery.elapsed !== null && delivery.elapsed < 3000, `answered in ${delivery.elapsed} ms, without waiting for the body`);
       const refused = await stalledWrite(server.port, '/api/repo/sandbox/demo/revert', A);
       assert.match(refused.answer, /^HTTP\/1\.1 401 /, `a refused write is answered before its body too: ${refused.answer.slice(0, 120)}`);
       assert.match(refused.answer, /"code":"AUTH_REQUIRED"/);

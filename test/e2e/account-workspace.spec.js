@@ -263,6 +263,10 @@ test('the server\'s word decides what the shell shows', async ({ page }) => {
   await openShell(page, '/workspace', () => ({ status: 200, body: workspaceContract({ ...FACTS, workspace: { ...FACTS.workspace, id: '0a1b2c3d-0000-4000-8000-000000000000' } }) }));
   await expect.poll(() => page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
   await expect(page.getByText('0a1b2c3d-0000-4000-8000-000000000000')).toHaveCount(0);
+  /* Asked once: the same answer after the session is confirmed again is reported, not asked again. */
+  await page.evaluate(state => window.__shell.update({ ...state, body: { ...state.body, session: { ...state.body.session, verifiedUntil: '2026-12-14T10:20:00.000Z' } } }), STATE);
+  await expect(page.getByRole('alert')).toContainText('could not be read');
+  expect(await page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 
   /* A workspace the contract does not recognise has only its session; a role that may not use a page is told so. */

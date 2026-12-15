@@ -12,6 +12,10 @@ const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 const FORBIDDEN_SEGMENTS: readonly string[] = Object.freeze([
   '.git', '.hg', '.svn', '.superpowers', '.agents', '.codex',
+  /* What a developer's agent tools leave in a checkout (NX-3 C4): state, indexes, sockets and receipts, never the product. */
+  '.claude', '.cto-toolkit', '.harnesskit', '.serena', '.graph-indexer', 'receipts', 'review-receipts',
+  /* Cargo's build output (ignored by git, as dist/ is): gigabytes the release never carries. */
+  'target',
   '.cache', '.npm', '.yarn', '.pnpm-store', '.turbo', '.next',
   'node_modules', 'bower_components', '__MACOSX', 'coverage',
   'playwright-report', 'test-results', '.tmp', 'tmp', '.temp', 'temp',

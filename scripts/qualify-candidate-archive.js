@@ -25,7 +25,13 @@ const COMMAND_TIMEOUTS_MS = Object.freeze({
   archive: 60 * 1000,
   install: 10 * 60 * 1000,
   gate: 5 * 60 * 1000,
-  matrix: 10 * 60 * 1000,
+  // The candidate's unit matrix: 462 programs run one after another, each
+  // under its own 45 s bound (src/test-matrix.js). Measured on CI runners at
+  // 475 to 639 s, and 583 s on the checkout of b668c719 (run 49576610477), so
+  // ten minutes failed an honest suite (e768402a timed out at it). Fifteen
+  // keeps the 40% runner variance recorded below above the slowest run seen;
+  // what runs is unchanged, and the report still must name every program.
+  matrix: 15 * 60 * 1000,
   // The full candidate suite, every browser case with its individual timeout,
   // runs on one worker. One bound over the whole of it was outgrown twice --
   // 15 minutes, then 30, then 50 -- and the third time on a runner that ran
@@ -1178,7 +1184,10 @@ function qualifyCandidateArchive(options) {
     '--require-all',
     '--require-subject',
     '--report',
-    parsed.reportPath
+    parsed.reportPath,
+    /* What a failing program printed, for the run's failure artifact: the log names only how it ended. */
+    '--failure-output',
+    path.join(path.dirname(parsed.reportPath), 'matrix-failures')
   ], {
     cwd: candidateRoot,
     env: environment,
@@ -1281,7 +1290,7 @@ function qualifyCandidateArchive(options) {
     const integrationProofs = browserProofInventory(integration);
     if (integration.stats.skipped !== 0 || !['integration-chromium', 'integration-webkit'].every(project =>
       integrationProofs.has(browserProofKey({ file: 'real-provider-journey.spec.js',
-        title: 'browser login, repository edit and sign-out cross the real server and PostgreSQL', project })))) {
+        title: 'browser login, a refused repository edit and sign-out cross the real server and PostgreSQL', project })))) {
       fail('candidate integration must execute Chromium and WebKit without skips');
     }
     fs.writeFileSync(path.join(path.dirname(parsed.browserReportPath), 'integration-subject.json'), JSON.stringify({

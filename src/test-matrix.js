@@ -100,7 +100,9 @@ function runTestProgram(root, relativePath, options = {}) {
     durationMs: Math.round(durationMs),
     stdoutHash: sha256(stdout),
     stderrHash: sha256(stderr),
-    outputHash: sha256(output)
+    outputHash: sha256(output),
+    /* What a program that did not pass printed, kept only when asked, and never part of the report. */
+    ...(options.keepFailureOutput === true && status !== 'pass' ? { kept: { stdout, stderr } } : {})
   };
 }
 
@@ -109,12 +111,15 @@ function runTestMatrix(options = {}) {
   const files = Array.isArray(options.files) ? [...options.files].sort() : discoverTestPrograms(root);
   const subjectHash = normalizeSubjectHash(options.subjectHash, options.requireSubjectHash === true);
   const declared = declaredDependencies(root);
-  const tests = files.map(relativePath => runTestProgram(root, relativePath, {
+  const runs = files.map(relativePath => runTestProgram(root, relativePath, {
     allowMissingDependencies: options.allowMissingDependencies === true,
     timeoutMs: options.timeoutMs,
     env: options.env,
-    declaredDependencies: declared
+    declaredDependencies: declared,
+    keepFailureOutput: options.keepFailureOutput === true
   }));
+  const tests = runs.map(({ kept, ...test }) => test);
+  const failureOutputs = runs.filter(run => run.kept).map(run => ({ path: run.path, ...run.kept }));
   const counts = {
     total: tests.length,
     passed: tests.filter(test => test.status === 'pass').length,
@@ -134,7 +139,8 @@ function runTestMatrix(options = {}) {
     ...reportCore,
     generatedAt: (options.now instanceof Date ? options.now : new Date(options.now || Date.now())).toISOString(),
     tests,
-    reportHash: sha256(stableJson(reportCore))
+    reportHash: sha256(stableJson(reportCore)),
+    ...(options.keepFailureOutput === true ? { failureOutputs } : {})
   };
 }
 

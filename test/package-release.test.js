@@ -103,7 +103,12 @@ function withIgnoredSentinels(callback) {
   const sentinels = [
     [`node_modules/.${sentinelId}.txt`, 'synthetic ignored dependency-state sentinel\n'],
     /* The compiled server is derived from the release, never part of it. */
-    [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n']
+    [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n'],
+    /* What a developer's agent tools leave, untracked and unignored: neither packed nor a reason to refuse packing (NX-3 C4). */
+    [`.serena/${sentinelId}.yml`, 'synthetic agent-tool state sentinel\n'],
+    [`.graph-indexer/${sentinelId}.json`, 'synthetic agent-tool index sentinel\n'],
+    [`receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n'],
+    [`native/apps/nv-control-plane/review-receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n']
   ];
   const createdDirectories = [];
   try {

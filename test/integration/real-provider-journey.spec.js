@@ -3,7 +3,7 @@
 const { test, expect } = require('./app-fixture');
 const ui = require('../e2e/semantic');
 
-test('browser login, repository edit and sign-out cross the real server and PostgreSQL', async ({ page, context, application }, testInfo) => {
+test('browser login, a refused repository edit and sign-out cross the real server and PostgreSQL', async ({ page, context, application }, testInfo) => {
   const { origin, provider, query } = application;
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));

@@ -5,8 +5,8 @@
  * snapshot that drifts:
  *
  *   - every path it names in code spans exists in the checkout;
- *   - every tracked top-level area, server module and native crate is named,
- *     so a new one cannot appear unmapped;
+ *   - every tracked top-level area, server module, native crate and root src/
+ *     module is named, so a new one cannot appear unmapped;
  *   - every migration a family names exists, and the two identity families
  *     name disjoint tables.
  *
@@ -43,7 +43,7 @@ function problems(source) {
   const named = new Set(pathsIn(source).map(name => name.replace(/\/$/, '')));
   const topLevel = [...new Set(tracked.map(file => file.split('/')[0]))];
   for (const area of topLevel) if (!named.has(area)) found.push(`the top-level ${area} is not named`);
-  for (const [base, depth] of [['apps/api/src/modules', 1], ['native/crates', 1], ['native/apps', 1]]) {
+  for (const [base, depth] of [['apps/api/src/modules', 1], ['native/crates', 1], ['native/apps', 1], ['src', 1]]) {
     const children = [...new Set(tracked.filter(file => file.startsWith(`${base}/`)).map(file => file.split('/').slice(0, base.split('/').length + depth).join('/')))];
     for (const child of children) if (!named.has(child)) found.push(`${child} is not named`);
   }
@@ -61,6 +61,7 @@ const mutations = {
   'a module left unnamed': source => source.replace('| Posture | `apps/api/src/modules/posture/` | The repository security posture |\n', ''),
   'a crate left unnamed': source => source.replace('| Authority store | `native/crates/nv-authority-pg/` |', '| Authority store | the store |'),
   'a top-level area left unnamed': source => source.replace(/`db\/`/g, 'the database folder'),
+  'a root src module left unnamed': source => source.replace('| `src/config-registry.js` |', '| the configuration registry |'),
   'the families sharing a table': source => source.replace('`nv_workspace_sessions` |', '`nv_workspace_sessions`, `nv_account_sessions` |')
 };
 for (const [name, mutate] of Object.entries(mutations)) {

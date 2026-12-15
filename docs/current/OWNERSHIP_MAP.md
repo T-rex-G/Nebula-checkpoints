@@ -16,7 +16,7 @@ and that every tracked top-level area, server module and native crate is named.
 | Shared contracts | `packages/` | Contracts both sides read: capabilities, envelopes, workspace contract, CODEOWNERS | nothing in `apps/` | `eslint.config.js` (`nebulavisory/contracts-boundary`) |
 | Native | `native/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml` | Shadow implementations earned by differential proof (ADR-106, ADR-111) | as below | `ci/native-dependency-policy.js`, `test/native-ci-contract.test.js` |
 | Database | `db/` | One migration history, applied by the server's runner | none | `test/migrations-postgres.test.js`, `test/continuity-contract.test.js` |
-| Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
+| Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
 | Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
 | Configuration | `config/`, `staging/`, `.github/`, `render.yaml` | Capability documents, hosted rules, CI and deployment description | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
@@ -45,6 +45,25 @@ The platform (`apps/api/src/platform/`) imports only the platform and the shared
 contracts. The webhook intake loads no provider client, session code,
 repository write path, composition or HTTP layer
 (`test/module-boundaries.test.js`).
+
+## Root `src/` modules
+
+Nine CommonJS modules sit at the root. Three of them are not tooling: the
+server loads them at run time through its composition. They stay where they
+are; a package of their own waits until build or ownership isolation needs it
+(audit R10).
+
+| Module | Role | Loaded by |
+|---|---|---|
+| `src/capability-registry.js` | Server run time: resolves the capability document for a session | `apps/api/src/composition/commonjs.ts`, `apps/api/src/composition/withdrawn-capabilities.ts` |
+| `src/public-assets.js` | Server run time and build: strips source comments from what a visitor receives; the security.txt contact | `apps/api/src/composition/commonjs.ts`, `scripts/build-web.js`, `apps/web/vite.config.js` |
+| `src/qualification-capabilities.js` | Server run time: what a staging deployment GitHub can reach may serve while it awaits proof | `apps/api/src/composition/commonjs.ts` |
+| `src/config-registry.js` | Tooling: every environment variable the project reads, and what it means | `scripts/doctor.js` |
+| `src/public-alpha-qualification.js` | Qualification: the public alpha's release decision | `scripts/qualify-candidate-archive.js`, `scripts/public-alpha-gate.js`, `ci/run-hosted-alpha17-validation.js` |
+| `src/qualification-evidence.js` | Qualification: evidence definitions, historical ones kept readable | `scripts/qualify-candidate-archive.js`, `scripts/public-alpha-gate.js`, `scripts/sign-restore-witness.js`, `ci/provider-alpha17-common.js` |
+| `src/staging-validation.js` | Gate: the staging release check | `scripts/staging-gate.js`, `scripts/verify.js` |
+| `src/test-matrix.js` | Gate: the one test discovery the unit gate and the matrix share | `scripts/run-unit-tests.js`, `scripts/test-matrix.js`, `scripts/verify.js` |
+| `src/work-continuity.js` | Records: the continuity record's schema | `scripts/generate-continuity-docs.js`, `scripts/resume-work.js` |
 
 ## Native crates
 

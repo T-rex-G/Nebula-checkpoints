@@ -20,7 +20,7 @@ const { servedAssetsDigest } = require('../apps/api/src/platform/release/web-bui
 const expectedReleaseTreeSha256 = computeReleaseFingerprint(root);
 const expectedServedAssetsSha256 = servedAssetsDigest(path.join(root, 'dist', 'web'));
 assert.strictEqual(APP_VERSION, pkg.version);
-assert.strictEqual(PRODUCT_NAME, 'NebulaVisory');
+assert.strictEqual(PRODUCT_NAME, 'Nebulavisory');
 /* The page signs what it writes with the name the release carries (apps/web/src/app/product.ts). */
 assert.strictEqual(require('../apps/web/src/app/product.ts').PRODUCT_NAME, PRODUCT_NAME, 'the page names the product as the release does');
 assert.deepStrictEqual(Object.keys(require('../apps/api/src/platform/release/version.ts')).sort(), ['APP_VERSION', 'PRODUCT_NAME'],

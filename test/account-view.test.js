@@ -1,20 +1,23 @@
 'use strict';
 
 /*
- * The account page's signed-in workspace (NX-2 S1), drawn into a stand-in
- * document.
+ * The account page's panel (apps/web/src/account/account-view.ts), drawn into
+ * a stand-in document. The signed-in workspace is not the panel's: it is the
+ * shell drawn in its place (WorkspaceShell.tsx, held by
+ * test/workspace-routes.test.js and test/e2e/account-workspace.spec.js).
  *
- *   - It says what the workspace holds, plainly: no assets, no integration,
- *     no repository access, no security check. It offers no capability and
- *     promises no release.
- *   - Every section the navigation names is drawn, in that order, and each
- *     is labelled by its own heading.
- *   - The account and session controls are there: who is signed in, the
- *     session's times, and a Sign out button that signs out.
- *   - Nothing the server says is read as markup: text goes in as text.
+ *   - Signed in, the panel draws no workspace, offers no control, mounts no
+ *     sign-in form and does not take focus: the shell takes it.
+ *   - Signed out, Clerk's form is mounted, once; any other state takes it
+ *     away.
+ *   - A refusal, a fault and a sign-out that did not finish each say what
+ *     happened in the product's own name, take focus to the heading, and
+ *     offer the one control that helps; a deployment not set up offers none.
+ *   - Nothing is read as markup: text goes in as text.
  */
 const assert = require('node:assert/strict');
-const { createAccountView, WORKSPACE_SECTIONS } = require('../apps/web/src/account/account-view.ts');
+const { createAccountView } = require('../apps/web/src/account/account-view.ts');
+const { PRODUCT_NAME } = require('../packages/contracts/src/product.ts');
 
 function standInDocument() {
   const focused = [];
@@ -31,88 +34,65 @@ function standInDocument() {
 }
 
 const walk = node => [node, ...node.children.flatMap(walk)];
-const textOf = node => walk(node).map(one => one.textContent).filter(Boolean).join(' ');
+const buttons = node => walk(node).filter(one => one.tag === 'button').map(one => one.textContent);
 
-const signedIn = {
+const { doc, nodes, focused } = standInDocument();
+const pressed = { signOut: 0, retry: 0 };
+const clerk = { mounted: 0, unmounted: 0, mountSignIn() { this.mounted += 1; }, unmountSignIn() { this.unmounted += 1; } };
+const view = createAccountView(doc, { signOut: () => { pressed.signOut += 1; }, retry: () => { pressed.retry += 1; } });
+view.attach(clerk);
+
+/* Signed out: Clerk's form, once. */
+view.render({ kind: 'signed-out' });
+assert.equal(nodes.acctTitle.textContent, `Sign in to ${PRODUCT_NAME}`);
+assert.equal(nodes.acctSignIn.hidden, false);
+view.render({ kind: 'signed-out' });
+assert.equal(clerk.mounted, 1, 'the form is mounted once');
+
+/* Signed in: the panel draws nothing of the workspace, and leaves focus to the shell. */
+view.render({
   kind: 'signed-in', email: '<b>fixture@example.test</b>',
   body: {
     account: { provider: 'clerk', subject: 'user_fixture' },
     workspace: { id: '6f1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f90', kind: 'personal', role: 'owner', createdAt: '2026-12-14T10:00:00.000Z' },
     session: { expiresAt: '2026-12-14T22:00:00.000Z', verifiedUntil: '2026-12-14T10:10:00.000Z', providerSession: 'sess_fixture' }
   }
-};
+});
+assert.deepEqual([clerk.unmounted, nodes.acctSignIn.hidden], [1, true], 'the form is taken away');
+assert.deepEqual(nodes.acctBody.children, [], 'no workspace is drawn in the panel');
+assert.equal(nodes.acctTitle.textContent, 'Your workspace is open');
+assert.deepEqual(focused, [], 'the shell, not the panel, takes focus');
 
-const { doc, nodes, focused } = standInDocument();
-let signedOut = 0;
-const view = createAccountView(doc, { signOut: () => { signedOut += 1; }, retry: () => {} });
-view.render(signedIn);
-
-const page = `${textOf(nodes.acctTitle)} ${textOf(nodes.acctLead)} ${textOf(nodes.acctBody)}`;
-assert.equal(nodes.acctTitle.textContent, 'Your workspace');
-assert.deepEqual(focused, ['acctTitle'], 'the heading takes focus, so a screen reader hears where the person is');
-
-/* What the workspace holds, said as it is. */
-for (const said of ['No assets yet. This workspace holds no repositories.', 'No integrations are connected. This workspace has no repository access.',
-  'No security checks run in this workspace. Each one reads a repository, and this workspace has none.']) {
-  assert(page.includes(said), `the page says: ${said}`);
+/* What happened, in the product's own name, with the one control that helps. */
+const cases = [
+  [{ kind: 'refused', refusal: 'suspended' }, 'This account is suspended', ['Sign out'], 'signOut'],
+  [{ kind: 'refused', refusal: 'unverified' }, 'Your sign-in could not be verified', ['Sign in again'], 'signOut'],
+  [{ kind: 'sign-out-failed', server: false, provider: true }, 'Sign-out did not finish', ['Try again'], 'signOut'],
+  [{ kind: 'unavailable', reason: 'service' }, `${PRODUCT_NAME} is not answering`, ['Try again', 'Sign out'], 'retry'],
+  [{ kind: 'unavailable', reason: 'configuration' }, 'Sign-in is not set up here', [], null]
+];
+for (const [state, title, controls, handler] of cases) {
+  const before = focused.length;
+  view.render(state);
+  assert.equal(nodes.acctTitle.textContent, title);
+  assert.deepEqual(buttons(nodes.acctBody), controls, `${title}: ${controls.join(', ') || 'no control'}`);
+  assert.deepEqual(focused.slice(before), ['acctTitle'], `${title} takes focus to the heading`);
+  if (handler) {
+    const count = pressed[handler];
+    walk(nodes.acctBody).find(one => one.tag === 'button').listeners.click();
+    assert.equal(pressed[handler], count + 1, `${title}: the first control is ${handler}`);
+  }
 }
-assert.doesNotMatch(page, /release|coming soon|connect github|connect a repository|soon/i, 'no promise of a future release or a capability on offer');
-assert.doesNotMatch(page, /Uranus|Exposure|Parallax|Pulsar|Kepler|Corona/, 'no engine is named as if it were usable here');
+view.render({ kind: 'sign-out-failed', server: false, provider: true });
+assert.match(nodes.acctLead.textContent, new RegExp(`${PRODUCT_NAME} could not confirm`), 'which session did not end, in the product\'s name');
 
-/* The sections the navigation names are the sections drawn, in order, each labelled by its own heading. */
-const body = nodes.acctBody.children;
-const nav = body[0];
-assert.deepEqual([nav.tag, nav.attributes['aria-label']], ['nav', 'Workspace'], 'the workspace has a navigation landmark');
-const links = walk(nav).filter(node => node.tag === 'a');
-assert.deepEqual(links.map(link => [link.href, link.textContent]), WORKSPACE_SECTIONS.map(([id, label]) => [`#${id}`, label]), 'each link names a section');
-const sections = body.slice(1);
-assert.deepEqual(sections.map(node => node.id), WORKSPACE_SECTIONS.map(([id]) => id), 'every section the navigation names is drawn, in that order');
-for (const node of sections) {
-  const heading = walk(node).find(one => one.tag === 'h2');
-  assert.equal(node.tag, 'section');
-  assert.equal(node.attributes['aria-labelledby'], heading.id, `${node.id} is labelled by its own heading`);
-}
+/* A state in progress says so in the live status, and takes no focus. */
+const before = focused.length;
+view.render({ kind: 'signing-out' });
+assert.equal(nodes.acctStatus.hidden, false);
+assert.equal(focused.length, before);
 
-/* The workspace's facts, and the account and session controls. */
-const overview = sections.find(node => node.id === 'acctWorkspace');
-assert(textOf(overview).includes(signedIn.body.workspace.id), 'the workspace names its id');
-assert(textOf(overview).includes('You alone'), 'and that the person is its only member');
-const account = sections.find(node => node.id === 'acctSession');
-assert(textOf(account).includes(signedIn.email), 'who is signed in is shown');
-assert.match(textOf(account), /Confirmed with Clerk until .+ · ends /, 'and when the session is confirmed until and ends');
-const buttons = walk(nodes.acctBody).filter(node => node.tag === 'button');
-assert.deepEqual(buttons.map(button => button.textContent), ['Sign out'], 'one control: signing out');
-buttons[0].listeners.click();
-assert.equal(signedOut, 1, 'which signs out');
+/* Text goes in as text. */
+assert(!walk(nodes.acctBody).concat(walk(nodes.acctStatus)).some(node => 'innerHTML' in node), 'nothing is written as markup');
 
-/* Text goes in as text: an address that looks like markup is shown as it was given, in a text node. */
-assert(walk(nodes.acctBody).some(node => node.textContent === signedIn.email), 'the address is set as text');
-assert(!walk(nodes.acctBody).some(node => 'innerHTML' in node), 'nothing is written as markup');
-
-/*
- * The same workspace confirmed again, as the flow does every few minutes: the
- * page stays as the person left it -- no focus moved, no section rebuilt and
- * re-announced -- and only the session's times change, in a part of the live
- * region that does not announce them.
- */
-{
-  const before = [...nodes.acctBody.children];
-  const tomorrow = new Date(Date.now() + 26 * 3600 * 1000).toISOString();
-  view.render({ ...signedIn, body: { ...signedIn.body, session: { ...signedIn.body.session, expiresAt: tomorrow } } });
-  assert.deepEqual(focused, ['acctTitle'], 'focus stays where the person left it');
-  assert.equal(nodes.acctBody.children.length, before.length);
-  assert(nodes.acctBody.children.every((node, at) => node === before[at]), 'no section is drawn anew');
-  const value = walk(nodes.acctBody).find(node => node.tag === 'dd' && /Confirmed with Clerk/.test(node.textContent));
-  assert.equal(value.attributes['aria-live'], 'off', 'the times are not announced');
-  assert.match(value.textContent, /· ends .+, /, `a session ending another day names the day: ${value.textContent}`);
-
-  /* Another workspace, or any other state, draws the page anew. */
-  view.render({ ...signedIn, body: { ...signedIn.body, workspace: { ...signedIn.body.workspace, id: '0a1b2c3d-0000-4000-8000-000000000000' } } });
-  assert.notEqual(nodes.acctBody.children[1], before[1], 'another workspace is drawn anew');
-  assert.deepEqual(focused, ['acctTitle', 'acctTitle']);
-  view.render({ kind: 'signing-out' });
-  view.render(signedIn);
-  assert.equal(focused.length, 3, 'and a workspace shown after another state takes focus again');
-}
-
-console.log(`account view tests passed (${WORKSPACE_SECTIONS.length} sections)`);
+console.log(`account view tests passed (${cases.length} outcomes)`);

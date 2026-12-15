@@ -28,8 +28,8 @@
     "shape": "04d4d1e5fd92e97ee81ff9ce27461c3534b487c0f7356fe2bc5fd5cd48e6e5ab"
   },
   "codes.ts": {
-    "version": 8,
-    "shape": "cd707c52342058f52c1d4781720cb2620b8db0db2eeaed09bf5e2ee757230509"
+    "version": 10,
+    "shape": "d8ed7f15d7e3e4b0212ac5d402c233278b1caa49b3238ba37e9aaaea7b872d4c"
   },
   "evidence.ts": {
     "version": 1,
@@ -60,8 +60,8 @@
     "shape": "e9d47a2edf9457bdaeab47b9b89c0dc09ab728d651d88e7b5ba8c556b1ad2415"
   },
   "product.ts": {
-    "version": 1,
-    "shape": "80ea22df437e0d57637ca9d3dcd549b3dd2e44991c80f8788987e3caedadb561"
+    "version": 2,
+    "shape": "6e1e859780d70c99cb93fb24243258a28dea23c93a71985f9efd1180d365ab4f"
   },
   "scope.ts": {
     "version": 2,
@@ -70,5 +70,9 @@
   "upload-planning.ts": {
     "version": 1,
     "shape": "c814cf13232908d3b2873bd852b53e0cc45ac7825e1a8bf8ccfba10f9cc8843f"
+  },
+  "workspace-contract.ts": {
+    "version": 1,
+    "shape": "88bd85f956e18bb49166ed164581b2955273e5d8166463953d40901fa76d7ed2"
   }
 }

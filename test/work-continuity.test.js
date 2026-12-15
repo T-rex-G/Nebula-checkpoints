@@ -59,7 +59,7 @@ const serialized = JSON.stringify(state);
 const sourceControlExpected = fs.existsSync(path.join(root, '.git'));
 
 assert.strictEqual(state.schemaVersion, 5);
-assert.strictEqual(state.project, 'NebulaVisory');
+assert.strictEqual(state.project, 'Nebulavisory');
 assert.strictEqual(state.version, '5.3.0-alpha.17.0');
 assert.strictEqual(state.acceptedTree, 'b0945a403beaa4c4242a1d6526aa7c3d80d48f08');
 assert.strictEqual(Object.hasOwn(state, 'acceptedThrough'), false);
@@ -192,7 +192,7 @@ try {
    * assertion runs -- a fixture detail deciding whether the tests run at all.
    */
   const FIXTURE_COMMIT_CONFIG = Object.freeze([
-    '-c', 'user.name=NebulaVisory Test',
+    '-c', 'user.name=Nebulavisory Test',
     '-c', 'user.email=test@localhost',
     '-c', 'commit.gpgsign=false',
     '-c', 'tag.gpgsign=false'
@@ -274,9 +274,9 @@ try {
 
   const gitIdentity = {
     ...process.env,
-    GIT_AUTHOR_NAME: 'NebulaVisory Test',
+    GIT_AUTHOR_NAME: 'Nebulavisory Test',
     GIT_AUTHOR_EMAIL: 'test@localhost',
-    GIT_COMMITTER_NAME: 'NebulaVisory Test',
+    GIT_COMMITTER_NAME: 'Nebulavisory Test',
     GIT_COMMITTER_EMAIL: 'test@localhost'
   };
   const unrelatedBoundaryCommit = execFileSync(

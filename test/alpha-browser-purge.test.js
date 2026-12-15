@@ -12,7 +12,7 @@ const { PRODUCT_NAME } = require('../packages/contracts/src/product.ts');
 const html = fs.readFileSync(path.join(root, 'apps', 'web', 'index.html'), 'utf8').replaceAll('__NV_PRODUCT_NAME__', PRODUCT_NAME);
 
 for (const label of [
-  'Disconnect from NebulaVisory',
+  'Disconnect from Nebulavisory',
   'Revoke at provider',
   'End alpha session',
   'Delete alpha data'

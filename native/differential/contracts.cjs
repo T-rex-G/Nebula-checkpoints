@@ -29,6 +29,7 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..', '..');
 const envelope = require(path.join(ROOT, 'packages/contracts/src/api-envelope.ts'));
 const ids = require(path.join(ROOT, 'packages/contracts/src/ids.ts'));
+const workspaceModule = require(path.join(ROOT, 'packages/contracts/src/workspace-contract.ts'));
 
 function option(name, fallback) {
   const index = process.argv.indexOf(name);
@@ -40,6 +41,11 @@ const SEED = Number(option('--seed', '20261214'));
 /* The generator keeps 32 bits of the seed: a seed outside them would alias another one. */
 if (!Number.isSafeInteger(CASES) || CASES < 1 || !Number.isSafeInteger(SEED) || SEED < 0 || SEED > 0xFFFFFFFF) {
   console.error('--cases must be a positive integer and --seed an integer from 0 to 4294967295');
+  process.exit(2);
+}
+const WORKSPACE_CASES = Number(option('--workspace-cases', '5000'));
+if (!Number.isSafeInteger(WORKSPACE_CASES) || WORKSPACE_CASES < 1) {
+  console.error('--workspace-cases must be a positive integer');
   process.exit(2);
 }
 const NATIVE = path.resolve(option('--native', path.join(ROOT, 'target/release/examples/contracts_jsonl')));
@@ -173,6 +179,66 @@ function envelopeCase(id) {
   return item;
 }
 
+/*
+ * Workspace contract cases (N2.2), from a generator of their own so the
+ * envelope and text corpus stays what it was for the same seed. Most facts
+ * are well formed; the rest break one format the contract checks.
+ */
+const workspaceRandom = generator((SEED ^ 0x57534b50) >>> 0);
+const wpick = list => list[Math.floor(workspaceRandom() * list.length)];
+const wtimes = (n, alphabet) => Array.from({ length: n }, () => wpick(alphabet)).join('');
+const FEATURES = ['assets', 'findings', 'activity', 'reports', 'neural', 'code-security', 'assessments', 'cyber-defense',
+  'agent-center', 'integrations', 'ai-providers', 'tools-and-skills', 'policies', 'audit', 'account-settings'];
+
+function uuidLike() {
+  const h = n => wtimes(n, '0123456789abcdef');
+  const valid = `${h(8)}-${h(4)}-${wpick('12345678')}${h(3)}-${wpick('89ab')}${h(3)}-${h(12)}`;
+  if (workspaceRandom() < 0.85) return valid;
+  return wpick([valid.toUpperCase(), valid.slice(1), `${valid}0`, valid.replace('-', '_'), '', 'x',
+    `${h(8)}-${h(4)}-0${h(3)}-8${h(3)}-${h(12)}`, `${h(8)}-${h(4)}-4${h(3)}-c${h(3)}-${h(12)}`, `${h(8)}-${h(4)}-9${h(3)}-a${h(3)}-${h(12)}`]);
+}
+
+function instantLike() {
+  const d = n => wtimes(n, '0123456789');
+  const base = `${d(4)}-${d(2)}-${d(2)}T${d(2)}:${d(2)}:${d(2)}`;
+  if (workspaceRandom() < 0.85) return wpick([`${base}Z`, `${base}.${d(1)}Z`, `${base}.${d(3)}Z`, `${base}.${d(6)}Z`]);
+  return wpick([`${base}.${d(7)}Z`, `${base}.Z`, base, `${base}z`, `${base}+00:00`, `${base.replace('T', ' ')}Z`, '',
+    `${base}Z\n`, `٢${base.slice(1)}Z`, `${base.slice(0, -1)}Z`]);
+}
+
+function featureLike() {
+  if (workspaceRandom() < 0.9) return wpick([...FEATURES, 'other', 'a', 'x-1']);
+  return wpick(['Assets', '', '-x', 'a_b', 'a'.repeat(48), 'a'.repeat(49), 'é', 'assets ']);
+}
+
+function workspaceCase(id) {
+  const offered = Array.from({ length: Math.floor(workspaceRandom() * 6) }, featureLike);
+  return {
+    id,
+    op: 'workspace',
+    facts: {
+      workspace: {
+        id: uuidLike(),
+        kind: wpick(['personal', 'personal', 'personal', 'team', '', 'Personal']),
+        role: wpick(['owner', 'owner', 'owner', 'viewer', '', 'OWNER']),
+        createdAt: instantLike()
+      },
+      session: { expiresAt: instantLike(), verifiedUntil: instantLike() },
+      offered
+    }
+  };
+}
+
+/* The reference's answer: the contract, or the field its refusal names. */
+function workspaceReference(item) {
+  try {
+    return { id: item.id, body: JSON.parse(JSON.stringify(workspaceModule.workspaceContract(item.facts))) };
+  } catch (error) {
+    const named = /malformed: (.+)$/.exec(error.message);
+    return { id: item.id, refused: named ? named[1] : `unexpected: ${error.message}` };
+  }
+}
+
 const hasLoneSurrogate = value => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value);
 function containsLone(value) {
   if (typeof value === 'string') return hasLoneSurrogate(value);
@@ -181,6 +247,7 @@ function containsLone(value) {
 }
 
 function referenceAnswer(item) {
+  if (item.op === 'workspace') return workspaceReference(item);
   if (item.op === 'text') {
     const value = item.value;
     return {
@@ -236,6 +303,7 @@ function main() {
     const id = `c${index}`;
     compared.push(random() < 0.6 ? envelopeCase(id) : { id, op: 'text', value: idLike() });
   }
+  for (let index = 0; index < WORKSPACE_CASES; index += 1) compared.push(workspaceCase(`w${index}`));
   /*
    * Inputs a lone surrogate makes unrepresentable are moved to the refused
    * set: each is still sent, and each must be refused as InvalidJson.
@@ -255,8 +323,20 @@ function main() {
     { id: 'u5', op: 'envelope' },
     { id: 'u6', op: 'text', value: 1 },
     { id: 'u7', op: 'unknown' },
-    { id: 'u8' }
+    { id: 'u8' },
+    /* Workspace facts of the wrong JSON shape: not native facts, and refused by the reference too (asserted below). */
+    { id: 'uw1', op: 'workspace' },
+    { id: 'uw2', op: 'workspace', facts: { workspace: { id: 'x', kind: 1, role: 'owner', createdAt: 'x' }, session: {}, offered: [] } },
+    { id: 'uw3', op: 'workspace', facts: { workspace: {}, session: {}, offered: 'assets' } },
+    { id: 'uw4', op: 'workspace', facts: { workspace: {}, offered: [] } },
+    { id: 'uw5', op: 'workspace', facts: { workspace: {}, session: {}, offered: [1] } }
   ];
+  for (const item of refusedCases.filter(entry => entry.op === 'workspace')) {
+    if (!workspaceReference(item).refused) {
+      console.error(`the reference builds a contract from malformed facts: ${JSON.stringify(item)}`);
+      process.exit(1);
+    }
+  }
   const input = [
     ...representable.map(item => JSON.stringify(item)),
     ...refusedCases.map(item => JSON.stringify(item)),
@@ -298,13 +378,16 @@ function main() {
     .filter((want, index) => JSON.stringify(canonical(refusals[index])) !== JSON.stringify(canonical(want)));
 
   const summary = {
-    reference: ['packages/contracts/src/api-envelope.ts', 'packages/contracts/src/ids.ts'],
+    reference: ['packages/contracts/src/api-envelope.ts', 'packages/contracts/src/ids.ts', 'packages/contracts/src/workspace-contract.ts'],
     seed: SEED,
     corpusSha256: require('crypto').createHash('sha256').update(input).digest('hex'),
     cases: CASES,
     compared: representable.length,
     envelopeCases: representable.filter(item => item.op === 'envelope').length,
     textCases: representable.filter(item => item.op === 'text').length,
+    workspaceCases: representable.filter(item => item.op === 'workspace').length,
+    workspaceRefusedByBoth: expected.filter(answer => answer.refused).length,
+    workspaceContracts: expected.filter(answer => answer.body && answer.body.version).length,
     movedToRefusedForLoneSurrogate: CASES - representable.length,
     mismatches: mismatches.length,
     namedDivergences: { 'utf16-truncation-splits-pair': divergences },

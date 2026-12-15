@@ -35,6 +35,10 @@ test('browser login, repository edit and sign-out cross the real server and Post
   expect(sessionRows.rows[0].identities).toBe(1);
   expect(sessionRows.rows[0].data).not.toContain(provider.token);
 
+  /*
+   * The edit is the old page's: its file write is retired in every profile (NX-2, ADR-110). It is still offered there
+   * until the old page is rewritten read-only, so the journey tries it, and the server refuses it before GitHub is asked.
+   */
   const changedText = `# Verified ${testInfo.project.name}\n\nWritten through the browser, server, and provider boundary.\nUnicode survives: orbit Ω.\n`;
   await page.locator('.CodeMirror').click();
   await page.keyboard.press('ControlOrMeta+A');
@@ -46,19 +50,18 @@ test('browser login, repository edit and sign-out cross the real server and Post
   const committed = page.waitForResponse(response => response.url() === `${origin}/api/repo/${provider.repository}/file` && response.request().method() === 'PUT');
   await ui.button(commit, 'Commit ✦').click();
   const commitResponse = await committed;
-  expect(commitResponse.status(), await commitResponse.text()).toBe(200);
-  await expect(ui.status(page, 'Notifications')).toContainText('Committed');
-  expect((await provider.readFile('README.md')).text).toBe(changedText);
-  expect(provider.requests.some(request => request.method === 'POST' && request.path.endsWith('/git/commits') && request.status === 201)).toBe(true);
-  expect(provider.requests.some(request => request.method === 'PATCH' && request.path.endsWith('/git/refs/heads/main') && request.status === 200)).toBe(true);
+  expect(commitResponse.status(), await commitResponse.text()).toBe(410);
+  expect((await commitResponse.json()).code).toBe('ROUTE_RETIRED');
+  expect((await provider.readFile('README.md')).text).toContain('Read through the real server.');
+  expect(provider.requests.filter(request => request.method !== 'GET').map(request => `${request.method} ${request.path}`)).toEqual([]);
 
-  // A fresh page must read committed provider data and its server-side session,
-  // rather than succeeding solely because the editor holds unsaved bytes.
+  // A fresh page must read the provider's data and its server-side session:
+  // the file is as it was, whatever bytes the editor held.
   await page.reload();
   await page.getByLabel('Request entry').getByRole('button', { name: 'Get started', exact: true }).click();
   await expect(ui.screen(page, 'work')).toBeVisible();
   await expect(page.locator('#filePath')).toHaveText('README.md');
-  await expect(page.locator('.CodeMirror-code')).toContainText('Unicode survives: orbit Ω.');
+  await expect(page.locator('.CodeMirror-code')).toContainText('Read through the real server.');
   const savedCookie = (await context.cookies(origin)).find(cookie => cookie.name === 'nv_session');
   expect(savedCookie).toBeTruthy();
   expect(savedCookie.httpOnly).toBe(true);
@@ -77,7 +80,7 @@ test('browser login, repository edit and sign-out cross the real server and Post
     body: JSON.stringify({
       browser: testInfo.project.name, realApplicationRoutes: true, database: 'PostgreSQL scratch database',
       provider: 'disposable synthetic GitHub HTTP boundary', browserApiInterception: false,
-      invalidCredentialRejected: true, sessionPersistedEncrypted: true, providerReadback: true,
+      invalidCredentialRejected: true, sessionPersistedEncrypted: true, providerReadback: true, retiredEditRefused: true,
       logoutRevokedSavedCookie: true, manualAssistiveTechnology: 'not assessed'
     }, null, 2),
     contentType: 'application/json'

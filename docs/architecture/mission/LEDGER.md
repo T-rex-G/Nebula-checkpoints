@@ -4585,3 +4585,18 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - retirement of any ledger row;
   - B7 and B8;
   - any hosted or production change.
+
+## NX-2 Delivery B — the workspace contract, the signed-in shell and retirement (14 December 2026)
+
+- **Baseline:** main at `16999669`, the merge of #88 by the owner, after its post-merge checks passed.
+- **N2.2 (ADR-108):** the workspace contract, version 1, at `GET /api/workspaces/current/contract`, with a Rust twin held by the differential.
+- **N2.3 (ADR-108):** the signed-in workspace shell at `/workspace`, drawn from the contract alone. It has one router and pages for all 17 capabilities, each stating what is true.
+- **N2.4 (ADR-108):** where accounts sign in, the 25 workbench and Pulsar routes the NX-0 ledger retires answer 410 `ROUTE_RETIRED`, and hook deliveries are refused the same way. `NX2_RETIREMENT_DELTA.json` records all 81 retire rows.
+- **N2.5 (ADR-108):** a retiring service worker clears the application's caches and unregisters, and the account page forgets `nv_me`. Queued commits are kept, unsent, and never replayed.
+- **Not done:**
+  - retirement in the GitHub profile, and that page's read-only rewrite;
+  - the capability document's account-mode view;
+  - deleting browser data at rest (an owner decision);
+  - the manual accessibility review (B8);
+  - an automated real-browser worker replacement;
+  - any hosted or production change.

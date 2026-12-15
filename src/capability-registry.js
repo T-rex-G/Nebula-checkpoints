@@ -77,6 +77,24 @@ function assertCapabilityAvailable(document, context, { qualification = [] } = {
   return resolved;
 }
 
+/*
+ * The document a deployment serves: the release's, with each feature the
+ * product no longer offers withdrawn in every provider and profile, so the
+ * projection, the guards and the legacy caps all read Unavailable. The
+ * release's own file stays as it was qualified; `withdrawn` maps a feature to
+ * the reason a reader is told.
+ */
+function withdrawCapabilities(document, withdrawn) {
+  const copy = JSON.parse(JSON.stringify(document));
+  const reasons = Object.entries(withdrawn);
+  for (const profiles of Object.values(copy.providers || {})) {
+    for (const features of Object.values(profiles)) {
+      for (const [feature, reason] of reasons) features[feature] = ['Unavailable', 'Unavailable', reason];
+    }
+  }
+  return validateCapabilityDocument(copy);
+}
+
 function legacyCapsFor(document, context) {
   return Object.fromEntries(Object.entries(LEGACY).map(([key, feature]) => [
     key, resolveCapability(document, { ...context, feature }).status === 'Supported'
@@ -85,5 +103,5 @@ function legacyCapsFor(document, context) {
 
 module.exports = Object.freeze({
   CapabilityError, validateCapabilityDocument, loadCapabilityDocument,
-  resolveCapability, projectCapabilities, assertCapabilityAvailable, legacyCapsFor
+  resolveCapability, projectCapabilities, assertCapabilityAvailable, legacyCapsFor, withdrawCapabilities
 });

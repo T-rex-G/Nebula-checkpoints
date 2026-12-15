@@ -359,7 +359,6 @@ function admitAll(hub, key, limit = 1000) {
       ['POST /repos/acme/demo/git/refs$', { status: 201, body: { ref: 'refs/heads/feature', object: { sha } } }]
     ]);
     const ownLog = console.log;
-    const events = [];
     try {
       const page = browser(application);
       const other = browser(application);
@@ -368,7 +367,7 @@ function admitAll(hub, key, limit = 1000) {
       assert.equal((await other.signIn(token)).status, 200);
       const csrf = await page.csrf();
       const otherCsrf = await other.csrf();
-      const write = headers => page.request('/api/repo/acme/demo/branches', { method: 'POST', body: { name: 'feature', from: 'main' }, headers });
+      const write = headers => page.request('/api/repo/acme/demo/governance/notifications/read', { method: 'POST', body: {}, headers });
       const signInRequests = github.requests.length;
 
       const bare = await write({});
@@ -377,17 +376,16 @@ function admitAll(hub, key, limit = 1000) {
       assert.deepEqual([borrowed.status, (await bodyOf(borrowed)).code], [403, 'CSRF_INVALID'], 'and so is one with another session\'s');
       assert.equal(github.requests.length, signInRequests, 'before GitHub is asked anything');
 
-      console.log = (...line) => events.push(line.join(' '));
-      const created = await write({ 'x-nv-csrf': csrf });
-      console.log = ownLog;
-      assert.deepEqual([created.status, await bodyOf(created)], [200, { ok: true, name: 'feature', sha }], 'with the session\'s own token, the write is made');
-      assert.deepEqual(github.requests.slice(signInRequests).map(request => [request.method, request.url, request.authorization]), [
-        ['GET', 'https://api.github.com/repos/acme/demo/collaborators/octo/permission', `Bearer ${token}`],
-        ['GET', 'https://api.github.com/repos/acme/demo/git/ref/heads/main', `Bearer ${token}`],
-        ['POST', 'https://api.github.com/repos/acme/demo/git/refs', `Bearer ${token}`]
-      ], 'the permission is resolved first, then GitHub is read and written with the account\'s credential');
-      assert(events.some(line => /"event":"policy.evaluated"/.test(line) && /"action":"branch.create"/.test(line)),
-        'and the write was put to policy before it reached GitHub');
+      /*
+       * Writing to a repository is retired in every profile (NX-2 closure): with
+       * the session's own token a branch is still not made, and GitHub is not
+       * asked. The gateway's order -- permission, then policy, then GitHub -- is
+       * held where the routes are registered (test/workbench-repository-routes.test.js,
+       * test/mutation-context.test.js).
+       */
+      const created = await page.request('/api/repo/acme/demo/branches', { method: 'POST', body: { name: 'feature', from: 'main' }, headers: { 'x-nv-csrf': csrf } });
+      assert.deepEqual([created.status, (await bodyOf(created)).code], [410, 'ROUTE_RETIRED'], 'a retired write is gone, whatever it carries');
+      assert.equal(github.requests.length, signInRequests, 'and GitHub is not asked');
 
       const sensitive = grant => page.request('/api/security/revoke-others', { method: 'POST', body: {}, headers: { 'x-nv-csrf': csrf, ...(grant ? { 'x-nv-step-up': grant } : {}) } });
       const unproven = await sensitive();
@@ -414,11 +412,10 @@ function admitAll(hub, key, limit = 1000) {
   }
 
   /*
-   * ---- A merge is judged on the facts of the pull it merges ----
-   * The composition hands the merge context a reading of the pull's facts --
-   * its branches and head, which the policy and the ledger see. They are read
-   * from the repository the request names, before GitHub is asked to merge,
-   * and the merge goes to the same pull.
+   * ---- A merge is retired, even with a step-up grant for it ----
+   * Before NX-2 closure the composition handed the merge context a reading of
+   * the pull's facts; the route is retired in every profile now, and is gone
+   * before GitHub is asked.
    */
   {
     const application = await composedApplication(BASE);
@@ -439,14 +436,12 @@ function admitAll(hub, key, limit = 1000) {
         body: { action: 'pull.merge', scope: { owner: 'acme', repo: 'demo', pullNumber: 5, method: 'squash' }, confirm: 'octo', credential: token }
       }));
       const signedIn = github.requests.length;
+      /* Merging is retired in every profile (NX-2 closure); its reading of the pull's facts is held where it is registered (test/workbench-collaboration-routes.test.js). */
       const merged = await page.request('/api/repo/acme/demo/pulls/5/merge', {
         method: 'PUT', body: { method: 'squash', expectedHeadSha: head }, headers: { 'x-nv-csrf': csrf, 'x-nv-step-up': stepUp.grant }
       });
-      assert.equal(merged.status, 200, JSON.stringify(await bodyOf(merged.clone())));
-      const asked = github.requests.slice(signedIn).map(request => `${request.method} ${new URL(request.url).pathname}`);
-      assert(asked.every(line => / \/repos\/acme\/demo\//.test(line)), `GitHub is asked about the merged repository alone: ${asked.join(', ')}`);
-      assert(asked.indexOf('GET /repos/acme/demo/pulls/5') >= 0, 'the pull\'s facts are read');
-      assert(asked.indexOf('GET /repos/acme/demo/pulls/5') < asked.indexOf('PUT /repos/acme/demo/pulls/5/merge'), 'before the merge is asked for');
+      assert.deepEqual([merged.status, (await bodyOf(merged)).code], [410, 'ROUTE_RETIRED']);
+      assert.deepEqual(github.requests.slice(signedIn), [], 'GitHub is asked nothing about a retired merge');
     } finally {
       github.restore();
       await application.close();
@@ -527,9 +522,10 @@ function admitAll(hub, key, limit = 1000) {
       }))}`;
       const installed = await bodyOf(await installation.request('/api/me'));
       assert.deepEqual([installed.authMethod, installed.installationId], ['github-app', 42]);
-      assert.deepEqual({ token: own.notif, installation: installed.caps.notif }, { token: true, installation: false },
-        'notifications are a person\'s own credential\'s to read, never an installation\'s');
-      assert.deepEqual({ ...installed.caps, notif: true }, own, 'and everything else the two can do alike');
+      /* The inbox is retired in every profile (NX-2 closure): neither a person's own credential nor an installation reads it. */
+      assert.deepEqual({ token: own.notif, installation: installed.caps.notif }, { token: false, installation: false },
+        'notifications are no credential\'s to read any more');
+      assert.deepEqual(installed.caps, own, 'and everything else the two can do alike');
     } finally {
       github.restore();
       await application.close();
@@ -537,18 +533,13 @@ function admitAll(hub, key, limit = 1000) {
   }
 
   /*
-   * ---- An upload is scanned, held to this deployment's ceilings, and sent the way its size calls for ----
-   * Replaces the hardening contract's check that the composition handed the
-   * upload routes the platform's scanner and the workbench's upload scan, and
-   * the upload-transport contract's that it handed them this deployment's four
-   * ceilings. A file carrying a malware signature is refused, and GitHub is
-   * asked nothing. The ceilings are set apart from each other -- 11 MB for a
-   * blob, 41 MB for a native push and 42 MB for an upload, beside the Git Data
-   * API's fixed 40 MB -- and each is asked from both sides. A declared length
-   * one byte over a route's ceiling is refused before any of it is read; a body
-   * exactly at it is taken. The transport a file goes by shows in what GitHub
-   * is asked first: the Git Data API up to its 40 MB, a native push up to the
-   * push ceiling, Git LFS above it.
+   * ---- An upload is retired, whatever it carries and however large ----
+   * Before NX-2 closure the composition handed the upload routes the platform's
+   * scanner and this deployment's ceilings; they are held where those routes
+   * are registered (test/upload-transport-choice.test.js). The routes are
+   * retired in every profile now: a file carrying a malware signature, one
+   * declared over a ceiling and one exactly at it are each answered 410
+   * before any of it is read, and GitHub is asked nothing.
    */
   {
     const MB = 1024 * 1024;
@@ -588,33 +579,18 @@ function admitAll(hub, key, limit = 1000) {
       const sized = bytes => Buffer.alloc(bytes);
 
       const EICAR = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
-      for (const [route, send] of [['upload', () => upload('docs/sample.txt', EICAR)], ['blob', () => blob(EICAR)]]) {
-        const scanned = await asking(send);
-        assert.deepEqual([scanned.status, scanned.body.code, scanned.asked], [422, 'MALWARE_DETECTED', []],
-          `a file with a malware signature is refused by the ${route} route, and GitHub is asked nothing`);
+      for (const [what, send] of [
+        ['a malware upload', () => upload('docs/sample.txt', EICAR)],
+        ['a malware blob', () => blob(EICAR)],
+        ['a blob declared over its ceiling', () => page.declare('/api/repo/acme/demo/blob?path=docs%2Fbatch.bin', 11 * MB + 1, { headers })],
+        ['an upload declared over its ceiling', () => page.declare('/api/repo/acme/demo/upload?path=docs%2Fbig.bin&branch=main', 42 * MB + 1, { headers })],
+        ['a blob at its ceiling', () => blob(sized(11 * MB))]
+      ]) {
+        const answered = await asking(send);
+        assert.equal(answered.status, 410, `${what} is retired`);
+        if (answered.body) assert.equal(answered.body.code, 'ROUTE_RETIRED');
+        assert.deepEqual(answered.asked, [], `${what}: GitHub is asked nothing`);
       }
-
-      const overBlob = await asking(() => page.declare('/api/repo/acme/demo/blob?path=docs%2Fbatch.bin', 11 * MB + 1, { headers }));
-      assert.deepEqual([overBlob.status, overBlob.asked], [413, []], 'a blob declared one byte over NV_GIT_DATA_MAX_MB is refused before it is read');
-      const atBlob = await asking(() => blob(sized(11 * MB)));
-      assert.deepEqual([atBlob.status, atBlob.body.sha, atBlob.body.size, atBlob.asked], [200, blobSha, 11 * MB, ['POST https://api.github.com/repos/acme/demo/git/blobs']],
-        'and one exactly at it is taken');
-
-      const overUpload = await asking(() => page.declare('/api/repo/acme/demo/upload?path=docs%2Fbig.bin&branch=main', 42 * MB + 1, { headers }));
-      assert.deepEqual([overUpload.status, overUpload.asked], [413, []], 'an upload declared one byte over NV_UPLOAD_MAX_MB is refused before it is read');
-
-      const gitData = await asking(() => upload('docs/forty.bin', sized(40 * MB)));
-      assert.deepEqual([gitData.status, gitData.body.size, gitData.body.strategy, gitData.body.commit], [200, 40 * MB, 'git-data-api', commitSha],
-        'a file at the Git Data API\'s 40 MB is committed through it');
-      assert.equal(gitData.asked[0], 'POST https://api.github.com/repos/acme/demo/git/blobs');
-
-      const nativePush = await asking(() => upload('docs/forty-one.bin', sized(41 * MB)));
-      assert.deepEqual([nativePush.status, nativePush.asked], [409, ['GET https://github.com/acme/demo.git/info/refs?service=git-receive-pack']],
-        'one over it, and at the native push ceiling, is pushed natively (and GitHub\'s refusal of the push is the answer)');
-
-      const lfs = await asking(() => upload('docs/forty-two.bin', sized(42 * MB)));
-      assert.deepEqual([lfs.status, lfs.asked], [502, ['POST https://github.com/acme/demo.git/info/lfs/objects/batch']],
-        'and one over that, exactly at NV_UPLOAD_MAX_MB, is taken and goes by Git LFS');
     } finally {
       github.restore();
       await application.close();
@@ -680,8 +656,10 @@ function admitAll(hub, key, limit = 1000) {
       await page.signIn(`ghp_${'z'.repeat(36)}`);
       assert.equal((await bodyOf(await page.request('/api/me'))).release, require('../package.json').version, 'the release is the package\'s');
       const registry = require('../src/capability-registry.js');
-      const { DEPLOYMENT_PROFILE } = require('../apps/api/src/composition/configuration.ts');
-      const document = registry.loadCapabilityDocument(path.join(__dirname, '..', 'config', 'public-alpha-capabilities.json'));
+      const { DEPLOYMENT_PROFILE, loadCapabilities } = require('../apps/api/src/composition/configuration.ts');
+      /* The release document with the features this product no longer offers withdrawn (NX-2 closure): what every deployment serves. */
+      const document = loadCapabilities(path.join(__dirname, '..'), {}).capabilityDocument;
+      assert.notDeepEqual(document, registry.loadCapabilityDocument(path.join(__dirname, '..', 'config', 'public-alpha-capabilities.json')), 'something is withdrawn');
       const expected = registry.projectCapabilities(document, { provider: 'github', authority: 'github.com', deployment: DEPLOYMENT_PROFILE });
       assert.deepEqual(await bodyOf(await page.request('/api/capabilities?provider=github')), JSON.parse(JSON.stringify(expected)),
         'the capabilities are the registry\'s, for this deployment');

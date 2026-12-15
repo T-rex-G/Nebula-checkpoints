@@ -48,7 +48,7 @@ function rejects(code, change, override) {
 const passFixture = createPassFixture();
 const normalized = validateQualificationRecord(passFixture.record);
 assert(Object.isFrozen(normalized));
-assert.strictEqual(normalized.product, 'NebulaVisory');
+assert.strictEqual(normalized.product, 'Nebulavisory');
 
 const catalog = qualificationCatalog(registry);
 assert.strictEqual(catalog.automated.length, 22);

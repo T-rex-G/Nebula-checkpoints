@@ -1,4 +1,4 @@
-# Deploy NebulaVisory 5.3.0-alpha.17.0 Controlled Alpha
+# Deploy Nebulavisory 5.3.0-alpha.17.0 Controlled Alpha
 
 Public alpha: **NO-GO** until the exact documentation successor completes the
 automated, live-provider, hosted, manual-accessibility, and final release gates.
@@ -102,7 +102,7 @@ safe to run on the server and paste into an issue.
 
 It exits non-zero when something required for the selected profile is missing.
 
-The Neon URL carries SSL parameters. NebulaVisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
+The Neon URL carries SSL parameters. Nebulavisory normalizes secure connections to `sslmode=verify-full` while retaining other parameters such as channel binding.
 
 Check whether pooling is actually enabled on the endpoint before using a pooled
 host. The Neon console offers the pooled string by default, and its host carries
@@ -138,7 +138,7 @@ Expected:
 ```json
 { "ok": true }
 { "ok": true, "database": "connected" }
-{ "product": "NebulaVisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
+{ "product": "Nebulavisory", "releaseTreeSha256": "<64 lowercase hex characters>", "servedAssetsSha256": "<64 lowercase hex characters>", "serverRuntime": "native-ts" }
 ```
 
 The `releaseTreeSha256` value must equal the runtime release fingerprint recorded
@@ -441,7 +441,7 @@ server refuses to start while it is set, and the cohort readiness check
 (`scripts/check-deployment-readiness.js`) fails any deployment that reports a
 capability served that way in `/api/config` (`qualification.capabilities`).
 
-1. Sign in to NebulaVisory.
+1. Sign in to Nebulavisory.
 2. Open a GitHub repository.
 3. Open **Neural**.
 4. Select **Connect verified live events**.
@@ -520,7 +520,7 @@ The defaults are intentionally conservative for one Render Free Node process. Na
 
 ## Optional GitHub App configuration
 
-The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, NebulaVisory starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
+The GitHub App path is optional. If every `GITHUB_APP_*` value is absent, Nebulavisory starts normally and GitHub PAT/OAuth connectivity is unchanged. A partial configuration fails startup instead of silently running with broken authentication.
 
 Create a GitHub App with these callback URLs:
 
@@ -552,7 +552,7 @@ YARA is optional and is not installed by the Render Free native Node environment
 
 Governance policy and draft APIs require a reachable `DATABASE_URL`. When PostgreSQL/Neon is absent or unavailable, governance operations fail with `503 GOVERNANCE_DATABASE_REQUIRED`; existing non-governance features keep their prior behavior.
 
-Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, NebulaVisory derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
+Set `NV_GOVERNANCE_AUDIT_SECRET` to a stable random value of at least 32 bytes before creating production governance data. Back it up securely and do not rotate it casually: it is used to derive both lifecycle audit hashes and runtime policy-decision chain hashes. When omitted, Nebulavisory derives a compatibility key from `SESSION_SECRET`, which means changing the session secret also changes the audit verification key.
 
 Governance write clients may send an `Idempotency-Key` of 8–200 printable characters. Exact retries are replayed for 24 hours; the server stores only a SHA-256 hash of the key.
 

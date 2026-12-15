@@ -18,7 +18,8 @@ const fs = require('fs');
 const path = require('path');
 const { currentRoutePolicy } = require('./oracles/current-route-policy');
 const { runNegativeMatrix } = require('./oracles/negative-matrix');
-const { INTENDED_CHANGES } = require('./oracles/intended-changes');
+const { INTENDED_CHANGES, intendedGuards } = require('./oracles/intended-changes');
+const { ACCOUNT_ROUTE_TABLE } = require('../apps/api/src/composition/account-route-table.ts');
 
 const root = path.resolve(__dirname, '..');
 const POLICY_FILE = path.join(__dirname, 'oracles', 'route-policy.json');
@@ -39,6 +40,8 @@ function withoutIntended(policy) {
     sequence: policy.sequence.filter(entry =>
       !(entry.kind === 'route' && INTENDED_CHANGES.removedRoutes[`${entry.method} ${entry.path}`]) &&
       !(entry.kind === 'middleware' && INTENDED_CHANGES.removedMiddleware[entry.label]))
+      /* A guard renamed since the record is expected under its new name, in its place; nothing else in the chain moves. */
+      .map(entry => (entry.kind === 'route' ? { ...entry, guards: intendedGuards(`${entry.method} ${entry.path}`, entry.guards) } : entry))
   };
 }
 
@@ -63,6 +66,12 @@ process.exitCode = 1;
       `${label} stands directly after ${added.after}`);
     assert(fs.existsSync(path.join(root, added.heldBy)), `${label} names the test that holds its refusals`);
   }
+  /* The routes retired in every profile are the route table's retirements, no more and no fewer, each held by its test. */
+  assert.deepStrictEqual(Object.keys(INTENDED_CHANGES.retiredRoutes).sort(),
+    ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'retired').map(rule => `${rule.method} ${rule.path}`).sort(), 'the retired routes are the table\'s');
+  for (const [route, changed] of Object.entries({ ...INTENDED_CHANGES.retiredRoutes, ...INTENDED_CHANGES.changedGuards })) {
+    assert(fs.existsSync(path.join(root, changed.heldBy)), `${route} names the test that holds it`);
+  }
   const policy = withoutAdded(current);
   if (WRITE) {
     fs.writeFileSync(POLICY_FILE, `${JSON.stringify(policy, null, 1)}\n`);
@@ -79,7 +88,22 @@ process.exitCode = 1;
   }
   const recordedMatrix = JSON.parse(fs.readFileSync(MATRIX_FILE, 'utf8'));
   const removed = new Set(Object.keys(INTENDED_CHANGES.removedRoutes));
-  const expectedCells = recordedMatrix.cells.filter(cell => !removed.has(cell.route));
+  /*
+   * A retired route answers 410 ROUTE_RETIRED, and a route whose capability is withdrawn 409, to every caller
+   * the steps before them let through; a caller those steps refuse meets the answer recorded for it.
+   */
+  const changedAnswer = cell => INTENDED_CHANGES.retiredRoutes[cell.route] || INTENDED_CHANGES.refusedByWithdrawnCapability[cell.route];
+  const expectedCells = recordedMatrix.cells.filter(cell => !removed.has(cell.route)).map(cell => {
+    const changed = changedAnswer(cell);
+    return changed && !changed.answeredBefore.includes(cell.code) ? { ...cell, status: changed.status, code: changed.code } : cell;
+  });
+  for (const route of [...Object.keys(INTENDED_CHANGES.retiredRoutes), ...Object.keys(INTENDED_CHANGES.refusedByWithdrawnCapability)]) {
+    const changed = changedAnswer({ route });
+    assert(expectedCells.some(cell => cell.route === route && cell.code === changed.code), `the matrix asks ${route} and meets its new answer`);
+  }
+  for (const [route, changed] of Object.entries(INTENDED_CHANGES.refusedByWithdrawnCapability)) {
+    assert(fs.existsSync(path.join(root, changed.heldBy)), `${route} names the test that holds it`);
+  }
   assert.deepStrictEqual(matrix.contexts, recordedMatrix.contexts, 'the matrix contexts changed');
   const differences = [];
   const byKey = new Map(matrix.cells.map(cell => [`${cell.context} ${cell.route}`, cell]));

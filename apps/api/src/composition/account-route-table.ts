@@ -19,9 +19,15 @@
  *   oauth             GitHub's OAuth app, not configured here: 404.
  *   not-found         the invitation alpha, which config refuses alongside
  *                     accounts: 404.
+ *   retired           the routes the product no longer has (NX-2): the
+ *                     workbench and Pulsar routes the NX-0 ledger retires --
+ *                     file editing, commits, branch and repository
+ *                     management, pull requests, issues, releases, uploads,
+ *                     stars, notifications, webhook creation: 410
+ *                     ROUTE_RETIRED, to every caller.
  *
- * Each refusal is the answer the route itself gave in account mode before the
- * table existed, recorded through the real server
+ * Each refusal but retired is the answer the route itself gave in account
+ * mode before the table existed, recorded through the real server
  * (test/oracles/account-negative-matrix.json). test/account-route-policy.test.js
  * holds the table to the route inventory: a route without a decision, a
  * decision for a route that is gone, or a rule out of registration order
@@ -43,6 +49,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['DELETE', '/api/account/session', 'allow'],
   ['GET', '/api/account/keys', 'allow'],
   ['GET', '/api/workspaces/current', 'allow'],
+  ['GET', '/api/workspaces/current/contract', 'allow'],
   ['GET', '/api/workspaces/:workspaceId', 'allow'],
   ['GET', '/api/config', 'allow'],
   ['GET', '/api/capabilities', 'allow'],
@@ -132,21 +139,21 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['POST', '/api/repo/:owner/:repo/governance/policies/:policyId/versions/:versionId/withdraw', 'provider-session'],
   ['POST', '/api/repo/:owner/:repo/governance/reset', 'provider-session'],
   ['GET', '/api/repos', 'provider-session'],
-  ['POST', '/api/repos', 'provider-session'],
+  ['POST', '/api/repos', 'retired'],
   ['GET', '/api/repo/:owner/:repo', 'provider-session'],
-  ['DELETE', '/api/repo/:owner/:repo', 'provider-session'],
-  ['GET', '/api/repo/:owner/:repo/zip', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/branches', 'provider-session'],
-  ['DELETE', '/api/repo/:owner/:repo/branches/:name', 'provider-session'],
+  ['DELETE', '/api/repo/:owner/:repo', 'retired'],
+  ['GET', '/api/repo/:owner/:repo/zip', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/branches', 'retired'],
+  ['DELETE', '/api/repo/:owner/:repo/branches/:name', 'retired'],
   ['GET', '/api/repo/:owner/:repo/compare', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/tree', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/files', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/file', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/raw', 'provider-session'],
-  ['PUT', '/api/repo/:owner/:repo/file', 'provider-session'],
-  ['DELETE', '/api/repo/:owner/:repo/file', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/rename', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/batch', 'provider-session'],
+  ['PUT', '/api/repo/:owner/:repo/file', 'retired'],
+  ['DELETE', '/api/repo/:owner/:repo/file', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/rename', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/batch', 'retired'],
   ['GET', '/api/repo/:owner/:repo/commits', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/commit/:sha', 'provider-session'],
   ['POST', '/api/repo/:owner/:repo/revert', 'provider-session'],
@@ -157,27 +164,27 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/repo/:owner/:repo/search', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/pulls', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/pulls/:num', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/pulls', 'provider-session'],
-  ['PUT', '/api/repo/:owner/:repo/pulls/:num/merge', 'provider-session'],
+  ['POST', '/api/repo/:owner/:repo/pulls', 'retired'],
+  ['PUT', '/api/repo/:owner/:repo/pulls/:num/merge', 'retired'],
   ['GET', '/api/repo/:owner/:repo/issues', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/issues/:num', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/issues', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/issues/:num/comments', 'provider-session'],
-  ['PATCH', '/api/repo/:owner/:repo/issues/:num', 'provider-session'],
-  ['GET', '/api/notifications', 'provider-session'],
-  ['GET', '/api/repo/:owner/:repo/star', 'provider-session'],
-  ['PUT', '/api/repo/:owner/:repo/star', 'provider-session'],
-  ['DELETE', '/api/repo/:owner/:repo/star', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/pulls/:num/reviews', 'provider-session'],
+  ['POST', '/api/repo/:owner/:repo/issues', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/issues/:num/comments', 'retired'],
+  ['PATCH', '/api/repo/:owner/:repo/issues/:num', 'retired'],
+  ['GET', '/api/notifications', 'retired'],
+  ['GET', '/api/repo/:owner/:repo/star', 'retired'],
+  ['PUT', '/api/repo/:owner/:repo/star', 'retired'],
+  ['DELETE', '/api/repo/:owner/:repo/star', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/pulls/:num/reviews', 'retired'],
   ['GET', '/api/repo/:owner/:repo/actions/:runId/jobs', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/actions/:runId/rerun', 'provider-session'],
+  ['POST', '/api/repo/:owner/:repo/actions/:runId/rerun', 'retired'],
   ['GET', '/api/search', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/actions', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/releases', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/releases', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/blob', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/upload', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/move-dir', 'provider-session'],
+  ['POST', '/api/repo/:owner/:repo/releases', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/blob', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/upload', 'retired'],
+  ['POST', '/api/repo/:owner/:repo/move-dir', 'retired'],
   ['GET', '/api/safety', 'provider-session'],
   ['POST', '/api/safety', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/refs-snapshot', 'provider-session'],
@@ -211,7 +218,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/repo/:owner/:repo/branch-protection', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/audit-deps', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/live-events/status', 'provider-session'],
-  ['POST', '/api/repo/:owner/:repo/live-events/connect', 'provider-session'],
+  ['POST', '/api/repo/:owner/:repo/live-events/connect', 'retired'],
   ['DELETE', '/api/repo/:owner/:repo/live-events', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/intelligence/events', 'provider-session'],
   ['GET', '/api/repo/:owner/:repo/live-events/stream', 'provider-session'],

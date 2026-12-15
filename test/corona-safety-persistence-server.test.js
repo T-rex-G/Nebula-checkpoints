@@ -174,15 +174,17 @@ async function main() {
 
     const stale = await seedSession(client);
     await client.query('INSERT INTO nv_security_state(identity_key,state,updated) VALUES($1,$2,now())', [identityKey, { readOnly: true, freezeSync: true, protected: {} }]);
-    const creation = { method: 'POST', headers: stale.headers, body: JSON.stringify({ name: 'corona-fixture' }) };
-    const locked = await request('/api/repos', creation);
+    /* A write the product still has (repository creation, once tried here, is retired): a snapshot, which reads the repository's refs. */
+    const creation = { method: 'POST', headers: stale.headers, body: JSON.stringify({}) };
+    const locked = await request('/api/repo/alice/corona-fixture/signed-snapshot', creation);
     assert.strictEqual(locked.status, 423, JSON.stringify(locked));
     await client.query('ALTER TABLE nv_security_state RENAME TO nv_security_state_unavailable');
     let unavailable;
-    try { unavailable = await request('/api/repos', creation); }
+    try { unavailable = await request('/api/repo/alice/corona-fixture/signed-snapshot', creation); }
     finally { await client.query('ALTER TABLE nv_security_state_unavailable RENAME TO nv_security_state'); }
+    /* Refused, the write never reaches the repository: no request to it at all, read or write. */
     const writesDuringOutage = fs.existsSync(providerLog)
-      ? fs.readFileSync(providerLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(event => event.method === 'POST')
+      ? fs.readFileSync(providerLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(event => event.method === 'POST' || event.path.startsWith('/repos/'))
       : [];
     console.log(JSON.stringify({ case: 'safety-read-outage', lockedStatus: locked.status, outageStatus: unavailable.status, providerWrites: writesDuringOutage.length }));
 

@@ -16,6 +16,7 @@ const { createDocument } = require('./helpers/markup-dom');
 const { createFakeIndexedDB } = require('./helpers/fake-indexeddb');
 const { QUEUE_DATABASE, QUEUE_STORE, createQueueStore, openQueueDatabase } = require('../apps/web/src/features/workbench/commit-queue-store.ts');
 const { createOfflineQueue, describe, offlineError } = require('../apps/web/src/features/workbench/offline-queue.ts');
+const { ROUTE_RETIRED } = require('../apps/api/src/http/pipeline/account-route-policy.ts');
 
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
@@ -247,6 +248,12 @@ check('a commit the provider refuses is kept, marked with why, and the rest sent
   await odd.store.add({ kind: 'move', owner: 'o', repo: 'r' });
   await odd.queue.sync();
   assert.deepStrictEqual([odd.of('api'), odd.rows()[0].err, odd.of('toast')], [[], 'Not a commit this page can send', []], 'what cannot be sent is not counted as synced');
+  /* A retired route (NX-2: 410 ROUTE_RETIRED, with the error line an older page shows) is a refusal like any other: kept, marked, never sent again. */
+  const retired = page({ answer: () => new Error(ROUTE_RETIRED.error) });
+  await retired.store.add(PUT('a'));
+  await retired.queue.sync();
+  await retired.queue.sync();
+  assert.deepStrictEqual([retired.of('api').length, retired.rows().map(c => c.err)], [1, [ROUTE_RETIRED.error]], 'a commit for a retired route is never replayed');
   for (const stop of [offline(), new Error('Not signed in'), new Error('HTTP 401'), new Error('403 Forbidden')]) {
     const s = page({ answer: () => stop });
     await s.store.add(PUT('a'));

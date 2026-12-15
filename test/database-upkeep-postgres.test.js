@@ -217,7 +217,7 @@ async function theLifecycleSweepsItsBacklog() {
   console.log = line => logs.push(['log', String(line)]);
   console.error = (...args) => logs.push(['error', args.join(' ')]);
   const lifecycle = createDatabaseLifecycle({
-    databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'NebulaVisory',
+    databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'Nebulavisory',
     eventRetentionDays: 90, sessionRetentionDays: 35, openPool: createDatabasePool,
     migrations: { load: require('../apps/api/src/platform/persistence/migrations.ts').loadMigrations, run: runMigrations, verify: verifyMigrations },
     sessionDifferences: async client => settingDifferences(await readSessionSettings(client))
@@ -329,7 +329,7 @@ async function slowBackgroundWorkLeavesRequestsTheirConnections() {
   console.log = () => {};
   console.error = (...args) => errors.push(args.join(' '));
   const lifecycle = createDatabaseLifecycle({
-    databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'NebulaVisory',
+    databaseUrl: scratch.url, migrationMode: 'verify', migrationsDirectory: DIRECTORY, productName: 'Nebulavisory',
     eventRetentionDays: 90, sessionRetentionDays: 35, openPool: createDatabasePool,
     migrations: { load: require('../apps/api/src/platform/persistence/migrations.ts').loadMigrations, run: runMigrations, verify: verifyMigrations }
   });

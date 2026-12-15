@@ -11,7 +11,7 @@ import { securityContact } from './commonjs.ts';
 import { scopedEvidenceKey } from '../modules/corona/index.ts';
 import { createWebhookIntake, createWebhookLimiter } from '../modules/pulsar/index.ts';
 import {
-  accountRoutePolicy, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
+  accountRoutePolicy, retiredHookIntake, sendRouteRetired, apiDatabaseReadiness, apiMaintenance, apiNoStore, apiRateAdmission, apiSameOrigin, closedDuringMaintenance, correlationId, jsonBody,
   maintenanceMode, retireLegacyCookies, securityHeaders, stagingAccess, staticFiles, structuredLogging
 } from '../http/pipeline/index.ts';
 import { sendFailure } from '../http/errors.ts';
@@ -71,15 +71,25 @@ export function registerPipeline(app: Application, release: Release, settings: S
    * Account mode's route policy (NX-2 S1): where accounts sign in, every /api
    * route is allowed through or refused here, counted by admission first and
    * before the body is read, any guard runs or the database is asked; a route
-   * the table does not name is the API's 404. Open where accounts are off.
+   * the table does not name is the API's 404. Where accounts are off only the
+   * table's retirements apply (NX-2 closure): a retired route answers 410 in
+   * every profile, and nothing else is decided here.
    */
-  app.use('/api', accountRoutePolicy(accountsSignIn ? ACCOUNT_ROUTE_TABLE : null, {
+  app.use('/api', accountRoutePolicy(ACCOUNT_ROUTE_TABLE, {
     'provider-session': res => res.status(401).json({ error: 'Not signed in', code: 'AUTH_REQUIRED' }),
     'github-sign-in': res => sendFailure(res, githubSignInClosedRefusal()),
     'github-app': res => res.status(404).json({ error: 'GitHub App authentication is not configured', code: 'GITHUB_APP_DISABLED' }),
     oauth: res => res.status(404).json({ error: 'OAuth not configured' }),
-    'not-found': res => res.status(404).json({ error: 'Not found' })
-  }));
+    'not-found': res => res.status(404).json({ error: 'Not found' }),
+    retired: sendRouteRetired
+  }, accountsSignIn ? 'account' : 'retired-only'));
+  /*
+   * Where accounts sign in, GitHub's deliveries to the hooks the application
+   * created are refused as retired, before their body is read. Elsewhere they
+   * are still heard, read-only, from hooks made before the creating route was
+   * retired (account-route-policy.ts says until when).
+   */
+  app.use('/hooks', retiredHookIntake(accountsSignIn));
   /* Maintenance mode, read once at startup (http/pipeline/maintenance.ts says why). */
   const maintenance = maintenanceMode(process.env);
   /*

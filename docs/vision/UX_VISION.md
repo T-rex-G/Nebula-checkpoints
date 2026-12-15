@@ -1,4 +1,4 @@
-# NebulaVisory UX Vision
+# Nebulavisory UX Vision
 
 This intent is bounded by the generated [project state](../current/PROJECT_STATE.md)
 and [release security gates](../release/RELEASE_SECURITY_GATES.md). A designed
@@ -6,7 +6,7 @@ state is not a claim that the current successor has qualified it.
 
 ## Identity
 
-Preserve the dark, technical NebulaVisory visual identity, blue/cyan accents,
+Preserve the dark, technical Nebulavisory visual identity, blue/cyan accents,
 and Neural Command Centre. Improve clarity and confidence without replacing the
 product with a generic administration template.
 

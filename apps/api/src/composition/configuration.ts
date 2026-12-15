@@ -9,7 +9,8 @@
  * them and the rest of the settings.
  */
 import * as path from 'node:path';
-import { loadCapabilityDocument } from './commonjs.ts';
+import { loadCapabilityDocument, withdrawCapabilities } from './commonjs.ts';
+import { WITHDRAWN_CAPABILITIES } from './withdrawn-capabilities.ts';
 import { loadQualificationCapabilities } from './commonjs.ts';
 import { createSnapshotSignatures, evidenceKeyrings, loadSnapshotSigningConfig } from '../modules/corona/index.ts';
 import { loadServerSecrets, loadServerSettings } from '../platform/config/server-settings.ts';
@@ -45,10 +46,13 @@ export function loadRelease(root: string, env: NodeJS.ProcessEnv) {
  * What the deployment may offer: the capability document, and a staging
  * deployment's capabilities awaiting the proof only it can give (empty
  * everywhere else). Part of the release, and the part of it the environment
- * decides, so scripts/doctor.js asks it too.
+ * decides, so scripts/doctor.js asks it too. What is served is the release
+ * document with the features the product no longer offers withdrawn
+ * (withdrawn-capabilities.ts); a qualification deployment cannot name one.
  */
 export function loadCapabilities(root: string, env: NodeJS.ProcessEnv) {
-  const capabilityDocument = loadCapabilityDocument(path.join(root, 'config', 'public-alpha-capabilities.json'));
+  const capabilityDocument = withdrawCapabilities(
+    loadCapabilityDocument(path.join(root, 'config', 'public-alpha-capabilities.json')), WITHDRAWN_CAPABILITIES);
   const qualificationCapabilities = loadQualificationCapabilities(env, capabilityDocument, { deployment: DEPLOYMENT_PROFILE });
   return { capabilityDocument, qualificationCapabilities };
 }

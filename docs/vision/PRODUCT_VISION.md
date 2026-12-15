@@ -1,6 +1,6 @@
-# NebulaVisory Product Vision
+# Nebulavisory Product Vision
 
-NebulaVisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.
+Nebulavisory is a GitHub repository security-governance and recovery platform with a capable Git workbench.
 
 The broader founder intent and its maturity labels are preserved in the
 [Founder Vision](FOUNDER_VISION.md). Current delivery claims remain governed by

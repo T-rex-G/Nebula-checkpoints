@@ -1,8 +1,17 @@
 /*
  * The account page (ADR-102): Clerk signs the person in, the server opens
- * their personal workspace. Served at /account only where the deployment
- * names Clerk, with a Content Security Policy of its own that admits the
- * instance's host; the application keeps its stricter one.
+ * their personal workspace, and the workspace shell (NX-2) is drawn in the
+ * panel's place. Served at /account and at every /workspace address only
+ * where the deployment names Clerk, with a Content Security Policy of its own
+ * that admits the instance's host; the application keeps its stricter one.
+ *
+ * One page, two kinds of address. /account is the way in; /workspace/... are
+ * the workspace's pages (workspace-routes.ts). Which one the bar shows follows
+ * the flow's state: an open workspace moves /account to the page the person
+ * was sent from, or the overview; a closed one -- signed out, refused,
+ * signing out -- moves any workspace address to /account, keeping the page
+ * asked for to return to. While the flow is still deciding, the address
+ * stays as it was, so a refresh comes back to the same page.
  */
 import '../styles/account.css';
 import { APP_HEADER, APP_HEADER_VALUE } from '../../../../packages/contracts/src/api-envelope.ts';
@@ -10,6 +19,10 @@ import { clerkInstanceHost, loadClerk } from './clerk-scripts.ts';
 import { createAccountFlow, type ApiAnswer, type SignOutIntent } from './account-flow.ts';
 import { browserLocks, createExchangeCoordinator, createMintClock } from './exchange-lock.ts';
 import { createAccountView } from './account-view.ts';
+import type { AccountState } from './account-flow.ts';
+import { createAddressKeeper } from './account-address.ts';
+import type { WorkspaceShellDeps, WorkspaceShellHandle } from './WorkspaceShell.tsx';
+import { legacyNotice, queuedCommits, storedHoldings } from './legacy-browser-data.ts';
 
 /* Clerk's form drawn in the design system's own tokens, so it follows the page between light and dark. */
 export const CLERK_APPEARANCE = Object.freeze({
@@ -74,7 +87,73 @@ function tabIntent(): SignOutIntent {
   };
 }
 
+/* The address bar, for the flow's state, and the page to return to after signing in (account-address.ts). */
+const address = createAddressKeeper(window);
+
+/*
+ * The workspace shell, loaded the first time a workspace opens and kept: an
+ * open workspace draws it, any other state empties it and shows the panel. A
+ * shell that cannot be loaded -- this page is older than the files the server
+ * now has -- says so, and offers a reload, rather than leave a blank page.
+ */
+function workspaceHost(deps: WorkspaceShellDeps) {
+  const host = document.getElementById('nvWorkspace');
+  /* The account page's own title, given back when the workspace closes: the shell names each page in it. */
+  const accountTitle = document.title;
+  let shell: Promise<WorkspaceShellHandle | null> | null = null;
+  const outOfDate = (): null => {
+    if (!host) return null;
+    const note = document.createElement('p');
+    note.className = 'acct-note';
+    note.setAttribute('role', 'alert');
+    note.textContent = 'This page is out of date and could not open your workspace. Reload to use the current version.';
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'acct-btn acct-btn-primary';
+    reload.textContent = 'Reload';
+    reload.addEventListener('click', () => window.location.reload());
+    host.replaceChildren(note, reload);
+    return null;
+  };
+  return Object.freeze({
+    render(state: AccountState): void {
+      if (!host) return;
+      const open = state.kind === 'signed-in';
+      if (open) document.body.dataset.view = 'workspace';
+      else { delete document.body.dataset.view; document.title = accountTitle; }
+      host.hidden = !open;
+      if (!open && !shell) return;
+      if (!shell) {
+        shell = (async () => {
+          try { return (await import('./WorkspaceShell.tsx')).mountWorkspaceShell(host, deps); } catch { return outOfDate(); }
+        })();
+      }
+      void (async () => { (await shell)?.update(open ? state : null); })();
+    }
+  });
+}
+
+/* The application's cached identity (N2.5): never read on this page, and not left behind by it. */
+const LEGACY_IDENTITY = 'nv_me';
+function forgetLegacyIdentity(): void {
+  [() => window.sessionStorage, () => window.localStorage].forEach(store => { try { store().removeItem(LEGACY_IDENTITY); } catch { /* a store that cannot be used keeps nothing */ } });
+}
+
+/* What the earlier application left in this browser, counted and said; nothing of it is read, sent or deleted (legacy-browser-data.ts). */
+async function sayLegacyHoldings(): Promise<void> {
+  const note = document.getElementById('acctLegacy');
+  if (!note) return;
+  const area = (read: () => Storage): Storage | null => { try { return read(); } catch { return null; } };
+  const factory = (() => { try { return window.indexedDB; } catch { return undefined; } })();
+  const said = legacyNotice({ queued: await queuedCommits(factory), ...storedHoldings(area(() => window.localStorage)) });
+  if (!said) return;
+  note.textContent = said;
+  note.hidden = false;
+}
+
 async function boot(): Promise<void> {
+  forgetLegacyIdentity();
+  void sayLegacyHoldings();
   let retry = () => { window.location.reload(); };
   const view = createAccountView(document, { signOut: () => { void flowSignOut(); }, retry: () => retry() });
   let flowSignOut: () => Promise<void> = async () => {};
@@ -90,14 +169,16 @@ async function boot(): Promise<void> {
   }
   view.attach(clerk);
   /* The browser's tabs take turns to exchange, each a second after the last mint any of them made. */
+  const workspace = workspaceHost({ api, signOut: () => { void flowSignOut(); }, reauthenticate: () => { void flow.refresh(); } });
   const flow = createAccountFlow({
-    clerk, api, onState: state => view.render(state), intent: tabIntent(),
+    clerk, api, onState: state => { address.place(state); view.render(state); workspace.render(state); }, intent: tabIntent(),
     coordinate: createExchangeCoordinator({ locks: browserLocks(window.navigator) }),
     lastExchange: createMintClock(() => { try { return window.localStorage; } catch { return null; } })
   });
   flowSignOut = () => flow.signOut();
   retry = () => { void flow.refresh(); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flow.resumed(); });
+  address.watch(() => flow.state(), () => { void flow.refresh(); });
   await flow.start();
 }
 

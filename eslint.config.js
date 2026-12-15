@@ -17,6 +17,13 @@ const globals = require('globals');
 const tseslint = require('typescript-eslint');
 
 const RULES = Object.freeze({ 'no-undef': 'error' });
+const ERASABLE_SYNTAX = Object.freeze([
+  { selector: 'TSEnumDeclaration', message: 'Erasable syntax only: an enum is code, not a type (ADR-088).' },
+  { selector: 'TSModuleDeclaration[kind="namespace"]', message: 'Erasable syntax only: no namespaces (ADR-088).' },
+  { selector: 'TSModuleDeclaration[kind="module"][id.type!="Literal"]', message: 'Erasable syntax only: no namespaces (ADR-088).' }
+]);
+const SERVER_BOUNDARY = Object.freeze({ group: ['**/apps/api/**', '**/api/src/**'], message: 'The page never imports the server.' });
+const EARLIER_STORES = 'The workspace uses nothing the earlier application kept in a browser; only legacy-browser-data.ts names it, to count it.';
 
 module.exports = [
   {
@@ -88,10 +95,7 @@ module.exports = [
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/ban-ts-comment': ['error', { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true, 'ts-check': false }],
       '@typescript-eslint/consistent-type-imports': ['error', { fixStyle: 'separate-type-imports' }],
-      'no-restricted-syntax': ['error',
-        { selector: 'TSEnumDeclaration', message: 'Erasable syntax only: an enum is code, not a type (ADR-088).' },
-        { selector: 'TSModuleDeclaration[kind="namespace"]', message: 'Erasable syntax only: no namespaces (ADR-088).' },
-        { selector: 'TSModuleDeclaration[kind="module"][id.type!="Literal"]', message: 'Erasable syntax only: no namespaces (ADR-088).' }]
+      'no-restricted-syntax': ['error', ...ERASABLE_SYNTAX]
     }
   },
   {
@@ -122,7 +126,26 @@ module.exports = [
   {
     name: 'nebulavisory/web-boundary',
     files: ['apps/web/**/*.ts', 'apps/web/**/*.tsx'],
-    rules: { 'no-restricted-imports': ['error', { patterns: [{ group: ['**/apps/api/**', '**/api/src/**'], message: 'The page never imports the server.' }] }] }
+    rules: { 'no-restricted-imports': ['error', { patterns: [SERVER_BOUNDARY] }] }
+  },
+  {
+    /*
+     * The account page and the workspace use nothing the earlier application
+     * kept in a browser (NX-2 closure): they import none of its offline work
+     * and name none of its stores. Only legacy-browser-data.ts names them, to
+     * count them; the naming test keeps the queue's database name to the files
+     * it records. This block repeats the rules it narrows, since the last
+     * block to set a rule decides it.
+     */
+    name: 'nebulavisory/account-isolation',
+    files: ['apps/web/src/account/**/*.ts', 'apps/web/src/account/**/*.tsx'],
+    ignores: ['apps/web/src/account/legacy-browser-data.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [SERVER_BOUNDARY, { group: ['**/features/workbench/**'], message: EARLIER_STORES }] }],
+      'no-restricted-syntax': ['error', ...ERASABLE_SYNTAX,
+        { selector: 'Literal[value=/nv_(draft|offline_repos):/]', message: EARLIER_STORES },
+        { selector: 'TemplateElement[value.raw=/nv_(draft|offline_repos):/]', message: EARLIER_STORES }]
+    }
   },
   {
     name: 'nebulavisory/build-configuration',

@@ -393,16 +393,27 @@ async function main() {
       assert.equal((await one('/api/version', { from: '203.0.113.9' })).status, 429, 'the plain spelling opened an allowance of its own');
     });
 
+    /* Where accounts sign in, hook deliveries are retired (NX-2): refused 410 before anything is counted or written. */
+    await check('where accounts sign in, a hook delivery is retired before anything is counted', async () => {
+      const counted = async () => (await owner.query(`SELECT count(*)::int AS n FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook'`)).rows[0].n;
+      const before = await counted();
+      const spent = await burst(50, () => one(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, { method: 'POST', raw: '{}', from: '192.0.2.51' }));
+      assert.deepEqual(spent, { 410: 50 }, JSON.stringify(spent));
+      assert.equal(await counted(), before, 'no webhook counter is written');
+    });
+
+    /* The webhook limiter itself, where the GitHub profile still takes deliveries. */
+    const github = await startServer(await freePort(), { DATABASE_URL });
     await check('a webhook sender\'s counter key is not its address', async () => {
       const hook = crypto.randomBytes(16).toString('hex');
-      assert.equal((await one(`/hooks/github/${hook}`, { method: 'POST', raw: '{}', from: '192.0.2.50' })).status, 404);
+      assert.equal((await github(`/hooks/github/${hook}`, { method: 'POST', raw: '{}', from: '192.0.2.50' })).status, 404);
       const unkeyed = crypto.createHash('sha256').update(`nv/rate-limit/webhook\u001f192.0.2.50|${hook}`, 'utf8').digest('hex');
       const found = await owner.query(`SELECT 1 FROM nv_rate_limit_buckets WHERE bucket_namespace = 'webhook' AND bucket_key = $1`, [unkeyed]);
       assert.equal(found.rowCount, 0, 'the webhook counter is keyed by a digest anyone can compute from the sender\'s address');
     });
 
     await check('the webhook senders of one IPv6 /64 cannot make unbounded counters between them', async () => {
-      const spent = await burst(1300, i => one(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, {
+      const spent = await burst(1300, i => github(`/hooks/github/${crypto.randomBytes(16).toString('hex')}`, {
         method: 'POST', raw: '{}', from: `2001:db8:a1:10:${(i >> 8).toString(16)}:${(i & 255).toString(16)}::1`
       }), 16);
       assert(spent[429] > 0, `1300 senders of one /64 were never refused: ${JSON.stringify(spent)}`);

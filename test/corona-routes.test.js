@@ -20,6 +20,7 @@ const path = require('node:path');
 const express = require('express');
 const corona = require('../apps/api/src/modules/corona/index.ts');
 const { locations } = require('./oracles/route-policy');
+const { intendedGuards } = require('./oracles/intended-changes');
 const inventory = require('../docs/architecture/mission/ROUTE_INVENTORY.json');
 
 const root = path.resolve(__dirname, '..');
@@ -33,7 +34,7 @@ const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
   for (const route of owned) {
     const entry = now.get(`${route.method} ${route.path}`);
     assert(entry, `${route.method} ${route.path} is registered`);
-    assert.deepEqual(entry.guards, route.guards, `${route.method} ${route.path} keeps its chain`);
+    assert.deepEqual(entry.guards, intendedGuards(`${route.method} ${route.path}`, route.guards), `${route.method} ${route.path} keeps its chain`);
     assert(entry.at.startsWith('apps/api/src/modules/corona/http/'), `${route.path} is registered by Corona (${entry.at})`);
   }
 }
@@ -188,7 +189,7 @@ process.exitCode = 1;
       const restored = await h.call('POST', `${repo}/restore`, { sha: C, branch: 'main', expectedHeadSha: A });
       assert.deepEqual(restored.body, { ok: true, commit: C });
       const created = h.calls.find(([kind, method, apiPath]) => kind === 'gh' && method === 'POST' && apiPath.endsWith('/git/commits'));
-      assert.deepEqual(created[3], { message: `Restore repository to ${C.slice(0, 7)} ("fix: things") via NebulaVisory`, tree: B, parents: [A] });
+      assert.deepEqual(created[3], { message: `Restore repository to ${C.slice(0, 7)} ("fix: things") via Nebulavisory`, tree: B, parents: [A] });
       const moved = h.calls.find(([kind, method]) => kind === 'gh' && method === 'PATCH');
       assert.deepEqual(moved[3], { sha: C, force: false });
       h.heads.set('main', A);
@@ -212,7 +213,7 @@ process.exitCode = 1;
       const restored = await h.call('POST', `${repo}/restore-paths`, { sha: C, branch: 'main', prefix: 'docs', expectedHeadSha: A });
       assert.deepEqual(restored.body, { ok: true, commit: 'commit-1', restored: 1 });
       const [, args] = h.calls.find(([kind]) => kind === 'commitTree');
-      assert.deepEqual(args.slice(2), ['main', `Restore docs from ${C.slice(0, 7)} via NebulaVisory`, [{ path: 'docs/x.md', mode: undefined, type: 'blob', sha: C, forceMode: true }], A]);
+      assert.deepEqual(args.slice(2), ['main', `Restore docs from ${C.slice(0, 7)} via Nebulavisory`, [{ path: 'docs/x.md', mode: undefined, type: 'blob', sha: C, forceMode: true }], A]);
     }
 
     /* A commit's listing, and a reset that checks the head it was given. */

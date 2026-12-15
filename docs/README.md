@@ -1,4 +1,4 @@
-# NebulaVisory Documentation
+# Nebulavisory Documentation
 
 This directory separates current project truth from vision, operator guidance,
 qualification evidence, immutable history, and development records. Start with

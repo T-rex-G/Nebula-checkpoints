@@ -234,9 +234,17 @@ async function main() {
     /* 4. Early denial: a refused write declaring 20 MiB, of which 1 KiB is sent, is answered at once. */
     {
       const { answer, elapsed } = await stalledWrite(server.port, '/api/repo/sandbox/demo/batch', A);
-      assert.match(answer, /^HTTP\/1\.1 401 /, `answered before the body: ${answer.slice(0, 120)}`);
-      assert.match(answer, /"code":"AUTH_REQUIRED"/);
+      assert.match(answer, /^HTTP\/1\.1 410 /, `a retired write is answered before its body: ${answer.slice(0, 120)}`);
+      assert.match(answer, /content-type: application\/problem\+json/i, 'as problem details');
+      assert.match(answer, /"code":"ROUTE_RETIRED"/);
       assert(elapsed !== null && elapsed < 3000, `answered in ${elapsed} ms, without waiting for the body`);
+      const delivery = await stalledWrite(server.port, '/hooks/github/stalled-hook', null);
+      assert.match(delivery.answer, /^HTTP\/1\.1 410 /, `a hook delivery is refused before its body: ${delivery.answer.slice(0, 120)}`);
+      assert.match(delivery.answer, /"code":"ROUTE_RETIRED"/);
+      assert(delivery.elapsed !== null && delivery.elapsed < 3000, `answered in ${delivery.elapsed} ms, without waiting for the body`);
+      const refused = await stalledWrite(server.port, '/api/repo/sandbox/demo/revert', A);
+      assert.match(refused.answer, /^HTTP\/1\.1 401 /, `a refused write is answered before its body too: ${refused.answer.slice(0, 120)}`);
+      assert.match(refused.answer, /"code":"AUTH_REQUIRED"/);
       const unknown = await stalledWrite(server.port, '/api/never/registered', null);
       assert.match(unknown.answer, /^HTTP\/1\.1 404 /, 'a route the table does not name is answered before its body too');
     }
@@ -249,7 +257,7 @@ async function main() {
       const strip = body => { const { correlationId, ...rest } = body; return rest; };
       const unknown = await ask(`/api/workspaces/${crypto.randomUUID()}`, { cookie: A });
       assert.deepEqual([unknown.status, unknown.code], [404, 'WORKSPACE_NOT_FOUND']);
-      for (const id of [FOREIGN, OWN.toUpperCase(), `%20${OWN}`, `${OWN}%20`, encodeURIComponent(`${OWN}/`), 'not-a-workspace', `${OWN.slice(0, -1)}0`]) {
+      for (const id of [FOREIGN, OWN.toUpperCase(), `%20${OWN}`, `${OWN}%20`, encodeURIComponent(`${OWN}/`), 'not-a-workspace', `${OWN.slice(0, -1)}${OWN.endsWith('0') ? '1' : '0'}`]) {
         const answer = await ask(`/api/workspaces/${id}`, { cookie: A });
         assert.deepEqual([answer.status, strip(answer.body)], [404, strip(unknown.body)], `${id} reads exactly as a workspace that does not exist`);
       }
@@ -260,6 +268,29 @@ async function main() {
       }
       const account = await ask(`/api/account?workspaceId=${FOREIGN}`, { cookie: A });
       assert.equal(account.body.workspace.id, OWN);
+
+      /* The workspace contract (N2.2): the session's own workspace, never cached, and only the overview and the session available here. */
+      const contract = await ask('/api/workspaces/current/contract', { cookie: A });
+      assert.equal(contract.status, 200);
+      assert.equal(contract.headers.get('cache-control'), 'no-store');
+      assert.deepEqual([contract.body.version, contract.body.workspace.id, contract.body.workspace.recognised], [1, OWN, true]);
+      assert.deepEqual(contract.body.capabilities.filter(capability => capability.state === 'available').map(capability => capability.id),
+        ['workspace.overview', 'account.session'], 'this deployment serves nothing more');
+      assert(contract.body.capabilities.filter(capability => capability.state !== 'available')
+        .every(capability => capability.state === 'unavailable' && capability.reason === 'not_offered'), 'and says so for the rest');
+      assert(Date.parse(contract.body.session.verifiedUntil) <= Date.parse(contract.body.session.expiresAt));
+      for (const hint of [{ headers: { 'x-workspace-id': FOREIGN } }, { query: `?workspaceId=${FOREIGN}` }, { query: `?workspace=${FOREIGN}` }]) {
+        const answer = await ask(`/api/workspaces/current/contract${hint.query || ''}`, { cookie: A, headers: hint.headers || {} });
+        assert.equal(answer.body.workspace.id, OWN, `a hint chooses nothing for the contract: ${JSON.stringify(hint)}`);
+      }
+      assert.equal((await ask('/api/workspaces/current/contract', { cookie: beta.cookie })).body.workspace.id, FOREIGN, 'the other account gets its own');
+      for (const id of [OWN, FOREIGN]) {
+        const answer = await ask(`/api/workspaces/${id}/contract`, { cookie: A });
+        assert.deepEqual([answer.status, answer.body.error], [404, 'Not found'], `no contract is read by workspace id (${id === OWN ? 'own' : 'foreign'})`);
+      }
+      for (const method of ['POST', 'PUT', 'DELETE']) {
+        assert.equal((await ask('/api/workspaces/current/contract', { method, cookie: A, body: {} })).status, 404, `${method} on the contract is the API's 404`);
+      }
     }
 
     /* 6. Lifecycle: lapsed and superseded values are asked to verify again and keep their cookie; signed-out and suspended ones are refused. */
@@ -288,13 +319,22 @@ async function main() {
 
     /* 7. Entry: the application's page, a deep link or its old address lead to /account; files stay files. */
     {
-      for (const route of ['/', '/index.html', '/repo/sandbox/demo', '/workspace/overview']) {
+      for (const route of ['/', '/index.html', '/repo/sandbox/demo', '/workspaces/overview', '/Workspace/overview']) {
         const answer = await ask(route, { headers: { accept: 'text/html' } });
         assert.deepEqual([answer.status, answer.location, answer.headers.get('cache-control')], [302, '/account', 'no-store'], `${route} leads to the account page`);
       }
       const page = await ask('/account');
       assert.equal(page.status, 200);
       assert.match(String(page.body), /nv-clerk-publishable-key/, '/account is the account page');
+      /*
+       * An address under /workspace -- the application's old /workspace/overview among them -- is the workspace's own
+       * (NX-2): the same account page, which grants nothing; the page's own table says whether it names a page, and a
+       * signed-out page moves it to /account itself.
+       */
+      for (const route of ['/workspace', '/workspace/overview', '/workspace/findings']) {
+        const answer = await ask(route, { headers: { accept: 'text/html' } });
+        assert.deepEqual([answer.status, answer.headers.get('cache-control'), answer.body], [200, 'no-cache', page.body], `${route} is the account page`);
+      }
       assert.equal((await ask('/missing-file.js')).status, 404, 'a file that does not exist is still not found');
       /* No other spelling of the application's page serves it: the static step treats it as a routed page (review finding). */
       for (const spelling of ['//index.html', '/./index.html', '/index%2ehtml', '/%69ndex.html', '/x/../index.html', '/assets/../index.html', '/INDEX.HTML', '/index.html/']) {

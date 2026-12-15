@@ -10,6 +10,6 @@ import capabilityRegistry from '../../../../src/capability-registry.js';
 import qualification from '../../../../src/qualification-capabilities.js';
 import publicAssets from '../../../../src/public-assets.js';
 
-export const { CapabilityError, assertCapabilityAvailable, legacyCapsFor, loadCapabilityDocument, projectCapabilities, resolveCapability } = capabilityRegistry;
+export const { CapabilityError, assertCapabilityAvailable, legacyCapsFor, loadCapabilityDocument, projectCapabilities, resolveCapability, withdrawCapabilities } = capabilityRegistry;
 export const { loadQualificationCapabilities } = qualification;
 export const { securityContact } = publicAssets;

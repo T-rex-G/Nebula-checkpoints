@@ -45,6 +45,9 @@ process.once('exit', () => {
 
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
 const { KEY_PURPOSES, deriveKey, deriveSecret } = require('../apps/api/src/platform/crypto/key-derivation.ts');
+const { WITHDRAWN_CAPABILITIES } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
+/* The release document as alpha.17 qualified it: what the live-provider harness proved stays recorded there. */
+const RELEASE_GITHUB = require('../config/public-alpha-capabilities.json').providers.github['hosted-alpha'];
 const { createCsrfToken } = require('../apps/api/src/platform/authorization/security-foundation.ts');
 
 const { locations } = require('./oracles/route-policy');
@@ -216,8 +219,10 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
   const before = fixtureRequests();
   const response = await request(entry.path, entry.options(cookie));
   const body = await response.json();
-  assert.strictEqual(response.status, 401, `${entry.label}: ${JSON.stringify(body)}`);
-  assert.strictEqual(body.code, 'AUTH_REQUIRED');
+  /* A retired route (NX-2 closure) is gone before any session is read; every other one refuses the retired session. Neither reaches a provider. */
+  const [status, code] = entry.retired ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
+  assert.strictEqual(response.status, status, `${entry.label}: ${JSON.stringify(body)}`);
+  assert.strictEqual(body.code, code);
   assert.deepStrictEqual(
     fixtureRequests(),
     before,
@@ -236,8 +241,10 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
       const githubProjection = await request('/api/capabilities?provider=github');
       assert.strictEqual(githubProjection.status, 200);
       const github = await githubProjection.json();
-      assert.strictEqual(github.features['branches.write'].status, 'Supported');
-      assert.strictEqual(github.features['branches.write'].evidenceState, 'Provider-verified');
+      /* Retired (NX-2 closure): served withdrawn, while the release document keeps the proof it was qualified with. */
+      assert.deepStrictEqual([github.features['branches.write'].status, github.features['branches.write'].evidenceState, github.features['branches.write'].reason],
+        ['Unavailable', 'Unavailable', WITHDRAWN_CAPABILITIES['branches.write']]);
+      assert.deepStrictEqual(RELEASE_GITHUB['branches.write'].slice(0, 2), ['Supported', 'Provider-verified']);
       /*
        * Earned by the live-provider harness, each through the probe that walks
        * its route -- and nothing the harness cannot reach is claimed with them.
@@ -247,15 +254,17 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
         'releases.write', 'search', 'global-search', 'workflows.rerun', 'exposure.scan',
         'notifications', 'repository.create', 'repository.delete'
       ]) {
-        assert.strictEqual(github.features[feature].status, 'Supported', `${feature} is provider-verified for GitHub`);
-        assert.strictEqual(github.features[feature].evidenceState, 'Provider-verified');
-        assert.match(github.features[feature].reason, /live-provider harness/, `${feature} says which proof it rests on`);
+        assert.deepStrictEqual(RELEASE_GITHUB[feature].slice(0, 2), ['Supported', 'Provider-verified'], `${feature} was provider-verified for GitHub`);
+        assert.match(RELEASE_GITHUB[feature][2], /live-provider harness/, `${feature} says which proof it rests on`);
+        const served = Object.hasOwn(WITHDRAWN_CAPABILITIES, feature) ? ['Unavailable', 'Unavailable', WITHDRAWN_CAPABILITIES[feature]] : RELEASE_GITHUB[feature];
+        assert.deepStrictEqual([github.features[feature].status, github.features[feature].evidenceState, github.features[feature].reason], served,
+          `${feature} is served as the release has it, unless it is withdrawn`);
       }
       /* Live events are proven where GitHub can reach: the hosted gate, and they say so. */
       assert.deepStrictEqual([github.features['live-events'].status, github.features['live-events'].evidenceState], ['Supported', 'Provider-verified']);
       assert.match(github.features['live-events'].reason, /hosted staging deployment/);
-      assert.deepStrictEqual(Object.entries(github.features).filter(([, feature]) => feature.status !== 'Supported').map(([name]) => name), [],
-        'nothing GitHub serves in the hosted alpha is held back');
+      assert.deepStrictEqual(Object.entries(github.features).filter(([, feature]) => feature.status !== 'Supported').map(([name]) => name).sort(),
+        Object.keys(WITHDRAWN_CAPABILITIES).sort(), 'nothing GitHub serves in the hosted alpha is held back but what is withdrawn');
 
       const routeCases = [
       {
@@ -266,6 +275,7 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
       },
       {
         label: 'Gitea batch mutation',
+        retired: true,
         feature: 'file.batch',
         path: '/api/repo/Acme/Demo/batch',
         options: cookie => mutationOptions('POST', cookie, {
@@ -277,42 +287,48 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
       },
       {
         label: 'branch create',
+        retired: true,
         feature: 'branches.write',
         path: '/api/repo/Acme/Demo/branches',
         options: cookie => mutationOptions('POST', cookie, { name: 'topic', from: 'main' })
       },
       {
         label: 'branch delete',
+        retired: true,
         feature: 'branches.write',
         path: '/api/repo/Acme/Demo/branches/topic',
         options: cookie => mutationOptions('DELETE', cookie)
       },
       {
         label: 'file rename',
+        retired: true,
         feature: 'file.rename',
         path: '/api/repo/Acme/Demo/rename',
         options: cookie => mutationOptions('POST', cookie, { from: 'a.txt', to: 'b.txt', branch: 'main' })
       },
       {
         label: 'commit revert',
-        feature: 'recovery',
+        feature: 'recovery.write',
         path: '/api/repo/Acme/Demo/revert',
         options: cookie => mutationOptions('POST', cookie, { sha: '1'.repeat(40), branch: 'main' })
       },
       {
         label: 'star read',
+        retired: true,
         feature: 'stars.read',
         path: '/api/repo/Acme/Demo/star',
         options: cookie => ({ headers: { cookie } })
       },
       {
         label: 'star',
+        retired: true,
         feature: 'stars.write',
         path: '/api/repo/Acme/Demo/star',
         options: cookie => mutationOptions('PUT', cookie)
       },
       {
         label: 'unstar',
+        retired: true,
         feature: 'stars.write',
         path: '/api/repo/Acme/Demo/star',
         options: cookie => mutationOptions('DELETE', cookie)
@@ -327,7 +343,7 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
       };
       await expectRetiredSessionRejection({
         label: 'branch reset',
-        feature: 'recovery',
+        feature: 'recovery.write',
         path: '/api/repo/Acme/Demo/reset',
         options: cookie => mutationOptions('POST', cookie, resetBody, { 'x-nv-step-up': 'retired-session-grant' })
       }, sessionCookie());
@@ -378,27 +394,17 @@ async function expectRetiredSessionRejection(entry, cookie = sessionCookie()) {
         token: 'fixture-github-token',
         baseUrl: ''
       });
+      /*
+       * The repository archive is retired in every profile (NX-2 closure): it is
+       * gone before the session or any provider is read. The credential-free
+       * codeload hop it used is held at the transport (test/github-rest.test.js).
+       */
       const archive = await request('/api/repo/Acme/Demo/zip?ref=main', {
         headers: { cookie: sessionCookie(null, githubAccount) }
       });
-      assert.strictEqual(archive.status, 200);
-      assert.strictEqual(await archive.text(), 'zip-fixture');
-      assert.deepStrictEqual(
-        fixtureRequests().slice(before.length),
-        [
-          {
-            method: 'GET',
-            url: 'https://api.github.com/repos/Acme/Demo/zipball/main',
-            hasAuthorization: true
-          },
-          {
-            method: 'GET',
-            url: 'https://codeload.github.com/Acme/Demo/legacy.zip/refs/heads/main',
-            hasAuthorization: false
-          }
-        ],
-        'archive download must use one validated credential-free codeload hop'
-      );
+      assert.strictEqual(archive.status, 410);
+      assert.strictEqual((await archive.json()).code, 'ROUTE_RETIRED');
+      assert.deepStrictEqual(fixtureRequests().slice(before.length), [], 'a retired archive reaches no provider');
     }
 
     /* That the composed server answers the registry's capabilities, as the registry projects them, and none of its own, is test/composition.test.js's. */

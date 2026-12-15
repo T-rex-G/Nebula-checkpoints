@@ -23,6 +23,7 @@
  *     make the browser forget the value that replaced it.
  */
 const assert = require('node:assert/strict');
+const { NOT_CONNECTED } = require('../apps/api/src/composition/withdrawn-capabilities.ts');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -117,6 +118,7 @@ async function main() {
     assert.doesNotMatch(String(plainPage.body), /nv-clerk-publishable-key/, 'without a provider, /account is the application, not the account page');
     assert.doesNotMatch(plainPage.headers.get('content-security-policy'), /clerk/);
     assert.equal((await plain('/account.html')).status, 404);
+    assert.doesNotMatch(String((await plain('/sw.js')).body), /registration\.unregister\(\)/, 'without a provider, /sw.js is the application\'s own worker');
     const github = await plain('/api/login', { method: 'POST', body: { provider: 'github', token: 'fixture-third' } });
     assert.equal(github.status, 200, JSON.stringify(github.body));
     assert.match(github.cookie, /^nv_session=/);
@@ -173,6 +175,45 @@ async function main() {
       assert.notEqual(raw.status, 200, `${spelling} is not served`);
       assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${spelling} is not the page`);
     }
+    /*
+     * The workspace's own addresses (NX-2) are the same page, under the same
+     * policy, to anyone: serving it grants nothing, and what it may show is
+     * the API's. An address the page's routes could not spell -- a file name,
+     * a dot, upper case, an empty segment -- is not the page.
+     */
+    for (const address of ['/workspace', '/workspace/', '/workspace/findings', '/workspace/management/ai-providers', '/workspace/no-such-page']) {
+      const served = await ask(address);
+      assert.deepEqual([served.status, served.headers.get('cache-control'), served.headers.get('content-security-policy')], [200, 'no-cache', policy], `${address} is the account page`);
+      assert.equal(served.body, page.body, `${address} is the very same page`);
+    }
+    for (const address of ['/workspace/app.js', '/workspace/.env', '/workspace/Findings', '/WORKSPACE', '/Workspace/findings', '/ACCOUNT', '/workspace//findings', '/workspaces']) {
+      const raw = await ask(address);
+      assert.doesNotMatch(String(raw.body), /nv-clerk-publishable-key/, `${address} is not the page`);
+    }
+    /* Dot segments, sent as written -- a fetch would resolve them before sending. */
+    const dotted = await new Promise((resolve, reject) => {
+      const request = require('node:http').get({ host: '127.0.0.1', port, path: '/workspace/findings/../../account.html', headers: { 'x-nv': '1' } }, response => {
+        let text = '';
+        response.on('data', chunk => { text += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, text }));
+      });
+      request.on('error', reject);
+    });
+    assert.notEqual(dotted.status, 200, 'a workspace path with dot segments is not served');
+    assert.doesNotMatch(dotted.text, /nv-clerk-publishable-key/);
+    /*
+     * A stale client (N2.5): a browser that kept the application's service
+     * worker is given one that retires it -- it unregisters, and leaves the
+     * commits queued in IndexedDB where they are, unsent -- and GitHub's
+     * deliveries to the hooks the application created are refused before
+     * their body is read.
+     */
+    const worker = await ask('/sw.js');
+    assert.deepEqual([worker.status, worker.headers.get('content-type')?.split(';')[0], worker.headers.get('cache-control')], [200, 'application/javascript', 'no-cache, no-store, must-revalidate']);
+    assert.match(String(worker.body), /registration\.unregister\(\)/, 'the worker served here retires itself');
+    assert.doesNotMatch(String(worker.body), /indexedDB|addEventListener\('fetch'/, 'answers no request and leaves the queue alone');
+    const delivery = await ask('/hooks/github/hook-fixture', { method: 'POST', body: { zen: 'fixture' }, headers: { 'x-hub-signature-256': `sha256=${'0'.repeat(64)}`, 'x-github-event': 'ping' } });
+    assert.deepEqual([delivery.status, delivery.headers.get('content-type')?.split(';')[0], delivery.body.code], [410, 'application/problem+json', 'ROUTE_RETIRED'], 'a delivery is refused as retired');
     const now = () => Math.floor(Date.now() / 1000);
     /* Each token its own, as the page asks the provider for a fresh one for every exchange: an RS256 signature of the same claims in the same second is the same token. */
     const token = (sub, sid, extra = {}) => {
@@ -243,15 +284,24 @@ async function main() {
       assert.doesNotMatch(callback.setCookie, /nv_session=/);
       assert.doesNotMatch(logs, /"event":"fixture.provider.request"/, 'and GitHub was not asked');
       const config = (await ask('/api/config')).body;
-      assert.deepEqual([config.oauth, config.githubApp.enabled], [false, false], 'as the configuration says');
+      assert.deepEqual([config.oauth, config.githubApp], [false, { enabled: false, webhookConfigured: false }], 'as the configuration says');
+      /* The capability document anyone, or an older page, asks for: every GitHub feature withdrawn, none offered (NX-2 closure). */
+      const capabilities = await ask('/api/capabilities');
+      const described = Object.values(capabilities.body.features);
+      assert(described.length >= 30, 'every feature is still described');
+      assert(described.every(feature => feature.status === 'Unavailable' && feature.evidenceState === 'Unavailable' && feature.reason === NOT_CONNECTED),
+        'and none is offered where accounts sign in');
       for (const route of ['/api/me', '/api/accounts', '/api/repos', '/api/notifications', '/api/safety', '/api/security/sessions', '/api/security/csrf',
         '/api/rate', '/api/workspace/posture', '/api/workspace/findings', '/api/github-app/status']) {
         const answer = await ask(route, { cookie: G });
-        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `a GitHub session begun elsewhere opens nothing here: ${route}`);
+        /* A retired route answers as retired to everyone (NX-2); every other GitHub route, as signed out. */
+        const expected = route === '/api/notifications' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
+        assert.deepEqual([answer.status, answer.body.code], expected, `a GitHub session begun elsewhere opens nothing here: ${route}`);
       }
       for (const [method, route] of [['POST', '/api/logout'], ['POST', '/api/accounts/switch'], ['POST', '/api/security/step-up'], ['POST', '/api/repos']]) {
         const answer = await ask(route, { method, cookie: G, body: {} });
-        assert.deepEqual([answer.status, answer.body.code], [401, 'AUTH_REQUIRED'], `nor changes anything: ${method} ${route}`);
+        const expected = route === '/api/repos' ? [410, 'ROUTE_RETIRED'] : [401, 'AUTH_REQUIRED'];
+        assert.deepEqual([answer.status, answer.body.code], expected, `nor changes anything: ${method} ${route}`);
       }
       assert.equal((await owner.query(`SELECT count(*)::int AS n FROM nv_sessions`)).rows[0].n, 1, 'and no GitHub session was begun here');
       for (const [method, route] of [['GET', '/api/account'], ['GET', '/api/workspaces/current'], ['GET', `/api/workspaces/${alpha.body.workspace.id}`]]) {

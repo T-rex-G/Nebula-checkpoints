@@ -9,9 +9,10 @@
  * config/legacy-names.json lists each one with its reason.
  */
 
-export const PRODUCT_CONTRACT_VERSION = 1;
+/* Version 2 is ADR-109's casing of the name; version 1 cased it as ADR-098 did. */
+export const PRODUCT_CONTRACT_VERSION = 2;
 
 /* The product's name, as a reader sees it. */
-export const PRODUCT_NAME = 'NebulaVisory';
+export const PRODUCT_NAME = 'Nebulavisory';
 /* The same name in lower case, where nothing else fits: a protocol agent, a fallback author, a download's file name. */
 export const PRODUCT_SLUG = 'nebulavisory';

@@ -161,7 +161,7 @@ async function waitForServer() {
     const version = await request('/api/version');
     assert.strictEqual(version.status, 200);
     assert.deepStrictEqual(await version.json(), {
-      product: 'NebulaVisory',
+      product: 'Nebulavisory',
       releaseTreeSha256,
       servedAssetsSha256: servedAssetsDigest(path.join(root, 'dist', 'web')),
       ...serverIdentity(root)

@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "description": "Account-mode answers for every /api route, recorded through the real server as the runtime role before the account route policy existed (NX-2 S1), at 8eed1516. The policy must give the same status, code and redirect for every cell. Paths are asked as test/account-route-policy-server.test.js fills them.",
+ "description": "Account-mode answers for every /api route, recorded through the real server as the runtime role before the account route policy existed (NX-2 S1), at 8eed1516. The policy must give the same status, code and redirect for every cell. Paths are asked as test/account-route-policy-server.test.js fills them. Since NX-2 the routes the NX-0 ledger retires from the workbench and Pulsar answer 410 ROUTE_RETIRED in both contexts instead (account-route-table.ts, 'retired').",
  "contexts": {
   "anonymous": "no cookie",
   "account": "a live, verified account session"
@@ -131,6 +131,18 @@
   {
    "method": "GET",
    "path": "/api/workspaces/current",
+   "anonymous": {
+    "status": 401,
+    "code": "ACCOUNT_SIGNED_OUT"
+   },
+   "account": {
+    "status": 200,
+    "code": null
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/workspaces/current/contract",
    "anonymous": {
     "status": 401,
     "code": "ACCOUNT_SIGNED_OUT"
@@ -1214,12 +1226,12 @@
    "method": "POST",
    "path": "/api/repos",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1238,48 +1250,48 @@
    "method": "DELETE",
    "path": "/api/repo/:owner/:repo",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "GET",
    "path": "/api/repo/:owner/:repo/zip",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/branches",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "DELETE",
    "path": "/api/repo/:owner/:repo/branches/:name",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1346,48 +1358,48 @@
    "method": "PUT",
    "path": "/api/repo/:owner/:repo/file",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "DELETE",
    "path": "/api/repo/:owner/:repo/file",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/rename",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/batch",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1514,24 +1526,24 @@
    "method": "POST",
    "path": "/api/repo/:owner/:repo/pulls",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "PUT",
    "path": "/api/repo/:owner/:repo/pulls/:num/merge",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1562,96 +1574,96 @@
    "method": "POST",
    "path": "/api/repo/:owner/:repo/issues",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/issues/:num/comments",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "PATCH",
    "path": "/api/repo/:owner/:repo/issues/:num",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "GET",
    "path": "/api/notifications",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "GET",
    "path": "/api/repo/:owner/:repo/star",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "PUT",
    "path": "/api/repo/:owner/:repo/star",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "DELETE",
    "path": "/api/repo/:owner/:repo/star",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/pulls/:num/reviews",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1670,12 +1682,12 @@
    "method": "POST",
    "path": "/api/repo/:owner/:repo/actions/:runId/rerun",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -1718,48 +1730,48 @@
    "method": "POST",
    "path": "/api/repo/:owner/:repo/releases",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/blob",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/upload",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
    "method": "POST",
    "path": "/api/repo/:owner/:repo/move-dir",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {
@@ -2162,12 +2174,12 @@
    "method": "POST",
    "path": "/api/repo/:owner/:repo/live-events/connect",
    "anonymous": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    },
    "account": {
-    "status": 401,
-    "code": "AUTH_REQUIRED"
+    "status": 410,
+    "code": "ROUTE_RETIRED"
    }
   },
   {

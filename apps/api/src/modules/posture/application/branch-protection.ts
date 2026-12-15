@@ -7,8 +7,8 @@ import {
 /*
  * What the provider enforces on a branch, read and never changed.
  *
- * NebulaVisory's own safeguards (read-only mode, protected paths) hold only
- * while a change goes through NebulaVisory. The provider's branch rules hold
+ * Nebulavisory's own safeguards (read-only mode, protected paths) hold only
+ * while a change goes through Nebulavisory. The provider's branch rules hold
  * for every client -- a laptop's `git push --force`, an automation token, an
  * administrator in the web editor -- so the Safeguards panel shows them beside
  * its own, control by control, in the words a reviewer would use.

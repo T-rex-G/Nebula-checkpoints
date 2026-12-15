@@ -62,7 +62,7 @@ const sessionCookie = () => `nv_session=${seal({
  * middleware differs.
  */
 const EXPECTATIONS = [
-  { method: 'GET', path: '/api/security/scanner-status', anonymous: [401, 'AUTH_REQUIRED'], session: [200, null] },
+  { method: 'GET', path: '/api/security/scanner-status', anonymous: [401, 'AUTH_REQUIRED'], session: [409, 'PROVIDER_CAPABILITY_UNAVAILABLE'] },
   { method: 'GET', path: '/api/security/csrf', anonymous: [401, 'AUTH_REQUIRED'], session: [200, null] },
   { method: 'POST', path: '/api/security/step-up', anonymous: [401, 'AUTH_REQUIRED'], session: [400, 'STEP_UP_ACTION_INVALID'] },
   { method: 'GET', path: '/api/security/sessions', anonymous: [401, 'AUTH_REQUIRED'], session: [200, null] },
@@ -71,10 +71,11 @@ const EXPECTATIONS = [
 
 /*
  * Behaviour cannot see everything. `capabilityAccess('upload-security')` on
- * scanner-status refuses a provider that lacks the feature, but every session
- * this test can cheaply build has it, so dropping that gate changes no status
- * this file could assert -- verified by removing it and watching the
- * behavioural half stay green.
+ * scanner-status refuses a provider that lacks the feature. Since NX-2 closure
+ * every deployment serves upload-security withdrawn, with the uploads it
+ * describes, so a session meets that gate and the behavioural half sees it;
+ * before, every session this test could cheaply build had the feature, and
+ * dropping the gate changed no status it could assert.
  *
  * So the chain is also read as text. Structural where behaviour is blind,
  * behavioural everywhere else; neither on its own is enough. The source is

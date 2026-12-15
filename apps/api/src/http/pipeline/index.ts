@@ -20,5 +20,6 @@ export { apiMaintenance, closedDuringMaintenance, maintenanceMode } from './main
 export { STAGING_LOCK_PATH, STAGING_UNLOCK_PATH, stagingAccess, type StagingAccessOptions } from './staging-access.ts';
 export { DATABASE_READY_WAIT_MS, apiDatabaseReadiness, type DatabaseReadinessOptions } from './database-readiness.ts';
 export {
-  accountRoutePolicy, type AccountRouteDecision, type AccountRouteMethod, type AccountRouteRefusal, type AccountRouteRefusals, type AccountRouteRule
+  accountRoutePolicy, retiredHookIntake, sendRouteRetired, ROUTE_RETIRED, type AccountRouteDecision, type AccountRouteMethod, type AccountRouteRefusal, type AccountRouteRefusals, type AccountRouteRule,
+  type AccountRouteScope
 } from './account-route-policy.ts';

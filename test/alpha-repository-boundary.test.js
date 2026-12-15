@@ -1411,31 +1411,25 @@ ${logs}`
 
     const transportBeforeRefusal = transportEvents();
     const writesBeforeRefusal = events('session.write');
-    const create = await request('/api/repos', postJson({ name: 'new-repository' }, {
-      cookie: combinedCookie('A', 'provider-app'), 'x-nv-csrf': csrfFor(accounts.githubApp)
-    }));
-    assert.strictEqual(create.status, 409);
-    assert.strictEqual((await json(create)).code, 'GITHUB_APP_CAPABILITY_UNAVAILABLE');
-    const outsideCreation = await request('/api/repos', postJson({ name: 'not-in-invitation' }, {
-      cookie: combinedCookie('A', 'provider-github'), 'x-nv-csrf': csrfFor(accounts.github)
-    }));
-    assert.strictEqual(outsideCreation.status, 403);
-    assert.strictEqual((await json(outsideCreation)).code, 'ALPHA_REPOSITORY_NOT_ALLOWED');
-    const remove = await request('/api/repo/acme/demo', {
-      method: 'DELETE', headers: {
-        cookie: combinedCookie('A', 'provider-app-delete'),
-        'x-nv': '1', 'x-nv-csrf': csrfFor(accounts.githubApp), 'x-nv-step-up': appDeleteGrant
-      }
-    });
-    assert.strictEqual(remove.status, 400);
-    assert.strictEqual((await json(remove)).code, 'REPOSITORY_DELETE_CONFIRMATION_REQUIRED');
-    const appNotifications = await request('/api/notifications', {
-      headers: { cookie: combinedCookie('A', 'provider-app') }
-    });
-    assert.strictEqual(appNotifications.status, 409);
-    assert.strictEqual((await json(appNotifications)).code, 'GITHUB_NOTIFICATIONS_CONNECTION_UNSUPPORTED');
+    /*
+     * Creating and deleting a repository and the inbox are retired in every
+     * profile (NX-2 closure): each is gone before its connection, invitation,
+     * confirmation or step-up is read.
+     */
+    for (const [label, pathname, options] of [
+      ['an App connection creating', '/api/repos', postJson({ name: 'new-repository' }, { cookie: combinedCookie('A', 'provider-app'), 'x-nv-csrf': csrfFor(accounts.githubApp) })],
+      ['creation outside the invitation', '/api/repos', postJson({ name: 'not-in-invitation' }, { cookie: combinedCookie('A', 'provider-github'), 'x-nv-csrf': csrfFor(accounts.github) })],
+      ['a deletion without confirmation', '/api/repo/acme/demo', { method: 'DELETE', headers: {
+        cookie: combinedCookie('A', 'provider-app-delete'), 'x-nv': '1', 'x-nv-csrf': csrfFor(accounts.githubApp), 'x-nv-step-up': appDeleteGrant
+      } }],
+      ['an App connection\'s inbox', '/api/notifications', { headers: { cookie: combinedCookie('A', 'provider-app') } }]
+    ]) {
+      const retired = await request(pathname, options);
+      assert.strictEqual(retired.status, 410, `${label} is retired`);
+      assert.strictEqual((await json(retired)).code, 'ROUTE_RETIRED');
+    }
     assert.deepStrictEqual(transportEvents(), transportBeforeRefusal,
-      'unsupported connections, missing confirmation and unapproved creation must precede provider transport');
+      'retired routes must precede provider transport');
     assert.deepStrictEqual(events('session.write'), writesBeforeRefusal,
       'early refusals must not consume step-up state or rewrite the session');
 
@@ -1454,23 +1448,19 @@ ${logs}`
     assert.strictEqual(escapedSearch.status, 400);
     assert.deepStrictEqual(transportEvents(), beforeEscape);
 
-    const inboxBefore = events('provider.fetch').length;
+    /* The inbox and creating a repository are retired in every profile (NX-2 closure), however invited: neither reaches GitHub. */
+    const retiredBefore = events('provider.fetch').length;
     const patNotifications = await request('/api/notifications', {
       headers: { cookie: combinedCookie('A', 'provider-github') }
     });
-    assert.strictEqual(patNotifications.status, 200);
-    const inbox = await json(patNotifications);
-    assert.strictEqual(inbox.length, 1);
-    assert.strictEqual(inbox[0].repo, 'Acme/Demo');
-    assert(!JSON.stringify(inbox).includes('Private production incident'));
-    assert.deepStrictEqual(events('provider.fetch').slice(inboxBefore).map(event => event.url),
-      ['https://api.github.com/repos/acme/demo/notifications?per_page=30']);
-
+    assert.strictEqual(patNotifications.status, 410);
+    assert.strictEqual((await json(patNotifications)).code, 'ROUTE_RETIRED');
     const approvedCreation = await request('/api/repos', postJson({ name: 'cohort-new' }, {
       cookie: combinedCookie('G', 'provider-github'), 'x-nv-csrf': csrfFor(accounts.github)
     }));
-    assert.strictEqual(approvedCreation.status, 201, JSON.stringify(await json(approvedCreation.clone())));
-    assert.strictEqual((await json(approvedCreation)).verified, true);
+    assert.strictEqual(approvedCreation.status, 410);
+    assert.strictEqual((await json(approvedCreation)).code, 'ROUTE_RETIRED');
+    assert.strictEqual(events('provider.fetch').length, retiredBefore, 'a retired route reaches no provider');
 
     const stepUpCsrf = csrfFor(accounts.github);
     const disallowedStepUpBaseline = {

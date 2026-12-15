@@ -367,7 +367,7 @@ check('each control changes its own setting', () => {
   assert.deepStrictEqual(settingChange({ id: 'setMotion', value: 'on', checked: true }), { motion: true });
   assert.deepStrictEqual(settingChange({ id: 'setMotion', value: 'on', checked: false }), { motion: false });
   assert.deepStrictEqual(settingChange({ id: 'setEdTheme', value: 'dracula', checked: false }), { editorTheme: 'dracula' });
-  assert.deepStrictEqual(settingChange({ id: 'setEdFont', value: 'IBM Plex Mono', checked: false }), { editorFont: 'IBM Plex Mono' });
+  assert.deepStrictEqual(settingChange({ id: 'setEdFont', value: 'Fira Code', checked: false }), { editorFont: 'Fira Code' });
   assert.strictEqual(settingChange({ id: 'setOfflineRepo', value: 'on', checked: true }), null);
   assert.strictEqual(settingChange({ id: 'tokenInput', value: 'x', checked: false }), null);
 });

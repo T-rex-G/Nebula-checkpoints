@@ -55,6 +55,28 @@ loaded is an outage, not a verdict, so its controls stay in place, refused and
 explained, until it loads. Unsupported provider selections are
 rejected before credential resolution or transport.
 
+## Served now (NX-2 closure)
+
+The GitHub section below reads the release document as alpha.17 qualified it,
+and that document is kept as it was. What every deployment serves is the
+release document with the features this product no longer offers withdrawn
+(`apps/api/src/composition/withdrawn-capabilities.ts`, ADR-110): their routes
+answer 410 `ROUTE_RETIRED` in every profile, and restoring, resetting and
+reverting a repository are held under `recovery.write` until the owner decides
+them.
+
+Counted from the served document: 22 Supported, 0 Experimental, 18 Unavailable.
+
+| Withdrawn | Why |
+| --- | --- |
+| branch writes; repository create/delete; file write/delete/rename; folder move; single-commit batch; native push; upload security; pull-request and issue writes; release write; workflow rerun; star read/write; notifications | Retired: every route each gates answers 410 in every profile |
+| `recovery.write` | Held: restore, reset and revert write to a repository, and the NX-0 ledger defers them to the owner |
+
+Git LFS stays offered: besides uploads, which are retired, it gates reading a
+repository's LFS objects. Where accounts sign in no GitHub account is
+connected, and `/api/capabilities` describes every feature withdrawn; what a
+workspace offers is its contract, `/api/workspaces/current/contract`.
+
 ## GitHub — evidence-bounded alpha subset
 
 Counted from the capability registry: 39 Supported, 0 Experimental, 0 Unavailable. Of those, 30 carry

@@ -125,7 +125,7 @@ export function registerCommitRecoveryRoutes(app: Application, deps: CommitRecov
   const { providerSessionAccess, alphaRepositoryAccess, capabilityAccess, auth, mutationContext, account, fail } = deps;
 
   /* Restore the whole repository to how it was at a commit, as a new commit: history is preserved. */
-  app.post('/api/repo/:owner/:repo/restore', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery'), auth, mutationContext('commit.restore'), async (req: Request, res: Response) => {
+  app.post('/api/repo/:owner/:repo/restore', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery.write'), auth, mutationContext('commit.restore'), async (req: Request, res: Response) => {
     try {
       const suppliedSha = field(req, 'sha');
       const suppliedBranch = field(req, 'branch');
@@ -157,7 +157,7 @@ export function registerCommitRecoveryRoutes(app: Application, deps: CommitRecov
   });
 
   /* Restore specific files or folders from an old commit onto the current branch. */
-  app.post('/api/repo/:owner/:repo/restore-paths', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery'), auth, mutationContext('commit.restore-paths'), async (req: Request, res: Response) => {
+  app.post('/api/repo/:owner/:repo/restore-paths', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery.write'), auth, mutationContext('commit.restore-paths'), async (req: Request, res: Response) => {
     try {
       const suppliedSha = field(req, 'sha');
       const suppliedBranch = field(req, 'branch');
@@ -201,7 +201,7 @@ export function registerCommitRecoveryRoutes(app: Application, deps: CommitRecov
   });
 
   /* A hard reset: the branch pointer moved back, erasing later commits from it. */
-  app.post('/api/repo/:owner/:repo/reset', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery'), auth, mutationContext('branch.reset'), async (req: Request, res: Response) => {
+  app.post('/api/repo/:owner/:repo/reset', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery.write'), auth, mutationContext('branch.reset'), async (req: Request, res: Response) => {
     try {
       const suppliedSha = field(req, 'sha');
       const suppliedBranch = field(req, 'branch');
@@ -416,7 +416,7 @@ export function registerSnapshotRoutes(app: Application, deps: SnapshotDeps): vo
    * branch head changed since the preview; and the grant spent only then,
    * immediately before the references are written.
    */
-  app.post('/api/repo/:owner/:repo/restore-refs', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery'), auth, mutationContext('recovery.restore-refs'), async (req: Request, res: Response) => {
+  app.post('/api/repo/:owner/:repo/restore-refs', providerSessionAccess, alphaRepositoryAccess, capabilityAccess('recovery.write'), auth, mutationContext('recovery.restore-refs'), async (req: Request, res: Response) => {
     try {
       const authorization = field(req, 'authorization');
       const confirm = field(req, 'confirm');

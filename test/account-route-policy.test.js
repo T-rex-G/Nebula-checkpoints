@@ -10,7 +10,8 @@
  *     reach the same rule; an encoded spelling, another method or a path the
  *     table does not name is the API's 404.
  *   - An allowed route runs; a refused one never reaches its handler or a
- *     body parser; where accounts are off the step is open.
+ *     body parser; where accounts are off only the table's retirements
+ *     apply, by the same ordering; the hook intake is retired only there.
  *   - A table that decides a route twice, names a path outside /api or a
  *     refusal no answer is written for is refused at start.
  */
@@ -18,7 +19,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
 const express = require('express');
-const { accountRoutePolicy } = require('../apps/api/src/http/pipeline/index.ts');
+const { accountRoutePolicy, retiredHookIntake } = require('../apps/api/src/http/pipeline/index.ts');
 const { ACCOUNT_ROUTE_TABLE } = require('../apps/api/src/composition/account-route-table.ts');
 const { currentRoutePolicy } = require('./oracles/current-route-policy');
 
@@ -58,7 +59,8 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
   const allowed = ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'allow').map(key).sort();
   assert.deepEqual(allowed, [
     'DELETE /api/account/session', 'GET /api/account', 'GET /api/account/keys', 'GET /api/alpha/status', 'GET /api/capabilities', 'GET /api/config',
-    'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId', 'GET /api/workspaces/current', 'POST /api/account/session',
+    'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId', 'GET /api/workspaces/current',
+    'GET /api/workspaces/current/contract', 'POST /api/account/session',
     'POST /api/alpha/end'
   ]);
   const guarded = new Map(inventory.map(route => [key(route), route.guards]));
@@ -66,8 +68,14 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     const guards = guarded.get(key(rule));
     assert(!guards.some(guard => /^(auth|accountAuth|providerSessionAccess|requireGithubAppFeature)$/.test(guard)), `${key(rule)} is behind no GitHub guard`);
   }
+  /* The routes the NX-0 ledger retires from the workbench and Pulsar are retired, and only those (NX-2). */
+  const ledger = require('../docs/architecture/mission/NX0_LEDGER.json');
+  const retiring = new Set(ledger.surfaces.filter(row => row.disposition === 'retire' && row.surface === 'route' && ['workbench', 'pulsar'].includes(row.owner)).map(row => row.id));
+  assert.equal(retiring.size, 25);
+  assert.deepEqual(ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'retired').map(key).sort(), [...retiring].sort(), 'the retired routes are the ledger\'s');
   for (const route of inventory.filter(one => /^(auth|accountAuth|providerSessionAccess)$/.test(one.guards[0] || ''))) {
-    assert.equal(ACCOUNT_ROUTE_TABLE.find(rule => key(rule) === key(route)).decision, 'provider-session', `${key(route)} is refused as a GitHub session route`);
+    const expected = retiring.has(key(route)) ? 'retired' : 'provider-session';
+    assert.equal(ACCOUNT_ROUTE_TABLE.find(rule => key(rule) === key(route)).decision, expected, `${key(route)} is refused as ${expected === 'retired' ? 'a retired route' : 'a GitHub session route'}`);
   }
 }
 
@@ -77,15 +85,19 @@ const ANSWERS = {
   'github-sign-in': res => res.status(403).json({ code: 'LEGACY_SIGN_IN_CLOSED' }),
   'github-app': res => res.status(404).json({ code: 'GITHUB_APP_DISABLED' }),
   oauth: res => res.status(404).json({ error: 'OAuth not configured' }),
-  'not-found': res => res.status(404).json({ error: 'Not found' })
+  'not-found': res => res.status(404).json({ error: 'Not found' }),
+  retired: res => res.status(410).json({ code: 'ROUTE_RETIRED' })
 };
 
-async function serve(rules) {
+async function serve(rules, scope) {
   const ran = [];
   const app = express();
-  app.use('/api', accountRoutePolicy(rules, ANSWERS));
+  app.use('/api', accountRoutePolicy(rules, ANSWERS, scope));
   app.use(express.json());
   app.get('/api/config', (req, res) => { ran.push('config'); res.json({ ok: true }); });
+  app.get('/api/unlisted', (req, res) => { ran.push('unlisted'); res.json({ ok: true }); });
+  app.options('/api/config', (req, res) => { ran.push('options'); res.json({ ok: true }); });
+  app.put('/api/repo/:owner/:repo/file', (req, res) => { ran.push(`file:${JSON.stringify(req.body)}`); res.json({ ok: true }); });
   app.get('/api/workspaces/:workspaceId', (req, res) => { ran.push(`workspace:${req.params.workspaceId}`); res.json({ ok: true }); });
   app.post('/api/repo/:owner/:repo/batch', (req, res) => { ran.push(`batch:${JSON.stringify(req.body)}`); res.json({ ok: true }); });
   app.get('/api/repo/:owner/:repo/contents/*', (req, res) => { ran.push('contents'); res.json({ ok: true }); });
@@ -134,6 +146,58 @@ const RULES = [
   }
 
   /*
+   * Where accounts are off (the GitHub profile, NX-2 closure): only the
+   * table's retirements apply. A retired route answers 410 before its body is
+   * read; every other decision lets its route through to the guards it has
+   * always met; a path the table does not name goes on to the routes.
+   */
+  const RETIRED_RULES = [...RULES, { method: 'PUT', path: '/api/repo/:owner/:repo/file', decision: 'retired' }];
+  const github = await serve(RETIRED_RULES, 'retired-only');
+  try {
+    assert.deepEqual(await github.ask('/api/repo/a/b/file', 'PUT', JSON.stringify({ content: 'x' })), [410, { code: 'ROUTE_RETIRED' }], 'a retired route is gone in the GitHub profile too, before its body');
+    assert.deepEqual(await github.ask('/api/REPO/a/b/FILE/', 'PUT', '{}'), [410, { code: 'ROUTE_RETIRED' }], 'however it is spelled');
+    assert.deepEqual(await github.ask('/api/repo/a/b/batch', 'POST', JSON.stringify({ commit: 'x' })), [200, { ok: true }], 'a route refused only where accounts sign in runs');
+    assert.deepEqual(await github.ask('/api/unlisted'), [200, { ok: true }], 'a route the table does not name goes on to the routes');
+    assert.deepEqual(await github.ask('/api/never-registered'), [404, { error: 'Not found' }], 'and a path no route has is still the API 404');
+    assert.deepEqual(await github.ask('/api/config', 'OPTIONS'), [200, { ok: true }], 'OPTIONS meets what it met before, not an answer the step writes');
+    assert.deepEqual(await github.ask('/api/repo/a/b/file', 'OPTIONS'), [404, { error: 'Not found' }], 'even for a retired path');
+    assert.deepEqual(github.ran, ['batch:{"commit":"x"}', 'unlisted', 'options'], 'the retired route reached neither the body parser nor its handler');
+  } finally {
+    await github.close();
+  }
+  const account = await serve(RETIRED_RULES, 'account');
+  try {
+    assert.deepEqual(await account.ask('/api/unlisted'), [404, { error: 'Not found' }], 'where accounts sign in an unnamed route is still the 404');
+    assert.deepEqual(await account.ask('/api/repo/a/b/file', 'PUT', '{}'), [410, { code: 'ROUTE_RETIRED' }], 'and a retired one 410');
+    assert.deepEqual(account.ran, []);
+  } finally {
+    await account.close();
+  }
+
+  /* Where accounts sign in the hook intake is retired, for every method and path under it; elsewhere it is open. */
+  for (const accountsSignIn of [true, false]) {
+    const app = express();
+    app.use('/hooks', retiredHookIntake(accountsSignIn));
+    app.post('/hooks/github/:hookId', express.raw({ type: 'application/json' }), (req, res) => res.json({ read: true }));
+    const server = http.createServer(app);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      for (const [method, route] of [['POST', '/hooks/github/1'], ['GET', '/hooks/github/1'], ['POST', '/hooks/anything']]) {
+        const response = await fetch(`${base}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? '{"zen":"x"}' : undefined });
+        if (accountsSignIn) {
+          assert.equal(response.status, 410, `${method} ${route} is retired where accounts sign in`);
+          assert.equal((await response.json()).code, 'ROUTE_RETIRED');
+        } else {
+          assert.equal(response.status, method === 'POST' && route === '/hooks/github/1' ? 200 : 404, `${method} ${route} goes on to the intake elsewhere`);
+        }
+      }
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+
+  /*
    * A pattern never stands in for a route registered before it: an allowed
    * workspace id after a refused literal leaves the literal refused (the
    * review's case), whichever kind each is.
@@ -157,9 +221,9 @@ const RULES = [
   {
     const fillFor = route => route.path.replace(/:[A-Za-z]+/g, 'p').replace(/\*/g, 'a');
     const verbs = { GET: 'get', POST: 'post', PUT: 'put', PATCH: 'patch', DELETE: 'delete' };
-    const mirror = withPolicy => {
+    const mirror = (withPolicy, scope) => {
       const app = express();
-      if (withPolicy) app.use('/api', accountRoutePolicy(ACCOUNT_ROUTE_TABLE, Object.fromEntries(Object.keys(ANSWERS).map(name => [name, res => res.status(418).json({ refused: name })]))));
+      if (withPolicy) app.use('/api', accountRoutePolicy(ACCOUNT_ROUTE_TABLE, Object.fromEntries(Object.keys(ANSWERS).map(name => [name, res => res.status(418).json({ refused: name })])), scope));
       for (const route of inventory) app[verbs[route.method]](route.path, (req, res) => res.json({ ran: key(route) }));
       app.use((req, res) => res.status(404).json({ ran: null }));
       return app;
@@ -169,19 +233,25 @@ const RULES = [
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
       return { base: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
     };
-    const [plain, guarded] = [await listen(mirror(false)), await listen(mirror(true))];
+    const [plain, guarded, github] = [await listen(mirror(false)), await listen(mirror(true)), await listen(mirror(true, 'retired-only'))];
     try {
       const decisionOf = new Map(ACCOUNT_ROUTE_TABLE.map(rule => [key(rule), rule.decision]));
+      let retiredEverywhere = 0;
       for (const route of inventory) {
         const ask = async base => (await fetch(`${base}${fillFor(route)}`, { method: route.method })).json();
         const ran = (await ask(plain.base)).ran;
         const answer = await ask(guarded.base);
         const decision = decisionOf.get(ran);
         assert.deepEqual(answer, decision === 'allow' ? { ran } : { refused: decision }, `${key(route)} meets the decision of ${ran}, the route the server would run`);
+        /* The GitHub profile: the same route retired, and every other one run, by the same ordering. */
+        assert.deepEqual(await ask(github.base), decision === 'retired' ? { refused: 'retired' } : { ran }, `${key(route)} in the GitHub profile`);
+        if (decision === 'retired') retiredEverywhere += 1;
       }
+      assert.equal(retiredEverywhere, ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'retired').length, 'every retired route is retired in the GitHub profile too');
     } finally {
       await plain.close();
       await guarded.close();
+      await github.close();
     }
   }
 

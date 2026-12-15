@@ -23,6 +23,7 @@ const { disposableDatabase, watchOverlappingQueries } = require('./helpers/dispo
 const { freePort } = require('./helpers/free-port');
 const { withLifetime } = require('./fixtures/local-session');
 const { providerIdentityKey } = require('../apps/api/src/modules/identity-access/index.ts');
+const { webhookConnectedBeforeRetirement } = require('./helpers/pre-retirement-webhook');
 const OFFLINE_CACHE = require('../packages/contracts/src/offline-cache-policy.ts');
 
 const BASE = Object.freeze({ NODE_ENV: 'test', SESSION_SECRET: 's'.repeat(48), NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn' });
@@ -193,10 +194,17 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
       assert.equal((await elsewhere.signIn(OCTO)).status, 200);
       assert.deepEqual((await bodyOf(await elsewhere.request('/api/safety'))).protected, { 'acme/demo': ['docs/'] },
         'another session of the identity holds the protection');
-      const write = await elsewhere.request('/api/repo/acme/demo/file', {
+      /* The file write once refused beneath the protection is retired (NX-2); a write the product still has is refused by the same controls. */
+      const retired = await elsewhere.request('/api/repo/acme/demo/file', {
         method: 'PUT', body: { path: 'docs/guide.md', content: 'eA==', message: 'edit', branch: 'main' }, headers: { 'x-nv-csrf': await elsewhere.csrf() }
       });
-      assert.deepEqual([write.status, (await bodyOf(write)).locked], [423, true], 'and is refused a write beneath it');
+      assert.deepEqual([retired.status, (await bodyOf(retired)).code], [410, 'ROUTE_RETIRED'], 'a write beneath it is a route the product no longer has');
+      const readOnly = await page.request('/api/safety', { method: 'POST', body: { readOnly: true }, headers: { 'x-nv-csrf': csrf } });
+      assert.equal(readOnly.status, 200, 'the first session turns read-only on');
+      const write = await elsewhere.request('/api/repo/acme/demo/signed-snapshot', { method: 'POST', body: {}, headers: { 'x-nv-csrf': await elsewhere.csrf() } });
+      assert.deepEqual([write.status, (await bodyOf(write)).locked], [423, true], 'and the other session of the identity is refused a write');
+      const writable = await page.request('/api/safety', { method: 'POST', body: { readOnly: false }, headers: { 'x-nv-csrf': csrf } });
+      assert.equal(writable.status, 200, 'until it is turned off again');
     }
 
     /*
@@ -204,18 +212,17 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
      * Replaces the hardening contract's checks that the composition built
      * Corona's evidence chain and handed the webhook intake its evidence key,
      * the chain's append and the live hub, and verify.js's that it registered
-     * the live-event routes. Live events are connected through their own
-     * route, which gives GitHub the delivery address and its secret; a
-     * delivery signed with that secret is accepted, stored, appended to the
-     * identity's evidence for the repository, scored against the folder it
-     * protects, and sent to the identity's open stream.
+     * the live-event routes. The route that connected live events is
+     * retired (NX-2); a webhook it connected before stays, and its deliveries
+     * are still taken. A delivery signed with its secret is accepted, stored,
+     * appended to the identity's evidence for the repository, scored against
+     * the folder it protects, and sent to the identity's open stream.
      */
     {
-      const connected = await page.request('/api/repo/acme/demo/live-events/connect', { method: 'POST', body: {}, headers: { 'x-nv-csrf': csrf } });
-      assert.deepEqual([connected.status, await bodyOf(connected)], [201, { available: true, connected: true }], 'live events are connected through their route');
-      const registration = github.requests.find(request => request.method === 'POST' && request.url === 'https://api.github.com/repos/acme/demo/hooks');
-      const { url, secret } = JSON.parse(registration.body).config;
-      assert.match(url, new RegExp(`^${application.url}/hooks/github/[0-9a-f]{32,64}$`), 'GitHub is given this server\'s delivery address');
+      const connect = await page.request('/api/repo/acme/demo/live-events/connect', { method: 'POST', body: {}, headers: { 'x-nv-csrf': csrf } });
+      assert.deepEqual([connect.status, (await bodyOf(connect)).code], [410, 'ROUTE_RETIRED'], 'live events are no longer connected');
+      assert.equal(github.requests.some(request => request.method === 'POST' && request.url.endsWith('/hooks')), false, 'and GitHub is given no new webhook');
+      const { url, secret } = await webhookConnectedBeforeRetirement(application, client, { owner: 'acme', repo: 'demo', identityKey: octoKey, providerHookId: 991 });
 
       const stopped = new AbortController();
       const stream = await fetch(`${application.url}/api/repo/acme/demo/live-events/stream`, { headers: { 'x-nv': '1', origin: application.url, cookie: page.cookie }, signal: stopped.signal });
@@ -245,8 +252,8 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
       assert.equal(event.length, 1, 'stored for the identity that connected it');
       assert.deepEqual(event[0].reasons.filter(reason => reason.code === 'PROTECTED_PATH_CHANGED').length, 1, 'and scored against the folder the identity protects');
       const chained = (await client.query('SELECT kind, record_id FROM nv_evidence_chain WHERE repo_key=$1 ORDER BY seq', [`github:acme/demo:${octoKey}`])).rows;
-      assert.deepEqual(chained.map(row => row.kind), ['live-events-connected', 'webhook'], 'the connection and the delivery are chained into the identity\'s evidence');
-      assert.equal(chained[1].record_id, event[0].event_id, 'the delivery\'s record is the stored event');
+      assert.deepEqual(chained.map(row => row.kind), ['webhook'], 'the delivery is chained into the identity\'s evidence');
+      assert.equal(chained[0].record_id, event[0].event_id, 'the delivery\'s record is the stored event');
       const streamed = await next();
       assert.match(streamed, new RegExp(`^id: ${event[0].event_id}\nevent: intelligence\n`), 'and the delivery is sent to the identity\'s open stream');
       stopped.abort();
@@ -323,21 +330,20 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
 
       const exported = await bodyOf(await page.request('/api/repo/acme/demo/evidence'));
       assert.deepEqual([exported.chain?.valid, exported.chain?.complete], [true, true], 'the export verifies the identity\'s chain for the repository');
-      assert.deepEqual((exported.records || []).map(record => record.kind), ['live-events-connected', 'webhook', ...Array(6).fill('recovery-snapshot')],
-        'which records the connection, the delivery and all six snapshots: evidence is kept when a snapshot is not');
+      assert.deepEqual((exported.records || []).map(record => record.kind), ['webhook', ...Array(6).fill('recovery-snapshot')],
+        'which records the delivery and all six snapshots: evidence is kept when a snapshot is not');
       assert.deepEqual([exported.events?.length, exported.snapshots?.length], [1, 5], 'and holds the delivery and the kept snapshots');
     }
 
     /*
-     * ---- A restore is previewed against what changed, and its grant is spent once ----
-     * Replaces the mutation-coverage contract's check that the composition
-     * handed the mutation context Corona's inspection of a restore grant, and
-     * verify.js's that it registered the snapshot comparison and restore
-     * preview. A snapshot is compared with what GitHub now holds: a branch
-     * deleted since. While the repository has a protected folder, the preview
-     * grants nothing and a restore is refused. Unprotected, the preview grants
-     * the branch's recreation; the restore recreates it, once, and the same
-     * grant is refused the second time.
+     * ---- A restore is previewed against what changed, and the restore itself is held ----
+     * Replaces verify.js's check that the composition registered the snapshot
+     * comparison and restore preview. A snapshot is compared with what GitHub
+     * now holds: a branch deleted since. While the repository has a protected
+     * folder, the preview grants nothing; unprotected, it names the branch's
+     * recreation. The restore is held (NX-2): it is refused as unavailable,
+     * before anything is asked of GitHub, protected or not, and the branch
+     * stays deleted.
      */
     {
       const before = await bodyOf(await page.request('/api/repo/acme/demo/refs-snapshot'));
@@ -349,21 +355,19 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
 
       const guarded = await preview();
       assert.deepEqual([guarded.canRestore, guarded.authorization], [false, ''], 'while a folder is protected, the preview grants nothing');
-      const locked = await restore('');
-      assert.deepEqual([locked.status, (await bodyOf(locked)).locked], [423, true], 'and a restore is refused');
+      const held = await restore('');
+      assert.deepEqual([held.status, (await bodyOf(held)).code], [409, 'PROVIDER_CAPABILITY_UNAVAILABLE'], 'and a restore is refused as held');
       const unlocked = await page.request('/api/safety', { method: 'POST', body: { protect: { repo: 'acme/demo', path: 'docs/', on: false } }, headers: { 'x-nv-csrf': csrf } });
       assert.deepEqual((await bodyOf(unlocked)).protected, {});
 
       const granted = await preview();
       assert.deepEqual([granted.canRestore, (granted.actions || []).map(action => [action.name, action.action])], [true, [['feature', 'recreate']]],
         'unprotected, the preview grants the branch\'s recreation');
-      const restored = await restore(granted.authorization);
-      const report = await bodyOf(restored);
-      assert.deepEqual([restored.status, report.ok, report.previewBound, (report.report || []).map(entry => [entry.name, entry.action])],
-        [200, true, true, [['feature', 'recreated']]], 'the restore is bound to the preview, and recreates the branch it named');
-      assert.equal(branches.get('feature'), 'b'.repeat(40), 'where the snapshot had it');
-      const again = await restore(granted.authorization);
-      assert.deepEqual([again.status, (await bodyOf(again)).code], [409, 'RESTORE_AUTHORIZATION_REPLAY'], 'and the same grant is refused the second time');
+      const from = github.requests.length;
+      const refused = await restore(granted.authorization);
+      assert.deepEqual([refused.status, (await bodyOf(refused)).code], [409, 'PROVIDER_CAPABILITY_UNAVAILABLE'], 'the restore is held, even with the preview\'s grant');
+      assert.deepEqual(github.requests.slice(from).map(request => `${request.method} ${request.url}`), [], 'nothing is asked of GitHub');
+      assert.equal(branches.has('feature'), false, 'and the branch stays deleted');
     }
 
     /*

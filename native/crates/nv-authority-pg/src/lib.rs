@@ -15,8 +15,9 @@
 //! server's quarantine (`apps/api/src/platform/persistence/transactions.ts`).
 //!
 //! The role the store connects as must read the four tables and do no more:
-//! [`AuthorityStore::verify_role`] refuses a role that could write them, owns
-//! them, creates in the schema, passes row security or is a superuser. Row
+//! [`AuthorityStore::verify_role`] refuses a role that could write them (by a
+//! table or a column grant), owns them, creates in the schema, passes row
+//! security, is a superuser, or is a member of any other role. Row
 //! security on the workspace tables is a second wall, not the first: the
 //! membership read names the session's principal and workspace itself.
 //!
@@ -102,6 +103,9 @@ pub enum RoleProblem {
     /// passes the table's row security.
     Owns(&'static str),
     RowSecurityOff(&'static str),
+    /// The role is a member of another role, so it can act with that role's
+    /// privileges and attributes (`SET ROLE`), which this check does not follow.
+    MemberOfRole,
 }
 
 /// The tables the authority reads, and whether each must hold row security.
@@ -114,17 +118,21 @@ const TABLES: [(&str, bool); 4] = [
 
 const ROLE_ATTRIBUTES: &str = "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication,
        has_schema_privilege(current_schema(), 'CREATE') AS creates,
+       EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid) AS member,
        CASE WHEN to_regprocedure('nv_request_principal()') IS NULL THEN false
             ELSE has_function_privilege(to_regprocedure('nv_request_principal()'), 'EXECUTE') END AS calls
   FROM pg_roles r WHERE r.rolname = current_user";
 
 /// `MAINTAIN` (PostgreSQL 17) lets a role lock a table; it counts as more than reading.
+/// `has_table_privilege` does not see a grant on columns, so those are asked
+/// separately; ownership counts a membership the role does not inherit.
 const TABLE_PRIVILEGES: &str = "SELECT c.oid IS NOT NULL AS present,
        COALESCE(has_table_privilege(c.oid, 'SELECT'), false) AS reads,
        COALESCE(has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'), false)
+         OR COALESCE(has_any_column_privilege(c.oid, 'INSERT, UPDATE, REFERENCES'), false)
          OR (current_setting('server_version_num')::int >= 170000
              AND COALESCE(has_table_privilege(c.oid, 'MAINTAIN'), false)) AS writes,
-       COALESCE(pg_has_role(c.relowner, 'USAGE'), false) AS owns,
+       COALESCE(pg_has_role(c.relowner, 'MEMBER'), false) AS owns,
        COALESCE(c.relrowsecurity, false) AS row_security
   FROM (SELECT to_regclass($1) AS oid) t LEFT JOIN pg_class c ON c.oid = t.oid";
 
@@ -318,6 +326,7 @@ impl AuthorityStore {
             ("rolcreatedb", RoleProblem::CreatesDatabases),
             ("rolreplication", RoleProblem::Replicates),
             ("creates", RoleProblem::CreatesInSchema),
+            ("member", RoleProblem::MemberOfRole),
         ] {
             if flag(column)? {
                 problems.push(problem);

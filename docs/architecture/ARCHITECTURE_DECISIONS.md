@@ -1946,8 +1946,9 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
    - is a superuser, bypasses row security, creates roles or databases, or replicates;
    - creates in the schema;
    - cannot read one of the four tables or call `nv_request_principal()`;
-   - may write, truncate, reference, trigger or (PostgreSQL 17) maintain one of them;
-   - owns one, or acts with its owner's privileges.
+   - may write, truncate, reference, trigger or (PostgreSQL 17) maintain one of them, by a grant on the table or on any of its columns;
+   - owns one, or is a member of its owner, inherited or not;
+   - is a member of any other role, since it could act as that role (`SET ROLE`) beyond what this check reads.
 
    It also refuses when row security is off on the workspace tables. The least privilege is `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces` and `nv_account_workspace_members`. No migration grants it: the role is the operator's, and the tests create it. Row security stays a second wall.
 5. **The route, a shadow.** `GET /api/native/v1/workspaces/current/contract` exists only when `NV_NATIVE_AUTHORITY_DATABASE_URL` names a database. `nv-control-plane` refuses to start when that role fails the check, and never logs the address. The route:

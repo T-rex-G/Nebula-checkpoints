@@ -633,6 +633,35 @@ async fn the_role_is_held_to_reading() -> Outcome {
         store(&creator, Limits::DEFAULT)?.verify_role().await,
         Err(StoreError::Role(vec![RoleProblem::CreatesInSchema]))
     );
+    // A column grant writes as surely as a table grant.
+    let column_writer = scratch
+        .role(&[
+            READS,
+            "GRANT INSERT (session_hash) ON nv_account_sessions TO ",
+        ])
+        .await?;
+    assert_eq!(
+        store(&column_writer, Limits::DEFAULT)?.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::MayWrite(
+            "nv_account_sessions"
+        )]))
+    );
+    // A role the reader can become is held too: here one that passes row security.
+    let lever = format!("nv_native_lever_{}", unique());
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE ROLE {lever} NOLOGIN BYPASSRLS"
+    )))
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    scratch.roles.push(lever.clone());
+    let grant = format!("GRANT {lever} TO ");
+    let member = scratch.role(&[READS, &grant]).await?;
+    assert_eq!(
+        store(&member, Limits::DEFAULT)?.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::MemberOfRole]))
+    );
 
     let Err(StoreError::Role(problems)) = store(&scratch.owner_address()?, Limits::DEFAULT)?
         .verify_role()

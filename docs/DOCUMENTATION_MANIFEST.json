@@ -123,6 +123,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/current/OWNERSHIP_MAP.md",
+      "lifecycle": "current",
+      "authority": "authored-current-contract",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/current/PROJECT_STATE.md",
       "lifecycle": "current",
       "authority": "generated-from-work-continuity",

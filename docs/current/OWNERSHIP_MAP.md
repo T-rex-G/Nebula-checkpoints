@@ -1,0 +1,93 @@
+# Current ownership map
+
+What each part of the repository is for, what it may depend on, which data it
+writes, and the test that holds each rule. It describes development main as of
+NX-3. It is not the historical inventory: `scripts/architecture-inventory.js`
+keeps reproducing the classification of `3bf017a8`, and is left as it is.
+`test/current-ownership-map.test.js` checks that every path named here exists,
+and that every tracked top-level area, server module and native crate is named.
+
+## Areas
+
+| Area | Paths | Role | May depend on | Held by |
+|---|---|---|---|---|
+| Server | `apps/api/` | The only authority: sessions, workspaces, providers, audits, recovery | `packages/`, the platform below its modules | `test/module-boundaries.test.js`, `eslint.config.js` |
+| Page | `apps/web/` | The browser application, the account page and the older workbench | `packages/` only, never the server | `test/module-boundaries.test.js`, `eslint.config.js` |
+| Shared contracts | `packages/` | Contracts both sides read: capabilities, envelopes, workspace contract, CODEOWNERS | nothing in `apps/` | `eslint.config.js` (`nebulavisory/contracts-boundary`) |
+| Native | `native/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml` | Shadow implementations earned by differential proof (ADR-106, ADR-111) | as below | `ci/native-dependency-policy.js`, `test/native-ci-contract.test.js` |
+| Database | `db/` | One migration history, applied by the server's runner | none | `test/migrations-postgres.test.js`, `test/continuity-contract.test.js` |
+| Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
+| Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
+| Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
+| Configuration | `config/`, `staging/`, `.github/`, `render.yaml` | Capability documents, hosted rules, CI and deployment description | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
+
+The root also holds the manifests and tool settings (`package.json`,
+`package-lock.json`, `tsconfig.base.json`, `jsconfig.json`, `eslint.config.js`,
+`playwright.config.js`, `playwright.integration.config.js`, `.nvmrc`, `.npmrc`,
+`.gitignore`, `.env.example`).
+
+## Server modules
+
+| Module | Path | Owns |
+|---|---|---|
+| Identity and access | `apps/api/src/modules/identity-access/` | Principals, provider and account sessions, workspaces, alpha access |
+| GitHub provider | `apps/api/src/modules/github-provider/` | The GitHub App and the provider's client |
+| Workbench | `apps/api/src/modules/workbench/` | Repository reads and the retired writes |
+| Corona | `apps/api/src/modules/corona/` | Safeguards, snapshots, recovery previews and the evidence chain |
+| Pulsar | `apps/api/src/modules/pulsar/` | The GitHub webhook intake, the live stream and the activity feed |
+| Kepler | `apps/api/src/modules/kepler/` | Governance policy, reviews, delivery and exports |
+| Uranus | `apps/api/src/modules/uranus/` | Code audits and their analysis worker |
+| Quasar | `apps/api/src/modules/quasar/` | Exposure scanning |
+| Parallax | `apps/api/src/modules/parallax/` | Site checks and rendered audits |
+| Posture | `apps/api/src/modules/posture/` | The repository security posture |
+
+The platform (`apps/api/src/platform/`) imports only the platform and the shared
+contracts. The webhook intake loads no provider client, session code,
+repository write path, composition or HTTP layer
+(`test/module-boundaries.test.js`).
+
+## Native crates
+
+| Crate | Path | May reach |
+|---|---|---|
+| Contracts | `native/crates/nv-contracts/` | no driver, runtime, network or HTTP crate; no other workspace crate |
+| CODEOWNERS | `native/crates/nv-codeowners/` | the same |
+| Authority | `native/crates/nv-authority/` | the same: decisions over facts handed in |
+| Authority store | `native/crates/nv-authority-pg/` | the authority and sqlx (PostgreSQL over tokio, no defaults); no HTTP crate |
+| Control plane | `native/apps/nv-control-plane/` | everything above; nothing depends on it |
+
+`ci/native-dependency-policy.js` holds these on what `cargo metadata` resolves,
+in the native CI job; `test/native-dependency-policy.test.js` holds the policy.
+
+## Data
+
+One migration history (`db/migrations/`), written by the server's owner role
+through the server's runner. Two identity families exist:
+
+| Family | Migrations | Tables | Status |
+|---|---|---|---|
+| Personal workspaces | `db/migrations/016_personal_workspaces.sql` | `nv_principals`, `nv_login_identities`, `nv_workspaces`, `nv_workspace_bootstrap`, `nv_workspace_connections`, `nv_workspace_sessions` | Dormant: no current code reads or writes them; kept, as migrations are never removed |
+| Identity directory and accounts | `db/migrations/034_identity_directory.sql`, `db/migrations/036_account_workspaces.sql`, `db/migrations/037_account_session_lineage.sql` | `nv_identity_principals`, `nv_external_identities`, `nv_identity_scopes`, `nv_identity_scope_claims`, `nv_identity_events`, `nv_account_workspaces`, `nv_account_workspace_members`, `nv_account_sessions` | Current: identity and access writes them; a workspace is `personal` and its member the `owner`, nothing else |
+
+The two families share no table and no key. A personal workspace of 016 is not
+an account workspace of 036, and nothing maps one to the other.
+
+## Roles
+
+| Role | Holds | Defined by |
+|---|---|---|
+| Owner | the schema and every table; applies migrations; the only one an owner-only decision accepts (035) | the deployment |
+| Server runtime | connect, schema usage, and read and change on every table but those a migration restricts; no owner-only function | `apps/api/src/platform/persistence/role-grants.ts`, checked by `scripts/db-role-grants.js` |
+| Native reader | `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces`, `nv_account_workspace_members`; nothing else | refused at start by `AuthorityStore::verify_role` otherwise (ADR-111); created by the operator, not a migration |
+
+Row security on the account workspace tables reads the request principal a
+transaction sets (`nv_request_principal()`); it is a second wall, and every
+query also names the principal itself.
+
+## What is not part of the repository
+
+Build output (`dist/`, `target/`), dependencies (`node_modules/`) and what a
+developer's agent tools leave in a checkout (`.claude/`, `.cto-toolkit/`,
+`.harnesskit/`, `.serena/`, `.graph-indexer/`, `receipts/`, `review-receipts/`)
+are never packed, and packing beside them gives the same bytes
+(`test/package-release.test.js`).

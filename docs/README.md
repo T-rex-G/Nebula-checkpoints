@@ -24,6 +24,7 @@ state names the next authorized action.
 - [Continuation prompt](current/CONTINUATION_PROMPT.md) — generated handoff for the next working session
 - [Roadmap](current/ROADMAP.md) — approved delivery direction
 - [Provider capabilities](current/PROVIDER_CAPABILITIES.md) — capability and evidence boundaries
+- [Ownership map](current/OWNERSHIP_MAP.md) — who owns each area, module, table and database role
 
 ## Product intent
 

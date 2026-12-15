@@ -51,17 +51,24 @@ export async function queuedCommits(factory: IDBFactory | undefined): Promise<nu
   } catch {
     return null;
   }
+  /* Opening or reading can also throw at once (a sandboxed page, a closing database): that is unknown too, never a failure. */
   return new Promise(resolve => {
-    const request = factory.open(LEGACY_QUEUE_DATABASE);
+    let request: IDBOpenDBRequest;
+    try { request = factory.open(LEGACY_QUEUE_DATABASE); } catch { resolve(null); return; }
     request.onerror = () => resolve(null);
     /* A newer version than any this code knows is not this queue's to read. */
     request.onupgradeneeded = () => { request.transaction?.abort(); resolve(null); };
     request.onsuccess = () => {
       const database = request.result;
-      if (!database.objectStoreNames.contains(LEGACY_QUEUE_STORE)) { database.close(); resolve(0); return; }
-      const counted = database.transaction(LEGACY_QUEUE_STORE, 'readonly').objectStore(LEGACY_QUEUE_STORE).count();
-      counted.onsuccess = () => { database.close(); resolve(counted.result); };
-      counted.onerror = () => { database.close(); resolve(null); };
+      try {
+        if (!database.objectStoreNames.contains(LEGACY_QUEUE_STORE)) { database.close(); resolve(0); return; }
+        const counted = database.transaction(LEGACY_QUEUE_STORE, 'readonly').objectStore(LEGACY_QUEUE_STORE).count();
+        counted.onsuccess = () => { database.close(); resolve(counted.result); };
+        counted.onerror = () => { database.close(); resolve(null); };
+      } catch {
+        database.close();
+        resolve(null);
+      }
     };
   });
 }

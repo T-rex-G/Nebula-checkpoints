@@ -29,20 +29,24 @@ const store = keys => ({
 });
 
 /* A stand-in IndexedDB: the databases it lists, and what opening one finds. */
-function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = false, countFails = false } = {}) {
+function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = false, countFails = false, openThrows = false, transactionThrows = false } = {}) {
   const opened = [];
+  const closed = [];
   return {
     opened,
+    closed,
     deleteDatabase: refuse('no database is deleted'),
     databases: async () => { if (listFails) throw new Error('blocked'); return listed.map(name => ({ name, version: 1 })); },
     open(name, version) {
+      if (openThrows) throw new Error('SecurityError');
       opened.push([name, version]);
       const request = {};
       queueMicrotask(() => {
         request.result = {
           objectStoreNames: { contains: storeName => storeNames.includes(storeName) },
-          close: () => {},
+          close: () => { closed.push(name); },
           transaction: (storeName, mode) => {
+            if (transactionThrows) throw new Error('InvalidStateError');
             assert.equal(mode, 'readonly', 'the queue is only ever opened to read its count');
             return { objectStore: () => ({
               get: refuse('no queued commit is read'), getAll: refuse('no queued commit is read'), openCursor: refuse('no queued commit is read'),
@@ -84,6 +88,10 @@ function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = f
   assert.deepEqual(queued.opened, [[LEGACY_QUEUE_DATABASE, undefined]], 'opened at whatever version it has, never upgraded');
   assert.equal(await queuedCommits(factory({ listed: [LEGACY_QUEUE_DATABASE], storeNames: [] })), 0, 'a database without the queue holds none');
   assert.equal(await queuedCommits(factory({ listed: [LEGACY_QUEUE_DATABASE], countFails: true })), null, 'a count that fails is unknown');
+  assert.equal(await queuedCommits(factory({ listed: [LEGACY_QUEUE_DATABASE], openThrows: true })), null, 'an open that throws at once is unknown, not a failure');
+  const refusing = factory({ listed: [LEGACY_QUEUE_DATABASE], transactionThrows: true });
+  assert.equal(await queuedCommits(refusing), null, 'so is a read that throws at once');
+  assert.deepEqual(refusing.closed, [LEGACY_QUEUE_DATABASE], 'and the database it opened is closed');
 
   /* ---- What the person is told --------------------------------------------------------------- */
   assert.equal(legacyNotice({ queued: 0, drafts: 0, offline: 0, other: 0 }), null, 'nothing left, nothing said');

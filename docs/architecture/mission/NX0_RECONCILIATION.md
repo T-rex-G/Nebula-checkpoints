@@ -432,7 +432,7 @@ Other measurements:
 
 ### 11.5 Asset authority, designed
 
-- **Contract:** `nv-authority/src/asset.rs` version 1 is the provider-neutral contract (ADR-111 §6). It records:
+- **Contract:** `nv-authority/src/asset.rs` version 2 is the provider-neutral contract (ADR-111 §6). It records:
   - the immutable asset, its canonical target and its workspace;
   - the basis: technical control, provider access or delegation, with proof method, issuer and time;
   - the grantee and role, the purposes and actions, and the validity window;
@@ -441,13 +441,16 @@ Other measurements:
   - It denies by default, with a named reason.
   - Sign-in, public reachability or a typed URL grant nothing.
   - Active assessment needs consent and an approval besides control.
-  - Nine synthetic tests pass. No store supplies the facts, so in service every asset question is refused.
+  - The proof's method must fit the basis and the asset, its issuer must be trusted for that method, and it must be fresh.
+  - An approval must come from neither the grantee nor the delegator, and must name this authority, its epoch and a well-formed reference.
+  - A delegation is checked against the delegator's own authority on the same facts, and never exceeds it. Revoking or fencing the delegator stops the delegate.
+  - Seventeen synthetic tests pass, and each new rule fails a test when removed. No store supplies the facts, so in service every asset question is refused.
 - **For NX-4 to activate it:**
   - Kepler issues and revokes authorities deterministically, with no model in the decision.
   - One store table holds the authority and its epoch.
   - Every decision is written to the audit trail with its stage and reason.
   - The job layer reports revocation progress.
-  - Version 2 of the contract refuses an approval by the grantee itself, and gives a delegation a scope of its own, no wider than its delegator's. The final review found that version 1 checks neither.
+  - Kepler holds the trusted-issuer registry and the proof verifiers that refresh proofs within their age.
   - A policy language (Cedar) is a later candidate only if the typed contract stops being enough.
 
 ### 11.6 Final review of the changed trust boundaries
@@ -462,6 +465,11 @@ One independent read-only review covered the native authority, the restore previ
 
 Also noted, not changed: the browser queue count's 3 s bound starts after `databases()`, which has no bound of its own.
 
+The owner's review of PR #90 added three items, all closed on the branch:
+- Alpha.17 run 49659700083 failed two inventory tests that called `git ls-files` in the extracted candidate, which has no `.git`. They now read the release files there (`test/helpers/tracked-paths.js`), and a test runs them in such a tree.
+- The reader role must reach nothing else in the database. Other relations and sequences, CREATE on any schema or on the database, owned objects and callable definer functions are now refused.
+- Asset contract version 2, as in 11.5.
+
 ### 11.7 Owner checklist
 
 1. Review the NX-3 draft PR. Merging, cutover and NX-4 are the owner's.
@@ -470,14 +478,16 @@ Also noted, not changed: the browser queue count's 3 s bound starts after `datab
 4. Live GitHub qualification: dispatch the alpha.17 qualification workflow when wanted; nothing here ran it.
 5. Run the hosted recovery and restore drills (DRILLS), and decide B7's scope.
 6. Decide whether `config/github-main-ruleset.json` should require code-owner review (R1).
-7. Native cutover needs three things:
-   - a deployed reader role with SELECT on the four tables only;
-   - TLS to the database;
+7. Native cutover prerequisites, none met by NX-3:
+   - a deployed reader role that passes `verify_role`: SELECT on the four tables and nothing else in the database;
+   - TLS to the database (not built), with A6 and A7 enforced rather than logged;
+   - the NX-3 obligations in item 9 restated or closed;
    - a decision on when the shadow answers for real.
 8. Remove the GitHub-side webhooks made before retirement, before the GitHub profile retires (NX-4).
 9. NX-3 obligations still open:
    - A1-V1: a sign-in body bound now exists, 16 KiB at `apps/api/src/composition/rate-attribution.ts:43`; restate.
    - A1-V2, A1-V3 and A1-V4: not measured.
    - A4-L1: the governance double-record on retry is not addressed.
+   - A4-L2: migrations still need the direct database host.
    - A6 and A7: TLS is still logged only.
    - G1b: not started.

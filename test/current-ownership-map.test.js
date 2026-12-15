@@ -15,12 +15,13 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { trackedPaths } = require('./helpers/tracked-paths');
 
 const root = path.join(__dirname, '..');
 const MAP = 'docs/current/OWNERSHIP_MAP.md';
 const text = fs.readFileSync(path.join(root, MAP), 'utf8');
-const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+/* From git in a checkout, from the release files in an extracted candidate (test/helpers/tracked-paths.js). */
+const { source, paths: tracked } = trackedPaths(root);
 /* Named because the map describes them as excluded: they need not exist here. */
 const EXCLUDED = new Set(['dist/', 'target/', 'node_modules/', '.claude/', '.cto-toolkit/', '.harnesskit/', '.serena/', '.graph-indexer/', 'receipts/', 'review-receipts/']);
 
@@ -70,4 +71,4 @@ for (const [name, mutate] of Object.entries(mutations)) {
   assert(problems(mutated).length > 0, `the map's rules miss: ${name}`);
 }
 
-console.log(`current ownership map tests passed (${pathsIn(text).length} paths named; ${Object.keys(mutations).length} weakenings caught)`);
+console.log(`current ownership map tests passed (${pathsIn(text).length} paths named over ${tracked.length} tracked paths from ${source}; ${Object.keys(mutations).length} weakenings caught)`);

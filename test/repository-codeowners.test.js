@@ -17,7 +17,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { trackedPaths } = require('./helpers/tracked-paths');
 const { LOCATIONS, ownersOf, parse } = require('../packages/contracts/src/codeowners.ts');
 
 const root = path.join(__dirname, '..');
@@ -32,7 +32,8 @@ const BOUNDARIES = Object.freeze([
   'apps/api/src/modules/corona/http/recovery-routes.ts'
 ]);
 
-const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+/* From git in a checkout, from the release files in an extracted candidate (test/helpers/tracked-paths.js). */
+const { source, paths: tracked } = trackedPaths(root);
 const withSelf = tracked.includes('.github/CODEOWNERS') ? tracked : [...tracked, '.github/CODEOWNERS'];
 
 /* Every problem with a CODEOWNERS text against the tracked paths. Empty means it holds. */
@@ -84,4 +85,4 @@ for (const [name, mutate] of Object.entries(mutations)) {
   assert(problems(mutated, withSelf).length > 0, `the rules miss: ${name}`);
 }
 
-console.log(`repository CODEOWNERS tests passed (${parse(text).length} rules over ${withSelf.length} tracked paths; ${Object.keys(mutations).length} weakenings caught)`);
+console.log(`repository CODEOWNERS tests passed (${parse(text).length} rules over ${withSelf.length} tracked paths from ${source}; ${Object.keys(mutations).length} weakenings caught)`);

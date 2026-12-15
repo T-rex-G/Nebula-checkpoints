@@ -136,4 +136,12 @@ assert(!Object.hasOwn(release.providers.github['hosted-alpha'], HELD), `${HELD} 
     'an older page\'s caps are all off');
 }
 
+/* Every profile serves these words, and the 410 a retired route answers: none names a page one profile lacks (C2). */
+{
+  const { ROUTE_RETIRED } = require('../apps/api/src/http/pipeline/account-route-policy.ts');
+  for (const words of [...Object.values(WITHDRAWN_CAPABILITIES), ROUTE_RETIRED.detail, ROUTE_RETIRED.error]) {
+    assert.doesNotMatch(words, /\/workspace\b/, `served in the GitHub profile too, so it names no /workspace: ${words}`);
+  }
+}
+
 console.log(`withdrawn capability tests passed (${retiredFeatures.length} retired, 1 held)`);

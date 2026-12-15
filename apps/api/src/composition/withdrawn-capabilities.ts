@@ -22,7 +22,8 @@ import capabilityRegistry from '../../../../src/capability-registry.js';
 
 const { withdrawCapabilities } = capabilityRegistry;
 
-const RETIRED = 'Retired: this deployment no longer offers this operation. Your workspace is at /workspace.';
+/* Served in every profile, so it names no page: the GitHub profile has no /workspace (C2). */
+const RETIRED = 'Retired: this deployment no longer offers this operation.';
 const HELD = 'Held: writing to a repository to restore, reset or revert it waits for the owner\'s decision (NX-0 ledger, deferred).';
 
 export const WITHDRAWN_CAPABILITIES: Readonly<Record<string, string>> = Object.freeze({

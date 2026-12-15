@@ -60,7 +60,8 @@ export type AccountRouteRefusals = Readonly<Record<AccountRouteRefusal, (res: Re
 export const ROUTE_RETIRED = Object.freeze({
   type: 'about:blank', title: 'Gone', status: 410, code: 'ROUTE_RETIRED',
   error: 'This route is retired.',
-  detail: 'This deployment no longer offers this operation. Your workspace is at /workspace.'
+  /* The same in every profile, so it names no page: the GitHub profile has no /workspace. */
+  detail: 'This deployment no longer offers this operation.'
 });
 
 export function sendRouteRetired(res: Response): void {

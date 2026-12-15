@@ -7,7 +7,7 @@
  */
 
 import { escapeHtml } from '../platform/html.ts';
-import { pageStore, state } from '../platform/page-state.ts';
+import { capabilityWithdrawn, pageStore, state } from '../platform/page-state.ts';
 import { onRouteChange } from '../platform/router.ts';
 import { timeAgo } from '../platform/text.ts';
 import { createQueueStore, openQueueDatabase } from '../features/workbench/commit-queue-store.ts';
@@ -111,6 +111,7 @@ export function composeHistory(shell: Shell, repository: Repository, collaborati
     }),
     place: () => place(),
     supported: () => { const caps = record(state.caps); return !(caps && !caps.tm); },
+    writable: () => !capabilityWithdrawn('restore'),
     api: (path, options) => api(path, options),
     guarded: (body, branch) => guardedWrite(body, branch),
     committed: (commit, branch) => rememberHead(commit, branch),

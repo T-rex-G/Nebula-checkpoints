@@ -383,6 +383,37 @@ const workerPackages = new Set([...workerFiles].flatMap(file => packagesOf.get(f
 assert.deepStrictEqual(Object.keys(WORKER_PACKAGES).filter(specifier => !workerPackages.has(specifier)), [], 'a package named for the worker that it no longer loads is struck from the list');
 console.log(`  ok  the analysis worker loads ${workerFiles.size} files and ${workerPackages.size} named packages: no module index, transport, session, persistence or provider client`);
 
+/*
+ * The GitHub webhook intake (ADR-110, NX-3 C2): retired where accounts sign
+ * in, and kept in the GitHub profile only for hooks made before their route
+ * was retired. A delivery is checked against its hook's sealed secret,
+ * recorded and broadcast, and nothing more: what the intake loads is held
+ * here to no provider client, no session or sign-in code, no repository write
+ * path, no composition and no HTTP layer, so a delivery changes nothing at
+ * GitHub and acts as nobody. Each exclusion is shown to bite.
+ */
+const INTAKE_ENTRY = 'apps/api/src/modules/pulsar/application/webhook-intake.ts';
+const INTAKE_EXCLUDED = /^apps\/api\/src\/(?:modules\/(?:github-provider|identity-access|workbench)\/|modules\/corona\/(?:http\/|application\/recovery)|modules\/[^/]+\/(?:index\.ts$|client\/|http\/)|platform\/authorization\/|composition\/|http\/|main\.ts$)/;
+const closureOf = entry => {
+  const seen = new Set();
+  const pending = [entry];
+  while (pending.length) {
+    const next = pending.pop();
+    if (seen.has(next)) continue;
+    seen.add(next);
+    pending.push(...(loads.get(next) || []));
+  }
+  return seen;
+};
+const intakeFiles = closureOf(INTAKE_ENTRY);
+assert(intakeFiles.has(INTAKE_ENTRY) && intakeFiles.size > 1, 'the intake and what it loads are followed');
+const intakeBreaches = [...intakeFiles].filter(file => INTAKE_EXCLUDED.test(file)).sort();
+assert.deepStrictEqual(intakeBreaches, [], `the webhook intake loads what could write or act for someone:\n- ${intakeBreaches.join('\n- ')}`);
+for (const reached of ['apps/api/src/modules/github-provider/index.ts', 'apps/api/src/modules/identity-access/application/provider-sessions.ts', 'apps/api/src/modules/corona/application/recovery.ts', 'apps/api/src/modules/workbench/http/content-routes.ts', 'apps/api/src/http/errors.ts']) {
+  assert(INTAKE_EXCLUDED.test(reached), `the intake's fence would miss ${reached}`);
+}
+console.log(`  ok  the webhook intake loads ${intakeFiles.size} files: no provider client, session, repository write path, composition or transport`);
+
 /* The WebGL pieces, each asked for by the loader once it has probed the device, and three.js beneath them alone. */
 const artworkFiles = [...new Set(artworkImports.map(entry => entry.to))].sort();
 assert.equal(artworkFiles.length, 2, `both WebGL pieces are imported somewhere (found ${artworkFiles.join(', ') || 'none'})`);

@@ -12,7 +12,7 @@
 import CodeMirror from '../components/code-editor.ts';
 import { META_ICON } from '../components/icons.ts';
 import { drawMarkdown } from '../components/markdown.ts';
-import { pageStore, state } from '../platform/page-state.ts';
+import { capabilityWithdrawn, pageStore, state } from '../platform/page-state.ts';
 import { localStore } from '../platform/storage.ts';
 import { formatSize, textFromBase64, timeAgo } from '../platform/text.ts';
 import { createFileOpener, isOpenFile } from '../features/workbench/file-opener.ts';
@@ -100,9 +100,11 @@ export function composeEditor(shell: Shell, repository: Repository, hooks: Edito
   const toast = (message: unknown, kind?: string): void => { shell.toast(message, kind === 'ok' || kind === 'err' ? kind : ''); };
   const { overlayOpen, openOverlay, closeOverlay } = shell.overlays;
   /* The open file's actions offered: committed, staged, and its unsaved edits compared. */
+  /* Committing and staging write to the repository: where the deployment no longer serves that, both stay disabled (C2). */
   const editable = (on: boolean): void => {
-    need<HTMLButtonElement>('#commitFileBtn').disabled = !on;
-    need<HTMLButtonElement>('#stageFileBtn').disabled = !on;
+    const writes = on && !capabilityWithdrawn('write');
+    need<HTMLButtonElement>('#commitFileBtn').disabled = !writes;
+    need<HTMLButtonElement>('#stageFileBtn').disabled = !writes;
   };
   const edited = (): void => {
     editable(true);

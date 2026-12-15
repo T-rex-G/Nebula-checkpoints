@@ -13,7 +13,7 @@ import { EMPTY_ICON, META_ICON } from '../components/icons.ts';
 import { renderMarkdownInto } from '../components/markdown.ts';
 import { createReveal } from '../components/reveal.ts';
 import { selectSegment as markSegment } from '../components/segments.ts';
-import { state } from '../platform/page-state.ts';
+import { capabilityWithdrawn, state } from '../platform/page-state.ts';
 import { timeAgo } from '../platform/text.ts';
 import { createCommitList } from '../features/workbench/commit-list.ts';
 import type { CommitList } from '../features/workbench/commit-list.ts';
@@ -107,7 +107,8 @@ export function composeCollaboration(shell: Shell, repository: Repository, secur
     selected: () => String(window.getSelection()),
     toast: (message, kind) => toast(message, kind),
     travel: {
-      offered: () => { const caps = record(state.caps); return !caps || Boolean(caps.tm); },
+      /* Reverting, restoring and resetting all write to the repository: offered only where the deployment serves that (C2). */
+      offered: () => { const caps = record(state.caps); return (!caps || Boolean(caps.tm)) && !capabilityWithdrawn('restore'); },
       guarded: () => isProtectedBranch(state.work, record(state.work)?.branch),
       run: (action, sha, message) => hooks.historyAction(action, sha, message)
     }

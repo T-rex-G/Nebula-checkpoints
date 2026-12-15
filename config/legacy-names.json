@@ -543,12 +543,17 @@
       "value": "'nebulaverse'",
       "class": "compatibility-required",
       "consumer": "The browser's offline commit queue (IndexedDB)",
-      "reason": "It holds a reader's unsent commits. Another name strands them, and moving them across databases cannot be done in one transaction, nor undone by a rollback.",
+      "reason": "It holds a reader's unsent commits. Another name strands them, and moving them across databases cannot be done in one transaction, nor undone by a rollback. The account page counts it by that name, without opening a database the browser does not list.",
       "files": [
-        "apps/web/src/features/workbench/commit-queue-store.ts"
+        "apps/web/src/features/workbench/commit-queue-store.ts",
+        "apps/web/src/account/legacy-browser-data.ts"
       ],
       "tests": [
-        "test/page-offline-queue.test.js"
+        "test/page-offline-queue.test.js",
+        "test/legacy-browser-data.test.js"
+      ],
+      "alsoIn": [
+        "test/e2e/stale-client-upgrade.spec.js"
       ]
     },
     {

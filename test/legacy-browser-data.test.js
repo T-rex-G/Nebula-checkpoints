@@ -9,22 +9,31 @@
  *     counting never creates it; a browser that cannot list leaves it unknown.
  *   - The notice says what is there, that it is kept unread and unsent, that
  *     its fate is undecided and what removes it; with nothing to say, nothing.
- *   - The module reads no value and deletes nothing, and no other part of the
- *     account page or the workspace names the earlier stores at all.
+ *   - The module reads no value and deletes nothing: the stand-ins below have
+ *     only what counting needs, and every reading, writing or deleting call
+ *     fails. No other part of the account page or the workspace imports the
+ *     earlier offline work or names its stores: lint holds that
+ *     (nebulavisory/account-isolation), shown here on code written for it.
  */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
+const { Linter } = require('eslint');
+const config = require('../eslint.config.js');
 const { LEGACY_QUEUE_DATABASE, legacyNotice, queuedCommits, storedHoldings } = require('../apps/web/src/account/legacy-browser-data.ts');
 
 const root = path.join(__dirname, '..');
-const store = keys => ({ length: keys.length, key: index => keys[index] ?? null, getItem: () => assert.fail('no value is read') });
+const refuse = what => () => assert.fail(what);
+const store = keys => ({
+  length: keys.length, key: index => keys[index] ?? null,
+  getItem: refuse('no value is read'), setItem: refuse('nothing is written'), removeItem: refuse('nothing is removed'), clear: refuse('nothing is cleared')
+});
 
 /* A stand-in IndexedDB: the databases it lists, and what opening one finds. */
 function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = false, countFails = false } = {}) {
   const opened = [];
   return {
     opened,
+    deleteDatabase: refuse('no database is deleted'),
     databases: async () => { if (listFails) throw new Error('blocked'); return listed.map(name => ({ name, version: 1 })); },
     open(name, version) {
       opened.push([name, version]);
@@ -35,11 +44,15 @@ function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = f
           close: () => {},
           transaction: (storeName, mode) => {
             assert.equal(mode, 'readonly', 'the queue is only ever opened to read its count');
-            return { objectStore: () => ({ count: () => {
-              const counting = {};
-              queueMicrotask(() => { if (countFails) counting.onerror(); else { counting.result = count; counting.onsuccess(); } });
-              return counting;
-            } }) };
+            return { objectStore: () => ({
+              get: refuse('no queued commit is read'), getAll: refuse('no queued commit is read'), openCursor: refuse('no queued commit is read'),
+              put: refuse('nothing is queued'), add: refuse('nothing is queued'), delete: refuse('no queued commit is deleted'), clear: refuse('the queue is not cleared'),
+              count: () => {
+                const counting = {};
+                queueMicrotask(() => { if (countFails) counting.onerror(); else { counting.result = count; counting.onsuccess(); } });
+                return counting;
+              }
+            }) };
           }
         };
         request.onsuccess();
@@ -82,19 +95,28 @@ function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = f
     'and that its fate is undecided, and what removes it');
   assert.match(legacyNotice({ queued: 1, drafts: 2, offline: 0, other: 1 }), /1 unsent commit, 2 drafts, 1 other saved item\./);
 
-  /* ---- Read nothing, delete nothing, and isolated ------------------------------------------- */
-  const source = fs.readFileSync(path.join(root, 'apps/web/src/account/legacy-browser-data.ts'), 'utf8');
-  for (const [pattern, what] of [
-    [/getItem|\.get\(|getAll|openCursor/, 'reads a value'],
-    [/removeItem|deleteDatabase|\.delete\(|\.clear\(|\.put\(|\.add\(|setItem/, 'writes or deletes']
-  ]) assert.doesNotMatch(source, pattern, `the module never ${what}`);
-  const accountFiles = fs.readdirSync(path.join(root, 'apps/web/src/account'))
-    .filter(name => /\.(ts|tsx)$/.test(name) && name !== 'legacy-browser-data.ts');
-  for (const name of accountFiles) {
-    const text = fs.readFileSync(path.join(root, 'apps/web/src/account', name), 'utf8');
-    assert.doesNotMatch(text, /nebulaverse|nv_draft:|nv_offline_repos:|commit-queue|offline-repos|features\/workbench/,
-      `${name} never names the earlier application's stores: the workspace uses none of it`);
+  /* ---- Isolated: lint refuses the earlier stores anywhere else in the account page ------------ */
+  const linter = new Linter({ configType: 'flat', cwd: root });
+  const blocks = ['nebulavisory/typescript', 'nebulavisory/account-isolation'].map(name => config.find(block => block.name === name));
+  assert.ok(blocks.every(Boolean), 'the account page is linted by the blocks named nebulavisory/typescript and nebulavisory/account-isolation');
+  const refused = (code, file) => linter.verify(code, blocks, { filename: path.join(root, file) })
+    .map(message => message.fatal ? `parse: ${message.message}` : message.ruleId)
+    .filter(rule => rule === null || /^parse:|^no-restricted-(imports|syntax)$/.test(rule));
+  /* Specifiers built here, not written whole, so nothing reads this program as depending on them. */
+  const from = (...parts) => `'${parts.join('/')}'`;
+  const earlier = [
+    `import { queueCommit } from ${from('..', 'features', 'workbench', 'commit-queue-store.ts')};\nexport const go = queueCommit;`,
+    "export const draft = 'nv_draft:' + 'o/r';",
+    'export const lists = (scope: string): string => `nv_offline_repos:${scope}`;'
+  ];
+  for (const code of earlier) {
+    assert.equal(refused(code, 'apps/web/src/account/probe.ts').length, 1, `an account file is refused: ${code}`);
+    assert.equal(refused(code, 'apps/web/src/account/Probe.tsx').length, 1, `and so is an account component: ${code}`);
+    assert.deepEqual(refused(code, 'apps/web/src/account/legacy-browser-data.ts'), [], `the counting module alone may name them: ${code}`);
   }
+  assert.deepEqual(refused("export const theme = 'nv_theme';", 'apps/web/src/account/probe.ts'), [], 'what is not the earlier stores is not refused');
+  assert.deepEqual(refused(`import { api } from ${from('..', '..', '..', 'api', 'src', 'server.ts')};\nexport const go = api;`, 'apps/web/src/account/probe.ts').length, 1,
+    'and the page still never imports the server');
 
-  console.log(`legacy browser data tests passed (${accountFiles.length} other account sources isolated)`);
+  console.log('legacy browser data tests passed');
 })().catch(error => { console.error(error); process.exit(1); });

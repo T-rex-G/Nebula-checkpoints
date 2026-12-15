@@ -125,7 +125,10 @@ async function main() {
       const { readOnly, freezeSync, recordsHeld, globalControls } = (await request('/api/safety', { cookie })).body;
       return { readOnly, freezeSync, recordsHeld, globalControls };
     };
-    const write = async cookie => request('/api/repos', { cookie, method: 'POST', csrf: (await request('/api/security/csrf', { cookie })).body.token, body: { name: 'isolation-new' } });
+    /* A write the product still has: the safeguards refuse a change, whatever it is, and the repository creation once tried here is retired (NX-2). */
+    const write = async cookie => request('/api/repo/isolation-fixture/private-notes/signed-snapshot', {
+      cookie, method: 'POST', csrf: (await request('/api/security/csrf', { cookie })).body.token, body: {}
+    });
     const HELD = { readOnly: true, freezeSync: true, recordsHeld: true, globalControls: false };
     const FREE = { readOnly: false, freezeSync: false, recordsHeld: undefined, globalControls: true };
     const signedOut = async (cookie, why) => {

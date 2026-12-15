@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { composedApplication, browser, standInForOutbound, bodyOf } = require('./helpers/composed-application');
 const { disposableDatabase, watchOverlappingQueries } = require('./helpers/disposable-database');
-const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
+const { webhookConnectedBeforeRetirement } = require('./helpers/pre-retirement-webhook');
 const { alphaActorLabel, alphaRetentionPolicy } = require('../apps/api/src/modules/identity-access/index.ts');
 const { version: RELEASE } = require('../package.json');
 
@@ -58,8 +58,7 @@ const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
       return { status: 201, body: { token: INSTALLATION_TOKEN, expires_at: new Date(Date.now() + 3600e3).toISOString() } };
     }],
     ['GET /repos/acme/demo$', { status: 401, body: { message: 'Bad credentials' } }],
-    ['GET /repos/acme/demo/git/ref/heads/main$', { body: { ref: 'refs/heads/main', object: { sha: 'a'.repeat(40), type: 'commit' } } }],
-    ['POST /repos/acme/demo/git/refs$', { status: 201, body: { ref: 'refs/heads/feature', object: { sha: 'a'.repeat(40) } } }],
+    ['GET /repos/acme/demo/contents/\\?ref=main$', { body: [{ name: 'README.md', path: 'README.md', type: 'file', size: 5, sha: 'b'.repeat(40) }] }],
     ['POST /repos/acme/demo/hooks$', (href, options) => {
       const id = 900 + hooks.size;
       hooks.set(id, { config: JSON.parse(options.body).config, deleted: false });
@@ -119,7 +118,8 @@ const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
      * account lifecycle that store. Without an invitation nothing is
      * answered. Redeemed, the tester signs in to GitHub, and the provider
      * session is owned by the tester; a repository the invitation does not
-     * name is refused.
+     * name is refused, and one it names is read. A write the product no
+     * longer has is gone for every repository (NX-2 closure).
      */
     const first = browser(application);
     {
@@ -137,46 +137,29 @@ const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
       );
       assert.deepEqual(owned.rows[0], { bindings: 1, sessions: 1 }, 'and the provider session is the tester\'s own, bound to the identity');
       const csrf = await first.csrf();
-      const elsewhere = await first.request('/api/repo/other/thing/branches', { method: 'POST', body: { name: 'x', from: 'main' }, headers: { 'x-nv-csrf': csrf } });
+      const elsewhere = await first.request('/api/repo/other/thing/tree?ref=main');
       assert.deepEqual([elsewhere.status, (await bodyOf(elsewhere)).code], [403, 'ALPHA_REPOSITORY_NOT_ALLOWED'], 'a repository the invitation does not name is refused');
-      const named = await first.request('/api/repo/acme/demo/branches', { method: 'POST', body: { name: 'feature', from: 'main' }, headers: { 'x-nv-csrf': csrf } });
-      assert.equal(named.status, 200, 'and one it names is worked on');
+      const named = await first.request('/api/repo/acme/demo/tree?ref=main');
+      assert.deepEqual([named.status, (await bodyOf(named)).map(item => item.path)], [200, ['README.md']], 'and one it names is read');
+      const retired = await first.request('/api/repo/acme/demo/branches', { method: 'POST', body: { name: 'feature', from: 'main' }, headers: { 'x-nv-csrf': csrf } });
+      assert.deepEqual([retired.status, (await bodyOf(retired)).code], [410, 'ROUTE_RETIRED'], 'a write the product no longer has is gone, even for a repository the invitation names');
     }
 
     /*
      * ---- What the alpha keeps names the tester by label, never by login ----
      * Replaces the disconnect contract's checks that the composition gave the
-     * repository guards the alpha's flag, that no persistence it composed
-     * kept req.gh.login as an actor, and that it handed the upload scan the
-     * retained actor. The policy decision the write left is the tester's
-     * label's. A file with a malware signature leaves evidence whose hashed
-     * payload names the label, as matching the hash shows. And no column of
-     * any table holds a GitHub login.
+     * repository guards the alpha's flag and that no persistence it composed
+     * kept req.gh.login as an actor. The upload that once left malware
+     * evidence is retired (NX-2), so nothing is scanned or kept for it. The
+     * policy decisions the testers' writes leave are checked after the
+     * disconnects below, which are their writes now. And no column of any
+     * table holds a GitHub login.
      */
     {
-      const testerId = (await client.query("SELECT tester_id FROM nv_alpha_testers WHERE tester_label='first tester'")).rows[0].tester_id;
-      const label = alphaActorLabel({ testerId });
-      const decisions = (await client.query('SELECT actor_login FROM nv_governance_policy_decisions')).rows.map(row => row.actor_login);
-      assert.deepEqual(decisions, [label], 'the write\'s policy decision is recorded under the tester\'s label');
-
       const EICAR = Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*');
-      const before = Date.now();
-      const blocked = await first.request('/api/repo/acme/demo/upload?path=docs%2Fsample.txt&branch=main', { method: 'POST', body: EICAR, headers: { 'x-nv-csrf': await first.csrf() } });
-      const after = Date.now();
-      assert.equal(blocked.status, 422, 'a file with a malware signature is refused');
-      /* Recorded before the refusal was answered: no wait. */
-      const [{ payload_hash: hashed }] = (await client.query("SELECT payload_hash FROM nv_evidence_chain WHERE kind='malware-blocked'")).rows;
-      const named = actor => {
-        for (let at = before; at <= after; at += 1) {
-          const payload = {
-            actor, path: 'docs/sample.txt', size: EICAR.length,
-            matches: [{ engine: 'builtin', rule: 'EICAR_TEST_FILE', severity: 'critical' }], blockedAt: new Date(at).toISOString()
-          };
-          if (hashJson(payload) === hashed) return true;
-        }
-        return false;
-      };
-      assert.deepEqual([named(label), named('octo-0')], [true, false], 'and its evidence names the tester\'s label, not the login');
+      const upload = await first.request('/api/repo/acme/demo/upload?path=docs%2Fsample.txt&branch=main', { method: 'POST', body: EICAR, headers: { 'x-nv-csrf': await first.csrf() } });
+      assert.deepEqual([upload.status, (await bodyOf(upload)).code], [410, 'ROUTE_RETIRED'], 'the upload is a route the product no longer has');
+      assert.equal((await client.query("SELECT count(*)::int AS n FROM nv_evidence_chain WHERE kind='malware-blocked'")).rows[0].n, 0, 'so nothing is scanned or kept for it');
 
       const columns = (await client.query(
         `SELECT table_name, column_name FROM information_schema.columns
@@ -215,21 +198,28 @@ const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
      * that one helper and handed it to the account, alpha and App routes.
      * Signing out, removing the account, disconnecting GitHub and deleting
      * the alpha's data each remove the webhook the tester's live events
-     * registered, inside the mutation gateway, end the provider session and
-     * clear its cookie. The central disconnect made each removal outside the
+     * registered before their route was retired (NX-2), inside the mutation
+     * gateway, end the provider session and clear its cookie. Each removal's
+     * policy decision names the tester's label. The central disconnect made each removal outside the
      * gateway, which refused it: nothing reached GitHub, the webhook stayed
      * there, the cleanup stayed pending and the tester stayed connected.
      */
+    const disconnectedTesters = [];
     for (const [route, body] of [
       ['/api/logout', {}],
       ['/api/accounts/remove', { idx: 0 }],
       ['/api/alpha/providers/disconnect-all', {}],
       ['/api/alpha/delete', { confirm: 'DELETE ALPHA DATA' }]
     ]) {
-      const { page, csrf } = await admitted();
-      const connected = await page.request('/api/repo/acme/demo/live-events/connect', { method: 'POST', body: {}, headers: { 'x-nv-csrf': csrf } });
-      assert.equal(connected.status, 201, 'live events are connected, which registers a webhook on GitHub');
-      const id = [...hooks.keys()].at(-1);
+      const { page, csrf, testerId } = await admitted();
+      disconnectedTesters.push(testerId);
+      const connect = await page.request('/api/repo/acme/demo/live-events/connect', { method: 'POST', body: {}, headers: { 'x-nv-csrf': csrf } });
+      assert.deepEqual([connect.status, (await bodyOf(connect)).code], [410, 'ROUTE_RETIRED'], 'live events are no longer connected');
+      const id = 900 + hooks.size;
+      const [{ identity_key: identityKey }] = (await client.query(
+        'SELECT identity_key FROM nv_alpha_provider_bindings WHERE tester_id=$1 AND disconnected_at IS NULL', [testerId])).rows;
+      const { url } = await webhookConnectedBeforeRetirement(application, client, { owner: 'acme', repo: 'demo', identityKey, providerHookId: id, testerId });
+      hooks.set(id, { config: { url }, deleted: false });
       const from = github.requests.length;
       const events = [];
       console.log = (...line) => events.push(line.join(' '));
@@ -246,6 +236,11 @@ const INSTALLATION_TOKEN = `ghs_${'i'.repeat(36)}`;
       assert.equal((await client.query('SELECT count(*)::int AS n FROM nv_webhooks')).rows[0].n, 0, 'and the server\'s record of the webhook goes');
       const signedOut = await page.request('/api/me');
       assert.equal(signedOut.status, 401, `after ${route}, the provider session is over`);
+    }
+    {
+      const decisions = (await client.query('SELECT DISTINCT actor_login FROM nv_governance_policy_decisions')).rows.map(row => row.actor_login).sort();
+      assert.deepEqual(decisions, disconnectedTesters.map(testerId => alphaActorLabel({ testerId })).sort(),
+        'each removal\'s policy decision is recorded under its tester\'s label');
     }
 
     /*

@@ -151,7 +151,7 @@ function harness(options = {}) {
     ...guards, recovery, dbReady: async () => state.ready, pool, identityKey: acct => `key:${acct.login}`,
     scopedEvidenceKey: (provider, owner, repo, identity) => `${provider}:${owner}/${repo}:${identity}`,
     appendEvidence: safetyDeps.appendEvidence, signatures, retentionCount: 5, safetyOf: safetyDeps.safetyOf,
-    protectedPatternsForReq: () => state.protectedPaths, alphaEnabled: options.alpha === true,
+    protectedPatternsForReq: () => state.protectedPaths, supportsCapability: () => true, alphaEnabled: options.alpha === true,
     savePersistentSafety: safetyDeps.savePersistentSafety, saveSessionSafetyCopy: safetyDeps.saveSessionSafetyCopy,
     sessionsForIdentity: async () => ({ available: true, rows: [{ sid: 's1', current: true }, { sid: 's2', current: false }] }),
     revokeContainedSessions: async (_req, ids) => { calls.push(['revoke', ids]); return ids; },

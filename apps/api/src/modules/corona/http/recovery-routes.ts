@@ -68,6 +68,8 @@ export interface SnapshotDeps extends RecoveryGuards {
   /* The session's safeguards, and the protected patterns that apply to this repository. */
   safetyOf(req: Request): SafetyState;
   protectedPatternsForReq(req: Request): readonly unknown[];
+  /* Whether the deployment serves a feature to this request (the served capability document, ADR-110). */
+  supportsCapability(req: Request, feature: string): boolean;
   readonly alphaEnabled: boolean;
   /* Commits a safety change for the identity, and the session's copy of it. */
   savePersistentSafety(req: Request, patch: unknown): Promise<SafetyState>;
@@ -263,7 +265,10 @@ export function registerSnapshotRoutes(app: Application, deps: SnapshotDeps): vo
       if (actions.length > 50) warnings.push('This preview contains more than 50 branch changes. Split recovery into smaller, reviewed snapshots before restoring.');
       if (deps.protectedPatternsForReq(req).length) warnings.push(`${PRODUCT_NAME} protected-path policies are active. The actual restore remains blocked until those policies are unlocked.`);
       if (deps.safetyOf(req).readOnly) warnings.push(`${PRODUCT_NAME} read-only mode is active. Disable it before restoring branch references.`);
-      const canRestore = !requiresReset && result.comparison.compatible && actions.length > 0 && actions.length <= 50 && !member(result.baseline, 'refsTruncated') && !deps.protectedPatternsForReq(req).length && !deps.safetyOf(req).readOnly;
+      /* While the restore itself is withdrawn (ADR-110), a preview is a reading: it grants nothing a held route would refuse. */
+      const writable = deps.supportsCapability(req, 'recovery.write');
+      if (!writable) warnings.push('Restoring branch references is not available in this release, so this preview grants no restore.');
+      const canRestore = writable && !requiresReset && result.comparison.compatible && actions.length > 0 && actions.length <= 50 && !member(result.baseline, 'refsTruncated') && !deps.protectedPatternsForReq(req).length && !deps.safetyOf(req).readOnly;
       const authorization = canRestore ? recovery.createRestoreAuthorization(targetOf(req, account(req)), actions) : '';
       res.json({
         kind: 'nebulaverse-restore-preview', version: 1, generatedAt: new Date().toISOString(),

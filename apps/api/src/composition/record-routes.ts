@@ -43,7 +43,7 @@ export function registerRepositoryRecords(app: Application, release: Release, se
     ...guarded, mutationContext: access.mutationContext, account: accountOf, fail: sendFailure, gh,
     recovery: core.recovery, dbReady: core.ready, pool: core.pool, identityKey, scopedEvidenceKey,
     appendEvidence: core.evidenceChain.appendEvidence, signatures: settings.snapshotSignatures,
-    retentionCount: env.snapshotRetentionCount, safetyOf, protectedPatternsForReq, alphaEnabled: env.alphaAccess.enabled,
+    retentionCount: env.snapshotRetentionCount, safetyOf, protectedPatternsForReq, supportsCapability: requestSupportsCapability, alphaEnabled: env.alphaAccess.enabled,
     savePersistentSafety: core.safety.savePersistentSafety, saveSessionSafetyCopy: core.safety.saveSessionSafetyCopy,
     sessionsForIdentity: lifecycle.sessionsForIdentity, revokeContainedSessions: lifecycle.revokeContainedSessions,
     closeLiveSessions: core.closeLiveSessions, retainedActor,

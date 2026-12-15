@@ -73,6 +73,8 @@ function fixture(options = {}) {
     scopedEvidenceKey: () => 'evidence', appendEvidence: async () => null,
     signatures: { sign: () => 'synthetic', verify: () => ({ valid: true, keyId: 'fixture' }), activeKeyId: 'fixture' },
     retentionCount: 50, safetyOf: () => ({ readOnly: options.readOnly === true }), protectedPatternsForReq: () => options.protectedPatterns || [],
+    /* The restore itself is served unless the fixture withdraws it, as the release does (ADR-110). */
+    supportsCapability: (_req, feature) => !(feature === 'recovery.write' && options.writeWithdrawn === true),
     alphaEnabled: options.alpha === true,
     savePersistentSafety: async (_req, safety) => { effects.push(['safety-save']); Object.assign(persistedSafety, safety); return safety; },
     saveSessionSafetyCopy: async () => { effects.push(['session-save']); },
@@ -125,12 +127,13 @@ function fixture(options = {}) {
   });
   assert.strictEqual(safePreview.body.canRestore, true, 'create-if-absent recovery remains available');
   /* The same preview while read-only mode is on, or while a path is protected: shown, with the reason, and nothing granted. */
-  for (const [held, pattern] of [[{ readOnly: true }, /read-only mode is active/], [{ protectedPatterns: ['docs/**'] }, /protected-path policies are active/]]) {
+  /* And while the restore itself is withdrawn: no grant, no expiry, and the reason said (C1). */
+  for (const [held, pattern] of [[{ readOnly: true }, /read-only mode is active/], [{ protectedPatterns: ['docs/**'] }, /protected-path policies are active/], [{ writeWithdrawn: true }, /not available in this release, so this preview grants no restore/]]) {
     const guarded = fixture(held);
     const shown = await guarded.call('restore-preview', {
       snapshot: { kind: 'nebulaverse-snapshot', owner: 'alice', repo: 'demo', provider: 'github', refs: [{ name: 'main', sha: A }, { name: 'restored', sha: C }] }
     });
-    assert.deepStrictEqual([shown.status, shown.body.canRestore, shown.body.authorization], [200, false, ''], JSON.stringify(held));
+    assert.deepStrictEqual([shown.status, shown.body.canRestore, shown.body.authorization, shown.body.authorizationExpiresInSeconds], [200, false, '', 0], JSON.stringify(held));
     assert(shown.body.warnings.some(warning => pattern.test(warning)), JSON.stringify(held));
     assert.deepStrictEqual(guarded.effects.filter(([kind, method]) => kind === 'provider' && method !== 'GET'), [], 'a preview writes nothing');
   }

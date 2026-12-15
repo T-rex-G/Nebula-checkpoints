@@ -22,6 +22,7 @@ import { createAccountView } from './account-view.ts';
 import type { AccountState } from './account-flow.ts';
 import { addressWhenClosed, addressWhenOpen } from './workspace-routes.ts';
 import type { WorkspaceShellDeps, WorkspaceShellHandle } from './WorkspaceShell.tsx';
+import { legacyNotice, queuedCommits, storedHoldings } from './legacy-browser-data.ts';
 
 /* Clerk's form drawn in the design system's own tokens, so it follows the page between light and dark. */
 export const CLERK_APPEARANCE = Object.freeze({
@@ -161,8 +162,21 @@ function forgetLegacyIdentity(): void {
   [() => window.sessionStorage, () => window.localStorage].forEach(store => { try { store().removeItem(LEGACY_IDENTITY); } catch { /* a store that cannot be used keeps nothing */ } });
 }
 
+/* What the earlier application left in this browser, counted and said; nothing of it is read, sent or deleted (legacy-browser-data.ts). */
+async function sayLegacyHoldings(): Promise<void> {
+  const note = document.getElementById('acctLegacy');
+  if (!note) return;
+  const area = (read: () => Storage): Storage | null => { try { return read(); } catch { return null; } };
+  const factory = (() => { try { return window.indexedDB; } catch { return undefined; } })();
+  const said = legacyNotice({ queued: await queuedCommits(factory), ...storedHoldings(area(() => window.localStorage)) });
+  if (!said) return;
+  note.textContent = said;
+  note.hidden = false;
+}
+
 async function boot(): Promise<void> {
   forgetLegacyIdentity();
+  void sayLegacyHoldings();
   let retry = () => { window.location.reload(); };
   const view = createAccountView(document, { signOut: () => { void flowSignOut(); }, retry: () => retry() });
   let flowSignOut: () => Promise<void> = async () => {};

@@ -17,12 +17,21 @@
 //! state, kind, purpose or action, a malformed id, a target wider than the
 //! canonical one, a moved epoch or a revocation each refuse, with the reason
 //! named. Nothing grants an authority yet: no asset is connected before NX-4.
+//!
+//! Version 2 also holds the proof to its method (the method must be able to
+//! establish this basis over this kind of asset), to an issuer the deployment
+//! trusts for that method, and to its age; an approval to someone other than
+//! the grantee and the delegator, to this authority and its epoch, and to a
+//! well-formed reference; and a delegation to the delegator's own authority,
+//! checked in full on the same facts and never exceeded.
 
 use crate::session::{Instant, is_lower_uuid};
 use serde::{Deserialize, Serialize};
 
 /// The contract's version.
-pub const ASSET_AUTHORITY_VERSION: u32 = 1;
+pub const ASSET_AUTHORITY_VERSION: u32 = 2;
+
+const HOUR_MICROS: i64 = 3_600_000_000;
 
 /// What kind of thing the asset is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +80,45 @@ pub enum ProofMethod {
     CollectorEnrollment,
 }
 
+/// How long a proof stands before its verifier must read it again.
+#[must_use]
+pub const fn max_proof_age_micros(method: ProofMethod) -> i64 {
+    match method {
+        ProofMethod::ProviderInstallation
+        | ProofMethod::CloudRole
+        | ProofMethod::CollectorEnrollment => 24 * HOUR_MICROS,
+        ProofMethod::DnsTxt | ProofMethod::HttpsWellKnown => 7 * 24 * HOUR_MICROS,
+    }
+}
+
+/// Whether a proof method can establish this basis over this kind of asset. A
+/// delegation is held to its delegator's own authority instead.
+#[must_use]
+pub const fn method_fits(method: ProofMethod, basis: BasisKind, asset: AssetKind) -> bool {
+    let provider = matches!(
+        (method, asset),
+        (ProofMethod::ProviderInstallation, AssetKind::Repository)
+            | (ProofMethod::CloudRole, AssetKind::CloudAccount)
+    );
+    match basis {
+        BasisKind::Delegation => true,
+        BasisKind::ProviderAccess => provider,
+        BasisKind::TechnicalControl => {
+            provider
+                || matches!(
+                    (method, asset),
+                    (
+                        ProofMethod::DnsTxt | ProofMethod::HttpsWellKnown,
+                        AssetKind::Domain | AssetKind::Host
+                    ) | (
+                        ProofMethod::CollectorEnrollment,
+                        AssetKind::Collector | AssetKind::Host
+                    )
+                )
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Proof {
@@ -91,6 +139,7 @@ pub struct Delegation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Basis {
     pub kind: BasisKind,
+    /// For a delegation, the delegator's own proof, unchanged.
     pub proof: Proof,
     /// Present exactly when the basis is a delegation.
     pub delegation: Option<Delegation>,
@@ -139,10 +188,13 @@ pub enum AuthorityState {
     Revoked,
 }
 
-/// A recorded human approval, for actions that need one.
+/// A recorded human approval, for actions that need one. It names the
+/// authority and the epoch it approved, so a moved epoch voids it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Approval {
+    pub authority_id: String,
+    pub epoch: u64,
     pub approver_principal_id: String,
     pub approved_at: i64,
     pub reference: String,
@@ -214,6 +266,22 @@ pub enum Stage {
     PrePublication,
 }
 
+/// An issuer the deployment trusts to vouch for one proof method: server-held
+/// configuration, never a value a request carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedIssuer<'a> {
+    pub method: ProofMethod,
+    pub issuer: &'a str,
+}
+
+/// The delegator's own authority over the same asset, read in the same
+/// snapshot as the delegation, and its epoch as the store holds it now.
+#[derive(Debug, Clone, Copy)]
+pub struct Delegator<'a> {
+    pub authority: &'a AssetAuthority,
+    pub current_epoch: u64,
+}
+
 /// A request to act on an asset, from server-held facts only.
 #[derive(Debug, Clone, Copy)]
 pub struct AssetRequest<'a> {
@@ -228,6 +296,9 @@ pub struct AssetRequest<'a> {
     pub now: Instant,
     /// The authority's epoch as the store holds it now.
     pub current_epoch: u64,
+    pub trusted_issuers: &'a [TrustedIssuer<'a>],
+    /// Present when the authority is a delegation.
+    pub delegator: Option<Delegator<'a>>,
 }
 
 /// Why an asset request is refused.
@@ -247,9 +318,24 @@ pub enum AssetDenial {
     GranteeMismatch,
     PurposeNotGranted,
     ActionNotGranted,
+    /// The proof's method cannot establish this basis over this kind of asset.
+    ProofMethodMismatch,
+    /// No issuer the deployment trusts for the method vouched for the proof.
+    IssuerNotTrusted,
+    /// The proof is older than its method allows; it must be read again.
+    ProofStale,
     DelegationInvalid,
+    /// The delegator's own authority is missing, or would itself be refused.
+    DelegatorRefused,
+    /// The delegation grants more than the delegator holds.
+    DelegationExceedsDelegator,
     ConsentRequired,
     ApprovalRequired,
+    /// The grantee, or the delegator, approved its own use of the authority.
+    SelfApproval,
+    /// The approval names another authority or epoch, a malformed reference,
+    /// or a time outside the authority's life so far.
+    ApprovalInvalid,
 }
 
 /// The answer to an asset request.
@@ -263,6 +349,14 @@ const fn needs_consent(purpose: Purpose, action: Action) -> bool {
     matches!(purpose, Purpose::ActiveAssessment) || matches!(action, Action::Probe)
 }
 
+/// A recorded reference: 1 to 128 of `A-Z a-z 0-9 . _ : -`.
+fn is_reference(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
 fn well_formed(authority: &AssetAuthority) -> bool {
     is_lower_uuid(&authority.authority_id)
         && is_lower_uuid(&authority.workspace_id)
@@ -270,6 +364,7 @@ fn well_formed(authority: &AssetAuthority) -> bool {
         && is_lower_uuid(&authority.grantee.principal_id)
         && !authority.asset.canonical_target.is_empty()
         && !authority.basis.proof.issuer.is_empty()
+        && authority.basis.proof.verified_at <= authority.issued_at
         && authority.issued_at < authority.expires_at
         && authority
             .basis
@@ -280,17 +375,31 @@ fn well_formed(authority: &AssetAuthority) -> bool {
 
 /// The one check: admission, before every action, and before publication.
 #[must_use]
-pub fn evaluate(authority: Option<&AssetAuthority>, request: &AssetRequest<'_>) -> AssetDecision {
+pub fn evaluate<'a>(
+    authority: Option<&'a AssetAuthority>,
+    request: &AssetRequest<'a>,
+) -> AssetDecision {
     match refusal(authority, request) {
         Some(denial) => AssetDecision::Deny(denial),
         None => AssetDecision::Allow(request.stage),
     }
 }
 
-fn refusal(authority: Option<&AssetAuthority>, request: &AssetRequest<'_>) -> Option<AssetDenial> {
+fn refusal<'a>(
+    authority: Option<&'a AssetAuthority>,
+    request: &AssetRequest<'a>,
+) -> Option<AssetDenial> {
     let Some(authority) = authority else {
         return Some(AssetDenial::NoAuthority);
     };
+    standing_refusal(authority, request)
+        .or_else(|| proof_refusal(authority, request))
+        .or_else(|| delegation_refusal(authority, request))
+        .or_else(|| consent_refusal(authority, request))
+}
+
+/// The authority itself: version, facts, state, fence, time, scope and grant.
+fn standing_refusal(authority: &AssetAuthority, request: &AssetRequest<'_>) -> Option<AssetDenial> {
     let now = request.now.micros();
     let checks: [(bool, AssetDenial); 13] = [
         (
@@ -338,315 +447,115 @@ fn refusal(authority: Option<&AssetAuthority>, request: &AssetRequest<'_>) -> Op
             AssetDenial::ActionNotGranted,
         ),
     ];
-    if let Some((_, denial)) = checks.into_iter().find(|(refused, _)| *refused) {
-        return Some(denial);
+    checks
+        .into_iter()
+        .find(|(refused, _)| *refused)
+        .map(|(_, denial)| denial)
+}
+
+/// The proof: a method that fits, an issuer trusted for it, and still fresh.
+fn proof_refusal(authority: &AssetAuthority, request: &AssetRequest<'_>) -> Option<AssetDenial> {
+    let proof = &authority.basis.proof;
+    if !method_fits(proof.method, authority.basis.kind, authority.asset.kind) {
+        return Some(AssetDenial::ProofMethodMismatch);
     }
-    let delegation_valid = match (authority.basis.kind, &authority.basis.delegation) {
-        (BasisKind::Delegation, Some(delegation)) => now < delegation.expires_at,
-        (BasisKind::Delegation, None) | (_, Some(_)) => false,
-        (_, None) => true,
-    };
-    if !delegation_valid {
-        return Some(AssetDenial::DelegationInvalid);
+    if !request
+        .trusted_issuers
+        .iter()
+        .any(|trusted| trusted.method == proof.method && trusted.issuer == proof.issuer)
+    {
+        return Some(AssetDenial::IssuerNotTrusted);
     }
-    if needs_consent(request.purpose, request.action) {
-        if !authority
-            .consent
-            .as_ref()
-            .is_some_and(|consent| now < consent.expires_at && !consent.reference.is_empty())
-        {
-            return Some(AssetDenial::ConsentRequired);
-        }
-        if !authority.approval.as_ref().is_some_and(|approval| {
-            is_lower_uuid(&approval.approver_principal_id) && approval.approved_at <= now
-        }) {
-            return Some(AssetDenial::ApprovalRequired);
-        }
+    if request.now.micros().saturating_sub(proof.verified_at) > max_proof_age_micros(proof.method) {
+        return Some(AssetDenial::ProofStale);
     }
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const WORKSPACE: &str = "7a1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f91";
-    const PRINCIPAL: &str = "6f1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f90";
-    const ASSET: &str = "9c1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f93";
-
-    fn authority() -> AssetAuthority {
-        AssetAuthority {
-            version: 1,
-            authority_id: "ad1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f94".to_owned(),
-            workspace_id: WORKSPACE.to_owned(),
-            asset: AssetRef {
-                asset_id: ASSET.to_owned(),
-                kind: AssetKind::Repository,
-                canonical_target: "github:github.com/repositories/100".to_owned(),
-            },
-            basis: Basis {
-                kind: BasisKind::ProviderAccess,
-                proof: Proof {
-                    method: ProofMethod::ProviderInstallation,
-                    issuer: "github.com".to_owned(),
-                    verified_at: 10,
-                },
-                delegation: None,
-            },
-            grantee: Grantee {
-                principal_id: PRINCIPAL.to_owned(),
-                role: "owner".to_owned(),
-            },
-            purposes: vec![Purpose::StaticAnalysis],
-            actions: vec![Action::ReadContent, Action::RunAnalysis, Action::Publish],
-            issued_at: 100,
-            expires_at: 1_000,
-            epoch: 2,
-            state: AuthorityState::Verified,
-            approval: None,
-            consent: None,
-            revocation: None,
+/// A delegation holds only within the delegator's own authority, which must
+/// pass this same check now, for this same request, on the same proof.
+fn delegation_refusal<'a>(
+    authority: &'a AssetAuthority,
+    request: &AssetRequest<'a>,
+) -> Option<AssetDenial> {
+    let delegation = match (authority.basis.kind, &authority.basis.delegation) {
+        (BasisKind::Delegation, Some(delegation)) => delegation,
+        (BasisKind::Delegation, None) | (_, Some(_)) => {
+            return Some(AssetDenial::DelegationInvalid);
         }
+        (_, None) => return None,
+    };
+    if request.now.micros() >= delegation.expires_at || delegation.expires_at > authority.expires_at
+    {
+        return Some(AssetDenial::DelegationInvalid);
     }
-
-    fn request(stage: Stage) -> AssetRequest<'static> {
-        AssetRequest {
-            stage,
-            workspace_id: WORKSPACE,
-            principal_id: PRINCIPAL,
-            role: "owner",
-            asset_id: ASSET,
-            target: "github:github.com/repositories/100",
-            purpose: Purpose::StaticAnalysis,
-            action: Action::RunAnalysis,
-            now: Instant::from_micros(500),
-            current_epoch: 2,
-        }
+    let Some(delegator) = request.delegator else {
+        return Some(AssetDenial::DelegatorRefused);
+    };
+    let source = delegator.authority;
+    if source.basis.kind == BasisKind::Delegation
+        || source.grantee.principal_id != delegation.from_principal_id
+        || source.basis.proof != authority.basis.proof
+    {
+        return Some(AssetDenial::DelegatorRefused);
     }
-
-    #[test]
-    fn a_verified_authority_allows_its_own_purpose_at_every_stage() {
-        for stage in [Stage::Admission, Stage::PreAction, Stage::PrePublication] {
-            assert_eq!(
-                evaluate(Some(&authority()), &request(stage)),
-                AssetDecision::Allow(stage)
-            );
-        }
+    let as_delegator = AssetRequest {
+        principal_id: &delegation.from_principal_id,
+        role: &source.grantee.role,
+        current_epoch: delegator.current_epoch,
+        delegator: None,
+        ..*request
+    };
+    if refusal(Some(source), &as_delegator).is_some() {
+        return Some(AssetDenial::DelegatorRefused);
     }
-
-    #[test]
-    fn no_authority_is_a_refusal() {
-        assert_eq!(
-            evaluate(None, &request(Stage::Admission)),
-            AssetDecision::Deny(AssetDenial::NoAuthority)
-        );
-    }
-
-    #[test]
-    fn every_fact_out_of_place_refuses_with_its_reason() {
-        type Change = fn(&mut AssetAuthority);
-        let cases: [(Change, AssetDenial); 14] = [
-            (|a| a.version = 2, AssetDenial::VersionUnsupported),
-            (
-                |a| a.workspace_id = "not-a-uuid".to_owned(),
-                AssetDenial::MalformedFacts,
-            ),
-            (|a| a.expires_at = a.issued_at, AssetDenial::MalformedFacts),
-            (
-                |a| {
-                    a.revocation = Some(Revocation {
-                        requested_at: 400,
-                        progress: RevocationProgress::Requested,
-                    });
-                },
-                AssetDenial::Revoked,
-            ),
-            (|a| a.state = AuthorityState::Revoked, AssetDenial::Revoked),
-            (
-                |a| a.state = AuthorityState::Unverified,
-                AssetDenial::NotVerified(AuthorityState::Unverified),
-            ),
-            (
-                |a| a.state = AuthorityState::Unknown,
-                AssetDenial::NotVerified(AuthorityState::Unknown),
-            ),
-            (|a| a.epoch = 1, AssetDenial::Fenced),
-            (|a| a.issued_at = 600, AssetDenial::NotYetValid),
-            (|a| a.expires_at = 500, AssetDenial::Expired),
-            (
-                |a| a.asset.asset_id = "9d1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f95".to_owned(),
-                AssetDenial::AssetMismatch,
-            ),
-            (
-                |a| a.grantee.role = "viewer".to_owned(),
-                AssetDenial::GranteeMismatch,
-            ),
-            (
-                |a| a.purposes = vec![Purpose::Inventory],
-                AssetDenial::PurposeNotGranted,
-            ),
-            (
-                |a| a.actions = vec![Action::ReadMetadata],
-                AssetDenial::ActionNotGranted,
-            ),
-        ];
-        for (change, denial) in cases {
-            let mut changed = authority();
-            change(&mut changed);
-            assert_eq!(
-                evaluate(Some(&changed), &request(Stage::PreAction)),
-                AssetDecision::Deny(denial),
-                "{denial:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_wider_or_sibling_target_is_a_scope_expansion() {
-        for target in [
-            "github:github.com/repositories/1000",
-            "github:github.com/repositories/10",
-            "github:github.com/repositories/100/../101",
-            "",
-        ] {
-            let mut asked = request(Stage::PreAction);
-            asked.target = target;
-            assert_eq!(
-                evaluate(Some(&authority()), &asked),
-                AssetDecision::Deny(AssetDenial::ScopeExpansion)
-            );
-        }
-    }
-
-    #[test]
-    fn another_workspace_or_principal_is_refused() {
-        let mut asked = request(Stage::Admission);
-        asked.workspace_id = "8b1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f92";
-        assert_eq!(
-            evaluate(Some(&authority()), &asked),
-            AssetDecision::Deny(AssetDenial::WorkspaceMismatch)
-        );
-        let mut other = request(Stage::Admission);
-        other.principal_id = "8b1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f92";
-        assert_eq!(
-            evaluate(Some(&authority()), &other),
-            AssetDecision::Deny(AssetDenial::GranteeMismatch)
-        );
-    }
-
-    #[test]
-    fn a_delegation_holds_only_until_its_end_and_only_as_a_delegation() {
-        let mut delegated = authority();
-        delegated.basis.kind = BasisKind::Delegation;
-        assert_eq!(
-            evaluate(Some(&delegated), &request(Stage::PreAction)),
-            AssetDecision::Deny(AssetDenial::DelegationInvalid)
-        );
-        delegated.basis.delegation = Some(Delegation {
-            from_principal_id: "8b1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f92".to_owned(),
-            expires_at: 800,
-        });
-        assert_eq!(
-            evaluate(Some(&delegated), &request(Stage::PreAction)),
-            AssetDecision::Allow(Stage::PreAction)
-        );
-        let mut later = request(Stage::PrePublication);
-        later.now = Instant::from_micros(800);
-        assert_eq!(
-            evaluate(Some(&delegated), &later),
-            AssetDecision::Deny(AssetDenial::DelegationInvalid)
-        );
-        let mut stray = authority();
-        stray.basis.delegation = delegated.basis.delegation;
-        assert_eq!(
-            evaluate(Some(&stray), &request(Stage::PreAction)),
-            AssetDecision::Deny(AssetDenial::DelegationInvalid)
-        );
-    }
-
-    #[test]
-    fn an_active_assessment_needs_consent_and_approval_besides_control() {
-        let mut active = authority();
-        active.purposes.push(Purpose::ActiveAssessment);
-        active.actions.push(Action::Probe);
-        let mut asked = request(Stage::PreAction);
-        asked.purpose = Purpose::ActiveAssessment;
-        asked.action = Action::Probe;
-        assert_eq!(
-            evaluate(Some(&active), &asked),
-            AssetDecision::Deny(AssetDenial::ConsentRequired)
-        );
-        active.consent = Some(Consent {
-            granted_by: "Synthetic Owner Ltd".to_owned(),
-            reference: "consent-0001".to_owned(),
-            expires_at: 900,
-        });
-        assert_eq!(
-            evaluate(Some(&active), &asked),
-            AssetDecision::Deny(AssetDenial::ApprovalRequired)
-        );
-        active.approval = Some(Approval {
-            approver_principal_id: PRINCIPAL.to_owned(),
-            approved_at: 450,
-            reference: "approval-0001".to_owned(),
-        });
-        assert_eq!(
-            evaluate(Some(&active), &asked),
-            AssetDecision::Allow(Stage::PreAction)
-        );
-        asked.now = Instant::from_micros(900);
-        assert_eq!(
-            evaluate(Some(&active), &asked),
-            AssetDecision::Deny(AssetDenial::ConsentRequired)
-        );
-    }
-
-    #[test]
-    fn a_revocation_refuses_whatever_its_progress_and_settles_only_at_cleanup() {
-        for progress in [
-            RevocationProgress::Requested,
-            RevocationProgress::CancellationRequested,
-            RevocationProgress::ExecutionStopped,
-            RevocationProgress::CleanupConfirmed,
-        ] {
-            let mut revoked = authority();
-            revoked.revocation = Some(Revocation {
-                requested_at: 300,
-                progress,
-            });
-            assert_eq!(
-                evaluate(Some(&revoked), &request(Stage::PrePublication)),
-                AssetDecision::Deny(AssetDenial::Revoked)
-            );
-            assert_eq!(
-                revoked
-                    .revocation
-                    .is_some_and(|revocation| revocation.is_settled()),
-                progress == RevocationProgress::CleanupConfirmed
-            );
-        }
-    }
-
-    #[test]
-    fn the_wire_form_refuses_unknown_fields_and_values() {
-        let json = serde_json::to_value(authority());
-        let Ok(mut json) = json else {
-            unreachable!("the fixture serialises");
-        };
-        assert!(
-            serde_json::from_value::<AssetAuthority>(json.clone())
-                .is_ok_and(|back| back == authority())
-        );
-        if let Some(object) = json.as_object_mut() {
-            object.insert("grantAll".to_owned(), serde_json::Value::Bool(true));
-        }
-        assert!(serde_json::from_value::<AssetAuthority>(json).is_err());
-        let Ok(mut unknown) = serde_json::to_value(authority()) else {
-            unreachable!("the fixture serialises");
-        };
-        if let Some(state) = unknown.get_mut("state") {
-            *state = serde_json::Value::String("trusted".to_owned());
-        }
-        assert!(serde_json::from_value::<AssetAuthority>(unknown).is_err());
-    }
+    let within = authority
+        .purposes
+        .iter()
+        .all(|purpose| source.purposes.contains(purpose))
+        && authority
+            .actions
+            .iter()
+            .all(|action| source.actions.contains(action))
+        && source.issued_at <= authority.issued_at
+        && authority.expires_at <= source.expires_at;
+    (!within).then_some(AssetDenial::DelegationExceedsDelegator)
 }
+
+/// Active work: consent to assess, and an independent, bound approval.
+fn consent_refusal(authority: &AssetAuthority, request: &AssetRequest<'_>) -> Option<AssetDenial> {
+    if !needs_consent(request.purpose, request.action) {
+        return None;
+    }
+    let now = request.now.micros();
+    if !authority
+        .consent
+        .as_ref()
+        .is_some_and(|consent| now < consent.expires_at && is_reference(&consent.reference))
+    {
+        return Some(AssetDenial::ConsentRequired);
+    }
+    let Some(approval) = &authority.approval else {
+        return Some(AssetDenial::ApprovalRequired);
+    };
+    let approver = approval.approver_principal_id.as_str();
+    if approver == authority.grantee.principal_id
+        || authority
+            .basis
+            .delegation
+            .as_ref()
+            .is_some_and(|delegation| delegation.from_principal_id == approver)
+    {
+        return Some(AssetDenial::SelfApproval);
+    }
+    let bound = is_lower_uuid(approver)
+        && is_reference(&approval.reference)
+        && approval.authority_id == authority.authority_id
+        && approval.epoch == authority.epoch
+        && authority.issued_at <= approval.approved_at
+        && approval.approved_at <= now;
+    (!bound).then_some(AssetDenial::ApprovalInvalid)
+}
+
+#[cfg(test)]
+mod tests;

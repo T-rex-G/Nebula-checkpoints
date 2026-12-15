@@ -1959,10 +1959,13 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
    - is never cached.
 
    Nothing consumes it.
-6. **Asset authority, designed, not active.** `asset.rs` (version 1) states what NX-4 must prove before any assessment:
+6. **Asset authority, designed, not active.** `asset.rs` (version 2) states what NX-4 must prove before any assessment:
    - the asset, its workspace and grantee;
    - basis, proof method, purposes, actions and validity;
-   - state and fence, delegation, and revocation progress.
+   - state and fence, delegation, and revocation progress;
+   - a proof whose method can establish its basis over that kind of asset, vouched for by an issuer the deployment trusts for that method, and no older than the method allows;
+   - an approval by someone other than the grantee and the delegator, bound to the authority, its epoch and a well-formed reference;
+   - for a delegation, the delegator's own authority, which must pass the same check now and which the delegation never exceeds.
 
    It decides at admission, before each action and before publication. Active assessment and probing need consent and approval. No store supplies these facts, so in service every asset question is refused; only synthetic tests exercise it.
 7. **Edges held by Cargo.** `ci/native-dependency-policy.js` reads `cargo metadata` and enforces three edges: the decision crates reach no driver, runtime, network or HTTP crate; the store reaches no HTTP crate; and nothing depends on the control plane. sqlx is taken only by the store, without its defaults, as PostgreSQL over tokio: no macros, no migrate, no TLS.

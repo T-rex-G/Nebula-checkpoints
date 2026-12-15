@@ -335,9 +335,13 @@ async function slowBackgroundWorkLeavesRequestsTheirConnections() {
   });
   const admin = new Client({ connectionString: ADMIN_URL });
   await admin.connect();
-  /* What this instance holds on the server, and how much of it is a slow read in flight. */
+  /*
+   * What this instance holds on the server, and how much of it is a slow read in flight. Client backends only:
+   * the server's own autovacuum workers visit the database too, and one counted here failed this test in CI
+   * (6 !== 5, the sixth an autovacuum worker, reproduced with autovacuum_naptime = 1s).
+   */
   const held = async () => (await admin.query(`SELECT count(*)::int AS connections, count(*) FILTER (WHERE state = 'active' AND query LIKE 'SELECT pg_sleep%')::int AS slow
-    FROM pg_stat_activity WHERE datname = $1`, [scratch.name])).rows[0];
+    FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'`, [scratch.name])).rows[0];
   const until = async (label, reached) => {
     for (const end = Date.now() + 5000; Date.now() < end;) {
       if (await reached()) return;

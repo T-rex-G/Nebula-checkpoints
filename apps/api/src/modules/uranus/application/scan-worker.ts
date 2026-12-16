@@ -131,11 +131,14 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   };
 }
 
+/* The engine this worker runs, as it declares it at claim and at publication: the broker refuses any other. */
+const DECLARED = Object.freeze({ name: ENGINE.name, version: ENGINE.version, ruleset: ENGINE.ruleset });
+
 /* The publication under the bound: the least severe findings are held back first, and the coverage says so. */
 export function boundPublication(findings: readonly FindingRow[], coverage: ScanCoverage, limit = PUBLICATION_LIMIT_BYTES): { findings: FindingRow[]; coverage: ScanCoverage } {
   const kept = [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
   const size = (rows: readonly FindingRow[], cover: ScanCoverage): number =>
-    Buffer.byteLength(JSON.stringify({ engine: { version: ENGINE.version }, findings: rows, coverage: cover }));
+    Buffer.byteLength(JSON.stringify({ engine: DECLARED, findings: rows, coverage: cover }));
   let held = false;
   while (kept.length && size(kept, coverage) > limit) { kept.pop(); held = true; }
   return { findings: kept, coverage: held ? { ...coverage, complete: false, limits: [...coverage.limits, 'findings_truncated'] } : coverage };
@@ -162,13 +165,14 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
   };
 }
 
-export type RunOutcome = 'idle' | 'published' | 'stopped' | 'failed';
+export type RunOutcome = 'idle' | 'published' | 'stopped' | 'failed' | 'refused';
 
 /* One scan: claim, read through the broker, analyse, publish or end. */
 export async function runOnce(deps: { readonly broker: Broker; readonly worker: string; readonly heartbeatMs?: number; readonly audit?: typeof auditRepository }): Promise<RunOutcome> {
   const { broker, worker } = deps;
-  const claimed = await broker.call('POST', '/internal/scans/v1/claim', null, { worker });
+  const claimed = await broker.call('POST', '/internal/scans/v1/claim', null, { worker, engine: DECLARED });
   if (claimed.status === 204) return 'idle';
+  if (claimed.status === 409) return 'refused';
   if (claimed.status !== 200 || !isObject(claimed.body)) throw new Error(`The broker refused the claim (${claimed.status})`);
   const scanId = String(claimed.body.scanId);
   const lease = String(claimed.body.leaseToken);
@@ -195,7 +199,7 @@ export async function runOnce(deps: { readonly broker: Broker; readonly worker: 
     if (stopped) return 'stopped';
     const coverage = coverageOf(audit, notFollowed);
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
-    const published = await broker.call('POST', `/internal/scans/v1/${scanId}/publish`, lease, { engine: { version: ENGINE.version }, ...bounded });
+    const published = await broker.call('POST', `/internal/scans/v1/${scanId}/publish`, lease, { engine: DECLARED, ...bounded });
     if (published.status === 200) return 'published';
     if (published.status === 409) return 'stopped';
     await end('worker_failed');
@@ -220,10 +224,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const quit = (): void => { running = false; };
   process.once('SIGTERM', quit);
   process.once('SIGINT', quit);
-  console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version }));
+  console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));
   while (running) {
     let outcome: RunOutcome;
     try { outcome = await runOnce({ broker, worker }); } catch { outcome = 'idle'; }
+    // A broker that will not run this engine or ruleset will not change its mind: stop, and say so.
+    if (outcome === 'refused') throw new Error('The broker refused this engine or ruleset');
     if (outcome !== 'idle') console.log(JSON.stringify({ event: 'scan-worker-finished', outcome }));
     if (outcome === 'idle' && running) await new Promise(resolve => setTimeout(resolve, 2000));
   }

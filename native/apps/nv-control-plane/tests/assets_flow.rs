@@ -37,6 +37,14 @@ use common::{
 const CLIENT_SECRET: &str = "sim-client-secret-0123456789";
 const WEBHOOK_SECRET: &str = "sim-webhook-secret-0123456789";
 const WORKER_SECRET: &str = "sim-worker-secret-0123456789-0123456789";
+/// The ruleset digest the test worker declares, as Uranus's ENGINE.ruleset would be.
+const RULESET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A worker's claim, declaring Uranus 3.0.0 and the test ruleset.
+fn claim_body() -> String {
+    json!({ "worker": "test-worker", "engine": { "version": "3.0.0", "ruleset": RULESET } })
+        .to_string()
+}
 
 fn app_key() -> Result<String, Failure> {
     let made = Command::new("openssl")
@@ -1106,12 +1114,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         401
     );
     let claimed = gate
-        .worker(
-            "POST",
-            "/internal/scans/v1/claim",
-            None,
-            r#"{"worker":"test-worker"}"#,
-        )
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
         .await?;
     assert_eq!(claimed.status, 200, "{:?}", claimed.body);
     assert_eq!(
@@ -1182,10 +1185,10 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
-    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
         "limits": ["dependency_advisories_not_checked"] });
     let wrong =
-        json!({ "engine": { "version": "2.0.0" }, "findings": [finding], "coverage": coverage })
+        json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
     assert_eq!(
         gate.worker(
@@ -1199,7 +1202,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         400
     );
     let publication =
-        json!({ "engine": { "version": "3.0.0" }, "findings": [finding], "coverage": coverage })
+        json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
     let done = gate
         .worker(
@@ -1272,14 +1275,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .await?;
     assert_eq!(at(&cancelled.body, &["state"]), &json!("cancelled"));
     assert_eq!(
-        gate.worker(
-            "POST",
-            "/internal/scans/v1/claim",
-            None,
-            r#"{"worker":"test-worker"}"#
-        )
-        .await?
-        .status,
+        gate.worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+            .await?
+            .status,
         204,
         "nothing left to claim"
     );
@@ -1299,12 +1297,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .ok_or("a scan id")?
         .to_owned();
     let claimed = gate
-        .worker(
-            "POST",
-            "/internal/scans/v1/claim",
-            None,
-            r#"{"worker":"test-worker"}"#,
-        )
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
         .await?;
     let lease = at(&claimed.body, &["leaseToken"])
         .as_str()

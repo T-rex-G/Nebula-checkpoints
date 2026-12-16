@@ -21,7 +21,9 @@
 //! default to GitHub's; plain HTTP to a loopback address (the local
 //! simulator) needs `NV_GITHUB_ALLOW_LOOPBACK_HTTP=1` outside production.
 //! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
-//! broker's worker routes (NX-5, ADR-113) to a worker that presents it.
+//! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
+//! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
+//! that declares that Uranus ruleset.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -160,7 +162,24 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
             if secret.len() < 32 {
                 return Err("the scan worker's secret must be at least 32 characters".to_owned());
             }
-            assets.with_worker_secret(&secret)
+            let assets = assets.with_worker_secret(&secret);
+            match variable("NV_SCAN_RULESET_DIGEST")? {
+                Some(pin)
+                    if pin.len() == 64
+                        && pin
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+                {
+                    assets.with_ruleset_pin(&pin)
+                }
+                Some(_) => {
+                    return Err(
+                        "NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters"
+                            .to_owned(),
+                    );
+                }
+                None => assets,
+            }
         }
         None => assets,
     }))

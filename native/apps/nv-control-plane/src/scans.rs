@@ -14,6 +14,8 @@
 //! The worker routes exist only when a worker secret is configured; the
 //! worker presents it (compared by digest) and, per scan, its lease token.
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -23,8 +25,11 @@ use axum::{Json, Router};
 use nv_authority::asset::{Action, Stage};
 use nv_authority::connection::{ScanFacts, ScanVerdict, judge_scan};
 use nv_authority::session::is_lower_uuid;
+use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
-use nv_authority_pg::scans::{Admitted, Budget, Ending, Finding, Step, Verdict};
+use nv_authority_pg::scans::{
+    Admitted, Budget, Ending, Finding, Listing, Reserve, Step, TreeFile, Verdict,
+};
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
 
@@ -91,14 +96,12 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         Ok(who) => who,
         Err(response) => return response,
     };
-    let asset = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("assetId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+    let document = serde_json::from_slice::<Value>(&body).ok();
+    let asset = document
+        .as_ref()
+        .and_then(|value| value.get("assetId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .filter(|id| is_lower_uuid(id));
     let Some(asset) = asset else {
         return refuse(
@@ -108,17 +111,33 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
             &correlation,
         );
     };
-    let key = headers
+    // The request's own key, from its header or its body, so a retry of the
+    // same request is the same scan; a key in either that is not well formed
+    // refuses rather than falling back to a new one.
+    let well_formed = |key: &str| {
+        (8..=128).contains(&key.len())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    };
+    let given = headers
         .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .filter(|key| {
-            (8..=128).contains(&key.len())
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-        })
-        .map(str::to_owned)
-        .or_else(|| codec::random_value(24));
+        .map(|value| value.to_str().unwrap_or_default().to_owned())
+        .or_else(|| {
+            document
+                .as_ref()
+                .and_then(|value| value.get("idempotencyKey"))
+                .map(|value| value.as_str().unwrap_or_default().to_owned())
+        });
+    if given.as_deref().is_some_and(|key| !well_formed(key)) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "SCAN_REQUEST_INVALID",
+            "The request's idempotency key is not well formed.",
+            &correlation,
+        );
+    }
+    let key = given.or_else(|| codec::random_value(24));
     let Some(key) = key else {
         return unavailable(&correlation);
     };
@@ -257,9 +276,45 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         ruleset: "uranus-3.0.0",
         budget: Budget::DEFAULT,
     };
+    // Judged again in the transaction that records the scan: an authority
+    // that moved since it was read above is not queued.
+    let issuer = assets.issuer.clone();
+    let (workspace, principal, asset_id) =
+        (who.workspace.clone(), who.principal.clone(), asset.clone());
+    let (admitted_authority, admitted_epoch) =
+        (found.grant.authority_id.clone(), found.grant.epoch);
+    let judge = move |now: Option<&Authorised>| {
+        let facts = ScanFacts {
+            stage: Stage::Admission,
+            action: Action::RunAnalysis,
+            workspace_id: &workspace,
+            asset_id: &asset_id,
+            requester: &principal,
+            role: Some("owner"),
+            authority: now.map(|found| &found.grant),
+            current_epoch: now.map_or(0, |found| found.current_epoch),
+            admitted_authority: &admitted_authority,
+            admitted_epoch,
+            cancel_requested: false,
+            out_of_time: false,
+            issuer: &issuer,
+            now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
+        };
+        match judge_scan(&facts) {
+            ScanVerdict::Go => Ok(()),
+            ScanVerdict::Fenced(reason) => Err(reason),
+            ScanVerdict::Cancelled | ScanVerdict::OutOfTime => Err("refused"),
+        }
+    };
     match assets
         .store
-        .enqueue_scan(&who.principal, &who.workspace, &admitted, &correlation)
+        .enqueue_scan(
+            &who.principal,
+            &who.workspace,
+            &admitted,
+            judge,
+            &correlation,
+        )
         .await
     {
         Ok(Ok(scan)) => finish(
@@ -425,14 +480,12 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
     if !worker(&assets, &headers) {
         return not_worker(&correlation);
     }
-    let name = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("worker")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+    let document = serde_json::from_slice::<Value>(&body).ok();
+    let name = document
+        .as_ref()
+        .and_then(|value| value.get("worker"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .filter(|name| {
             (1..=64).contains(&name.len())
                 && name
@@ -447,7 +500,37 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
             &correlation,
         );
     };
-    match assets.store.claim_scan(&name, &lease, LEASE_SECONDS).await {
+    // The engine the worker runs: this Uranus version, and a ruleset digest
+    // that every finding it publishes will carry (the pinned one, if any).
+    let engine = document.as_ref().and_then(|value| value.get("engine"));
+    let version = engine
+        .and_then(|e| e.get("version"))
+        .and_then(Value::as_str);
+    let ruleset = engine
+        .and_then(|e| e.get("ruleset"))
+        .and_then(Value::as_str)
+        .filter(|digest| is_digest(digest))
+        .map(str::to_owned);
+    let pinned = |digest: &str| {
+        assets
+            .ruleset_pin
+            .as_deref()
+            .is_none_or(|pin| pin == digest)
+    };
+    let Some(ruleset) = ruleset.filter(|digest| version == Some(ENGINE_VERSION) && pinned(digest))
+    else {
+        return refuse(
+            StatusCode::CONFLICT,
+            "SCAN_ENGINE_REFUSED",
+            "This broker does not run that engine or ruleset.",
+            &correlation,
+        );
+    };
+    match assets
+        .store
+        .claim_scan(&name, &lease, LEASE_SECONDS, &ruleset)
+        .await
+    {
         Ok(Some(claimed)) => finish(
             Json(json!({
                 "scanId": claimed.scan_id,
@@ -462,6 +545,29 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
         Ok(None) => finish(StatusCode::NO_CONTENT.into_response(), &correlation),
         Err(_) => unavailable(&correlation),
     }
+}
+
+/// A Uranus ruleset digest: 64 lowercase hexadecimal characters.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The worker's secret and the scan's lease, before any step is judged.
+fn worker_lease(
+    assets: &Assets,
+    headers: &HeaderMap,
+    scan_id: &str,
+    correlation: &str,
+) -> Result<String, Response> {
+    if !worker(assets, headers) {
+        return Err(not_worker(correlation));
+    }
+    lease_of(headers)
+        .filter(|_| is_lower_uuid(scan_id))
+        .ok_or_else(|| lapsed(correlation))
 }
 
 /// A worker step held to its lease and judged before anything is read.
@@ -519,27 +625,39 @@ async fn heartbeat(
     }
 }
 
-/// The commit's tree as the worker may read it: blobs only; a symbolic link,
-/// a submodule or anything else is listed as skipped with its reason, never
-/// followed.
+/// The commit's tree as the worker may read it, as the broker recorded it the
+/// first time: blobs only; a symbolic link, a submodule or anything else is
+/// listed as skipped with its reason, never followed. Every read of the scan
+/// sees this one tree, and only its blobs are served.
 async fn tree(
     State(assets): State<Assets>,
     headers: HeaderMap,
     Path(scan_id): Path<String>,
 ) -> Response {
     let correlation = mint_correlation_id();
-    let step = match held_step(
-        &assets,
-        &headers,
-        &scan_id,
-        Stage::PreAction,
-        Action::ReadContent,
-        &correlation,
-    )
-    .await
-    {
-        Ok(step) => step,
+    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
+        Ok(lease) => lease,
         Err(response) => return response,
+    };
+    let judge = |issuer: Arc<str>| {
+        move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer)
+    };
+    let recorded = |found: Option<Listing>| {
+        assets.store.record_tree(
+            &scan_id,
+            &lease,
+            LEASE_SECONDS,
+            found,
+            judge(assets.issuer.clone()),
+            &correlation,
+        )
+    };
+    let step = match recorded(None).await {
+        Ok(Ok((_, Verdict::Go, Some(listing)))) => return listed(&listing, &correlation),
+        Ok(Ok((step, Verdict::Go, None))) => step,
+        Ok(Ok((_, Verdict::Stop(_, reason), _))) => return stopped(reason, &correlation),
+        Ok(Err(_)) => return lapsed(&correlation),
+        Err(_) => return unavailable(&correlation),
     };
     let Some(found) = step.authority.as_ref() else {
         return lapsed(&correlation);
@@ -558,38 +676,67 @@ async fn tree(
             .tree(&token, &found.full_name, &step.commit_sha)
             .await
     };
-    match read.await {
-        Ok(tree) => {
-            let mut entries = Vec::new();
-            let mut skipped = Vec::new();
-            for entry in tree.entries {
-                match (entry.kind.as_str(), entry.mode.as_str()) {
-                    ("blob", "100644" | "100755") => entries
-                        .push(json!({ "path": entry.path, "sha": entry.sha, "size": entry.size })),
-                    ("blob", "120000") => {
-                        skipped.push(json!({ "path": entry.path, "reason": "symlink" }));
-                    }
-                    ("commit", _) => {
-                        skipped.push(json!({ "path": entry.path, "reason": "submodule" }));
-                    }
-                    ("tree", _) => {}
-                    _ => skipped.push(json!({ "path": entry.path, "reason": "unsupported_entry" })),
-                }
-            }
-            finish(
-                Json(
-                    json!({ "entries": entries, "skipped": skipped, "truncated": tree.truncated }),
-                )
-                .into_response(),
-                &correlation,
-            )
-        }
-        Err(error) => provider_failure(error, &correlation),
+    let tree = match read.await {
+        Ok(tree) => tree,
+        Err(error) => return provider_failure(error, &correlation),
+    };
+    let files = tree
+        .entries
+        .into_iter()
+        .filter_map(|entry| {
+            let kind = match (entry.kind.as_str(), entry.mode.as_str()) {
+                ("blob", "100644" | "100755") if entry.size.is_some() => "blob",
+                ("blob", "120000") => "symlink",
+                ("commit", _) => "submodule",
+                ("tree", _) => return None,
+                _ => "unsupported_entry",
+            };
+            let blob = kind == "blob";
+            Some(TreeFile {
+                path: entry.path,
+                kind: kind.to_owned(),
+                sha: blob.then_some(entry.sha),
+                size: if blob { entry.size } else { None },
+            })
+        })
+        .collect();
+    match recorded(Some(Listing {
+        files,
+        truncated: tree.truncated,
+    }))
+    .await
+    {
+        Ok(Ok((_, Verdict::Go, Some(listing)))) => listed(&listing, &correlation),
+        Ok(Ok((_, Verdict::Stop(_, reason), _))) => stopped(reason, &correlation),
+        Ok(Ok((_, Verdict::Go, None)) | Err(_)) => lapsed(&correlation),
+        Err(_) => unavailable(&correlation),
     }
 }
 
+fn listed(listing: &Listing, correlation: &str) -> Response {
+    let (blobs, others): (Vec<&TreeFile>, Vec<&TreeFile>) =
+        listing.files.iter().partition(|file| file.kind == "blob");
+    finish(
+        Json(json!({
+            "entries": blobs
+                .iter()
+                .map(|file| json!({ "path": file.path, "sha": file.sha, "size": file.size }))
+                .collect::<Vec<_>>(),
+            "skipped": others
+                .iter()
+                .map(|file| json!({ "path": file.path, "reason": file.kind }))
+                .collect::<Vec<_>>(),
+            "truncated": listing.truncated,
+        }))
+        .into_response(),
+        correlation,
+    )
+}
+
 /// One blob's text, if it is UTF-8 and within the file bound; otherwise what
-/// it is, so the worker can count it as not analysed.
+/// it is, so the worker can count it as not analysed. Only a blob of the
+/// recorded tree is served, and only within the scan's budget, counted by the
+/// broker before it reads.
 async fn blob(
     State(assets): State<Assets>,
     headers: HeaderMap,
@@ -608,25 +755,40 @@ async fn blob(
             &correlation,
         );
     }
-    let step = match held_step(
-        &assets,
-        &headers,
-        &scan_id,
-        Stage::PreAction,
-        Action::ReadContent,
-        &correlation,
-    )
-    .await
-    {
-        Ok(step) => step,
+    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
+        Ok(lease) => lease,
         Err(response) => return response,
+    };
+    let issuer = assets.issuer.clone();
+    let judge = move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer);
+    let file_limit = u64::try_from(FILE_LIMIT_BYTES).unwrap_or(u64::MAX);
+    let step = match assets
+        .store
+        .reserve_blob(
+            &scan_id,
+            &lease,
+            LEASE_SECONDS,
+            &sha,
+            file_limit,
+            judge,
+            &correlation,
+        )
+        .await
+    {
+        Ok(Ok((step, Verdict::Go, Some(Reserve::Granted)))) => step,
+        Ok(Ok((_, Verdict::Go, Some(Reserve::TooLarge)))) => {
+            return finish(
+                Json(json!({ "tooLarge": true })).into_response(),
+                &correlation,
+            );
+        }
+        Ok(Ok((_, Verdict::Stop(_, reason), _))) => return stopped(reason, &correlation),
+        Ok(Ok((_, Verdict::Go, None)) | Err(_)) => return lapsed(&correlation),
+        Err(_) => return unavailable(&correlation),
     };
     let Some(found) = step.authority.as_ref() else {
         return lapsed(&correlation);
     };
-    let limit = usize::try_from(step.budget.bytes)
-        .unwrap_or(FILE_LIMIT_BYTES)
-        .min(FILE_LIMIT_BYTES);
     let read = async {
         let token = assets
             .repository_token(
@@ -638,7 +800,7 @@ async fn blob(
             .await?;
         assets
             .github
-            .blob(&token, &found.full_name, &sha, limit)
+            .blob(&token, &found.full_name, &sha, FILE_LIMIT_BYTES)
             .await
     };
     match read.await {
@@ -655,6 +817,48 @@ async fn blob(
         ),
         Err(error) => provider_failure(error, &correlation),
     }
+}
+
+/// A worker's coverage, well formed: its counts whole and bounded, its flags
+/// true or false, its skipped reasons and limits short names. What it claims
+/// is then held to the broker's own records in the store.
+fn coverage_holds(coverage: &Value) -> bool {
+    let count = |key: &str| {
+        coverage
+            .get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n <= 10_000_000)
+    };
+    let flag = |key: &str| coverage.get(key).is_some_and(Value::is_boolean);
+    let name = |text: &str| {
+        (1..=64).contains(&text.len())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    let skipped = coverage
+        .get("skipped")
+        .and_then(Value::as_object)
+        .is_some_and(|reasons| {
+            reasons.len() <= 64
+                && reasons
+                    .iter()
+                    .all(|(reason, n)| name(reason) && n.as_u64().is_some_and(|n| n <= 10_000_000))
+        });
+    let limits = coverage
+        .get("limits")
+        .and_then(Value::as_array)
+        .is_some_and(|limits| {
+            limits.len() <= 64 && limits.iter().all(|limit| limit.as_str().is_some_and(name))
+        });
+    coverage.is_object()
+        && ["filesInTree", "eligible", "read", "unreadable"]
+            .into_iter()
+            .all(count)
+        && flag("treeTruncated")
+        && flag("complete")
+        && skipped
+        && limits
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -705,15 +909,21 @@ async fn publish(
         .get("engine")
         .and_then(|engine| engine.get("version"))
         .and_then(Value::as_str);
+    let ruleset = document
+        .get("engine")
+        .and_then(|engine| engine.get("ruleset"))
+        .and_then(Value::as_str)
+        .filter(|digest| is_digest(digest))
+        .map(str::to_owned);
     let findings = document
         .get("findings")
         .cloned()
         .and_then(|value| serde_json::from_value::<Vec<Finding>>(value).ok());
     let coverage = document
         .get("coverage")
-        .filter(|value| value.is_object())
+        .filter(|value| coverage_holds(value))
         .cloned();
-    let (Some(findings), Some(coverage)) = (findings, coverage) else {
+    let (Some(findings), Some(coverage), Some(ruleset)) = (findings, coverage, ruleset) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "SCAN_PUBLISH_INVALID",
@@ -736,7 +946,15 @@ async fn publish(
     let judge = move |step: &Step| verdict(step, Stage::PrePublication, Action::Publish, &issuer);
     match assets
         .store
-        .publish_scan(&scan_id, &lease, findings, coverage, judge, &correlation)
+        .publish_scan(
+            &scan_id,
+            &lease,
+            &ruleset,
+            findings,
+            coverage,
+            judge,
+            &correlation,
+        )
         .await
     {
         Ok(Ok(Verdict::Go)) => finish(

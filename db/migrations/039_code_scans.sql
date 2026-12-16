@@ -32,6 +32,17 @@ CREATE TABLE nv_code_scans (
   budget_files integer NOT NULL CHECK (budget_files BETWEEN 1 AND 100000),
   budget_bytes bigint NOT NULL CHECK (budget_bytes BETWEEN 1 AND 1073741824),
   budget_seconds integer NOT NULL CHECK (budget_seconds BETWEEN 1 AND 3600),
+  -- What the broker served, counted by the broker: the budget holds whatever
+  -- the worker does. A file counts once, its listed size against the bytes.
+  files_served integer NOT NULL DEFAULT 0 CHECK (files_served BETWEEN 0 AND budget_files),
+  bytes_served bigint NOT NULL DEFAULT 0 CHECK (bytes_served BETWEEN 0 AND budget_bytes),
+  -- When the broker recorded the commit's tree (nv_code_scan_files), and
+  -- whether GitHub truncated it.
+  listed_at timestamptz,
+  tree_truncated boolean,
+  -- The Uranus ruleset the claiming worker declared (ENGINE.ruleset); the
+  -- publication must name the same one, and every finding carries it.
+  ruleset_digest text CHECK (ruleset_digest ~ '^[0-9a-f]{64}$'),
   requested_at timestamptz NOT NULL DEFAULT now(),
   started_at timestamptz,
   finished_at timestamptz,
@@ -51,6 +62,24 @@ CREATE TABLE nv_code_scans (
 CREATE UNIQUE INDEX nv_code_scans_live_idx ON nv_code_scans(asset_id) WHERE state IN ('queued', 'running');
 CREATE INDEX nv_code_scans_queue_idx ON nv_code_scans(requested_at) WHERE state IN ('queued', 'running');
 CREATE INDEX nv_code_scans_asset_idx ON nv_code_scans(workspace_id, asset_id, requested_at DESC);
+
+-- The commit's tree as the broker read it from GitHub, once per scan: the
+-- only blobs it will serve, and the paths a finding may name. A symbolic
+-- link, a submodule or another entry is kept with its kind and never served.
+CREATE TABLE nv_code_scan_files (
+  scan_id uuid NOT NULL,
+  workspace_id uuid NOT NULL,
+  path text NOT NULL CHECK (length(path) BETWEEN 1 AND 4096),
+  kind text NOT NULL CHECK (kind IN ('blob', 'symlink', 'submodule', 'unsupported_entry')),
+  blob_sha text CHECK (blob_sha ~ '^[0-9a-f]{40}$'),
+  size bigint CHECK (size >= 0),
+  served boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (scan_id, path),
+  FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE,
+  CHECK ((kind = 'blob') = (blob_sha IS NOT NULL AND size IS NOT NULL)),
+  CHECK (kind = 'blob' OR NOT served)
+);
+CREATE INDEX nv_code_scan_files_blob_idx ON nv_code_scan_files(scan_id, blob_sha) WHERE kind = 'blob';
 
 CREATE TABLE nv_code_scan_findings (
   scan_id uuid NOT NULL,
@@ -75,5 +104,7 @@ CREATE TABLE nv_code_scan_findings (
 
 ALTER TABLE nv_code_scans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE nv_code_scan_findings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nv_code_scan_files ENABLE ROW LEVEL SECURITY;
 CREATE POLICY nv_code_scans_scope ON nv_code_scans USING (nv_asset_scope(workspace_id)) WITH CHECK (nv_asset_scope(workspace_id));
 CREATE POLICY nv_code_scan_findings_scope ON nv_code_scan_findings USING (nv_asset_scope(workspace_id)) WITH CHECK (nv_asset_scope(workspace_id));
+CREATE POLICY nv_code_scan_files_scope ON nv_code_scan_files USING (nv_asset_scope(workspace_id)) WITH CHECK (nv_asset_scope(workspace_id));

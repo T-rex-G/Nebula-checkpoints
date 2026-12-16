@@ -6,6 +6,7 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
+const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
 const {
   boundPublication, coverageOf, createBroker, findingRows, runOnce
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
@@ -67,6 +68,10 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
   assert(plain.calls.filter(call => !call.path.endsWith('/claim')).every(call => call.lease === 'lease-token-0123456789abcdef0123456789'), 'every step carries the lease');
   const published = plain.calls.find(call => call.path.endsWith('/publish')).body;
   assert.equal(published.engine.version, '3.0.0', 'Uranus 3.0.0, unchanged');
+  assert.match(RULESET_DIGEST, /^[0-9a-f]{64}$/);
+  assert.equal(published.engine.ruleset, RULESET_DIGEST, 'the publication names the ruleset it ran');
+  assert.deepEqual(plain.calls.find(call => call.path.endsWith('/claim')).body.engine, { name: 'Uranus', version: '3.0.0', ruleset: RULESET_DIGEST },
+    'the claim declares the engine and ruleset the broker binds the scan to');
   assert(published.findings.some(finding => finding.path === 'src/server.js' && ['critical', 'serious'].includes(finding.severity)),
     `a command built from the request is found: ${JSON.stringify(published.findings.map(f => [f.ruleId, f.severity, f.path]))}`);
   for (const finding of published.findings) {
@@ -96,6 +101,10 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
   assert.deepEqual(broken.calls.find(call => call.path.endsWith('/end')).body, { reason: 'engine_error' });
   const idle = { async call() { return { status: 204, body: null }; } };
   assert.equal(await runOnce({ broker: idle, worker: 'test-worker' }), 'idle');
+  /* A broker that will not run this engine or ruleset: refused, and nothing read. */
+  const pinned = { calls: 0, async call() { this.calls += 1; return { status: 409, body: null }; } };
+  assert.equal(await runOnce({ broker: pinned, worker: 'test-worker' }), 'refused');
+  assert.equal(pinned.calls, 1);
 
   /* ---- The publication's bound, and the rows it holds ----------------------------------------- */
   const rows = findingRows([

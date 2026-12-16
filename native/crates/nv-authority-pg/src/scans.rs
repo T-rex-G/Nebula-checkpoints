@@ -111,10 +111,52 @@ pub struct Step {
     /// Whether the scan has run longer than its budget allows.
     pub out_of_time: bool,
     pub budget: Budget,
+    /// The broker's own records of the scan's source.
+    pub served: Served,
+    /// The Uranus ruleset the claiming worker declared.
+    pub ruleset_digest: Option<String>,
     /// The requester's role, when still an active member.
     pub role: Option<String>,
     pub authority: Option<Authorised>,
     pub now: Instant,
+}
+
+/// One entry of the commit's tree as the broker recorded it: a blob it may
+/// serve, or an entry it never follows, with its kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeFile {
+    pub path: String,
+    /// `blob`, `symlink`, `submodule` or `unsupported_entry`.
+    pub kind: String,
+    pub sha: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// The commit's tree as recorded for a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub files: Vec<TreeFile>,
+    pub truncated: bool,
+}
+
+/// What the broker may do for one blob request, by its own records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reserve {
+    /// Read it; its listed size is counted against the budget.
+    Granted,
+    /// Larger than one file may be: not read, not counted.
+    TooLarge,
+}
+
+/// What the broker has recorded of a scan's source, by its own count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Served {
+    pub files: u64,
+    pub bytes: u64,
+    /// Whether the commit's tree is recorded, and whether GitHub truncated it.
+    pub listed: bool,
+    pub tree_truncated: bool,
 }
 
 /// How a worker's step was judged by the caller.
@@ -198,19 +240,28 @@ fn as_i64<T: TryInto<i64>>(value: T) -> Result<i64, sqlx::Error> {
 }
 
 impl AssetStore {
-    /// Records an admitted scan for an owner, once: a scan already live for
-    /// the asset, or one with the same idempotency key, is answered instead.
+    /// Records an admitted scan for an owner, once: the scan an idempotency
+    /// key already names (of this asset; another asset's refuses), or the one
+    /// already live for the asset, is answered instead. Otherwise `judge`
+    /// decides on the asset's authority as it stands in this transaction, so
+    /// nothing admitted under an authority that has since moved is queued; two
+    /// requests at once with one key record one scan.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
-    pub async fn enqueue_scan(
+    #[allow(clippy::too_many_lines)] // one transaction's steps, kept in order where they are read
+    pub async fn enqueue_scan<J>(
         &self,
         principal: &str,
         workspace: &str,
         admitted: &Admitted<'_>,
+        judge: J,
         correlation: &str,
-    ) -> Outcome<ScanView> {
+    ) -> Outcome<ScanView>
+    where
+        J: FnOnce(Option<&Authorised>) -> Result<(), &'static str> + Send + 'static,
+    {
         let owned = (
             principal.to_owned(),
             workspace.to_owned(),
@@ -227,24 +278,38 @@ impl AssetStore {
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (p, w, a, authority, epoch, key, commit, version, ruleset, budget, k) = owned;
-                let existing: Option<String> = sqlx::query_scalar(
-                    "SELECT scan_id::text FROM nv_code_scans
-                      WHERE workspace_id = $1::uuid AND (idempotency_key = $2 OR (asset_id = $3::uuid AND state IN ('queued', 'running')))
-                      ORDER BY requested_at DESC LIMIT 1",
-                )
-                .bind(&w)
-                .bind(&key)
-                .bind(&a)
-                .fetch_optional(&mut *c)
-                .await?;
-                let scan = if let Some(scan) = existing {
+                let existing = earlier(c, &w, &key, &a).await?;
+                let scan = if let Some((scan, asset)) = existing {
+                    if asset != a {
+                        return Ok(Err(Refused::KeyReused));
+                    }
                     scan
                 } else {
-                    let scan: String = sqlx::query_scalar(
+                    let now = match sqlx::query(AUTHORITY).bind(&w).bind(&a).fetch_optional(&mut *c).await? {
+                        Some(found) => Some(authorised(&found)?),
+                        None => None,
+                    };
+                    if let Err(reason) = judge(now.as_ref()) {
+                        sqlx::query(
+                            "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, authority_id, asset_id)
+                             VALUES (gen_random_uuid(), $1::uuid, 'admission', 'deny', $2, $3, $4::uuid, $5::uuid, $6::uuid)",
+                        )
+                        .bind(&w)
+                        .bind(reason)
+                        .bind(&k)
+                        .bind(&p)
+                        .bind(&authority)
+                        .bind(&a)
+                        .execute(&mut *c)
+                        .await?;
+                        return Ok(Err(Refused::AuthorityChanged));
+                    }
+                    let inserted: Option<String> = sqlx::query_scalar(
                         "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key,
                                                    commit_sha, engine, engine_version, ruleset, state, reason, max_attempts,
                                                    budget_files, budget_bytes, budget_seconds)
                          VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, 'uranus', $8, $9, 'queued', 'admitted', $10, $11, $12, $13)
+                         ON CONFLICT DO NOTHING
                          RETURNING scan_id::text",
                     )
                     .bind(&w)
@@ -260,8 +325,24 @@ impl AssetStore {
                     .bind(as_i64(budget.files)?)
                     .bind(as_i64(budget.bytes)?)
                     .bind(as_i64(budget.seconds)?)
-                    .fetch_one(&mut *c)
+                    .fetch_optional(&mut *c)
                     .await?;
+                    // A request at the same time with the same key, or for the
+                    // same asset, recorded its scan first: that one is the answer.
+                    let Some(scan) = inserted else {
+                        return match earlier(c, &w, &key, &a).await? {
+                            Some((scan, asset)) if asset == a => {
+                                let row = sqlx::query(sqlx::AssertSqlSafe(format!("{VIEW} WHERE s.workspace_id = $1::uuid AND s.scan_id = $2::uuid")))
+                                    .bind(&w)
+                                    .bind(&scan)
+                                    .fetch_one(&mut *c)
+                                    .await?;
+                                Ok(Ok(view(&row)?))
+                            }
+                            Some(_) => Ok(Err(Refused::KeyReused)),
+                            None => Err(sqlx::Error::RowNotFound),
+                        };
+                    };
                     sqlx::query(
                         "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, authority_id, asset_id, job_id)
                          VALUES (gen_random_uuid(), $1::uuid, 'admission', 'allow', 'admitted', $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid)",
@@ -447,8 +528,13 @@ impl AssetStore {
         worker: &str,
         lease_token: &str,
         lease_seconds: u32,
+        ruleset_digest: &str,
     ) -> Result<Option<Claimed>, StoreError> {
-        let (worker, token) = (worker.to_owned(), lease_token.to_owned());
+        let (worker, token, ruleset) = (
+            worker.to_owned(),
+            lease_token.to_owned(),
+            ruleset_digest.to_owned(),
+        );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
                 sqlx::query(
@@ -468,7 +554,8 @@ impl AssetStore {
                 let row = sqlx::query(
                     "UPDATE nv_code_scans s
                         SET state = 'running', reason = 'running', attempts = s.attempts + 1, lease_owner = $1, lease_digest = $2,
-                            lease_expires_at = now() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now())
+                            lease_expires_at = now() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now()),
+                            ruleset_digest = $4
                       WHERE s.scan_id = (SELECT scan_id FROM nv_code_scans
                                           WHERE state = 'queued' OR (state = 'running' AND lease_expires_at < now())
                                           ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -477,6 +564,7 @@ impl AssetStore {
                 .bind(&worker)
                 .bind(digest(&token))
                 .bind(f64::from(lease_seconds.clamp(5, 300)))
+                .bind(&ruleset)
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(row) = row else {
@@ -550,10 +638,12 @@ impl AssetStore {
     /// # Errors
     ///
     /// Any [`StoreError`].
+    #[allow(clippy::too_many_arguments)]
     pub async fn publish_scan<J>(
         &self,
         scan_id: &str,
         lease_token: &str,
+        ruleset_digest: &str,
         findings: Vec<Finding>,
         coverage: serde_json::Value,
         judge: J,
@@ -562,10 +652,11 @@ impl AssetStore {
     where
         J: FnOnce(&Step) -> Verdict + Send + 'static,
     {
-        let (id, lease, k) = (
+        let (id, lease, k, declared) = (
             scan_id.to_owned(),
             digest(lease_token),
             correlation.to_owned(),
+            ruleset_digest.to_owned(),
         );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
@@ -578,10 +669,17 @@ impl AssetStore {
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(verdict));
                 }
-                let (version, ruleset): (String, String) = sqlx::query_as("SELECT engine_version, ruleset FROM nv_code_scans WHERE scan_id = $1::uuid")
+                let mut coverage = coverage;
+                if let Some(reason) = contradiction(c, &step, &declared, &findings, &mut coverage).await? {
+                    end(c, &id, Ending::Failed, "publication_invalid").await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                    return Ok(Ok(Verdict::Stop(Ending::Failed, "publication_invalid")));
+                }
+                let version: String = sqlx::query_scalar("SELECT engine_version FROM nv_code_scans WHERE scan_id = $1::uuid")
                     .bind(&id)
                     .fetch_one(&mut *c)
                     .await?;
+                let ruleset = declared;
                 for finding in &findings {
                     sqlx::query(
                         "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
@@ -630,6 +728,94 @@ impl AssetStore {
     }
 }
 
+/// The scan an idempotency key names in the workspace, or else the one live
+/// for the asset: its id and its asset.
+async fn earlier(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    key: &str,
+    asset: &str,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT scan_id::text, asset_id::text FROM nv_code_scans
+          WHERE workspace_id = $1::uuid AND (idempotency_key = $2 OR (asset_id = $3::uuid AND state IN ('queued', 'running')))
+          ORDER BY (idempotency_key = $2) DESC, requested_at DESC LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(key)
+    .bind(asset)
+    .fetch_optional(&mut *c)
+    .await
+}
+
+/// What in a publication the broker's own records contradict, if anything:
+/// another ruleset than the claim declared, a path the commit's tree does not
+/// hold, more files read than were served, a tree said whole that was not.
+/// The broker's numbers are written into the coverage it keeps.
+async fn contradiction(
+    c: &mut sqlx::PgConnection,
+    step: &Step,
+    declared: &str,
+    findings: &[Finding],
+    coverage: &mut serde_json::Value,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    if !step.served.listed {
+        return Ok(Some("tree_not_listed"));
+    }
+    if step.ruleset_digest.as_deref() != Some(declared) {
+        return Ok(Some("ruleset_mismatch"));
+    }
+    let paths: Vec<String> = findings
+        .iter()
+        .filter_map(|finding| finding.path.clone())
+        .collect();
+    let outside: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest($2::text[]) AS named(path)
+          WHERE NOT EXISTS (SELECT 1 FROM nv_code_scan_files f WHERE f.scan_id = $1::uuid AND f.kind = 'blob' AND f.path = named.path)",
+    )
+    .bind(&step.scan_id)
+    .bind(&paths)
+    .fetch_one(&mut *c)
+    .await?;
+    if outside > 0 {
+        return Ok(Some("finding_outside_tree"));
+    }
+    let (blobs, others): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE kind = 'blob'), count(*) FILTER (WHERE kind <> 'blob') FROM nv_code_scan_files WHERE scan_id = $1::uuid",
+    )
+    .bind(&step.scan_id)
+    .fetch_one(&mut *c)
+    .await?;
+    let said = |key: &str| coverage.get(key).cloned();
+    let read = said("read")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(u64::MAX);
+    if read > step.served.files {
+        return Ok(Some("coverage_exceeds_served"));
+    }
+    if said("treeTruncated").and_then(|value| value.as_bool()) != Some(step.served.tree_truncated) {
+        return Ok(Some("coverage_truncation_mismatch"));
+    }
+    let whole = said("complete").and_then(|value| value.as_bool()) == Some(true);
+    if whole && (step.served.tree_truncated || others > 0) {
+        return Ok(Some("coverage_overstated"));
+    }
+    if let Some(fields) = coverage.as_object_mut() {
+        fields.insert(
+            "broker".to_owned(),
+            serde_json::json!({
+                "filesListed": blobs,
+                "entriesNotFollowed": others,
+                "filesServed": step.served.files,
+                "bytesServed": step.served.bytes,
+                "treeTruncated": step.served.tree_truncated,
+                "rulesetDigest": declared,
+            }),
+        );
+    }
+    Ok(None)
+}
+
 /// The scan the lease holds, with its authority and its requester's standing now.
 async fn held(
     c: &mut sqlx::PgConnection,
@@ -639,6 +825,8 @@ async fn held(
     let Some(row) = sqlx::query(
         "SELECT scan_id::text, workspace_id::text, asset_id::text, requested_by::text, authority_id::text, authority_epoch, commit_sha,
                 cancel_requested, budget_files::int8, budget_bytes, budget_seconds::int8, max_attempts::int8,
+                files_served::int8, bytes_served, listed_at IS NOT NULL AS listed, COALESCE(tree_truncated, false) AS tree_truncated,
+                ruleset_digest,
                 now() > started_at + make_interval(secs => budget_seconds) AS out_of_time,
                 (extract(epoch FROM now()) * 1000000)::int8 AS now_micros
            FROM nv_code_scans
@@ -692,6 +880,15 @@ async fn held(
             .try_get::<Option<bool>, _>("out_of_time")?
             .unwrap_or(false),
         budget: budget_of(&row)?,
+        served: Served {
+            files: u64::try_from(row.try_get::<i64, _>("files_served")?)
+                .map_err(|_| sqlx::Error::Decode("a count".into()))?,
+            bytes: u64::try_from(row.try_get::<i64, _>("bytes_served")?)
+                .map_err(|_| sqlx::Error::Decode("a count".into()))?,
+            listed: row.try_get("listed")?,
+            tree_truncated: row.try_get("tree_truncated")?,
+        },
+        ruleset_digest: row.try_get("ruleset_digest")?,
         role,
         authority,
         now: Instant::from_micros(row.try_get("now_micros")?),
@@ -736,6 +933,199 @@ async fn audit_step(
     .bind(&step.scan_id)
     .execute(&mut *c)
     .await?;
+    Ok(())
+}
+
+/// The broker's records of a scan's source.
+impl AssetStore {
+    /// The commit's tree for a worker's step, judged first: recorded from
+    /// `found` the first time (the caller read it from GitHub), then always
+    /// answered from the record, so every read of the scan sees one tree.
+    /// `None` when the tree is not recorded yet and `found` is not given.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn record_tree<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        found: Option<Listing>,
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict, Option<Listing>)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
+        let (id, lease, k) = (
+            scan_id.to_owned(),
+            digest(lease_token),
+            correlation.to_owned(),
+        );
+        self.transact(Scope::System, move |c| {
+            Box::pin(async move {
+                let Some(step) = held(c, &id, &lease).await? else {
+                    return Ok(Err(Refused::Unknown));
+                };
+                let verdict = judge(&step);
+                if let Verdict::Stop(ending, reason) = verdict {
+                    end(c, &id, ending, reason).await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                    return Ok(Ok((step, verdict, None)));
+                }
+                renew(c, &id, renew_seconds).await?;
+                if !step.served.listed {
+                    let Some(found) = found else {
+                        return Ok(Ok((step, verdict, None)));
+                    };
+                    let paths: Vec<String> = found.files.iter().map(|file| file.path.clone()).collect();
+                    let kinds: Vec<String> = found.files.iter().map(|file| file.kind.clone()).collect();
+                    let shas: Vec<Option<String>> = found.files.iter().map(|file| file.sha.clone()).collect();
+                    let sizes = found
+                        .files
+                        .iter()
+                        .map(|file| file.size.map(as_i64).transpose())
+                        .collect::<Result<Vec<Option<i64>>, _>>()?;
+                    sqlx::query(
+                        "INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+                         SELECT $1::uuid, $2::uuid, listed.path, listed.kind, listed.sha, listed.size
+                           FROM unnest($3::text[], $4::text[], $5::text[], $6::int8[]) AS listed(path, kind, sha, size)
+                         ON CONFLICT (scan_id, path) DO NOTHING",
+                    )
+                    .bind(&id)
+                    .bind(&step.workspace_id)
+                    .bind(&paths)
+                    .bind(&kinds)
+                    .bind(&shas)
+                    .bind(&sizes)
+                    .execute(&mut *c)
+                    .await?;
+                    sqlx::query("UPDATE nv_code_scans SET listed_at = now(), tree_truncated = $2 WHERE scan_id = $1::uuid AND listed_at IS NULL")
+                        .bind(&id)
+                        .bind(found.truncated)
+                        .execute(&mut *c)
+                        .await?;
+                    audit_step(c, &step, "record", "tree_listed", &k).await?;
+                }
+                let rows = sqlx::query("SELECT path, kind, blob_sha, size FROM nv_code_scan_files WHERE scan_id = $1::uuid ORDER BY path")
+                    .bind(&id)
+                    .fetch_all(&mut *c)
+                    .await?;
+                let mut files = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    files.push(TreeFile {
+                        path: row.try_get("path")?,
+                        kind: row.try_get("kind")?,
+                        sha: row.try_get("blob_sha")?,
+                        size: row
+                            .try_get::<Option<i64>, _>("size")?
+                            .map(u64::try_from)
+                            .transpose()
+                            .map_err(|_| sqlx::Error::Decode("a size".into()))?,
+                    });
+                }
+                let truncated: bool = sqlx::query_scalar("SELECT COALESCE(tree_truncated, false) FROM nv_code_scans WHERE scan_id = $1::uuid")
+                    .bind(&id)
+                    .fetch_one(&mut *c)
+                    .await?;
+                Ok(Ok((step, verdict, Some(Listing { files, truncated }))))
+            })
+        })
+        .await
+    }
+
+    /// A blob for a worker's step, judged first: only one the recorded tree
+    /// lists, and only within the scan's budget, counted by its listed size
+    /// before it is read. A blob outside the tree, or past the budget, ends
+    /// the scan.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_blob<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        blob_sha: &str,
+        file_limit: u64,
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict, Option<Reserve>)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
+        let (id, lease, k, sha) = (
+            scan_id.to_owned(),
+            digest(lease_token),
+            correlation.to_owned(),
+            blob_sha.to_owned(),
+        );
+        self.transact(Scope::System, move |c| {
+            Box::pin(async move {
+                let Some(step) = held(c, &id, &lease).await? else {
+                    return Ok(Err(Refused::Unknown));
+                };
+                let mut verdict = judge(&step);
+                if verdict == Verdict::Go {
+                    let file: Option<(i64, bool)> = sqlx::query_as(
+                        "SELECT size, served FROM nv_code_scan_files WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2 LIMIT 1",
+                    )
+                    .bind(&id)
+                    .bind(&sha)
+                    .fetch_optional(&mut *c)
+                    .await?;
+                    let Some((size, served)) = file else {
+                        verdict = Verdict::Stop(Ending::Failed, "outside_tree");
+                        end(c, &id, Ending::Failed, "outside_tree").await?;
+                        audit_step(c, &step, "deny", "outside_tree", &k).await?;
+                        return Ok(Ok((step, verdict, None)));
+                    };
+                    let size = u64::try_from(size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
+                    renew(c, &id, renew_seconds).await?;
+                    if size > file_limit {
+                        return Ok(Ok((step, verdict, Some(Reserve::TooLarge))));
+                    }
+                    let files = step.served.files.saturating_add(u64::from(!served));
+                    let bytes = step.served.bytes.saturating_add(size);
+                    if files > u64::from(step.budget.files) || bytes > step.budget.bytes {
+                        verdict = Verdict::Stop(Ending::Failed, "budget_exceeded");
+                        end(c, &id, Ending::Failed, "budget_exceeded").await?;
+                        audit_step(c, &step, "deny", "budget_exceeded", &k).await?;
+                        return Ok(Ok((step, verdict, None)));
+                    }
+                    sqlx::query("UPDATE nv_code_scan_files SET served = true WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2")
+                        .bind(&id)
+                        .bind(&sha)
+                        .execute(&mut *c)
+                        .await?;
+                    sqlx::query("UPDATE nv_code_scans SET files_served = $2, bytes_served = $3 WHERE scan_id = $1::uuid")
+                        .bind(&id)
+                        .bind(as_i64(files)?)
+                        .bind(as_i64(bytes)?)
+                        .execute(&mut *c)
+                        .await?;
+                    return Ok(Ok((step, verdict, Some(Reserve::Granted))));
+                }
+                if let Verdict::Stop(ending, reason) = verdict {
+                    end(c, &id, ending, reason).await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                }
+                Ok(Ok((step, verdict, None)))
+            })
+        })
+        .await
+    }
+}
+
+async fn renew(c: &mut sqlx::PgConnection, scan_id: &str, seconds: u32) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = now() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
+        .bind(scan_id)
+        .bind(f64::from(seconds.clamp(5, 300)))
+        .execute(&mut *c)
+        .await?;
     Ok(())
 }
 

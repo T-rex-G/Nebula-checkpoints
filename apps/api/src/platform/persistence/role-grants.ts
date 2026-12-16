@@ -61,7 +61,8 @@ export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[
   nv_asset_audit: Object.freeze([]),
   /* The code security scans (039, ADR-113): the asset store's too. */
   nv_code_scans: Object.freeze([]),
-  nv_code_scan_findings: Object.freeze([])
+  nv_code_scan_findings: Object.freeze([]),
+  nv_code_scan_files: Object.freeze([])
 });
 
 export interface RuntimeRoleNames {

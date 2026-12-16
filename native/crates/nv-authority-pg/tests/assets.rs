@@ -17,6 +17,7 @@ use nv_authority::session::Instant;
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
+use nv_authority_pg::scans::{Admitted, Budget, Finding, Listing, Reserve, TreeFile, Verdict};
 use nv_authority_pg::{Limits, RoleProblem, StoreError};
 use sqlx::{AssertSqlSafe, Connection};
 
@@ -719,6 +720,430 @@ async fn a_stale_verification_never_restores_what_was_revoked_or_fenced() -> Out
     .await?;
     owner.close().await?;
     assert_eq!(live, 0, "no live authority under a revoked connection");
+    scratch.drop().await
+}
+
+/// The broker's own records hold a scan, whatever its worker does: the
+/// admission is judged on the authority as it stands when the scan is
+/// recorded; one key is one scan, however many ask at once, and never
+/// another repository's; only blobs of the recorded tree are served, within
+/// the budget it counts itself; and a publication is held to that tree, to
+/// what was served and to the ruleset the claim declared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
+    const COMMIT: &str = "1111111111111111111111111111111111111111";
+    const RULESET: &str = "abababababababababababababababababababababababababababababababab";
+    let (a_sha, b_sha) = ("a".repeat(40), "b".repeat(40));
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let alice = account(&mut owner).await?;
+    owner.close().await?;
+    let issuer = issuer_id(APP);
+    store
+        .bind(
+            &alice.principal,
+            &alice.workspace,
+            &issuer,
+            seen(
+                ConnectionState::Verified,
+                "verified",
+                READ_ONLY,
+                Some(&[101, 102]),
+            ),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let overview = store
+        .overview(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let assets: Vec<String> = overview
+        .repositories
+        .iter()
+        .map(|one| one.asset_id.clone())
+        .collect();
+    let (alpha, beta) = (
+        assets.first().ok_or("alpha")?.clone(),
+        assets.get(1).ok_or("beta")?.clone(),
+    );
+    for asset in [&alpha, &beta] {
+        store
+            .select(&alice.principal, &alice.workspace, asset, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+    }
+    let found = store
+        .authority(
+            Some((&alice.principal, &alice.workspace)),
+            &alice.workspace,
+            &alpha,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .ok_or("an authority")?;
+    let generous = Budget {
+        files: 100,
+        bytes: 1_000_000,
+        seconds: 600,
+        attempts: 3,
+    };
+    let enqueue = |asset: String, key: String, budget: Budget, allowed: bool| {
+        let (store, alice, authority_id, epoch) = (
+            store.clone(),
+            alice.clone(),
+            found.grant.authority_id.clone(),
+            found.grant.epoch,
+        );
+        async move {
+            let request = Admitted {
+                asset_id: &asset,
+                authority_id: &authority_id,
+                authority_epoch: epoch,
+                idempotency_key: &key,
+                commit_sha: COMMIT,
+                engine_version: "3.0.0",
+                ruleset: "uranus-3.0.0",
+                budget,
+            };
+            let judge = move |now: Option<&Authorised>| {
+                if allowed && now.is_some() {
+                    Ok(())
+                } else {
+                    Err("authority_changed")
+                }
+            };
+            store
+                .enqueue_scan(
+                    &alice.principal,
+                    &alice.workspace,
+                    &request,
+                    judge,
+                    CORRELATION,
+                )
+                .await
+        }
+    };
+    let go = |_: &nv_authority_pg::scans::Step| Verdict::Go;
+    let listing = || Listing {
+        files: vec![
+            TreeFile {
+                path: "a.js".to_owned(),
+                kind: "blob".to_owned(),
+                sha: Some("a".repeat(40)),
+                size: Some(6),
+            },
+            TreeFile {
+                path: "b.js".to_owned(),
+                kind: "blob".to_owned(),
+                sha: Some("b".repeat(40)),
+                size: Some(6),
+            },
+            TreeFile {
+                path: "link".to_owned(),
+                kind: "symlink".to_owned(),
+                sha: None,
+                size: None,
+            },
+        ],
+        truncated: false,
+    };
+    let state = |scan: String| {
+        let (store, alice) = (store.clone(), alice.clone());
+        async move {
+            let (view, findings, coverage) = store
+                .scan(&alice.principal, &alice.workspace, &scan)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            Ok::<_, Failure>((view.state, view.reason, findings, coverage))
+        }
+    };
+    // Each scenario on a scan of its own: queued, then claimed by a worker
+    // that declares the ruleset.
+    let fresh = |key: &'static str, budget: Budget| {
+        let (store, alpha) = (store.clone(), alpha.clone());
+        async move {
+            let scan = enqueue(alpha, key.to_owned(), budget, true)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            let lease = format!("lease-{key}-0123456789abcdef0123456789");
+            let claimed = store
+                .claim_scan("store-test", &lease, 60, RULESET)
+                .await
+                .map_err(fail)?
+                .ok_or("a claim")?;
+            assert_eq!(claimed.scan_id, scan.scan_id);
+            Ok::<_, Failure>((scan.scan_id, lease))
+        }
+    };
+
+    // An authority that moved before the scan is recorded: refused, nothing queued.
+    assert_eq!(
+        enqueue(alpha.clone(), "moved-0001".to_owned(), generous, false).await,
+        Ok(Err(Refused::AuthorityChanged))
+    );
+    // Two requests with one key at once: one scan. The key on another repository: refused.
+    let (first, second) = tokio::join!(
+        enqueue(alpha.clone(), "together-0001".to_owned(), generous, true),
+        enqueue(alpha.clone(), "together-0001".to_owned(), generous, true),
+    );
+    let (first, second) = (
+        first.map_err(fail)?.map_err(fail)?,
+        second.map_err(fail)?.map_err(fail)?,
+    );
+    assert_eq!(first.scan_id, second.scan_id, "one key, one scan");
+    assert_eq!(
+        enqueue(beta.clone(), "together-0001".to_owned(), generous, true).await,
+        Ok(Err(Refused::KeyReused))
+    );
+    let mut owner = scratch.owner().await?;
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_code_scans")
+        .fetch_one(&mut owner)
+        .await?;
+    owner.close().await?;
+    assert_eq!(queued, 1, "nothing else was recorded");
+    let lease = "lease-together-0123456789abcdef0123456789";
+    let claimed = store
+        .claim_scan("store-test", lease, 60, RULESET)
+        .await
+        .map_err(fail)?
+        .ok_or("a claim")?;
+    assert_eq!(claimed.scan_id, first.scan_id);
+
+    // A blob before the tree is recorded is outside it: the scan ends.
+    let (_, verdict, granted) = store
+        .reserve_blob(&first.scan_id, lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        (verdict, granted),
+        (
+            Verdict::Stop(nv_authority_pg::scans::Ending::Failed, "outside_tree"),
+            None
+        )
+    );
+    assert_eq!(state(first.scan_id.clone()).await?.1, "outside_tree");
+
+    // The tree is recorded once; a later listing changes nothing.
+    let (scan, lease) = fresh(
+        "tree-0001",
+        Budget {
+            files: 1,
+            ..generous
+        },
+    )
+    .await?;
+    let (_, _, recorded) = store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(recorded.ok_or("a listing")?.files.len(), 3);
+    let other = Listing {
+        files: vec![TreeFile {
+            path: "evil.js".to_owned(),
+            kind: "blob".to_owned(),
+            sha: Some("c".repeat(40)),
+            size: Some(1),
+        }],
+        truncated: true,
+    };
+    let (_, _, again) = store
+        .record_tree(&scan, &lease, 60, Some(other), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let again = again.ok_or("a listing")?;
+    assert_eq!(
+        (again.files.len(), again.truncated),
+        (3, false),
+        "the first record stands"
+    );
+    // A blob of the tree, once; a second file is past a one-file budget.
+    let (_, verdict, granted) = store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!((verdict, granted), (Verdict::Go, Some(Reserve::Granted)));
+    let (_, verdict, _) = store
+        .reserve_blob(&scan, &lease, 60, &b_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Stop(nv_authority_pg::scans::Ending::Failed, "budget_exceeded")
+    );
+    assert_eq!(state(scan.clone()).await?.1, "budget_exceeded");
+
+    // Bytes too: the same file read twice counts its size twice.
+    let (scan, lease) = fresh(
+        "bytes-0001",
+        Budget {
+            bytes: 10,
+            ..generous
+        },
+    )
+    .await?;
+    store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, verdict, _) = store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go);
+    let (_, verdict, _) = store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Stop(nv_authority_pg::scans::Ending::Failed, "budget_exceeded")
+    );
+    // A file larger than one read may be is neither served nor counted.
+    let (scan, lease) = fresh("large-0001", generous).await?;
+    store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, verdict, granted) = store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 5, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!((verdict, granted), (Verdict::Go, Some(Reserve::TooLarge)));
+    // A blob not in the tree ends the scan.
+    let (_, verdict, _) = store
+        .reserve_blob(&scan, &lease, 60, &"c".repeat(40), 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Stop(nv_authority_pg::scans::Ending::Failed, "outside_tree")
+    );
+
+    // Publications the broker's records contradict.
+    let finding = |path: &str| Finding {
+        finding_id: "f1".to_owned(),
+        rule_id: "SEC-011".to_owned(),
+        category: "injection".to_owned(),
+        severity: "critical".to_owned(),
+        verdict: "confirmed".to_owned(),
+        title: "t".to_owned(),
+        why: String::new(),
+        fix: String::new(),
+        path: Some(path.to_owned()),
+        line: Some(1),
+    };
+    let coverage = |read: u64, complete: bool| {
+        serde_json::json!({
+            "filesInTree": 2, "eligible": 2, "read": read, "unreadable": 0, "skipped": {}, "treeTruncated": false,
+            "complete": complete, "limits": []
+        })
+    };
+    for (key, ruleset, path, cover) in [
+        ("outside-0001", RULESET, "z.js", coverage(1, false)),
+        ("overread-0001", RULESET, "a.js", coverage(2, false)),
+        ("overstated-0001", RULESET, "a.js", coverage(1, true)),
+        (
+            "ruleset-0001",
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "a.js",
+            coverage(1, false),
+        ),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        store
+            .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        store
+            .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                ruleset,
+                vec![finding(path)],
+                cover,
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(
+            verdict,
+            Verdict::Stop(
+                nv_authority_pg::scans::Ending::Failed,
+                "publication_invalid"
+            ),
+            "{key}"
+        );
+        let (state, reason, findings, _) = state(scan).await?;
+        assert_eq!(
+            (state.as_str(), reason.as_str(), findings.len()),
+            ("failed", "publication_invalid", 0),
+            "{key}"
+        );
+    }
+    // One that holds lands, with the broker's own numbers beside the worker's.
+    let (scan, lease) = fresh("holds-0001", generous).await?;
+    store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let verdict = store
+        .publish_scan(
+            &scan,
+            &lease,
+            RULESET,
+            vec![finding("a.js")],
+            coverage(1, false),
+            go,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go);
+    let (state, _, findings, coverage) = state(scan).await?;
+    assert_eq!((state.as_str(), findings.len()), ("succeeded", 1));
+    let broker = coverage
+        .as_ref()
+        .and_then(|value| value.get("broker"))
+        .cloned()
+        .ok_or("the broker's numbers")?;
+    assert_eq!(
+        broker,
+        serde_json::json!({ "filesListed": 2, "entriesNotFollowed": 1, "filesServed": 1, "bytesServed": 6, "treeTruncated": false, "rulesetDigest": RULESET })
+    );
     scratch.drop().await
 }
 

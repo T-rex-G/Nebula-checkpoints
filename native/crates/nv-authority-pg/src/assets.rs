@@ -96,6 +96,11 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_scan_files",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
     ],
 };
 
@@ -130,6 +135,10 @@ pub enum Refused {
     NotListed,
     /// The connection changed while GitHub was asked: ask again.
     Changed,
+    /// An idempotency key already names a scan of another asset.
+    KeyReused,
+    /// The authority a scan was admitted under is no longer the asset's.
+    AuthorityChanged,
 }
 
 impl Refused {
@@ -144,6 +153,8 @@ impl Refused {
             Self::ProofStale => "proof_stale",
             Self::NotListed => "repository_not_listed",
             Self::Changed => "connection_changed",
+            Self::KeyReused => "idempotency_key_reused",
+            Self::AuthorityChanged => "authority_changed",
         }
     }
 }

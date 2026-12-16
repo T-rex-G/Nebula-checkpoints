@@ -65,6 +65,8 @@ pub struct Assets {
     tokens: Arc<Mutex<HashMap<TokenKey, nv_github::InstallationToken>>>,
     /// The digest of the secret a scan worker presents; no worker routes without it.
     pub(crate) worker_digest: Option<Arc<str>>,
+    /// The Uranus ruleset digest a worker must declare, when the deployment pins one.
+    pub(crate) ruleset_pin: Option<Arc<str>>,
 }
 
 impl Assets {
@@ -86,7 +88,15 @@ impl Assets {
             issuer,
             tokens: Arc::default(),
             worker_digest: None,
+            ruleset_pin: None,
         }
+    }
+
+    /// Admits only workers that declare this Uranus ruleset digest (ADR-113).
+    #[must_use]
+    pub fn with_ruleset_pin(mut self, digest: &str) -> Self {
+        self.ruleset_pin = Some(digest.into());
+        self
     }
 
     /// Lets scan workers that present `secret` reach the broker (ADR-113).
@@ -214,6 +224,16 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             StatusCode::CONFLICT,
             "ASSET_CHANGED",
             "The connection changed while GitHub was asked. Verify it again.",
+        ),
+        Refused::KeyReused => (
+            StatusCode::CONFLICT,
+            "SCAN_KEY_REUSED",
+            "That request's key already names a scan of another repository.",
+        ),
+        Refused::AuthorityChanged => (
+            StatusCode::CONFLICT,
+            "SCAN_REFUSED",
+            "The repository's authority changed while the scan was requested. Ask again.",
         ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,

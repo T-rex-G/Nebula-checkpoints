@@ -569,3 +569,62 @@ A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here
 6. Gates before hosted use, none met here: TLS to the database with A6/A7 enforced; the staging webhook decision (12.5); G1b (real Clerk sign-in) and the real-device checks; B8.
 7. Live G2: one bounded verification on an owner-approved synthetic repository of your personal GitHub account (an organization's installation is refused), only after items 2–5 and your confirmation.
 8. Remove the GitHub-side webhooks made before retirement (11.7 item 8) when the GitHub profile retires.
+
+## 13. Capabilities against the asset-centric architecture
+
+- **Recorded:** 2026-12-16, at `cf263249`. The ledger's `capabilities` array holds 40 rows, one per capability of the seven engines. Each row gives the location, the current behaviour, whether it needs the GitHub session, the disposition, the target boundary and the rationale. `test/nx0-ledger.test.js` holds them.
+- **New disposition:** `replace`. The capability is kept but re-implemented on the native asset path: the asset authority, the broker and workspace-keyed rows. Surface rows keep the four dispositions of §2.
+- **Counts:** 8 retain, 8 refactor, 9 replace, 4 retire, 11 defer. 25 rows need the GitHub session today; none of them is retained as it is.
+- **Not authority:** nothing is activated. Every row reads `not active`. The TypeScript server stays the deployed authority (§12).
+
+Target boundaries use `asset.rs` v2 terms: kind · purpose · actions · stages. "All stages" means admission, pre-action and pre-publication.
+
+| Engine | Capability | Disposition | Target boundary (next milestone) |
+|---|---|---|---|
+| Uranus | Analysis engine, Uranus 3.0.0 | retain | repository · static-analysis · run-analysis · pre-action, in the scan worker |
+| Uranus | Audit read with the session's token | replace | repository · static-analysis · read-metadata, read-content, run-analysis, publish · all stages: scan job and broker (ADR-113) |
+| Uranus | Dependency advisories, licences, exploit intelligence | defer | repository · static-analysis · run-analysis · pre-action; lookup outside the worker |
+| Uranus | Audit watch | defer | repository · monitoring · run-analysis, publish · all stages |
+| Uranus | Kept history, clocks, metrics | replace | repository · static-analysis · publish · pre-publication (039 rows) |
+| Uranus | Triage decisions | refactor | repository · static-analysis · publish · pre-publication; keyed by workspace and asset |
+| Uranus | Merge gate | retire | none: the governed merge retires |
+| Quasar | Secret detection and fingerprints | retain | repository · static-analysis · run-analysis · pre-action, inside Uranus |
+| Quasar | Tree, blob and archive scan with the session's token | replace | repository · static-analysis · read-metadata, read-content, run-analysis, publish · all stages |
+| Quasar | History scan | replace | repository · static-analysis · read-content, run-analysis, publish · all stages; broker history read not built |
+| Quasar | Credential liveness check | defer | cloud-account (to confirm) · active-assessment · probe · admission, pre-action; consent and approval |
+| Quasar | Supabase readability probe | defer | host · active-assessment · probe · admission, pre-action; consent and approval |
+| Quasar | Findings, verifications, accepted risk | refactor | repository · static-analysis · publish · pre-publication |
+| Pulsar | Per-repository hook creation | retire | none |
+| Pulsar | Per-repository webhook intake | retire | none: the App-level webhook replaces it (ADR-112 §6) |
+| Pulsar | Event normalization and risk | refactor | repository · monitoring · read-metadata, publish · admission, pre-publication |
+| Pulsar | Live stream hub | retain | repository · monitoring · publish · pre-publication |
+| Pulsar | Activity feed | replace | repository · inventory · read-metadata · admission, pre-action; pull requests and issues need a wider manifest |
+| Kepler | Evaluation, simulation, control mapping | retain | unchanged; acts on no asset |
+| Kepler | Policy lifecycle, exceptions, audit chain | refactor | repository; rows keyed by workspace and asset |
+| Kepler | Role from the GitHub collaborator permission | replace | repository · the authority's grantee and role · all stages |
+| Kepler | Enforcement engine | refactor | repository · all stages; actions on rows this server owns |
+| Kepler | Templates and repository baseline | replace | repository · inventory · read-metadata · admission, pre-action |
+| Kepler | Signed outbound governance webhooks | retain | unchanged |
+| Kepler | Signed evidence exports | refactor | repository · publish · pre-publication |
+| Kepler | Repository audit policy file | retain | repository · static-analysis · read-content · pre-action |
+| Corona | Evidence ledger | retain | unchanged |
+| Corona | Evidence chain key (repository and identity) | refactor | repository · publish · pre-publication; workspace and asset key |
+| Corona | Snapshot and emergency manifest read | replace | repository · inventory · read-metadata, read-content · all stages |
+| Corona | Snapshot signatures and comparison | retain | unchanged |
+| Corona | Restore, reset, reference restore | defer | none in `asset.rs` v2, which has no write action; consent and approval |
+| Corona | Write containment | defer | decided with restore |
+| Corona | Access surface | defer | repository · inventory · read-metadata · admission, pre-action; needs a wider manifest |
+| Parallax | Deployed-site check | defer | domain · active-assessment · probe, publish · all stages; consent and approval |
+| Parallax | Rendered audit | defer | domain · active-assessment · probe, publish · all stages; consent and approval |
+| Parallax | Email policy (SPF, DMARC) | defer | domain · monitoring · read-metadata · admission, pre-action |
+| Neural | Correlation graph and paths | refactor | repository · inventory · read-metadata · admission (`workspace.neural`) |
+| Neural | Readings through session routes | replace | repository · inventory · read-metadata · admission: the plane's asset and scan reads |
+| Neural | Live events connect | retire | none |
+| Neural | Containment actions | defer | decided with Corona's rows |
+
+**Before any of these activates, the next milestone must build:**
+
+1. Grants beyond a repository's static reading. Only inventory and static analysis are granted (`connection.rs` `STATIC_PURPOSES`). Domain, host and cloud-account assets need DNS or HTTPS proof verifiers and trusted issuers.
+2. Stored consent and approval records, with an approver who is neither the grantee nor the delegator. `asset.rs` already checks them, but nothing stores them. Active assessment (site checks, probes, credential checks) stays inactive until the owner approves it.
+3. Broker reads beyond the tree and blobs: commit history, archives and repository metadata. Also expand-only, workspace-keyed rows for triage, exposure records, evidence and governance.
+4. Workspace membership roles in place of GitHub collaborator permission, and the owner's decisions on any wider App manifest and on cutover.

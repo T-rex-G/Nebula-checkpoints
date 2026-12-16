@@ -556,6 +556,17 @@ An independent read-only review of the hardened boundaries found two medium and 
 
 Also from that review: admission's authority re-read now holds the grant and connection rows (`FOR SHARE`), so a concurrent revocation is ordered with it.
 
+### 12.4b Final security closure
+
+The reviewed candidate `359af2b0` (base `326276b6`) passed CI on push and pull request and alpha.17's automated qualification; that evidence is of that head, not of this closure. An independent source review raised two findings. Both were reproduced first, against `359af2b0`'s code, by tests that force the interleaving and ask PostgreSQL who waits (`native/crates/nv-authority-pg/tests/scan_races.rs`), then closed; each guard is mutation-checked (fifteen removed one at a time, each failing its test).
+
+| Finding | Reproduced | Outcome |
+|---|---|---|
+| `held()` locked the scan row but read the requester's membership and status, and the authority, without the protection admission had: a revocation committing between a step's read and its commit was not ordered with it | A deselection landed while a publication was between its read and its commit, and the publication then succeeded; a publication did not wait for a revocation written before it; a step accepted a lease that lapsed while it waited | Closed. ADR-113 §9: scan row, then connection and live grants `FOR SHARE` in the order every change takes them, then the requester's standing (an advisory lock that 040's triggers take on every status change and membership removal); reads after the locks; the clock read after the waits. Admission likewise. A change that committed first fences the step; a step that read first stands |
+| `reserve_blob()` marked a blob served and counted it before GitHub was asked: a failed, oversized, binary, mis-sized or revoked read became evidence of a read | Yes: coverage was held to reserved files | Closed. ADR-113 §7: reservation (the budget's charge, never refunded) and release are separate; the answer is checked by git's blob id and listed size, and released only in a transaction that judges the step again, after which the text is sent. Coverage is held to released files, a finding citing a line needs released text, and complete needs the worker's own counts and the broker's records to agree |
+
+Schema: migration 040 (additive: one function, two triggers on the identity tables, new delivery columns and counts with their checks; no grant, policy or row change, and no role needs more than it holds). Evidence: the native workspace on PostgreSQL 16 and 17, the browser slice with the real worker on both, the role and migration tests; listed with the CI runs of the final head in the pull request.
+
 ### 12.5 Limitations
 
 - GitHub's live behaviour, a hosted worker and throughput are not shown.
@@ -564,6 +575,9 @@ Also from that review: admission's authority re-read now holds the grant and con
 - Organization installations are refused until a proof of the user's organization role exists; only installations on the user's own account connect.
 - A large repository can end `failed` on its budget rather than be partly published.
 - A worker stopped mid-scan publishes nothing; the scan returns to the queue when its 60 s lease lapses, until its three attempts are spent.
+- The broker knows what it released and to which lease (its release point is a commit), not what the worker received over HTTP or analysed: there is no attestation of analysis. The worker's coverage is a claim, held to the broker's records and shown apart from them.
+- Release counts are the scan's across attempts: text released to a worker whose lease then lapsed still counts as released.
+- A `TRUNCATE` of the workspace membership (the owner's alone) takes no per-principal lock and is not ordered with scan steps; removing a member row is.
 
 ### 12.6 Owner checklist
 
@@ -581,7 +595,7 @@ Exact against this branch. Secret values go into the deployment's secret store a
    - the webhook secret, as entered in GitHub → `NV_GITHUB_WEBHOOK_SECRET_FILE` (plane);
    - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
 4. **Database** (one PostgreSQL 16 or 17, the server's):
-   - Apply migrations 038 and 039 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
+   - Apply migrations 038, 039 and 040 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`. 040 adds two triggers on the identity tables (they take an advisory lock; no grant changes), so the server's existing roles need nothing new.
    - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
    - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
    - Writer, created the same way, then:

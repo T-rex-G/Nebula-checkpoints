@@ -28,7 +28,7 @@ use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Ending, Finding, Listing, Reserve, Step, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Ending, Finding, Listing, Reserve, Step, TreeFile, Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -733,10 +733,19 @@ fn listed(listing: &Listing, correlation: &str) -> Response {
     )
 }
 
-/// One blob's text, if it is UTF-8 and within the file bound; otherwise what
-/// it is, so the worker can count it as not analysed. Only a blob of the
-/// recorded tree is served, and only within the scan's budget, counted by the
-/// broker before it reads.
+/// One blob's text, if it is UTF-8, within the file bound and the blob asked
+/// for; otherwise what it is, so the worker can count it as not analysed.
+///
+/// Three steps, and no transaction open across GitHub's answer: the read is
+/// reserved (only a blob of the recorded tree, only within the scan's budget,
+/// charged by its listed size and never refunded); GitHub is asked, with a
+/// token for this one repository, and the bytes are checked against the
+/// blob's git id; then the answer is recorded and the step judged again in
+/// one transaction, whose commit releases the text. The text is sent only
+/// after that commit, and only if it released it: a lease that lapsed, an
+/// authority or a standing that ended, or a cancellation while GitHub was
+/// asked, keeps it. Nothing of it is stored.
+#[allow(clippy::too_many_lines)] // one read, each refusal at the step that finds it
 async fn blob(
     State(assets): State<Assets>,
     headers: HeaderMap,
@@ -759,8 +768,9 @@ async fn blob(
         Ok(lease) => lease,
         Err(response) => return response,
     };
-    let issuer = assets.issuer.clone();
-    let judge = move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer);
+    let judge = |issuer: Arc<str>| {
+        move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer)
+    };
     let file_limit = u64::try_from(FILE_LIMIT_BYTES).unwrap_or(u64::MAX);
     let step = match assets
         .store
@@ -770,7 +780,7 @@ async fn blob(
             LEASE_SECONDS,
             &sha,
             file_limit,
-            judge,
+            judge(assets.issuer.clone()),
             &correlation,
         )
         .await
@@ -803,19 +813,50 @@ async fn blob(
             .blob(&token, &found.full_name, &sha, FILE_LIMIT_BYTES)
             .await
     };
-    match read.await {
+    let (delivered, text, failure) = match read.await {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => finish(Json(json!({ "text": text })).into_response(), &correlation),
-            Err(_) => finish(
-                Json(json!({ "binary": true })).into_response(),
-                &correlation,
+            Ok(text) => (
+                Delivered::Text(u64::try_from(text.len()).unwrap_or(u64::MAX)),
+                Some(text),
+                None,
             ),
+            Err(_) => (Delivered::NotText, None, None),
         },
-        Err(GithubError::TooLarge) => finish(
+        Err(GithubError::TooLarge) => (Delivered::TooLarge, None, None),
+        Err(error) => (Delivered::Unavailable, None, Some(error)),
+    };
+    let released = assets
+        .store
+        .release_blob(
+            &scan_id,
+            &lease,
+            LEASE_SECONDS,
+            &sha,
+            delivered,
+            judge(assets.issuer.clone()),
+            &correlation,
+        )
+        .await;
+    match (released, delivered, text) {
+        (Ok(Ok((_, Verdict::Go, true))), _, Some(text)) => {
+            finish(Json(json!({ "text": text })).into_response(), &correlation)
+        }
+        (Ok(Ok((_, Verdict::Go, false))), Delivered::NotText, _) => finish(
+            Json(json!({ "binary": true })).into_response(),
+            &correlation,
+        ),
+        (Ok(Ok((_, Verdict::Go, false))), Delivered::TooLarge, _) => finish(
             Json(json!({ "tooLarge": true })).into_response(),
             &correlation,
         ),
-        Err(error) => provider_failure(error, &correlation),
+        // GitHub's failure, bytes that are not the blob, or text of another
+        // size than listed: nothing released, and the worker hears why not.
+        (Ok(Ok((_, Verdict::Go, _))), _, _) => {
+            provider_failure(failure.unwrap_or(GithubError::Malformed), &correlation)
+        }
+        (Ok(Ok((_, Verdict::Stop(_, reason), _))), _, _) => stopped(reason, &correlation),
+        (Ok(Err(_)), _, _) => lapsed(&correlation),
+        (Err(_), _, _) => unavailable(&correlation),
     }
 }
 

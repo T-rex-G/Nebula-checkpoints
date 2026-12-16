@@ -17,7 +17,7 @@ import { Badge, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, 
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
-  resultSummary, scanPath, scanReasonText, scansPath, servedText, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
+  brokerLines, resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -115,10 +115,16 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
             <Badge tone={statement.complete ? 'quiet' : 'strong'}>{statement.complete ? 'Complete' : 'Incomplete'}</Badge>
           </div>
           <p className="ws-text">{statement.headline}</p>
+          <h3 className="ws-subtitle">As the scanner reports</h3>
           <ul className="ws-list">
             {statement.details.map(line => <li key={line}>{line}</li>)}
-            {broker ? <li>{servedText(broker)}</li> : null}
           </ul>
+          {broker ? (
+            <>
+              <h3 className="ws-subtitle">As the broker recorded</h3>
+              <ul className="ws-list">{brokerLines(broker).map(line => <li key={line}>{line}</li>)}</ul>
+            </>
+          ) : null}
         </section>
       ) : null}
       {groups.length ? (

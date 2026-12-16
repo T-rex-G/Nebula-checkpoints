@@ -316,10 +316,11 @@ fn file_entry(file: &Value, path: &str) -> Result<FileEntry, String> {
             let content = field(file, "content")?
                 .as_str()
                 .ok_or_else(|| format!("`{path}`: `content` must be a string"))?;
+            // Git's own id of the bytes, as GitHub names a blob.
             Ok((
                 mode.to_owned(),
                 "blob",
-                sha40(&["blob", content]),
+                codec::git_blob_id(content.as_bytes()),
                 Some(content.as_bytes().to_vec()),
             ))
         }
@@ -366,7 +367,10 @@ fn repository(raw: &Value) -> Result<(u64, Repository), String> {
             }
             let (mode, kind, sha, bytes) = file_entry(file, &path)?;
             let size = bytes.as_ref().map(Vec::len);
-            if let Some(bytes) = bytes {
+            // `answer`: other bytes than the blob's own, answered under its id
+            // (a provider or a path between that answers wrongly).
+            let answer = optional_text(file, "answer")?.map(|text| text.as_bytes().to_vec());
+            if let Some(bytes) = answer.or(bytes) {
                 blobs.insert(sha.clone(), bytes);
             }
             if entries

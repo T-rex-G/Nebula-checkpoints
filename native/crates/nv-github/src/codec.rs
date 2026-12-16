@@ -14,6 +14,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// Git's object id of a blob: SHA-1 over `blob <length>\0` and its bytes,
+/// lowercase hex. The id a tree names a blob by, so bytes said to be that
+/// blob can be checked against it. SHA-1 here names an object, as git does;
+/// it signs and protects nothing.
+#[must_use]
+pub fn git_blob_id(bytes: &[u8]) -> String {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    context.update(format!("blob {}\0", bytes.len()).as_bytes());
+    context.update(bytes);
+    hex(context.finish().as_ref())
+}
+
 /// A JSON object's field, or `null`: never a panic.
 pub(crate) fn field<'a>(value: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
     value.get(key).unwrap_or(&serde_json::Value::Null)
@@ -328,9 +340,19 @@ pub fn rfc3339_text(micros: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        pkce_challenge, rfc3339_micros, rfc3339_text, sha256_hex, webhook_signature,
+        git_blob_id, pkce_challenge, rfc3339_micros, rfc3339_text, sha256_hex, webhook_signature,
         webhook_signature_holds,
     };
+
+    #[test]
+    fn a_blobs_id_is_gits() {
+        // `git hash-object --stdin` over the same bytes.
+        assert_eq!(git_blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assert_eq!(
+            git_blob_id(b"hello world\n"),
+            "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
+        );
+    }
 
     #[test]
     fn webhook_signatures_follow_githubs_example() {

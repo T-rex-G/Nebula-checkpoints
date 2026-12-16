@@ -17,7 +17,9 @@ use nv_authority::session::Instant;
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
-use nv_authority_pg::scans::{Admitted, Budget, Finding, Listing, Reserve, TreeFile, Verdict};
+use nv_authority_pg::scans::{
+    Admitted, Budget, Delivered, Finding, Listing, Reserve, TreeFile, Verdict,
+};
 use nv_authority_pg::{Limits, RoleProblem, StoreError};
 use sqlx::{AssertSqlSafe, Connection};
 
@@ -1018,9 +1020,10 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         Verdict::Stop(nv_authority_pg::scans::Ending::Failed, "outside_tree")
     );
 
-    // Publications the broker's records contradict.
-    let finding = |path: &str| Finding {
-        finding_id: "f1".to_owned(),
+    // Publications the broker's records contradict. A read counts only once
+    // the broker released it: a reservation is a charge, not a delivery.
+    let finding = |path: &str, line: Option<i32>| Finding {
+        finding_id: format!("f-{}", path.replace(['/', '.'], "-")),
         rule_id: "SEC-011".to_owned(),
         category: "injection".to_owned(),
         severity: "critical".to_owned(),
@@ -1029,23 +1032,140 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         why: String::new(),
         fix: String::new(),
         path: Some(path.to_owned()),
-        line: Some(1),
+        line,
     };
-    let coverage = |read: u64, complete: bool| {
+    // The worker's claim: files in its tree, eligible, read, unreadable, complete.
+    let cover = |in_tree: u64, eligible: u64, read: u64, unreadable: u64, complete: bool| {
         serde_json::json!({
-            "filesInTree": 2, "eligible": 2, "read": read, "unreadable": 0, "skipped": {}, "treeTruncated": false,
-            "complete": complete, "limits": []
+            "filesInTree": in_tree, "eligible": eligible, "read": read, "unreadable": unreadable, "skipped": {},
+            "treeTruncated": false, "complete": complete, "limits": []
         })
     };
-    for (key, ruleset, path, cover) in [
-        ("outside-0001", RULESET, "z.js", coverage(1, false)),
-        ("overread-0001", RULESET, "a.js", coverage(2, false)),
-        ("overstated-0001", RULESET, "a.js", coverage(1, true)),
+    // A blob reserved and answered as `delivered`.
+    let take = |scan: String, lease: String, sha: String, delivered: Delivered| {
+        let store = store.clone();
+        async move {
+            let (_, verdict, granted) = store
+                .reserve_blob(&scan, &lease, 60, &sha, 1024, go, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            assert_eq!((verdict, granted), (Verdict::Go, Some(Reserve::Granted)));
+            let (_, verdict, released) = store
+                .release_blob(&scan, &lease, 60, &sha, delivered, go, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            assert_eq!(verdict, Verdict::Go);
+            Ok::<bool, Failure>(released)
+        }
+    };
+    let other_ruleset = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    // (scan key, ruleset, how a.js was answered, the finding, the claim, the reason)
+    for (key, ruleset, delivered, named, claim, why) in [
+        (
+            "outside-0001",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("z.js", Some(1)),
+            cover(3, 2, 1, 0, false),
+            "finding_outside_tree",
+        ),
+        (
+            "outside-0002",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("z.js", None),
+            cover(3, 2, 1, 0, false),
+            "finding_outside_tree",
+        ),
+        (
+            "unreleased-0001",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("b.js", Some(3)),
+            cover(3, 2, 1, 0, false),
+            "finding_line_unreleased",
+        ),
+        (
+            "overread-0001",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(3, 2, 2, 0, false),
+            "coverage_exceeds_released",
+        ),
+        (
+            "reserved-0001",
+            RULESET,
+            None,
+            finding("a.js", None),
+            cover(3, 2, 1, 0, false),
+            "coverage_exceeds_released",
+        ),
+        (
+            "binary-0001",
+            RULESET,
+            Some(Delivered::NotText),
+            finding("a.js", None),
+            cover(3, 2, 1, 0, false),
+            "coverage_exceeds_released",
+        ),
+        (
+            "failed-0001",
+            RULESET,
+            Some(Delivered::Unavailable),
+            finding("a.js", None),
+            cover(3, 2, 1, 0, false),
+            "coverage_exceeds_released",
+        ),
+        (
+            "resized-0001",
+            RULESET,
+            Some(Delivered::Text(5)),
+            finding("a.js", Some(1)),
+            cover(3, 2, 1, 0, false),
+            "finding_line_unreleased",
+        ),
+        (
+            "tree-0002",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(2, 2, 1, 0, false),
+            "coverage_tree_mismatch",
+        ),
+        (
+            "counts-0001",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(3, 0, 1, 0, false),
+            "coverage_counts_inconsistent",
+        ),
+        (
+            "counts-0002",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(3, 3, 1, 0, false),
+            "coverage_counts_inconsistent",
+        ),
+        (
+            "overstated-0001",
+            RULESET,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(3, 2, 1, 0, true),
+            "coverage_overstated",
+        ),
         (
             "ruleset-0001",
-            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
-            "a.js",
-            coverage(1, false),
+            other_ruleset,
+            Some(Delivered::Text(6)),
+            finding("a.js", Some(1)),
+            cover(3, 2, 1, 0, false),
+            "ruleset_mismatch",
         ),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
@@ -1054,21 +1174,17 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             .await
             .map_err(fail)?
             .map_err(fail)?;
-        store
-            .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
-            .await
-            .map_err(fail)?
-            .map_err(fail)?;
+        if let Some(delivered) = delivered {
+            take(scan.clone(), lease.clone(), a_sha.clone(), delivered).await?;
+        } else {
+            store
+                .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+        }
         let verdict = store
-            .publish_scan(
-                &scan,
-                &lease,
-                ruleset,
-                vec![finding(path)],
-                cover,
-                go,
-                CORRELATION,
-            )
+            .publish_scan(&scan, &lease, ruleset, vec![named], claim, go, CORRELATION)
             .await
             .map_err(fail)?
             .map_err(fail)?;
@@ -1080,32 +1196,46 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             ),
             "{key}"
         );
-        let (state, reason, findings, _) = state(scan).await?;
+        let (state, reason, findings, _) = state(scan.clone()).await?;
         assert_eq!(
             (state.as_str(), reason.as_str(), findings.len()),
             ("failed", "publication_invalid", 0),
             "{key}"
         );
+        let mut owner = scratch.owner().await?;
+        let recorded: String = sqlx::query_scalar(
+            "SELECT reason FROM nv_asset_audit WHERE job_id = $1::uuid AND stage = 'scan' AND decision = 'deny' ORDER BY at DESC LIMIT 1",
+        )
+        .bind(&scan)
+        .fetch_one(&mut owner)
+        .await?;
+        owner.close().await?;
+        assert_eq!(recorded, why, "{key}: the reason recorded");
     }
-    // One that holds lands, with the broker's own numbers beside the worker's.
+    // One that holds lands, with the broker's own numbers beside the worker's:
+    // a finding at a line of a released file, and one that names a path alone.
     let (scan, lease) = fresh("holds-0001", generous).await?;
     store
         .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    store
-        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    assert!(
+        take(
+            scan.clone(),
+            lease.clone(),
+            a_sha.clone(),
+            Delivered::Text(6)
+        )
+        .await?
+    );
     let verdict = store
         .publish_scan(
             &scan,
             &lease,
             RULESET,
-            vec![finding("a.js")],
-            coverage(1, false),
+            vec![finding("a.js", Some(1)), finding("link", None)],
+            cover(3, 2, 1, 0, false),
             go,
             CORRELATION,
         )
@@ -1114,7 +1244,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go);
     let (ended, _, findings, kept) = state(scan).await?;
-    assert_eq!((ended.as_str(), findings.len()), ("succeeded", 1));
+    assert_eq!((ended.as_str(), findings.len()), ("succeeded", 2));
     let broker = kept
         .as_ref()
         .and_then(|value| value.get("broker"))
@@ -1122,10 +1252,14 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .ok_or("the broker's numbers")?;
     assert_eq!(
         broker,
-        serde_json::json!({ "filesListed": 2, "entriesNotFollowed": 1, "filesServed": 1, "bytesServed": 6, "treeTruncated": false, "rulesetDigest": RULESET })
+        serde_json::json!({
+            "filesListed": 2, "entriesNotFollowed": 1, "filesReserved": 1, "filesReleased": 1, "filesWithheld": 0,
+            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 6, "bytesReleased": 6,
+            "findingsWithoutReleasedText": 1, "treeTruncated": false, "rulesetDigest": RULESET
+        })
     );
 
-    // Two paths with the same content: one blob served, two files honestly read.
+    // Two paths with the same content: one blob released, two files honestly read.
     let blob = |path: &str, sha: &str| TreeFile {
         path: path.to_owned(),
         kind: "blob".to_owned(),
@@ -1142,18 +1276,22 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    store
-        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    assert!(
+        take(
+            scan.clone(),
+            lease.clone(),
+            a_sha.clone(),
+            Delivered::Text(6)
+        )
+        .await?
+    );
     let verdict = store
         .publish_scan(
             &scan,
             &lease,
             RULESET,
-            vec![finding("b/__init__.py")],
-            coverage(2, true),
+            vec![finding("b/__init__.py", Some(2))],
+            cover(2, 2, 2, 0, true),
             go,
             CORRELATION,
         )
@@ -1162,25 +1300,85 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go, "identical files are each read");
 
-    // A file withheld as too large: a coverage that says it read everything is refused.
-    let (scan, lease) = fresh("withheld-0001", generous).await?;
-    let mixed = Listing {
+    // Complete is refused while a file is withheld (too large by its listing or
+    // by GitHub's answer), answered as other than text or never answered, or
+    // when nothing was released of a tree that had files.
+    let mixed = || Listing {
         files: vec![blob("a.js", &a_sha), blob("big.js", &b_sha)],
         truncated: false,
     };
+    for (key, b_answer) in [
+        ("withheld-0001", Some(None)),
+        ("withheld-0002", Some(Some(Delivered::TooLarge))),
+        ("withheld-0003", Some(Some(Delivered::NotText))),
+        ("withheld-0004", Some(Some(Delivered::Unavailable))),
+        ("unanswered-0001", None),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        store
+            .record_tree(&scan, &lease, 60, Some(mixed()), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        match b_answer {
+            Some(None) => {
+                let (_, _, held) = store
+                    .reserve_blob(&scan, &lease, 60, &b_sha, 5, go, CORRELATION)
+                    .await
+                    .map_err(fail)?
+                    .map_err(fail)?;
+                assert_eq!(held, Some(Reserve::TooLarge), "{key}");
+            }
+            Some(Some(delivered)) => {
+                assert!(
+                    !take(scan.clone(), lease.clone(), b_sha.clone(), delivered).await?,
+                    "{key}"
+                );
+            }
+            None => {
+                store
+                    .reserve_blob(&scan, &lease, 60, &b_sha, 1024, go, CORRELATION)
+                    .await
+                    .map_err(fail)?
+                    .map_err(fail)?;
+            }
+        }
+        assert!(
+            take(
+                scan.clone(),
+                lease.clone(),
+                a_sha.clone(),
+                Delivered::Text(6)
+            )
+            .await?
+        );
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                RULESET,
+                vec![finding("a.js", Some(1))],
+                // A claim whose own numbers agree (one eligible, one read):
+                // only the broker's record of big.js refuses it.
+                cover(2, 1, 1, 0, true),
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(
+            verdict,
+            Verdict::Stop(
+                nv_authority_pg::scans::Ending::Failed,
+                "publication_invalid"
+            ),
+            "{key}: complete over a file not released"
+        );
+    }
+    let (scan, lease) = fresh("nothing-0001", generous).await?;
     store
-        .record_tree(&scan, &lease, 60, Some(mixed), go, CORRELATION)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
-    let (_, _, held) = store
-        .reserve_blob(&scan, &lease, 60, &b_sha, 5, go, CORRELATION)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
-    assert_eq!(held, Some(Reserve::TooLarge));
-    store
-        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .record_tree(&scan, &lease, 60, Some(mixed()), go, CORRELATION)
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -1189,8 +1387,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             &scan,
             &lease,
             RULESET,
-            vec![finding("a.js")],
-            coverage(1, true),
+            Vec::new(),
+            cover(2, 0, 0, 0, true),
             go,
             CORRELATION,
         )
@@ -1203,7 +1401,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             nv_authority_pg::scans::Ending::Failed,
             "publication_invalid"
         ),
-        "complete over a withheld file"
+        "complete over files none of which was released"
     );
     scratch.drop().await
 }

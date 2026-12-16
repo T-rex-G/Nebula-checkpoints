@@ -360,6 +360,7 @@ async function main() {
     const shown = await first.page.locator('#wsMain').innerText();
     assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
     assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
+    assert(/The broker released the text of \d+ of the \d+ files? listed at this commit/.test(shown), `the broker's own record is shown apart from the scanner's:\n${shown}`);
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
     const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
@@ -371,6 +372,11 @@ async function main() {
     const scan = await ask(`/api/code-security/v1/scans/${scanId}`, { cookie: owner.cookie });
     assert.equal(scan.status, 200);
     assert(JSON.stringify(scan.body).includes('"succeeded"'), JSON.stringify(scan.body));
+    /* The worker's claim held to the broker's records: it read no more than was released, and released no more than reserved. */
+    const { read } = scan.body.coverage;
+    const { filesReleased, filesReserved, bytesReleased, bytesReserved } = scan.body.coverage.broker;
+    assert(read >= 1 && read <= filesReleased && filesReleased <= filesReserved && bytesReleased <= bytesReserved,
+      `the broker's record bounds the claim: ${JSON.stringify(scan.body.coverage)}`);
     assert(!JSON.stringify(scan.body).includes('exec(req.query.cmd'), 'no source text is stored or served');
 
     /* 5. Neither the signed-out nor the other account reads it. */

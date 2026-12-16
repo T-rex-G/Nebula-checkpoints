@@ -126,7 +126,9 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   return {
     filesInTree: count(coverage.filesInTree), eligible: count(coverage.eligible), read: count(coverage.read), unreadable,
     skipped, treeTruncated,
-    complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => count(notFollowed[reason]) > 0),
+    /* Complete only over a whole tree, every entry followed, and something read when there was anything to read: the broker refuses less. */
+    complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => count(notFollowed[reason]) > 0)
+      && (count(coverage.read) > 0 || count(coverage.filesInTree) === 0),
     limits
   };
 }

@@ -56,15 +56,32 @@ export interface Coverage {
   readonly limits: readonly string[];
 }
 
-/* What the control plane's broker itself listed and served for a scan, and the ruleset the worker declared: its numbers, not the worker's. */
+/*
+ * What the control plane's broker itself recorded of a scan's source, and the ruleset the worker declared: its numbers,
+ * not the worker's. Reserved is what the budget was charged for; released is text the broker let the worker have, after
+ * checking the bytes were the blob asked for and that the scan still had its authority. It cannot say what the worker
+ * analysed, only what it was given.
+ */
 export interface BrokerRecord {
   readonly filesListed: number;
   readonly entriesNotFollowed: number;
-  readonly filesServed: number;
-  readonly bytesServed: number;
+  readonly filesReserved: number;
+  readonly filesReleased: number;
+  readonly filesWithheld: number;
+  readonly filesNotText: number;
+  readonly filesUnavailable: number;
+  readonly filesUnanswered: number;
+  readonly bytesReserved: number;
+  readonly bytesReleased: number;
+  readonly findingsWithoutReleasedText: number;
   readonly treeTruncated: boolean;
   readonly rulesetDigest: string;
 }
+
+const BROKER_COUNTS = Object.freeze([
+  'filesListed', 'entriesNotFollowed', 'filesReserved', 'filesReleased', 'filesWithheld', 'filesNotText', 'filesUnavailable',
+  'filesUnanswered', 'bytesReserved', 'bytesReleased', 'findingsWithoutReleasedText'
+] as const);
 
 export interface ScanDetail {
   readonly scan: Scan;
@@ -111,11 +128,12 @@ function readCoverage(one: unknown): Coverage | null {
 }
 
 function readBroker(one: unknown): BrokerRecord | null {
-  if (!isRecord(one)) return null;
-  const { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest } = one;
-  if (!isCount(filesListed) || !isCount(entriesNotFollowed) || !isCount(filesServed) || !isCount(bytesServed)) return null;
+  if (!isRecord(one) || !BROKER_COUNTS.every(key => isCount(one[key]))) return null;
+  const { treeTruncated, rulesetDigest } = one;
   if (typeof treeTruncated !== 'boolean' || typeof rulesetDigest !== 'string' || !isSha256Hex(rulesetDigest)) return null;
-  return { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest };
+  const counts = Object.fromEntries(BROKER_COUNTS.map(key => [key, one[key]])) as Record<(typeof BROKER_COUNTS)[number], number>;
+  if (counts.filesReleased > counts.filesReserved || counts.bytesReleased > counts.bytesReserved) return null;
+  return { ...counts, treeTruncated, rulesetDigest };
 }
 
 /* A repository's scans, newest first as the service lists them, or null when the answer is not a list of scans. */
@@ -219,10 +237,18 @@ export function sizeText(bytes: number): string {
   return kib < 1024 ? `${kib.toFixed(1)} KiB` : `${(kib / 1024).toFixed(1)} MiB`;
 }
 
-/* What the broker served, in one sentence from its own numbers. */
-export function servedText(broker: BrokerRecord): string {
+/* What the broker recorded, from its own numbers: what it released, what it was asked for and kept, and the findings it gave no text for. */
+export function brokerLines(broker: BrokerRecord): readonly string[] {
   const listed = `${broker.filesListed} ${broker.filesListed === 1 ? 'file' : 'files'}`;
-  return `The broker served ${broker.filesServed} of the ${listed} listed at this commit (${sizeText(broker.bytesServed)}), and nothing else.`;
+  const lines = [`The broker released the text of ${broker.filesReleased} of the ${listed} listed at this commit (${sizeText(broker.bytesReleased)}), and nothing else.`];
+  const kept = ([
+    [broker.filesWithheld, 'too large'], [broker.filesNotText, 'not text'], [broker.filesUnavailable, 'not available from GitHub'],
+    [broker.filesUnanswered, 'asked for and never answered']
+  ] as const).filter(([count]) => count > 0).map(([count, why]) => `${count} ${why}`);
+  if (kept.length) lines.push(`Not released: ${joined(kept)}.`);
+  const named = broker.findingsWithoutReleasedText;
+  if (named > 0) lines.push(`${named === 1 ? '1 finding names a file' : `${named} findings name files`} whose text was not released: found from the file listing alone.`);
+  return lines;
 }
 
 export const shortDigest = (digest: string): string => digest.slice(0, 12);

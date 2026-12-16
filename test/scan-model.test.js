@@ -46,13 +46,27 @@ assert.deepEqual(readScanDetail(detail()), { ...detail(), broker: null }, 'a sca
 assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null, broker: null }, 'a scan not yet finished has no coverage');
 /* The broker's own record: read whole or the scan is not read at all. */
 const DIGEST = 'ab'.repeat(32);
-const broker = (over = {}) => ({ filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST, ...over });
+const broker = (over = {}) => ({
+  filesListed: 3, entriesNotFollowed: 1, filesReserved: 2, filesReleased: 2, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
+  filesUnanswered: 0, bytesReserved: 2048, bytesReleased: 2048, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: DIGEST, ...over
+});
 assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: broker() } })).broker, broker());
-for (const bad of [broker({ filesServed: -1 }), broker({ rulesetDigest: 'AB'.repeat(32) }), broker({ rulesetDigest: 'ab' }), broker({ treeTruncated: 'no' }), 'served', null]) {
+for (const bad of [
+  broker({ filesReleased: -1 }), broker({ filesUnanswered: undefined }), broker({ filesReleased: 3 }), broker({ bytesReleased: 4096 }),
+  broker({ rulesetDigest: 'AB'.repeat(32) }), broker({ rulesetDigest: 'ab' }), broker({ treeTruncated: 'no' }),
+  { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST }, 'served', null
+]) {
   assert.equal(readScanDetail(detail({ coverage: { ...coverage(), broker: bad } })), null, `a broker record ${JSON.stringify(bad)} is not read`);
 }
-assert.equal(model.servedText(broker()), 'The broker served 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.');
-assert.equal(model.servedText(broker({ filesListed: 1, filesServed: 1, bytesServed: 1 })), 'The broker served 1 of the 1 file listed at this commit (1 byte), and nothing else.');
+assert.deepEqual(model.brokerLines(broker()), ['The broker released the text of 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.']);
+assert.deepEqual(model.brokerLines(broker({ filesListed: 1, filesReserved: 1, filesReleased: 0, bytesReserved: 1, bytesReleased: 0, filesUnavailable: 1 })), [
+  'The broker released the text of 0 of the 1 file listed at this commit (0 bytes), and nothing else.',
+  'Not released: 1 not available from GitHub.'
+], 'a read that failed is not a read');
+assert.deepEqual(model.brokerLines(broker({ filesReserved: 3, filesWithheld: 1, filesNotText: 1, filesUnanswered: 1, findingsWithoutReleasedText: 2 })).slice(1), [
+  'Not released: 1 too large, 1 not text and 1 asked for and never answered.',
+  '2 findings name files whose text was not released: found from the file listing alone.'
+]);
 assert.equal(model.sizeText(3 * 1024 * 1024), '3.0 MiB');
 assert.equal(model.shortDigest(DIGEST), 'abababababab');
 assert.equal(readScanDetail(detail({ findings: [finding({ path: null, line: null })] })).findings[0].path, null);

@@ -143,17 +143,47 @@ pub struct Listing {
 /// What the broker may do for one blob request, by its own records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reserve {
-    /// Read it; its listed size is counted against the budget.
+    /// Ask GitHub for it: its listed size is charged against the budget
+    /// first, and stays charged whatever comes back.
     Granted,
-    /// Larger than one file may be: not read, not counted.
+    /// Larger than one file may be: not asked for, not charged.
     TooLarge,
+}
+
+/// What GitHub answered for a reserved blob, as the broker found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivered {
+    /// Text of this many bytes, and the blob asked for (git's id over them is its sha).
+    Text(u64),
+    /// The blob, but not text.
+    NotText,
+    /// Larger than one read may be, whatever its listing said.
+    TooLarge,
+    /// No answer, an error, or bytes that are not the blob asked for.
+    Unavailable,
+}
+
+impl Delivered {
+    const fn outcome(self) -> &'static str {
+        match self {
+            Self::Text(_) => "released",
+            Self::NotText => "not_text",
+            Self::TooLarge => "too_large",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 /// What the broker has recorded of a scan's source, by its own count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Served {
-    pub files: u64,
-    pub bytes: u64,
+    /// Distinct blobs reserved, and the listed bytes charged for every
+    /// reserved read: the budget's counts, never refunded.
+    pub reserved_files: u64,
+    pub reserved_bytes: u64,
+    /// Distinct blobs released to the worker, and the bytes of every release.
+    pub released_files: u64,
+    pub released_bytes: u64,
     /// Whether the commit's tree is recorded, and whether GitHub truncated it.
     pub listed: bool,
     pub tree_truncated: bool,
@@ -233,6 +263,10 @@ fn digest(token: &str) -> String {
         })
 }
 
+fn count_of(row: &PgRow, column: &str) -> Result<u64, sqlx::Error> {
+    u64::try_from(row.try_get::<i64, _>(column)?).map_err(|_| sqlx::Error::Decode("a count".into()))
+}
+
 fn as_i64<T: TryInto<i64>>(value: T) -> Result<i64, sqlx::Error> {
     value
         .try_into()
@@ -285,9 +319,11 @@ impl AssetStore {
                     }
                     scan
                 } else {
-                    // Held while the scan is recorded: a revocation or fence that
-                    // lands meanwhile waits for it, and one before it is read here.
-                    let now = match sqlx::query(sqlx::AssertSqlSafe(format!("{AUTHORITY} FOR SHARE OF g, c")))
+                    // Held while the scan is recorded, then read: a revocation or
+                    // fence that lands meanwhile waits for it, and one before it
+                    // is read here.
+                    hold_authority(c, &w, &a).await?;
+                    let now = match sqlx::query(AUTHORITY)
                         .bind(&w)
                         .bind(&a)
                         .fetch_optional(&mut *c)
@@ -561,7 +597,7 @@ impl AssetStore {
                 let row = sqlx::query(
                     "UPDATE nv_code_scans s
                         SET state = 'running', reason = 'running', attempts = s.attempts + 1, lease_owner = $1, lease_digest = $2,
-                            lease_expires_at = now() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now()),
+                            lease_expires_at = clock_timestamp() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now()),
                             ruleset_digest = $4
                       WHERE s.scan_id = (SELECT scan_id FROM nv_code_scans
                                           WHERE state = 'queued' OR (state = 'running' AND lease_expires_at < now())
@@ -621,11 +657,7 @@ impl AssetStore {
                 let verdict = judge(&step);
                 match verdict {
                     Verdict::Go => {
-                        sqlx::query("UPDATE nv_code_scans SET lease_expires_at = now() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
-                            .bind(&id)
-                            .bind(f64::from(renew_seconds.clamp(5, 300)))
-                            .execute(&mut *c)
-                            .await?;
+                        renew(c, &id, renew_seconds).await?;
                     }
                     Verdict::Stop(ending, reason) => {
                         end(c, &id, ending, reason).await?;
@@ -755,11 +787,28 @@ async fn earlier(
     .await
 }
 
-/// What in a publication the broker's own records contradict, if anything:
-/// another ruleset than the claim declared, a path the commit's tree does not
-/// hold, more files read than paths served, a coverage said complete over a
-/// truncated tree, entries not followed or a file withheld as too large.
-/// The broker's numbers are written into the coverage it keeps.
+/// What in a publication the broker's own records contradict, if anything.
+/// The worker's coverage is its claim; the broker holds it to what it knows
+/// of its own: the tree it recorded, what it reserved and what it released.
+/// It cannot know what the worker analysed, only that the worker cannot have
+/// analysed text it was never given, so:
+///
+/// - the ruleset is the one the claim declared;
+/// - a finding names a path of the tree, and a finding that cites a line
+///   names a file whose text was released (one that names a path alone, as
+///   the repository-level rules do, may name any path of the tree);
+/// - the worker read no more files than were released, counts its tree as
+///   the broker listed it (`filesInTree`), and its counts agree with each
+///   other (read and unreadable within eligible, eligible within the blobs);
+/// - it says the tree truncated exactly when GitHub did;
+/// - it says complete only when it read every file it called eligible and
+///   none was unreadable, over a whole tree of blobs, none withheld, none
+///   answered as other than text, none asked for and never answered, and at
+///   least one released when there was any to release.
+///
+/// The broker's own numbers are written beside the claim (`broker`), so the
+/// two are never confused.
+#[allow(clippy::too_many_lines)] // one publication's checks, each beside the facts it reads
 async fn contradiction(
     c: &mut sqlx::PgConnection,
     step: &Step,
@@ -773,43 +822,85 @@ async fn contradiction(
     if step.ruleset_digest.as_deref() != Some(declared) {
         return Ok(Some("ruleset_mismatch"));
     }
-    let paths: Vec<String> = findings
+    let (paths, lines): (Vec<String>, Vec<Option<i32>>) = findings
         .iter()
-        .filter_map(|finding| finding.path.clone())
-        .collect();
-    let outside: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM unnest($2::text[]) AS named(path)
-          WHERE NOT EXISTS (SELECT 1 FROM nv_code_scan_files f WHERE f.scan_id = $1::uuid AND f.kind = 'blob' AND f.path = named.path)",
+        .filter_map(|finding| finding.path.clone().map(|path| (path, finding.line)))
+        .unzip();
+    let (outside, unreleased_lines, path_only): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE f.path IS NULL),
+                count(*) FILTER (WHERE f.path IS NOT NULL AND named.line IS NOT NULL AND f.delivery IS DISTINCT FROM 'released'),
+                count(*) FILTER (WHERE f.path IS NOT NULL AND f.delivery IS DISTINCT FROM 'released')
+           FROM unnest($2::text[], $3::int4[]) AS named(path, line)
+           LEFT JOIN nv_code_scan_files f ON f.scan_id = $1::uuid AND f.path = named.path",
     )
     .bind(&step.scan_id)
     .bind(&paths)
+    .bind(&lines)
     .fetch_one(&mut *c)
     .await?;
     if outside > 0 {
         return Ok(Some("finding_outside_tree"));
     }
-    // Paths, not blob ids: two paths with the same content are two files read
-    // for one served.
-    let (blobs, others, served_paths, withheld): (i64, i64, i64, i64) = sqlx::query_as(
+    if unreleased_lines > 0 {
+        return Ok(Some("finding_line_unreleased"));
+    }
+    // Paths, not blob ids: two paths with the same content are two files,
+    // both released by one release of their blob.
+    let files: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE kind = 'blob'), count(*) FILTER (WHERE kind <> 'blob'),
-                count(*) FILTER (WHERE kind = 'blob' AND served), count(*) FILTER (WHERE kind = 'blob' AND withheld)
+                count(*) FILTER (WHERE kind = 'blob' AND served), count(*) FILTER (WHERE kind = 'blob' AND delivery = 'released'),
+                count(*) FILTER (WHERE kind = 'blob' AND (withheld OR delivery = 'too_large')),
+                count(*) FILTER (WHERE kind = 'blob' AND delivery = 'not_text'),
+                count(*) FILTER (WHERE kind = 'blob' AND delivery = 'unavailable'),
+                count(*) FILTER (WHERE kind = 'blob' AND served AND delivery IS NULL)
            FROM nv_code_scan_files WHERE scan_id = $1::uuid",
     )
     .bind(&step.scan_id)
     .fetch_one(&mut *c)
     .await?;
-    let said = |key: &str| coverage.get(key).cloned();
-    let read = said("read")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(u64::MAX);
-    if read > u64::try_from(served_paths).unwrap_or(0) {
-        return Ok(Some("coverage_exceeds_served"));
+    let (blobs, others, reserved, released, withheld, not_text, unavailable, unanswered) = files;
+    let number = |value: i64| u64::try_from(value).unwrap_or(0);
+    let said = |key: &str| coverage.get(key).and_then(serde_json::Value::as_u64);
+    let (Some(in_tree), Some(eligible), Some(read), Some(unreadable)) = (
+        said("filesInTree"),
+        said("eligible"),
+        said("read"),
+        said("unreadable"),
+    ) else {
+        return Ok(Some("coverage_malformed"));
+    };
+    if read > number(released) {
+        return Ok(Some("coverage_exceeds_released"));
     }
-    if said("treeTruncated").and_then(|value| value.as_bool()) != Some(step.served.tree_truncated) {
+    if in_tree != number(blobs).saturating_add(number(others)) {
+        return Ok(Some("coverage_tree_mismatch"));
+    }
+    if read.saturating_add(unreadable) > eligible || eligible > number(blobs) {
+        return Ok(Some("coverage_counts_inconsistent"));
+    }
+    if coverage
+        .get("treeTruncated")
+        .and_then(serde_json::Value::as_bool)
+        != Some(step.served.tree_truncated)
+    {
         return Ok(Some("coverage_truncation_mismatch"));
     }
-    let whole = said("complete").and_then(|value| value.as_bool()) == Some(true);
-    if whole && (step.served.tree_truncated || others > 0 || withheld > 0) {
+    let whole = coverage
+        .get("complete")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    // Complete is the worker's own word that it read every eligible file;
+    // the broker holds it to its own counts too.
+    let short = read != eligible
+        || unreadable > 0
+        || step.served.tree_truncated
+        || others > 0
+        || withheld > 0
+        || not_text > 0
+        || unavailable > 0
+        || unanswered > 0
+        || (blobs > 0 && released == 0);
+    if whole && short {
         return Ok(Some("coverage_overstated"));
     }
     if let Some(fields) = coverage.as_object_mut() {
@@ -818,8 +909,15 @@ async fn contradiction(
             serde_json::json!({
                 "filesListed": blobs,
                 "entriesNotFollowed": others,
-                "filesServed": served_paths,
-                "bytesServed": step.served.bytes,
+                "filesReserved": reserved,
+                "filesReleased": released,
+                "filesWithheld": withheld,
+                "filesNotText": not_text,
+                "filesUnavailable": unavailable,
+                "filesUnanswered": unanswered,
+                "bytesReserved": step.served.reserved_bytes,
+                "bytesReleased": step.served.released_bytes,
+                "findingsWithoutReleasedText": path_only,
                 "treeTruncated": step.served.tree_truncated,
                 "rulesetDigest": declared,
             }),
@@ -828,7 +926,80 @@ async fn contradiction(
     Ok(None)
 }
 
-/// The scan the lease holds, with its authority and its requester's standing now.
+/// Holds an asset's authority still until the transaction ends: its
+/// connection, then its live grants, shared, in the order every change of
+/// them takes them (connection, repository, grant; a deselection takes the
+/// grant alone). A change either committed before, and the reads that follow
+/// see it, or waits for this transaction. The locks are taken in statements
+/// of their own and read after: a read in the locking statement would see
+/// the rows it did not lock as they were before its wait.
+async fn hold_authority(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM nv_asset_connections c
+           JOIN nv_asset_repositories r ON r.connection_id = c.connection_id AND r.workspace_id = c.workspace_id
+          WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
+            FOR SHARE OF c",
+    )
+    .bind(workspace)
+    .bind(asset)
+    .execute(&mut *c)
+    .await?;
+    sqlx::query(
+        "SELECT 1 FROM nv_asset_grants WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state = 'verified' FOR SHARE",
+    )
+    .bind(workspace)
+    .bind(asset)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// The principal's role in the workspace when it is an active member, read
+/// once its standing is held: a change of its status or of its membership
+/// takes the same lock exclusively (migration 040), so it either committed
+/// before this read or waits for this transaction. An advisory lock, not a
+/// row lock: this role reads the identity tables and may not lock their rows.
+async fn standing(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    principal: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtext('nv.principal-standing'), hashtext($1))",
+    )
+    .bind(principal)
+    .execute(&mut *c)
+    .await?;
+    // The membership tables' own row security reads the request principal.
+    sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
+        .bind(principal)
+        .execute(&mut *c)
+        .await?;
+    sqlx::query_scalar(
+        "SELECT m.role FROM nv_account_workspace_members m JOIN nv_identity_principals p ON p.principal_id = m.principal_id
+          WHERE m.workspace_id = $1::uuid AND m.principal_id = $2::uuid AND p.status = 'active'",
+    )
+    .bind(workspace)
+    .bind(principal)
+    .fetch_optional(&mut *c)
+    .await
+}
+
+/// The scan the lease holds, with its authority and its requester's standing
+/// as they are when it reads them, and the clock read after every wait.
+///
+/// Linearisation (ADR-113 §9): the scan's row is locked first, so one step of
+/// a scan follows another; then the authority's rows and the requester's
+/// standing are held (above), so a change of either commits wholly before
+/// this transaction's reads or wholly after its commit. Whatever the caller
+/// writes in this transaction therefore stands on facts no committed change
+/// has since ended. The clock is read last: a lease that lapsed while the
+/// step waited holds nothing, and a budget of time is judged at the moment
+/// the step goes on.
 async fn held(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
@@ -837,12 +1008,10 @@ async fn held(
     let Some(row) = sqlx::query(
         "SELECT scan_id::text, workspace_id::text, asset_id::text, requested_by::text, authority_id::text, authority_epoch, commit_sha,
                 cancel_requested, budget_files::int8, budget_bytes, budget_seconds::int8, max_attempts::int8,
-                files_served::int8, bytes_served, listed_at IS NOT NULL AS listed, COALESCE(tree_truncated, false) AS tree_truncated,
-                ruleset_digest,
-                now() > started_at + make_interval(secs => budget_seconds) AS out_of_time,
-                (extract(epoch FROM now()) * 1000000)::int8 AS now_micros
+                files_served::int8, bytes_served, files_released::int8, bytes_released,
+                listed_at IS NOT NULL AS listed, COALESCE(tree_truncated, false) AS tree_truncated, ruleset_digest
            FROM nv_code_scans
-          WHERE scan_id = $1::uuid AND state = 'running' AND lease_digest = $2 AND lease_expires_at > now()
+          WHERE scan_id = $1::uuid AND state = 'running' AND lease_digest = $2
           FOR UPDATE",
     )
     .bind(scan_id)
@@ -855,19 +1024,8 @@ async fn held(
     let workspace: String = row.try_get("workspace_id")?;
     let asset: String = row.try_get("asset_id")?;
     let requester: String = row.try_get("requested_by")?;
-    // The membership tables' own row security reads the request principal.
-    sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
-        .bind(&requester)
-        .execute(&mut *c)
-        .await?;
-    let role: Option<String> = sqlx::query_scalar(
-        "SELECT m.role FROM nv_account_workspace_members m JOIN nv_identity_principals p ON p.principal_id = m.principal_id
-          WHERE m.workspace_id = $1::uuid AND m.principal_id = $2::uuid AND p.status = 'active'",
-    )
-    .bind(&workspace)
-    .bind(&requester)
-    .fetch_optional(&mut *c)
-    .await?;
+    hold_authority(c, &workspace, &asset).await?;
+    let role = standing(c, &workspace, &requester).await?;
     let authority = match sqlx::query(AUTHORITY)
         .bind(&workspace)
         .bind(&asset)
@@ -877,6 +1035,20 @@ async fn held(
         Some(found) => Some(authorised(&found)?),
         None => None,
     };
+    // clock_timestamp(), not now(): now() is when the transaction began,
+    // before any of the waits above.
+    let (live, out_of_time, now_micros): (bool, Option<bool>, i64) = sqlx::query_as(
+        "SELECT s.lease_expires_at > k.at, k.at > s.started_at + make_interval(secs => s.budget_seconds),
+                (extract(epoch FROM k.at) * 1000000)::int8
+           FROM nv_code_scans s, (SELECT clock_timestamp() AS at) k
+          WHERE s.scan_id = $1::uuid",
+    )
+    .bind(scan_id)
+    .fetch_one(&mut *c)
+    .await?;
+    if !live {
+        return Ok(None);
+    }
     let epoch: i64 = row.try_get("authority_epoch")?;
     Ok(Some(Step {
         scan_id: row.try_get("scan_id")?,
@@ -888,22 +1060,20 @@ async fn held(
             .map_err(|_| sqlx::Error::Decode("an epoch".into()))?,
         commit_sha: row.try_get("commit_sha")?,
         cancel_requested: row.try_get("cancel_requested")?,
-        out_of_time: row
-            .try_get::<Option<bool>, _>("out_of_time")?
-            .unwrap_or(false),
+        out_of_time: out_of_time.unwrap_or(false),
         budget: budget_of(&row)?,
         served: Served {
-            files: u64::try_from(row.try_get::<i64, _>("files_served")?)
-                .map_err(|_| sqlx::Error::Decode("a count".into()))?,
-            bytes: u64::try_from(row.try_get::<i64, _>("bytes_served")?)
-                .map_err(|_| sqlx::Error::Decode("a count".into()))?,
+            reserved_files: count_of(&row, "files_served")?,
+            reserved_bytes: count_of(&row, "bytes_served")?,
+            released_files: count_of(&row, "files_released")?,
+            released_bytes: count_of(&row, "bytes_released")?,
             listed: row.try_get("listed")?,
             tree_truncated: row.try_get("tree_truncated")?,
         },
         ruleset_digest: row.try_get("ruleset_digest")?,
         role,
         authority,
-        now: Instant::from_micros(row.try_get("now_micros")?),
+        now: Instant::from_micros(now_micros),
     }))
 }
 
@@ -1047,10 +1217,11 @@ impl AssetStore {
         .await
     }
 
-    /// A blob for a worker's step, judged first: only one the recorded tree
-    /// lists, and only within the scan's budget, counted by its listed size
-    /// before it is read. A blob outside the tree, or past the budget, ends
-    /// the scan.
+    /// A read of a blob reserved for a worker's step, judged first: only one
+    /// the recorded tree lists, and only within the scan's budget, charged by
+    /// its listed size before GitHub is asked; the charge stands whatever the
+    /// answer. A blob outside the tree, or past the budget, ends the scan.
+    /// Nothing is released here: see [`AssetStore::release_blob`].
     ///
     /// # Errors
     ///
@@ -1105,8 +1276,8 @@ impl AssetStore {
                             .await?;
                         return Ok(Ok((step, verdict, Some(Reserve::TooLarge))));
                     }
-                    let files = step.served.files.saturating_add(u64::from(!served));
-                    let bytes = step.served.bytes.saturating_add(size);
+                    let files = step.served.reserved_files.saturating_add(u64::from(!served));
+                    let bytes = step.served.reserved_bytes.saturating_add(size);
                     if files > u64::from(step.budget.files) || bytes > step.budget.bytes {
                         verdict = Verdict::Stop(Ending::Failed, "budget_exceeded");
                         end(c, &id, Ending::Failed, "budget_exceeded").await?;
@@ -1135,10 +1306,105 @@ impl AssetStore {
         })
         .await
     }
+
+    /// What GitHub answered for a reserved blob, recorded after the answer
+    /// and before the worker is given anything: the step is held and judged
+    /// again (lease, authority, standing, cancellation, time), and text of
+    /// the blob's listed size is released only if it still may be. The
+    /// commit of this transaction is the broker's release point: the control
+    /// plane sends the text after it, and only when this answers `true`. It
+    /// cannot know that the worker received what it sent; it knows what it
+    /// released and to which lease. No transaction is open while GitHub is
+    /// asked. A blob this scan never reserved ends the scan.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn release_blob<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        blob_sha: &str,
+        delivered: Delivered,
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict, bool)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
+        let (id, lease, k, sha) = (
+            scan_id.to_owned(),
+            digest(lease_token),
+            correlation.to_owned(),
+            blob_sha.to_owned(),
+        );
+        self.transact(Scope::System, move |c| {
+            Box::pin(async move {
+                let Some(step) = held(c, &id, &lease).await? else {
+                    return Ok(Err(Refused::Unknown));
+                };
+                let verdict = judge(&step);
+                if let Verdict::Stop(ending, reason) = verdict {
+                    end(c, &id, ending, reason).await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                    return Ok(Ok((step, verdict, false)));
+                }
+                let file: Option<(i64, bool)> = sqlx::query_as(
+                    "SELECT size, delivery IS NOT DISTINCT FROM 'released' FROM nv_code_scan_files
+                      WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2 AND served LIMIT 1",
+                )
+                .bind(&id)
+                .bind(&sha)
+                .fetch_optional(&mut *c)
+                .await?;
+                let Some((size, already)) = file else {
+                    end(c, &id, Ending::Failed, "release_unreserved").await?;
+                    audit_step(c, &step, "deny", "release_unreserved", &k).await?;
+                    return Ok(Ok((step, Verdict::Stop(Ending::Failed, "release_unreserved"), false)));
+                };
+                let size = u64::try_from(size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
+                // Text of another size than its listing is not the blob listed.
+                let outcome = match delivered {
+                    Delivered::Text(bytes) if bytes != size => "unavailable",
+                    other => other.outcome(),
+                };
+                sqlx::query(
+                    "UPDATE nv_code_scan_files SET delivery = CASE WHEN delivery = 'released' THEN delivery ELSE $3 END
+                      WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2",
+                )
+                .bind(&id)
+                .bind(&sha)
+                .bind(outcome)
+                .execute(&mut *c)
+                .await?;
+                renew(c, &id, renew_seconds).await?;
+                let released = outcome == "released";
+                if released {
+                    sqlx::query(
+                        "UPDATE nv_code_scans SET files_released = files_released + $2, bytes_released = bytes_released + $3
+                          WHERE scan_id = $1::uuid",
+                    )
+                    .bind(&id)
+                    .bind(i32::from(!already))
+                    .bind(as_i64(size)?)
+                    .execute(&mut *c)
+                    .await?;
+                } else {
+                    let reason = if matches!(delivered, Delivered::Text(_)) { "size_mismatch" } else { outcome };
+                    audit_step(c, &step, "record", reason, &k).await?;
+                }
+                Ok(Ok((step, verdict, released)))
+            })
+        })
+        .await
+    }
 }
 
+/// The lease from now, by the clock: not from when the transaction began.
 async fn renew(c: &mut sqlx::PgConnection, scan_id: &str, seconds: u32) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = now() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
+    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
         .bind(scan_id)
         .bind(f64::from(seconds.clamp(5, 300)))
         .execute(&mut *c)

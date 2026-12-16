@@ -783,11 +783,13 @@ impl Github {
         })
     }
 
-    /// A blob's bytes, at most `max_bytes` of them.
+    /// A blob's bytes, at most `max_bytes` of them, and only bytes whose git
+    /// object id is `sha`: the blob asked for, not whatever was answered.
     ///
     /// # Errors
     ///
-    /// [`GithubError::TooLarge`] past the bound; otherwise as [`Github::commit`].
+    /// [`GithubError::TooLarge`] past the bound; [`GithubError::Malformed`]
+    /// for bytes that are not the blob `sha` names; otherwise as [`Github::commit`].
     pub async fn blob(
         &self,
         token: &InstallationToken,
@@ -817,6 +819,10 @@ impl Github {
             .map_err(|_| GithubError::Malformed)?;
         if bytes.len() > max_bytes {
             return Err(GithubError::TooLarge);
+        }
+        // The bytes are the blob asked for, by git's own id of them, or nothing.
+        if codec::git_blob_id(&bytes) != sha {
+            return Err(GithubError::Malformed);
         }
         Ok(bytes)
     }

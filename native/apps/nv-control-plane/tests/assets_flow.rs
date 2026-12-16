@@ -1250,11 +1250,24 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         at(&read.body, &["text"]),
         &json!("export const answer = 42;\n")
     );
+    let readme = at(entries.first().ok_or("README.md")?, &["sha"])
+        .as_str()
+        .ok_or("a blob")?
+        .to_owned();
+    let read = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{readme}"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(at(&read.body, &["text"]), &json!("# alpha\n"));
 
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
-    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
         "limits": ["dependency_advisories_not_checked"] });
     let wrong =
         json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
@@ -1309,6 +1322,16 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         Some(1)
     );
     assert_eq!(at(&shown.body, &["coverage", "complete"]), &json!(true));
+    // The broker's own count beside the worker's claim: both files released,
+    // their bytes, nothing withheld or unanswered.
+    assert_eq!(
+        at(&shown.body, &["coverage", "broker"]),
+        &json!({
+            "filesListed": 2, "entriesNotFollowed": 0, "filesReserved": 2, "filesReleased": 2, "filesWithheld": 0,
+            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 34, "bytesReleased": 34,
+            "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
+        })
+    );
     let listed = gate
         .plane(
             "GET",

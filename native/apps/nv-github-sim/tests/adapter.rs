@@ -88,7 +88,11 @@ fn scenario(base: &str, overreach: bool) -> Value {
             },
             {
                 "id": 102, "full_name": BETA, "default_branch": "trunk", "private": false,
-                "files": [{ "path": "README.md", "content": "beta\n" }],
+                "files": [
+                    { "path": "README.md", "content": "beta\n" },
+                    // Answered with other bytes than the blob its id names.
+                    { "path": "tampered.txt", "content": "tampered\n", "answer": "gamma\n" }
+                ],
             },
         ],
         "token_overreach": overreach,
@@ -269,6 +273,21 @@ async fn reads_only_its_repository(github: &Github, token: &InstallationToken) -
         .await
         .or_fail("tree of 102")?;
     let readme = beta_tree.entries.first().or_fail("README.md")?;
+    let tampered = beta_tree
+        .entries
+        .iter()
+        .find(|entry| entry.path == "tampered.txt")
+        .or_fail("tampered.txt")?;
+    assert_eq!(
+        github.blob(&other, BETA, &readme.sha, 1024).await,
+        Ok(b"beta\n".to_vec()),
+        "the blob its id names"
+    );
+    assert_eq!(
+        github.blob(&other, BETA, &tampered.sha, 1024).await,
+        Err(GithubError::Malformed),
+        "bytes that are not the blob asked for are refused"
+    );
     assert_eq!(
         github.commit(token, BETA, "trunk").await,
         Err(GithubError::NotFound)

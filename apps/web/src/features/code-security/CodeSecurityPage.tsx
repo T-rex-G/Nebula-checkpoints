@@ -10,14 +10,14 @@
  * Its outcome is said once in the page's live region.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
-import { Fact, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Badge, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
-  resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, stateLabel, stateSentence, verdictLabel
+  resultSummary, scanPath, scanReasonText, scansPath, servedText, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -41,9 +41,14 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   );
 }
 
+/* A scan's state as a badge: quiet while it runs or once it finished, stronger when it ended without a result. */
+function ScanBadge({ state }: { readonly state: ScanState }): ReactElement {
+  return <Badge tone={state === 'failed' || state === 'fenced' ? 'strong' : 'quiet'}>{stateLabel(state)}</Badge>;
+}
+
 function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   return (
-    <li className="ws-row ws-row-stack">
+    <li className={`ws-finding ws-finding-${finding.severity}`}>
       <p className="ws-row-title">{finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
@@ -57,28 +62,41 @@ function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   );
 }
 
+function Stat({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
+  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd></div>;
+}
+
 function ScanView({ detail, cancelling, cancelError, onCancel }: {
   readonly detail: ScanDetail; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
 }): ReactElement {
-  const { scan, findings, coverage } = detail;
+  const { scan, findings, coverage, broker } = detail;
   const summary = resultSummary(detail);
   const why = scanReasonText(scan.reason);
   const statement = coverage ? coverageStatement(coverage) : null;
   const groups = groupFindings(findings);
   return (
     <>
-      <section className="ws-card" aria-labelledby="wsScanTitle">
-        <div className="ws-card-head">
-          <h2 className="ws-card-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
-          <span className="ws-state">{stateLabel(scan.state)}</span>
+      <section className="ws-block" aria-labelledby="wsScanTitle">
+        <div className="ws-block-head">
+          <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
+          <ScanBadge state={scan.state} />
         </div>
-        <dl className="ws-facts">
-          <Fact label="State">{stateSentence(scan.state)}</Fact>
-          {why ? <Fact label="Why">{why}</Fact> : null}
-          <Fact label="Commit"><Commit commit={scan.commit} /></Fact>
-          <Fact label="Requested"><When at={scan.requestedAt} /></Fact>
-          {scan.finishedAt ? <Fact label="Finished"><When at={scan.finishedAt} /></Fact> : null}
+        {summary ? <p className="ws-summary">{summary}</p> : null}
+        <dl className="ws-stats">
+          <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
+          <Stat label="Requested"><When at={scan.requestedAt} /></Stat>
+          {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
+          {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
+          {broker ? (
+            <Stat label="Ruleset">
+              <details className="ws-commit">
+                <summary><span className="ws-mono">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
+                <code className="ws-mono">{broker.rulesetDigest}</code>
+              </details>
+            </Stat>
+          ) : null}
         </dl>
+        {scan.state !== 'succeeded' || why ? <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}</p> : null}
         {isActive(scan.state) ? (
           <>
             <p className="ws-text ws-muted">This page asks about the scan again every two seconds while it is open.</p>
@@ -89,21 +107,28 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
           </>
         ) : null}
         {cancelError ? <p className="ws-text ws-error" role="alert">{cancelError}</p> : null}
-        {summary ? <p className="ws-summary">{summary}</p> : null}
       </section>
       {statement ? (
-        <section className="ws-card" aria-labelledby="wsCoverageTitle">
-          <h2 className="ws-card-title" id="wsCoverageTitle">Coverage</h2>
+        <section className="ws-block" aria-labelledby="wsCoverageTitle">
+          <div className="ws-block-head">
+            <h2 className="ws-section-title" id="wsCoverageTitle">Coverage</h2>
+            <Badge tone={statement.complete ? 'quiet' : 'strong'}>{statement.complete ? 'Complete' : 'Incomplete'}</Badge>
+          </div>
           <p className="ws-text">{statement.headline}</p>
-          <ul className="ws-list">{statement.details.map(line => <li key={line}>{line}</li>)}</ul>
+          <ul className="ws-list">
+            {statement.details.map(line => <li key={line}>{line}</li>)}
+            {broker ? <li>{servedText(broker)}</li> : null}
+          </ul>
         </section>
       ) : null}
       {groups.length ? (
-        <section className="ws-card" aria-labelledby="wsFindingsTitle">
-          <h2 className="ws-card-title" id="wsFindingsTitle">Findings</h2>
+        <section className="ws-block" aria-labelledby="wsFindingsTitle">
+          <h2 className="ws-section-title" id="wsFindingsTitle">Findings</h2>
           {groups.map(group => (
             <section className="ws-group" key={group.severity} aria-labelledby={`wsSeverity-${group.severity}`}>
-              <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>{group.label} <span className="ws-state">({group.findings.length})</span></h3>
+              <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>
+                {group.label} <Badge tone={group.severity === 'critical' ? 'ink' : group.severity === 'serious' ? 'strong' : 'quiet'}>{group.findings.length}</Badge>
+              </h3>
               <ul className="ws-rows">{group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} />)}</ul>
             </section>
           ))}
@@ -226,9 +251,9 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   if (overview.kind === 'failed') return <Failed said={overview.said} retry={reloadOverview} />;
   if (repositories.length === 0) {
     return (
-      <section className="ws-card ws-card-quiet" aria-labelledby="wsCodeEmpty">
-        <h2 className="ws-card-title" id="wsCodeEmpty">No repository selected</h2>
-        <p className="ws-text">Code Security reads only repositories selected in Assets, and none is selected in this workspace. Nothing has been scanned.</p>
+      <section className="ws-block" aria-labelledby="wsCodeEmpty">
+        <h2 className="ws-section-title" id="wsCodeEmpty">No repository selected</h2>
+        <p className="ws-text ws-muted">Code Security reads only repositories selected in Assets, and none is selected in this workspace. Nothing has been scanned.</p>
         {link(ASSETS_PAGE, 'Select repositories in Assets')}
       </section>
     );
@@ -236,25 +261,25 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   return (
     <>
       <Outcome said={said} />
-      <section className="ws-card" aria-labelledby="wsScanStartTitle">
-        <h2 className="ws-card-title" id="wsScanStartTitle">Repository</h2>
-        <div className="ws-field">
-          <label className="ws-fact-label" htmlFor="wsScanRepository">Selected repository</label>
-          <select id="wsScanRepository" className="ws-select" value={chosen ?? ''}
-            onChange={event => { choose(event.target.value); setOpen(null); setStartError(null); setCancelError(null); }}>
-            {repositories.map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
-          </select>
-        </div>
-        <p className="ws-text ws-muted">A scan reads the repository at one commit and changes nothing in it.</p>
-        <div className="ws-actions">
+      <section className="ws-block" aria-labelledby="wsScanStartTitle">
+        <h2 className="ws-sr" id="wsScanStartTitle">Start a scan</h2>
+        <div className="ws-toolbar">
+          <div className="ws-field">
+            <label className="ws-fact-label" htmlFor="wsScanRepository">Selected repository</label>
+            <select id="wsScanRepository" className="ws-select" value={chosen ?? ''}
+              onChange={event => { choose(event.target.value); setOpen(null); setStartError(null); setCancelError(null); }}>
+              {repositories.map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
+            </select>
+          </div>
           <button type="button" className="ws-btn ws-btn-primary" disabled={starting || !chosen} onClick={() => { void start(); }}>
             {starting ? 'Requesting…' : 'Start a scan'}
           </button>
         </div>
+        <p className="ws-text ws-muted">A scan reads the repository at one commit, through the service, and changes nothing in it.</p>
         {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
       </section>
-      <section className="ws-card" aria-labelledby="wsScansTitle">
-        <h2 className="ws-card-title" id="wsScansTitle">Scans of {chosenName}</h2>
+      <section className="ws-block" aria-labelledby="wsScansTitle">
+        <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
         {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}
@@ -262,13 +287,11 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           <ul className="ws-rows">
             {scans.loaded.value.map(scan => (
               <li key={scan.scanId}>
-                <button type="button" className="ws-row-button" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
+                <button type="button" className="ws-row-button ws-scan-row" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
                   <span className="ws-row-title">{stateLabel(scan.state)}</span>
-                  <span className="ws-row-meta">
-                    Requested <When at={scan.requestedAt} />
-                    <span aria-hidden="true"> · </span>{scan.commit ? <>commit <span className="ws-mono">{shortCommit(scan.commit)}</span></> : 'commit not fixed yet'}
-                    {scan.findingCount ? <><span aria-hidden="true"> · </span>{scan.findingCount} {scan.findingCount === 1 ? 'finding' : 'findings'}</> : null}
-                  </span>
+                  <span className="ws-row-meta">Requested <When at={scan.requestedAt} /></span>
+                  <span className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'}</span>
+                  <span className="ws-row-meta">{scan.findingCount === null ? '—' : `${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`}</span>
                 </button>
               </li>
             ))}

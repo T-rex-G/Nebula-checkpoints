@@ -42,8 +42,19 @@ assert.deepEqual(readScans({ scans: [] }), []);
 for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }
-assert.deepEqual(readScanDetail(detail()), detail());
-assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null }, 'a scan not yet finished has no coverage');
+assert.deepEqual(readScanDetail(detail()), { ...detail(), broker: null }, 'a scan published before the broker kept its record has none');
+assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null, broker: null }, 'a scan not yet finished has no coverage');
+/* The broker's own record: read whole or the scan is not read at all. */
+const DIGEST = 'ab'.repeat(32);
+const broker = (over = {}) => ({ filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST, ...over });
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: broker() } })).broker, broker());
+for (const bad of [broker({ filesServed: -1 }), broker({ rulesetDigest: 'AB'.repeat(32) }), broker({ rulesetDigest: 'ab' }), broker({ treeTruncated: 'no' }), 'served', null]) {
+  assert.equal(readScanDetail(detail({ coverage: { ...coverage(), broker: bad } })), null, `a broker record ${JSON.stringify(bad)} is not read`);
+}
+assert.equal(model.servedText(broker()), 'The broker served 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.');
+assert.equal(model.servedText(broker({ filesListed: 1, filesServed: 1, bytesServed: 1 })), 'The broker served 1 of the 1 file listed at this commit (1 byte), and nothing else.');
+assert.equal(model.sizeText(3 * 1024 * 1024), '3.0 MiB');
+assert.equal(model.shortDigest(DIGEST), 'abababababab');
 assert.equal(readScanDetail(detail({ findings: [finding({ path: null, line: null })] })).findings[0].path, null);
 const malformedDetails = [
   detail({ scan: null }), detail({ findings: [finding({ severity: 'high' })] }), detail({ findings: [finding({ severity: 'info' })] }),

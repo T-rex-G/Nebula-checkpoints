@@ -193,10 +193,21 @@ async function accessible(page, label) {
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
 }
 
+/* The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds. */
 async function shoot(page, name) {
-  if (!SHOTS) return;
-  fs.mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
+  const wide = page.viewportSize();
+  if (SHOTS) {
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  try {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert(overflow <= 0, `${name}: at 390 px the page is ${overflow} px wider than the screen`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+  } finally {
+    if (wide) await page.setViewportSize(wide);
+  }
 }
 
 async function main() {

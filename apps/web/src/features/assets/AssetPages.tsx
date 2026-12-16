@@ -109,6 +109,19 @@ export function Outcome({ said }: { readonly said: string }): ReactElement {
   );
 }
 
+/* A state in one word: quiet when all is well, stronger when it needs a look, ink when it is grave. */
+export function Badge({ tone = 'quiet', children }: { readonly tone?: 'quiet' | 'strong' | 'ink'; readonly children: ReactNode }): ReactElement {
+  return <span className={tone === 'quiet' ? 'ws-badge' : `ws-badge ws-badge-${tone}`}>{children}</span>;
+}
+
+/* A connection's state as a badge: only a verified one is quiet. */
+export function ConnectionBadge({ connection }: { readonly connection: Connection }): ReactElement {
+  return <Badge tone={connection.state === 'verified' && connection.proofFresh ? 'quiet' : 'strong'}>{stateLabel(connection.state)}</Badge>;
+}
+
+/* Why a connection is where it is, unless the reason only repeats its state. */
+const reasonOf = (connection: Connection): string | null => (connection.reason === connection.state ? null : reasonText(connection.reason));
+
 export function Reading({ what }: { readonly what: string }): ReactElement {
   return <p className="ws-text ws-status" role="status">{what}</p>;
 }
@@ -163,26 +176,27 @@ function ConnectionItem({ connection, working, error, onVerify, onDisconnect }: 
   readonly connection: Connection; readonly working: Action | null; readonly error: string | null;
   readonly onVerify: () => void; readonly onDisconnect: () => void;
 }): ReactElement {
-  const reason = reasonText(connection.reason);
-  const proof = proofText(connection);
+  const reason = reasonOf(connection);
+  const stale = connection.state === 'verified' && !connection.proofFresh ? proofText(connection) : null;
   const titleId = `wsConnection-${connection.connectionId}`;
   return (
-    <li className="ws-row ws-row-stack">
-      <div className="ws-card-head">
-        <h3 className="ws-subtitle" id={titleId}>{connection.accountLogin}</h3>
-        <span className="ws-state">{stateLabel(connection.state)}</span>
+    <li className="ws-row">
+      <div className="ws-row-main">
+        <div className="ws-block-head">
+          <h3 className="ws-subtitle" id={titleId}>{connection.accountLogin}</h3>
+          <ConnectionBadge connection={connection} />
+        </div>
+        <p className="ws-row-meta">
+          {accountKindLabel(connection.accountKind)}<span aria-hidden="true"> · </span>{selectionLabel(connection.repositorySelection)}
+          <span aria-hidden="true"> · </span>installation <span className="ws-mono">{connection.installationId}</span>
+          <span aria-hidden="true"> · </span>{connection.verifiedAt ? <>verified <When at={connection.verifiedAt} /></> : 'never verified'}
+        </p>
+        <p className="ws-row-meta">{stateSentence(connection.state)}{reason ? ` ${reason}` : ''}</p>
+        {stale ? <p className="ws-text">{stale}</p> : null}
+        {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
       </div>
-      <dl className="ws-facts">
-        <Fact label="State">{stateSentence(connection.state)}{reason ? ` ${reason}` : ''}</Fact>
-        <Fact label="Account">{accountKindLabel(connection.accountKind)}</Fact>
-        <Fact label="Repositories">{selectionLabel(connection.repositorySelection)}</Fact>
-        <Fact label="Last verified">{connection.verifiedAt ? <When at={connection.verifiedAt} /> : 'Never'}</Fact>
-        {proof ? <Fact label="Proof">{proof}</Fact> : null}
-        <Fact label="Installation"><span className="ws-mono">{connection.installationId}</span></Fact>
-      </dl>
-      {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
       {canAct(connection) ? (
-        <div className="ws-actions">
+        <div className="ws-cell-action">
           <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={working !== null}
             aria-label={`Verify again, ${connection.accountLogin}`} onClick={onVerify}>{working === 'verify' ? 'Verifying…' : 'Verify again'}</button>
           <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={working !== null}
@@ -265,35 +279,48 @@ export function IntegrationsPage({ deps }: { readonly deps: PageDeps }): ReactEl
   return (
     <>
       <Outcome said={said} />
-      <section className="ws-card" aria-labelledby="wsConnectTitle">
-        <h2 className="ws-card-title" id="wsConnectTitle">GitHub</h2>
-        <p className="ws-text">
-          Connecting installs {overview?.provider.app ? <>the <span className="ws-mono">{overview.provider.app}</span> GitHub App</> : 'a GitHub App'} on
-          an account you choose, for the repositories you choose. It asks to read contents and metadata only. An installation granted more than that, or
-          every repository of the account, is held until it is narrowed in GitHub and verified again.
-        </p>
-        <div className="ws-actions">
-          <button type="button" className="ws-btn ws-btn-primary" onClick={() => { void connect(); }} disabled={starting}>
-            {starting ? 'Opening GitHub…' : connectLabel}
-          </button>
-        </div>
-        {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
-      </section>
-      <section className="ws-card" aria-labelledby="wsConnectionsTitle">
-        <h2 className="ws-card-title" id="wsConnectionsTitle">Connections</h2>
-        {standing.kind === 'loading' ? <Reading what="Reading this workspace's connections…" /> : null}
-        {standing.kind === 'failed' ? <Failed said={standing.said} retry={reload} /> : null}
-        {overview && overview.connections.length === 0 ? <p className="ws-text ws-muted">No GitHub installation is connected to this workspace.</p> : null}
-        {overview && overview.connections.length > 0 ? (
-          <ul className="ws-rows">
-            {overview.connections.map(connection => (
-              <ConnectionItem key={connection.connectionId} connection={connection}
-                working={working?.id === connection.connectionId ? working.action : null} error={errors[connection.connectionId] ?? null}
-                onVerify={() => { void verify(connection); }} onDisconnect={() => setAsking(connection)} />
-            ))}
-          </ul>
-        ) : null}
-      </section>
+      <div className="ws-sections">
+        <section className="ws-section" aria-labelledby="wsConnectTitle">
+          <div className="ws-section-head">
+            <h2 className="ws-section-title" id="wsConnectTitle">GitHub</h2>
+            <p className="ws-section-text">Read-only access to the repositories you choose, through a GitHub App installed on your account.</p>
+          </div>
+          <div className="ws-section-body">
+            <dl className="ws-facts">
+              <Fact label="App">{overview?.provider.app ? <span className="ws-mono">{overview.provider.app}</span> : 'Not named yet'}</Fact>
+              <Fact label="Access">Contents and metadata, read only</Fact>
+              <Fact label="Repositories">Only those chosen for the installation</Fact>
+            </dl>
+            <p className="ws-text ws-muted">An installation granted more than that, or every repository of the account, is held until it is narrowed in GitHub and verified again.</p>
+            <div className="ws-actions">
+              <button type="button" className="ws-btn ws-btn-primary" onClick={() => { void connect(); }} disabled={starting}>
+                {starting ? 'Opening GitHub…' : connectLabel}
+              </button>
+            </div>
+            {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
+          </div>
+        </section>
+        <section className="ws-section" aria-labelledby="wsConnectionsTitle">
+          <div className="ws-section-head">
+            <h2 className="ws-section-title" id="wsConnectionsTitle">Connections</h2>
+            <p className="ws-section-text">Installations this workspace can read. A verification stands for a day; GitHub&apos;s events can only narrow it.</p>
+          </div>
+          <div className="ws-section-body">
+            {standing.kind === 'loading' ? <Reading what="Reading this workspace's connections…" /> : null}
+            {standing.kind === 'failed' ? <Failed said={standing.said} retry={reload} /> : null}
+            {overview && overview.connections.length === 0 ? <p className="ws-text ws-muted">No GitHub installation is connected to this workspace.</p> : null}
+            {overview && overview.connections.length > 0 ? (
+              <ul className="ws-rows">
+                {overview.connections.map(connection => (
+                  <ConnectionItem key={connection.connectionId} connection={connection}
+                    working={working?.id === connection.connectionId ? working.action : null} error={errors[connection.connectionId] ?? null}
+                    onVerify={() => { void verify(connection); }} onDisconnect={() => setAsking(connection)} />
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </section>
+      </div>
       <ConfirmDialog open={asking !== null} title={asking ? `Disconnect ${asking.accountLogin}?` : 'Disconnect?'} confirm="Disconnect"
         busy={working?.action === 'disconnect'} onConfirm={() => { void disconnect(); }} onCancel={() => setAsking(null)}>
         <p className="ws-text">
@@ -310,7 +337,7 @@ export function IntegrationsPage({ deps }: { readonly deps: PageDeps }): ReactEl
 
 /* ---- Assets ----------------------------------------------------------------- */
 
-function RepositoryItem({ repository, connection, working, error, onToggle }: {
+function RepositoryRow({ repository, connection, working, error, onToggle }: {
   readonly repository: Repository; readonly connection: Connection | null; readonly working: boolean; readonly error: string | null;
   readonly onToggle: (toggle: 'select' | 'deselect') => void;
 }): ReactElement {
@@ -318,27 +345,35 @@ function RepositoryItem({ repository, connection, working, error, onToggle }: {
   const why = noToggleText(repository, connection);
   const [verb, busy] = toggle === 'select' ? ['Select', 'Selecting…'] : ['Deselect', 'Deselecting…'];
   return (
-    <li className="ws-row">
-      <div className="ws-row-main">
-        <p className="ws-row-title ws-mono">{repository.fullName}</p>
-        <p className="ws-row-meta">
-          {repository.private ? 'Private' : 'Public'}
-          <span aria-hidden="true"> · </span>default branch <span className="ws-mono">{repository.defaultBranch || 'not named'}</span>
-          <span aria-hidden="true"> · </span>{presenceLabel(repository.presence)}
-          <span aria-hidden="true"> · </span>{repository.selected ? 'Selected' : 'Not selected'}
-        </p>
-        {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
-        {why ? <p className="ws-row-meta">{why}</p> : null}
-      </div>
-      {toggle ? (
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={working} aria-label={`${verb} ${repository.fullName}`}
-          onClick={() => onToggle(toggle)}>
-          {working ? busy : verb}
-        </button>
-      ) : null}
-    </li>
+    <tr>
+      <td>
+        <div className="ws-cell-stack">
+          <p className="ws-row-title ws-mono">{repository.fullName}</p>
+          <p className="ws-row-meta">
+            {repository.private ? 'Private' : 'Public'}
+            <span aria-hidden="true"> · </span>default branch <span className="ws-mono">{repository.defaultBranch || 'not named'}</span>
+            <span aria-hidden="true"> · </span>{presenceLabel(repository.presence)}
+          </p>
+          {why ? <p className="ws-row-meta">{why}</p> : null}
+          {error ? <p className="ws-text ws-error" role="alert">{error}</p> : null}
+        </div>
+      </td>
+      <td className="ws-cell-end">
+        <div className="ws-cell-action">
+          {repository.selected ? <Badge tone="strong">Selected</Badge> : <span className="ws-state">Not selected</span>}
+          {toggle ? (
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={working} aria-label={`${verb} ${repository.fullName}`}
+              onClick={() => onToggle(toggle)}>
+              {working ? busy : verb}
+            </button>
+          ) : null}
+        </div>
+      </td>
+    </tr>
   );
 }
+
+const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
 export function AssetsPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
@@ -366,42 +401,58 @@ export function AssetsPage({ deps, link }: { readonly deps: PageDeps; readonly l
   const groups = groupByConnection(standing.value);
   if (groups.length === 0) {
     return (
-      <section className="ws-card ws-card-quiet" aria-labelledby="wsAssetsEmpty">
-        <h2 className="ws-card-title" id="wsAssetsEmpty">No repositories</h2>
-        <p className="ws-text">No GitHub installation is connected to this workspace, so it has no repositories.</p>
+      <section className="ws-block" aria-labelledby="wsAssetsEmpty">
+        <h2 className="ws-section-title" id="wsAssetsEmpty">No repositories</h2>
+        <p className="ws-text ws-muted">No GitHub installation is connected to this workspace, so it has no repositories.</p>
         {link(INTEGRATIONS_PAGE, 'Connect GitHub in Integrations')}
       </section>
     );
   }
+  const listed = groups.flatMap(group => group.repositories);
+  const selected = listed.filter(repository => repository.selected).length;
   return (
     <>
       <Outcome said={said} />
-      <p className="ws-text ws-muted">Selected repositories are the ones Code Security may read. Only a listed repository of a verified connection can be selected.</p>
+      <div className="ws-toolbar">
+        <p className="ws-text ws-muted">
+          {counted(listed.length, 'repository', 'repositories')} from {counted(groups.length, 'connection', 'connections')}; {selected} selected.
+          Code Security reads only selected repositories, and only a listed repository of a verified connection can be selected.
+        </p>
+        {link(INTEGRATIONS_PAGE, 'Manage connections in Integrations')}
+      </div>
       {groups.map(({ connection, repositories }) => {
         const id = connection?.connectionId ?? 'unlisted';
-        const proof = connection ? proofText(connection) : null;
+        const stale = connection?.state === 'verified' && !connection.proofFresh ? proofText(connection) : null;
         return (
-          <section className="ws-card" key={id} aria-labelledby={`wsGroup-${id}`}>
-            <div className="ws-card-head">
-              <h2 className="ws-card-title" id={`wsGroup-${id}`}>{connection ? connection.accountLogin : 'Connection not listed'}</h2>
-              {connection ? <span className="ws-state">{stateLabel(connection.state)}</span> : null}
+          <section className="ws-block" key={id} aria-labelledby={`wsGroup-${id}`}>
+            <div className="ws-block-head">
+              <h2 className="ws-section-title" id={`wsGroup-${id}`}>{connection ? connection.accountLogin : 'Connection not listed'}</h2>
+              {connection ? <ConnectionBadge connection={connection} /> : null}
+              {connection ? (
+                <p className="ws-row-meta">
+                  {accountKindLabel(connection.accountKind)}<span aria-hidden="true"> · </span>installation <span className="ws-mono">{connection.installationId}</span>
+                </p>
+              ) : null}
             </div>
             {connection && connection.state !== 'verified' ? <p className="ws-text ws-muted">{stateSentence(connection.state)}</p> : null}
-            {connection?.state === 'verified' && !connection.proofFresh && proof ? <p className="ws-text ws-muted">{proof}</p> : null}
+            {stale ? <p className="ws-text">{stale}</p> : null}
             {repositories.length === 0
               ? <p className="ws-text ws-muted">GitHub lists no repositories for this installation.</p>
               : (
-                <ul className="ws-rows">
-                  {repositories.map(repository => (
-                    <RepositoryItem key={repository.assetId} repository={repository} connection={connection} working={working === repository.assetId}
-                      error={errors[repository.assetId] ?? null} onToggle={which => { void toggle(repository, which); }} />
-                  ))}
-                </ul>
+                <table className="ws-table">
+                  <caption className="ws-sr">Repositories of {connection ? connection.accountLogin : 'an unlisted connection'}</caption>
+                  <thead><tr><th scope="col">Repository</th><th scope="col" className="ws-cell-end">Code Security</th></tr></thead>
+                  <tbody>
+                    {repositories.map(repository => (
+                      <RepositoryRow key={repository.assetId} repository={repository} connection={connection} working={working === repository.assetId}
+                        error={errors[repository.assetId] ?? null} onToggle={which => { void toggle(repository, which); }} />
+                    ))}
+                  </tbody>
+                </table>
               )}
           </section>
         );
       })}
-      {link(INTEGRATIONS_PAGE, 'Manage connections in Integrations')}
     </>
   );
 }

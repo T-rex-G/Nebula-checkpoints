@@ -55,11 +55,23 @@ export interface Coverage {
   readonly limits: readonly string[];
 }
 
+/* What the control plane's broker itself listed and served for a scan, and the ruleset the worker declared: its numbers, not the worker's. */
+export interface BrokerRecord {
+  readonly filesListed: number;
+  readonly entriesNotFollowed: number;
+  readonly filesServed: number;
+  readonly bytesServed: number;
+  readonly treeTruncated: boolean;
+  readonly rulesetDigest: string;
+}
+
 export interface ScanDetail {
   readonly scan: Scan;
   readonly findings: readonly Finding[];
   /* Null when the service reported none: a scan that has not finished has read nothing to report on. */
   readonly coverage: Coverage | null;
+  /* Null for a scan published before the broker kept its own record, or not yet published. */
+  readonly broker: BrokerRecord | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -97,6 +109,16 @@ function readCoverage(one: unknown): Coverage | null {
   return { filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[] };
 }
 
+const DIGEST = /^[0-9a-f]{64}$/;
+
+function readBroker(one: unknown): BrokerRecord | null {
+  if (!isRecord(one)) return null;
+  const { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest } = one;
+  if (!isCount(filesListed) || !isCount(entriesNotFollowed) || !isCount(filesServed) || !isCount(bytesServed)) return null;
+  if (typeof treeTruncated !== 'boolean' || typeof rulesetDigest !== 'string' || !DIGEST.test(rulesetDigest)) return null;
+  return { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest };
+}
+
 /* A repository's scans, newest first as the service lists them, or null when the answer is not a list of scans. */
 export function readScans(body: unknown): readonly Scan[] | null {
   if (!isRecord(body) || !Array.isArray(body.scans)) return null;
@@ -112,7 +134,10 @@ export function readScanDetail(body: unknown): ScanDetail | null {
   const coverage = body.coverage === undefined || body.coverage === null ? null : readCoverage(body.coverage);
   if (!scan || !findings.every((one): one is Finding => one !== null)) return null;
   if (coverage === null && body.coverage !== undefined && body.coverage !== null) return null;
-  return { scan, findings, coverage };
+  const kept = isRecord(body.coverage) ? body.coverage.broker : undefined;
+  const broker = kept === undefined ? null : readBroker(kept);
+  if (kept !== undefined && broker === null) return null;
+  return { scan, findings, coverage, broker };
 }
 
 /* The scan a request started, or null. */
@@ -188,6 +213,21 @@ export function scanReasonText(reason: string | null): string | null {
 
 /* A commit as it is shown, git's own short length; the full one stays available beside it. */
 const SHORT_COMMIT = 7;
+/* A size in the units a person reads: bytes, then KiB and MiB to one decimal. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const kib = bytes / 1024;
+  return kib < 1024 ? `${kib.toFixed(1)} KiB` : `${(kib / 1024).toFixed(1)} MiB`;
+}
+
+/* What the broker served, in one sentence from its own numbers. */
+export function servedText(broker: BrokerRecord): string {
+  const listed = `${broker.filesListed} ${broker.filesListed === 1 ? 'file' : 'files'}`;
+  return `The broker served ${broker.filesServed} of the ${listed} listed at this commit (${sizeText(broker.bytesServed)}), and nothing else.`;
+}
+
+export const shortDigest = (digest: string): string => digest.slice(0, 12);
+
 export const shortCommit = (commit: string): string => commit.slice(0, SHORT_COMMIT);
 
 const SEVERITY_LABELS: Readonly<Record<Severity, string>> = Object.freeze({ critical: 'Critical', serious: 'Serious', warning: 'Warning' });

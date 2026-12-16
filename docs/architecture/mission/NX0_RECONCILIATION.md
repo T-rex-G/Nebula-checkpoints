@@ -542,6 +542,20 @@ A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here
 - **Browser:** `native/slice/vertical-slice.cjs` in Chromium on PostgreSQL 16 and 17, leaving no database or role behind; CI job `native-slice`.
 - **TypeScript:** the bridge, the pages' models, the worker (Uranus finds the synthetic injection; no source text is published), route policy, codes, configuration registry, contracts, role grants and the runtime role.
 
+### 12.4a Second review (this round)
+
+An independent read-only review of the hardened boundaries found two medium and three low findings, four reproduced; each is closed with a test that fails without its fix (mutation-checked):
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A removal event that only revokes did not move the connection's revision, so a verification read before it could restore the removed repository; the connect callback's `bind` had no revision check, so an answer read before a suspension could undo it | medium | Closed. Every applied event moves the revision; the callback reads it before asking GitHub and `bind` records only over it (`ASSET_CHANGED`) |
+| The broker counted served blobs by content, the worker by path: a repository with two identical files failed every scan as `publication_invalid` | medium | Closed. Coverage is held to the paths served |
+| `hostaddr` (address or `PGHOSTADDR`) could send a "local" address elsewhere without TLS | low | Closed. A non-loopback `hostaddr` needs `verify-full` |
+| `complete` was accepted over a file withheld as too large | low | Closed. Withheld files are recorded; `complete` over one is refused |
+| Anyone's repository webhook pointed at the route shared the app's delivery bucket, and a comment claimed GitHub redelivers | low | Closed. Counted per GitHub hook id; the claim is corrected (a refused delivery is caught by the day-long proof or redelivered by the owner) |
+
+Also from that review: admission's authority re-read now holds the grant and connection rows (`FOR SHARE`), so a concurrent revocation is ordered with it.
+
 ### 12.5 Limitations
 
 - GitHub's live behaviour, a hosted worker and throughput are not shown.

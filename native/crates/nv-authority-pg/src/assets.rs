@@ -562,8 +562,8 @@ impl AssetStore {
         );
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                let existing: Option<String> = sqlx::query_scalar(
-                    "SELECT connection_id::text FROM nv_asset_connections
+                let existing: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT connection_id::text, account_id FROM nv_asset_connections
                       WHERE workspace_id = $1::uuid AND issuer_id = $2 AND installation_id = $3 AND state <> 'revoked'",
                 )
                 .bind(&w)
@@ -571,7 +571,14 @@ impl AssetStore {
                 .bind(as_i64(seen.installation_id)?)
                 .fetch_optional(&mut *c)
                 .await?;
-                let connection = if let Some(id) = existing {
+                let mut seen = seen;
+                let connection = if let Some((id, account)) = existing {
+                    // Connected again: the installation must still be the account it was bound for.
+                    if account != as_i64(seen.account_id)? {
+                        seen.state = ConnectionState::Failed;
+                        seen.reason = "account_changed";
+                        seen.repositories = None;
+                    }
                     id
                 } else {
                     let inserted = sqlx::query_scalar::<_, String>(
@@ -1223,8 +1230,10 @@ pub(crate) fn authorised(row: &PgRow) -> Result<Authorised, sqlx::Error> {
     })
 }
 
-/// Writes what a verification saw: the connection's facts and state, a proof,
-/// the repositories and the authorities that follow. The epoch moves when what
+/// Writes what a verification saw: the connection's state, a proof, the
+/// repositories and the authorities that follow. The connection's facts change
+/// only when they verified (or when it is first bound), so a refused answer
+/// never becomes the next verification's expectation. The epoch moves when what
 /// the connection grants may have changed, or when it stops being verified; a
 /// verification that sees nothing new re-issues the live authorities on the
 /// new proof (asset.rs needs a proof no newer than its authority) and keeps
@@ -1240,7 +1249,11 @@ async fn observe(
     let verified = seen.state == ConnectionState::Verified;
     let row = sqlx::query(
         "UPDATE nv_asset_connections n
-            SET account_id = $2, account_login = $3, account_kind = $4, repository_selection = $5, permissions = $6::jsonb,
+            SET account_id = CASE WHEN $9 OR n.state = 'pending' THEN $2 ELSE n.account_id END,
+                account_login = CASE WHEN $9 OR n.state = 'pending' THEN $3 ELSE n.account_login END,
+                account_kind = CASE WHEN $9 OR n.state = 'pending' THEN $4 ELSE n.account_kind END,
+                repository_selection = CASE WHEN $9 OR n.state = 'pending' THEN $5 ELSE n.repository_selection END,
+                permissions = CASE WHEN $9 OR n.state = 'pending' THEN $6::jsonb ELSE n.permissions END,
                 state = $7, reason = $8, proof_version = n.proof_version + 1,
                 verified_at = CASE WHEN $9 THEN now() ELSE n.verified_at END,
                 verified_provider_user = COALESCE($10, n.verified_provider_user),

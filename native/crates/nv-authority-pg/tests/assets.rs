@@ -549,6 +549,60 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
     scratch.drop().await
 }
 
+/// Connecting an installation again is held to the account it was bound for:
+/// another account fails the connection and changes nothing it stores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_bind_is_held_to_the_account_it_was_bound_for() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let alice = account(&mut owner).await?;
+    owner.close().await?;
+    let issuer = issuer_id(APP);
+    let bound = |account| {
+        let mut observed = seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101]),
+        );
+        observed.account_id = account;
+        observed
+    };
+    let state = || async {
+        let overview = store
+            .overview(&alice.principal, &alice.workspace)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let one = overview.connections.first().ok_or("a connection")?;
+        Ok::<_, Failure>((one.state.clone(), one.reason.clone()))
+    };
+    for (account, expected) in [
+        (900, ("verified", "verified")),
+        (901, ("failed", "account_changed")),
+        (900, ("verified", "verified")),
+    ] {
+        store
+            .bind(
+                &alice.principal,
+                &alice.workspace,
+                &issuer,
+                bound(account),
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(
+            state().await?,
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "bound as {account}"
+        );
+    }
+    scratch.drop().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_events_apply_once_and_only_narrow() -> Outcome {
     let mut scratch = Scratch::new().await?;

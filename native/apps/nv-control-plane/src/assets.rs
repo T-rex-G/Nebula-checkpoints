@@ -244,14 +244,13 @@ fn land(outcome: &str, correlation: &str) -> Response {
 fn resume(
     path: &str,
     raw: Option<&str>,
-    query: &HashMap<String, String>,
     headers: &HeaderMap,
     cookie: &str,
     correlation: &str,
 ) -> Option<Response> {
-    if read_cookie(headers, cookie).is_some_and(|value| !value.is_empty())
-        || query.get(RESUMED).map(String::as_str) == Some("1")
-    {
+    let resumed =
+        form_urlencoded::parse(raw.unwrap_or_default().as_bytes()).any(|(key, _)| key == RESUMED);
+    if resumed || read_cookie(headers, cookie).is_some_and(|value| !value.is_empty()) {
         return None;
     }
     let target = match raw.filter(|raw| !raw.is_empty()) {
@@ -400,6 +399,8 @@ pub(crate) async fn look(
         app_id: assets.github.config().app_id,
         installation_id,
         account_id: account,
+        // Only a connect names its user: that user must administer the account.
+        administrator: user,
     };
     let judged = connection::judge(&installation, &expected);
     let mut seen = Observation {
@@ -557,7 +558,6 @@ async fn setup(
     if let Some(page) = resume(
         &format!("{PREFIX}/connections/github/setup"),
         raw.as_deref(),
-        &query,
         &headers,
         assets.cookie,
         &correlation,
@@ -654,7 +654,6 @@ async fn callback(
     if let Some(page) = resume(
         &format!("{PREFIX}/connections/github/callback"),
         raw.as_deref(),
-        &query,
         &headers,
         assets.cookie,
         &correlation,
@@ -741,6 +740,10 @@ async fn callback(
         Ok(seen) => seen,
         Err(error) => return deny(error.code()).await,
     };
+    // Nothing is recorded for it: a record would hold the installation against its own account.
+    if seen.reason == ProviderRefusal::AccountNotAdministered.reason() {
+        return deny(seen.reason).await;
+    }
     let passed = seen.state == ConnectionState::Verified;
     match assets
         .store
@@ -941,7 +944,24 @@ async fn deselect(
 }
 
 /// The event a delivery is, from its header and payload.
+/// Whether a delivery's body has the shape its event header names. The
+/// signature covers the body, not the headers: a signed body sent again under
+/// another event name must not take that event's effect.
+fn shaped(event: &str, payload: &Value) -> bool {
+    let has = |key: &str| payload.get(key).is_some();
+    let listing = has("repositories_added") || has("repositories_removed");
+    match event {
+        "installation" => !has("repository") && !listing,
+        "installation_repositories" => listing && !has("repository"),
+        "repository" => has("repository") && !listing,
+        _ => false,
+    }
+}
+
 fn event_of(event: &str, payload: &Value) -> ProviderEvent {
+    if !shaped(event, payload) {
+        return ProviderEvent::Other;
+    }
     let action = payload
         .get("action")
         .and_then(Value::as_str)

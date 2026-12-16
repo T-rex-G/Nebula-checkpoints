@@ -45,6 +45,7 @@ const EXPECTED: Expected = Expected {
     app_id: 42,
     installation_id: 7,
     account_id: None,
+    administrator: None,
 };
 
 #[test]
@@ -100,6 +101,38 @@ fn only_a_selected_read_only_installation_of_this_app_is_admitted() {
         Err(Refusal::AccountChanged)
     );
     assert_eq!(Refusal::AllRepositories.reason(), "all_repositories");
+}
+
+/// Reaching an installation is not administering it: only the account's own
+/// user connects it, and an organization's installation is refused.
+#[test]
+fn only_the_accounts_own_user_connects_its_installation() {
+    let by = |user| Expected {
+        administrator: Some(user),
+        ..EXPECTED
+    };
+    assert_eq!(judge(&installation(), &by(900)), Ok(()));
+    assert_eq!(
+        judge(&installation(), &by(901)),
+        Err(Refusal::AccountNotAdministered),
+        "a collaborator reaching the installation"
+    );
+    let mut organization = installation();
+    organization.account_kind = AccountKind::Organization;
+    assert_eq!(
+        judge(&organization, &by(900)),
+        Err(Refusal::AccountNotAdministered),
+        "an organization, even under the same id"
+    );
+    assert_eq!(
+        judge(&organization, &EXPECTED),
+        Ok(()),
+        "a later verification asks for no administrator"
+    );
+    assert_eq!(
+        Refusal::AccountNotAdministered.reason(),
+        "account_not_administered"
+    );
 }
 
 #[test]

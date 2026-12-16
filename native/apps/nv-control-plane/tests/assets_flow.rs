@@ -133,7 +133,7 @@ fn scenario(plane_base: &str) -> Value {
         "client_secret": CLIENT_SECRET,
         "setup_url": format!("{plane_base}/api/assets/v1/connections/github/setup"),
         "users": [
-            { "id": 900, "login": "octo-owner", "installations": [7, 9] },
+            { "id": 900, "login": "octo-owner", "installations": [7, 9, 10] },
             { "id": 901, "login": "someone-else", "installations": [8] }
         ],
         "install_as": { "user": 900, "installation": 7 },
@@ -143,12 +143,16 @@ fn scenario(plane_base: &str) -> Value {
             { "id": 8, "account": { "id": 901, "login": "someone-else", "type": "User" }, "repository_selection": "selected",
               "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [201] },
             { "id": 9, "account": { "id": 900, "login": "octo-owner", "type": "User" }, "repository_selection": "all",
-              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [101, 102] }
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [101, 102] },
+            // An organization's, which octo-owner reaches as a collaborator on one repository and does not administer.
+            { "id": 10, "account": { "id": 950, "login": "octo-org", "type": "Organization" }, "repository_selection": "selected",
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [301] }
         ],
         "repositories": [
             { "id": 101, "full_name": "octo-owner/alpha", "default_branch": "main", "private": true, "files": files("alpha") },
             { "id": 102, "full_name": "octo-owner/beta", "default_branch": "main", "private": false, "files": files("beta") },
-            { "id": 201, "full_name": "someone-else/gamma", "default_branch": "main", "private": true, "files": files("gamma") }
+            { "id": 201, "full_name": "someone-else/gamma", "default_branch": "main", "private": true, "files": files("gamma") },
+            { "id": 301, "full_name": "octo-org/delta", "default_branch": "main", "private": true, "files": files("delta") }
         ],
         "token_overreach": false
     })
@@ -460,6 +464,15 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
         landing("refused"),
         "a resumed request without the cookie is refused, never bounced again"
     );
+    for spelled in ["resumed=0", "resumed=1&resumed=1", "resumed"] {
+        assert_eq!(
+            gate.plane("GET", &format!("{setup}&{spelled}"), None)
+                .await?
+                .location,
+            landing("refused"),
+            "however `resumed` is spelled, it is not bounced again: {spelled}"
+        );
+    }
     let bare_callback = gate
         .plane(
             "GET",
@@ -559,6 +572,30 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
         landing("refused"),
         "not the user's installation"
     );
+    // An installation the user reaches but does not administer -- an organization's,
+    // seen through a collaborator's access -- is refused, and nothing holds it.
+    let setup = gate
+        .to_setup(&alice_cookie)
+        .await?
+        .replace("installation_id=7", "installation_id=10");
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "an account the user does not administer"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nv_asset_connections WHERE installation_id = 10")
+            .fetch_one(&mut owner)
+            .await?;
+    owner.close().await?;
+    assert_eq!(
+        held, 0,
+        "no workspace holds the organization's installation"
+    );
 
     // Selecting: the owner may; another tenant's principal may not, and GitHub is not asked.
     let before = gate.sim.requests().len();
@@ -648,6 +685,46 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
         )
         .await?;
     assert_eq!(at(&restored.body, &["state"]), &json!("verified"));
+
+    // Another account behind the installation fails the connection, and the
+    // refused answer does not become the next verification's expectation.
+    gate.sim.update_installation(
+        7,
+        &json!({ "account": { "id": 950, "login": "octo-org", "type": "Organization" } }),
+    )?;
+    for attempt in ["first", "second"] {
+        let changed = gate
+            .plane(
+                "POST",
+                &format!("/api/assets/v1/connections/{connection_id}/verify"),
+                Some(&alice_cookie),
+            )
+            .await?;
+        assert_eq!(
+            (
+                at(&changed.body, &["state"]),
+                at(&changed.body, &["reason"])
+            ),
+            (&json!("failed"), &json!("account_changed")),
+            "{attempt} verification"
+        );
+    }
+    gate.sim.update_installation(
+        7,
+        &json!({ "account": { "id": 900, "login": "octo-owner", "type": "User" } }),
+    )?;
+    let back = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&back.body, &["state"]),
+        &json!("verified"),
+        "the account it was bound for"
+    );
 
     // Provider failures: a server error, a spent rate limit or a timeout asks
     // again later; an installation the app can no longer see fences the connection.
@@ -803,6 +880,23 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         (at(&alpha_now, &["presence"]), at(&alpha_now, &["selected"])),
         (&json!("removed"), &json!(false))
     );
+    // A signed body sent again under another event's name takes no effect.
+    let relabelled =
+        json!({ "action": "deleted", "installation": { "id": 7 }, "repository": { "id": 102 } });
+    assert_eq!(
+        gate.webhook("installation", "delivery-relabelled", &relabelled, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        at(
+            &first_connection(&gate.overview(&alice_cookie).await?),
+            &["state"]
+        ),
+        &json!("verified"),
+        "a repository's body is not an installation's deletion"
+    );
     let suspended = json!({ "action": "suspend", "installation": { "id": 7 } });
     assert_eq!(
         gate.webhook("installation", "delivery-2", &suspended, true)
@@ -827,7 +921,7 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         .await?;
     owner.close().await?;
     assert_eq!(
-        deliveries, 2,
+        deliveries, 3,
         "one row per delivery id, none for an unsigned or malformed one"
     );
 

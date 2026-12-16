@@ -83,12 +83,15 @@ pub struct Installation {
 }
 
 /// What the deployment expects the installation to be: its own app, the
-/// installation the flow named, and (once bound) the account it was bound for.
+/// installation the flow named, (once bound) the account it was bound for,
+/// and (when it is connected) the provider user who must administer that
+/// account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expected {
     pub app_id: u64,
     pub installation_id: u64,
     pub account_id: Option<u64>,
+    pub administrator: Option<u64>,
 }
 
 /// Why an installation cannot back a verified connection.
@@ -100,6 +103,13 @@ pub enum Refusal {
     InstallationMismatch,
     /// The installation now belongs to another account than it was bound for.
     AccountChanged,
+    /// The connecting user does not administer the installation's account.
+    /// GitHub lists an installation to any user with access to one of its
+    /// repositories, a collaborator's read included, so reaching it proves
+    /// nothing about who may connect it. A user administers only their own
+    /// account here; an organization's is refused until the deployment can
+    /// prove the user's role in that organization.
+    AccountNotAdministered,
     Suspended,
     /// Every repository of the account, not a selection: held, not connected.
     AllRepositories,
@@ -117,6 +127,7 @@ impl Refusal {
             Self::AppMismatch => "app_mismatch",
             Self::InstallationMismatch => "installation_mismatch",
             Self::AccountChanged => "account_changed",
+            Self::AccountNotAdministered => "account_not_administered",
             Self::Suspended => "installation_suspended",
             Self::AllRepositories => "all_repositories",
             Self::PermissionsExceed => "permissions_exceed",
@@ -160,6 +171,11 @@ pub fn judge(installation: &Installation, expected: &Expected) -> Result<(), Ref
         .is_some_and(|account| account != installation.account_id)
     {
         return Err(Refusal::AccountChanged);
+    }
+    if expected.administrator.is_some_and(|user| {
+        installation.account_kind != AccountKind::User || installation.account_id != user
+    }) {
+        return Err(Refusal::AccountNotAdministered);
     }
     if installation.suspended {
         return Err(Refusal::Suspended);

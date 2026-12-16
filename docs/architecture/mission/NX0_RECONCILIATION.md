@@ -495,7 +495,7 @@ The owner's review of PR #90 added three items, all closed on the branch:
 ## 12. NX-4 and NX-5 checkpoint
 
 - **Base:** main `326276b6` (the PR #90 merge). **Branch:** `claude/laughing-galileo-a53zqr`, offered as one draft PR. Recorded 2026-12-16.
-- **Scope:** mission v1.1 §3–§7: a local, development-only vertical slice. No app is registered, no live GitHub or identity provider is called, nothing is deployed, and the TypeScript server stays the deployed authority. Live G2, G1b and production are owner gates (12.5).
+- **Scope:** mission v1.1 §3–§7: a local, development-only vertical slice. No app is registered, no live GitHub or identity provider is called, nothing is deployed, and the TypeScript server stays the deployed authority. Live G2, G1b and production are owner gates (12.6).
 - **Not authority:** the ledger (`NX0_LEDGER.json`) is unchanged.
 
 ### 12.1 What runs
@@ -513,7 +513,18 @@ The owner's review of PR #90 added three items, all closed on the branch:
 
 The one-path flow (start, GitHub's install, setup, authorize, callback) was found to lose the `SameSite=Strict` session cookie on GitHub's cross-site redirects in Chromium. The plane now resumes those two requests on its own origin (ADR-112 §2), and the browser slice shows both the loss and the resume.
 
-### 12.2 §3 activation gaps
+### 12.2 Final review of the changed trust boundaries
+
+One independent read-only review covered the plane's asset and scan routes, the stores, the adapter, the bridge, the worker and migrations 038/039. Each fix below has a test that fails without it.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A user with read access to one repository of an installation (a collaborator) could connect the whole installation to their own workspace, or hold it against its account: GitHub lists an installation to any user with explicit access to one of its repositories | high | Closed. A connect binds only an installation on the connecting user's own account; any other, an organization's included, is refused and nothing is recorded (`connection.rs`, `assets_flow.rs`) |
+| A refused verification wrote the new account into the connection, so the next verification expected it | low | Closed. Facts change only when a verification passes; a second bind is held to the bound account (`tests/assets.rs`) |
+| `resumed=0` or a repeated `resumed` made the resume page reload itself | low | Closed. Any `resumed` without the cookie lands refused |
+| A signed body resent under another event header took that event's effect | low | Closed. A body takes effect only in its event's shape; a replay under a new delivery id only narrows again (recorded in ADR-112 §6) |
+
+### 12.3 §3 activation gaps
 
 | Gap | Outcome | Commit |
 |---|---|---|
@@ -524,22 +535,23 @@ The one-path flow (start, GitHub's install, setup, authorize, callback) was foun
 
 A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here. The legacy write refusals, the Corona fix and the retirement ledger are unchanged.
 
-### 12.3 Evidence (local, this branch)
+### 12.4 Evidence (local, this branch)
 
 - **Native:** workspace fmt and Clippy (`-D warnings`) clean; `cargo deny` advisories, bans, licences and sources ok; the dependency policy holds for 7 crates.
 - **PostgreSQL 16 and 17:** the store's role tests (13), asset store tests (5), the control plane's HTTP flow tests (3: connect, tamper, replay, claims, unreachable installations, wider permissions, all-repositories, provider 404/429/503/timeout, webhooks once, the cookie-less resume, a scan admitted, read through the broker, published, cancelled and fenced), the authority differential (23 cases).
 - **Browser:** `native/slice/vertical-slice.cjs` in Chromium on PostgreSQL 16 and 17, leaving no database or role behind; CI job `native-slice`.
 - **TypeScript:** the bridge, the pages' models, the worker (Uranus finds the synthetic injection; no source text is published), route policy, codes, configuration registry, contracts, role grants and the runtime role.
 
-### 12.4 Limitations
+### 12.5 Limitations
 
 - GitHub's live behaviour, a hosted worker and throughput are not shown.
 - On a staging deployment the access boundary (ADR-103) stands in front of `/integrations/github/webhook`, so GitHub's deliveries cannot reach it there. A missed delivery is caught by the day-long proof.
 - Maintenance mode does not close the webhook route: deliveries only narrow an authority, and refusing them would keep a revoked one alive until its proof expires.
 - In a workspace with more members, only the selecting owner holds the repository's authority (`GranteeMismatch` for others) until membership roles exist.
+- Organization installations are refused until a proof of the user's organization role exists; only installations on the user's own account connect.
 - A large repository can end `failed` on its budget rather than be partly published.
 
-### 12.5 Owner checklist
+### 12.6 Owner checklist
 
 1. Review the draft PR. Merging, deployment and cutover are the owner's.
 2. Before any live verification, register a development GitHub App yourself (nothing here registers one):
@@ -554,6 +566,6 @@ A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here
    - reader: `CREATE ROLE <reader> LOGIN PASSWORD '<from the store>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
    - writer, created the same way, then `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`, `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans TO <writer>;`, `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`, `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
    - The plane refuses to start on any role that holds more.
-6. Gates before hosted use, none met here: TLS to the database with A6/A7 enforced; the staging webhook decision (12.4); G1b (real Clerk sign-in) and the real-device checks; B8.
-7. Live G2: one bounded verification on an owner-approved synthetic repository, only after items 2–5 and your confirmation.
+6. Gates before hosted use, none met here: TLS to the database with A6/A7 enforced; the staging webhook decision (12.5); G1b (real Clerk sign-in) and the real-device checks; B8.
+7. Live G2: one bounded verification on an owner-approved synthetic repository of your personal GitHub account (an organization's installation is refused), only after items 2–5 and your confirmation.
 8. Remove the GitHub-side webhooks made before retirement (11.7 item 8) when the GitHub profile retires.

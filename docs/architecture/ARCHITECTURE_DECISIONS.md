@@ -1989,3 +1989,48 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `native/apps/nv-control-plane` (unit) | The cookie read as the reference reads it; every answer uncached and cookie-free |
 | `test/native-dependency-policy.test.js` | Each dependency weakening refused |
 | `test/native-ci-contract.test.js` | The native job's database, dependency policy and differential required |
+
+## ADR-112 — A workspace connects a GitHub App installation through the native control plane, and an authority over a repository rests on what GitHub says
+
+**Status:** Accepted for NX-4 on the milestone draft pull request. Local development only: no app is registered, no live GitHub is called, and the TypeScript server stays the deployed authority. A live verification on an owner-approved synthetic repository is an owner gate.
+
+**Context.** NX-3's asset contract (`asset.rs` v2, ADR-111 §6) said what must be proven before any asset work and activated nothing. NX-4 supplies the facts for the first kind: a repository a GitHub App installation reaches, read only. The legacy TypeScript GitHub App code is reference only.
+
+**Decision.**
+
+1. **One native path.** The control plane serves `/api/assets/v1/*` (overview, start, setup, callback, verify, disconnect, select, deselect, signed webhooks) only when the asset database, the app and the public origin are all configured. The session decides who asks (the read-only authority store); the asset store decides, in its own transaction, that the principal is an active owner of the workspace and writes; `nv_authority::connection` decides what GitHub's answers must say; `asset.rs` v2 decides each later use.
+2. **Connection proof.** Start records a one-time install state (a digest; 10 minutes; bound to principal, workspace and the session's lineage). GitHub's setup redirect consumes it atomically and starts an authorize state carrying the claimed installation id and a server-held PKCE verifier. The callback consumes that state, exchanges the code with the verifier, asks GitHub which installations the user reaches (`GET /user/installations`), and only then asks the app's view (`GET /app/installations/{id}`). The installation binds when it is this app's, the one the flow named, not suspended, selected-repositories only, and holds exactly `contents: read` and `metadata: read`; otherwise it is recorded `failed` with its reason and grants nothing. The user token lives for that request only.
+3. **Least privilege and custody.** Installation tokens are minted with explicit permissions (and repositories when a repository is read) and the returned scope and expiry are held to exactly what was asked (`token_holds`). The app key, secrets and tokens stay in `nv-github`: no accessor returns them, `Debug` redacts them, they are never logged or stored. TLS is rustls with the platform's roots; plain HTTP only to a loopback address when `NV_GITHUB_ALLOW_LOOPBACK_HTTP=1`, refused in production. Secrets are read from files the operator's secret store mounts.
+4. **Data (038).** Provider ids are the identity; names are shown, never trusted. One live connection per installation across all workspaces (partial unique index); repositories are never deleted (`presence`); an authority row is `asset.rs` v2's facts with an epoch. The asset store is the only writer, under `ASSET_WRITER` (checked like the reader, ADR-111 §4); the server's runtime role holds nothing on these tables. Row security keys on the request principal's membership or an explicit system scope: a second wall, not the first.
+5. **Freshness and epochs.** A proof stands a day. A verification that sees the same facts re-issues live authorities on the new proof (`issued_at ≥ proof`, as v2 requires) and keeps their epoch, so admitted work continues. A change of account, selection or permissions, a failure, a suspension, a permissions event or an unreachable installation moves the connection's epoch, which fences every authority under it until a verification re-issues them. A removed, deleted or transferred repository ends its authority.
+6. **Webhooks.** The body is bounded (1 MiB), its `X-Hub-Signature-256` is checked in constant time on the raw bytes before parsing, and each delivery id applies once. Events only narrow (revoke, fence, mark stale); widening waits for a verification. A missed event is caught by the day-long proof.
+7. **Not active.** Delegated authority, approvals, consent and active assessment stay unused: repository static reading needs none of them. DNS/HTTPS proofs, hosts, websites and AI are not built.
+
+**Legacy GitHub App code (time-bounded review).**
+
+| Component | Legacy | Decision |
+|---|---|---|
+| App JWT | `client/github-app.ts` signs RS256 | Replaced: ring in `nv-github`, same claims shape |
+| Flow state | HMAC-signed, stateless, replayable within its life | Replaced: server-stored one-time states, consumed atomically |
+| Code exchange | no PKCE | Replaced: PKCE S256, verifier server-side |
+| User check | `findUserInstallation` via `/user/installations` | Concept reused, reimplemented with the app id checked too |
+| Installation token | minted with every permission and repository | Replaced: explicit permissions and repositories, scope and expiry validated |
+| Records, routes, webhooks | provider sessions, alpha paths | Not reused |
+
+**Consequences.**
+
+- What can be shown locally: connect, verify, select, list, status, disconnect, and webhook narrowing, against PostgreSQL and the simulator.
+- What cannot be claimed: GitHub's live behaviour (owner gate G2), hosted operation, TLS to the database, a deployed role, or the owner's cutover.
+- A grant given to a role while one of its connections is open is unseen until the pool replaces the connection (five minutes, ADR-111 §4).
+- The selecting owner is the authority's grantee: in a workspace with more members another member's request is refused (`GranteeMismatch`) until membership roles exist.
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `native/crates/nv-authority/src/connection/tests.rs` | Installation judgement, exact token scope, event effects, proof freshness, the authority evaluated at each stage |
+| `native/crates/nv-github` (unit) | GitHub's documented webhook vector, RFC 7636's PKCE vector, RFC 3339 instants, bases and path segments |
+| `native/apps/nv-github-sim/tests/adapter.rs` | The adapter end to end against the simulator: flow, scoped tokens, faults, overreach, suspension |
+| `native/crates/nv-authority-pg/tests/assets.rs` | On PostgreSQL 16 and 17: the writer role, one-time states (a concurrent consume), binding, epochs, events once, row security |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | The routes over HTTP on PostgreSQL and the simulator: two tenants, borrowed, tampered and replayed states, a claimed or unreachable installation, wider permissions, an all-repositories installation, provider 404/429/503/timeout, unsigned and repeated webhooks, refusal before any provider read |
+| `test/role-grants.test.js`, `test/runtime-role-postgres.test.js` | The runtime role holds nothing on the asset tables |

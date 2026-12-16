@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use nv_authority::session::{ReverifyReason, SessionValue, SignedOutReason};
+use nv_authority::session::{ReverifyReason, SignedOutReason};
 use nv_authority::workspace::{Recheck, Revoked, WorkspaceDecision, recheck};
 use nv_authority_pg::{APPLICATION_NAME, AuthorityStore, Limits, RoleProblem, StoreError};
 use sqlx::postgres::PgConnection;
@@ -13,52 +13,10 @@ use sqlx::{AssertSqlSafe, Connection, Row};
 
 mod common;
 
-use common::{Account, Failure, Outcome, READS, Scratch, account, role_name, unique};
-
-/// A session value in the server's shape, naming `lineage` when given.
-fn value_of(lineage: Option<&str>) -> String {
-    let random: String = format!("{:A>43}", unique()).chars().take(43).collect();
-    lineage.map_or_else(|| random.clone(), |lineage| format!("{lineage}.{random}"))
-}
-
-fn new_lineage() -> String {
-    format!("{:0>64}", unique()).chars().take(64).collect()
-}
-
-fn digest(value: &str) -> Result<String, Failure> {
-    SessionValue::parse(value)
-        .map(|value| value.digest())
-        .ok_or_else(|| "a fixture value is in the server's shape".into())
-}
-
-/// A session of `account` under `value`, of `lineage`, confirmed until
-/// `verified` from now (`None`: replaced) and ending `expires` from now.
-async fn session(
-    connection: &mut PgConnection,
-    account: &Account,
-    value: &str,
-    lineage: &str,
-    verified: Option<&str>,
-    expires: &str,
-) -> Outcome {
-    sqlx::query(
-        "INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority,
-                                         provider_session, created_at, verified_until, expires_at)
-         SELECT $1, $2, $3::uuid, p.session_epoch, $4::uuid, 'github', 'github.com', $5,
-                now() - interval '1 hour', COALESCE(now() + $6::interval, '-infinity'::timestamptz), now() + $7::interval
-           FROM nv_identity_principals p WHERE p.principal_id = $3::uuid",
-    )
-    .bind(digest(value)?)
-    .bind(lineage)
-    .bind(&account.principal)
-    .bind(&account.workspace)
-    .bind(unique())
-    .bind(verified)
-    .bind(expires)
-    .execute(&mut *connection)
-    .await?;
-    Ok(())
-}
+use common::{
+    Account, Failure, Outcome, READS, Scratch, account, digest, new_lineage, role_name, session,
+    unique, value_of,
+};
 
 fn store(address: &str, limits: Limits) -> Result<AuthorityStore, Failure> {
     AuthorityStore::connect_lazy(address, limits).map_err(|error| format!("{error:?}").into())

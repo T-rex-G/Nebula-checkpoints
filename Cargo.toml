@@ -65,6 +65,7 @@ nv-authority = { path = "native/crates/nv-authority" }
 nv-authority-pg = { path = "native/crates/nv-authority-pg" }
 nv-codeowners = { path = "native/crates/nv-codeowners" }
 nv-github = { path = "native/crates/nv-github" }
+nv-github-sim = { path = "native/apps/nv-github-sim" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nv_authority::session::SessionValue;
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, Connection, Row};
 
@@ -198,3 +199,56 @@ pub(crate) fn role_name(address: &str) -> Result<String, Failure> {
         .map(|(name, _)| name.to_owned())
         .ok_or_else(|| "a role address names its role".into())
 }
+
+/// A session value in the server's shape, naming `lineage` when given.
+pub(crate) fn value_of(lineage: Option<&str>) -> String {
+    let random: String = format!("{:A>43}", unique()).chars().take(43).collect();
+    lineage.map_or_else(|| random.clone(), |lineage| format!("{lineage}.{random}"))
+}
+
+pub(crate) fn new_lineage() -> String {
+    format!("{:0>64}", unique()).chars().take(64).collect()
+}
+
+pub(crate) fn digest(value: &str) -> Result<String, Failure> {
+    SessionValue::parse(value)
+        .map(|value| value.digest())
+        .ok_or_else(|| "a fixture value is in the server's shape".into())
+}
+
+/// A session of `account` under `value`, of `lineage`, confirmed until
+/// `verified` from now (`None`: replaced) and ending `expires` from now.
+pub(crate) async fn session(
+    connection: &mut PgConnection,
+    account: &Account,
+    value: &str,
+    lineage: &str,
+    verified: Option<&str>,
+    expires: &str,
+) -> Outcome {
+    sqlx::query(
+        "INSERT INTO nv_account_sessions(session_hash, lineage, principal_id, session_epoch, workspace_id, provider, authority,
+                                         provider_session, created_at, verified_until, expires_at)
+         SELECT $1, $2, $3::uuid, p.session_epoch, $4::uuid, 'github', 'github.com', $5,
+                now() - interval '1 hour', COALESCE(now() + $6::interval, '-infinity'::timestamptz), now() + $7::interval
+           FROM nv_identity_principals p WHERE p.principal_id = $3::uuid",
+    )
+    .bind(digest(value)?)
+    .bind(lineage)
+    .bind(&account.principal)
+    .bind(&account.workspace)
+    .bind(unique())
+    .bind(verified)
+    .bind(expires)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// The least the asset store's role holds (`ASSET_WRITER`).
+pub(crate) const ASSET_WRITES: [&str; 4] = [
+    "GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ",
+    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants TO ",
+    "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit TO ",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO ",
+];

@@ -7,14 +7,16 @@
  *  - the decision crates (contracts, CODEOWNERS, authority) reach no database
  *    driver, async runtime, network or HTTP crate, and no other crate of the
  *    workspace: they decide over facts handed in, and cannot fetch any;
- *  - the authority's store reaches the authority and the database, and no
- *    HTTP crate and no other crate of the workspace;
+ *  - the authority's store reaches the authority and the database, over
+ *    rustls as a client only, and no HTTP crate, no OpenSSL and no other
+ *    crate of the workspace;
  *  - the GitHub adapter reaches no database driver and no server crate, and
  *    no other workspace crate; its simulator reaches the adapter and no
  *    database driver, and nothing depends on it;
  *  - the control plane is a leaf: nothing depends on it;
  *  - sqlx is taken without its default features, with exactly PostgreSQL over
- *    tokio (no macros, no migrate, no TLS), and only by the store;
+ *    tokio and TLS over rustls, ring and the platform's roots (no macros, no
+ *    migrate, no OpenSSL), and only by the store;
  *  - every crate of the workspace has a place in this table, so a new one is
  *    refused until it is given one.
  *
@@ -29,8 +31,8 @@ const path = require('path');
 
 /* Crates no decision crate may reach: drivers, runtimes, sockets, HTTP, TLS. */
 const INPUT_OUTPUT = Object.freeze(['sqlx', 'tokio', 'mio', 'socket2', 'axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls', 'postgres', 'tokio-postgres']);
-/* Crates the store may not reach: it reads a database and serves nobody. */
-const SERVING = Object.freeze(['axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls']);
+/* Crates the store may not reach: it reads a database, over rustls as a client, and serves nobody. */
+const SERVING = Object.freeze(['axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'openssl-sys', 'native-tls']);
 /* Crates the provider adapter may not reach: it calls out, and stores and serves nothing. */
 /* OpenSSL's bindings by name: openssl-probe, which only finds the platform's CA files for rustls, is not them (deny.toml bans the bindings too). */
 const STORING = Object.freeze(['sqlx', 'postgres', 'tokio-postgres', 'openssl-sys', 'native-tls']);
@@ -49,7 +51,7 @@ const CRATES = Object.freeze({
   'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true }
 });
 const SQLX_USERS = Object.freeze(['nv-authority-pg']);
-const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio']);
+const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio', 'tls-rustls-ring-native-roots']);
 
 /* `tokio` names tokio and tokio-util, never tokio_x or tokiofoo. */
 const inFamily = (name, family) => name === family || name.startsWith(`${family}-`);

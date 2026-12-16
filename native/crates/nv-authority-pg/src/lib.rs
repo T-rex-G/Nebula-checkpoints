@@ -37,7 +37,7 @@ use nv_authority::session::{
 };
 use nv_authority::workspace::{Membership, WorkspaceDecision, decide_workspace};
 use sqlx::pool::PoolConnection;
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRow, PgSslMode};
 use sqlx::{Connection, Postgres, Row};
 
 pub mod assets;
@@ -85,6 +85,8 @@ impl Limits {
 pub enum StoreError {
     /// The address is not a PostgreSQL address, or the limits are not bounds.
     Configuration,
+    /// The address names a database beyond this host without `sslmode=verify-full`.
+    Transport,
     /// The database could not be reached, refused, or answered with an error.
     Unavailable,
     /// No connection came free within the bound.
@@ -201,6 +203,23 @@ fn classify(error: &sqlx::Error) -> StoreError {
     }
 }
 
+/// A database beyond this host is reached only over TLS that verifies the
+/// server's certificate and its name (`sslmode=verify-full`, the platform's
+/// roots or the `sslrootcert` the address names); a loopback address or a
+/// local socket may go without, for local qualification.
+fn transport_holds(options: &PgConnectOptions) -> bool {
+    let host = options
+        .get_host()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let local = options.get_socket().is_some()
+        || host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    local || matches!(options.get_ssl_mode(), PgSslMode::VerifyFull)
+}
+
 /// A store's connection options and its lazy pool: every connection pinned to
 /// `schema` (`pg_temp` last), bounded by `limits`, read-only by default when
 /// `read_only`, and held to `profile` as the pool opens it. A connection whose
@@ -230,6 +249,9 @@ pub(crate) fn pool(
         .map_err(|_| StoreError::Configuration)?
         .application_name(APPLICATION_NAME)
         .options(settings);
+    if !transport_holds(&options) {
+        return Err(StoreError::Transport);
+    }
     let pinned = schema.to_owned();
     let pool = PgPoolOptions::new()
         .max_connections(limits.max_connections)

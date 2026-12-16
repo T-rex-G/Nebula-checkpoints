@@ -42,6 +42,17 @@ pub(crate) struct Scratch {
     pub(crate) roles: Vec<String>,
 }
 
+/// The service's own transport settings, for every address made from it:
+/// its query as given (`sslmode=verify-full&sslrootcert=...` for a TLS
+/// service), or none for a loopback service that names none.
+fn transport() -> Result<String, Failure> {
+    let address = std::env::var("NV_TEST_DATABASE_URL")?;
+    Ok(address.split_once('?').map_or_else(
+        || "sslmode=disable".to_owned(),
+        |(_, query)| query.to_owned(),
+    ))
+}
+
 impl Scratch {
     pub(crate) async fn new() -> Result<Self, Failure> {
         let address = std::env::var("NV_TEST_DATABASE_URL").map_err(
@@ -128,10 +139,11 @@ impl Scratch {
         }
         connection.close().await?;
         Ok(format!(
-            "postgresql://{name}:{secret}@{}:{}/{}?sslmode=disable",
+            "postgresql://{name}:{secret}@{}:{}/{}?{}",
             self.service.get_host(),
             self.service.get_port(),
-            self.database
+            self.database,
+            transport()?
         ))
     }
 
@@ -143,10 +155,11 @@ impl Scratch {
     /// The service's own address for the scratch database: its owner, a superuser.
     pub(crate) fn owner_address(&self) -> Result<String, Failure> {
         let address = std::env::var("NV_TEST_DATABASE_URL")?;
+        let (address, _) = address.split_once('?').unwrap_or((&address, ""));
         let (base, _) = address
             .rsplit_once('/')
             .ok_or("an address names a database")?;
-        Ok(format!("{base}/{}?sslmode=disable", self.database))
+        Ok(format!("{base}/{}?{}", self.database, transport()?))
     }
 
     pub(crate) async fn drop(self) -> Outcome {

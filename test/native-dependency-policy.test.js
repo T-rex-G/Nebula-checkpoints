@@ -23,6 +23,10 @@ const BASE = Object.freeze({
   'nv-github-sim': ['nv-github', 'axum', 'tokio'],
   'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'nv-github', 'axum', 'tokio'],
   rustls: [],
+  'rustls-native-certs': ['openssl-probe'],
+  'openssl-probe': [],
+  'openssl-sys': [],
+  'native-tls': ['openssl-sys'],
   serde: ['serde_derive'],
   serde_derive: [],
   serde_json: ['serde'],
@@ -30,7 +34,7 @@ const BASE = Object.freeze({
   sha2: ['digest'],
   digest: [],
   sqlx: ['sqlx-core', 'sqlx-postgres'],
-  'sqlx-core': ['tokio'],
+  'sqlx-core': ['tokio', 'rustls', 'rustls-native-certs'],
   'sqlx-postgres': ['sqlx-core'],
   tokio: ['mio'],
   'tokio-util': ['tokio'],
@@ -42,7 +46,7 @@ const BASE = Object.freeze({
   tower: []
 });
 
-const SQLX = Object.freeze({ uses_default_features: false, features: ['postgres', 'runtime-tokio'] });
+const SQLX = Object.freeze({ uses_default_features: false, features: ['postgres', 'runtime-tokio', 'tls-rustls-ring-native-roots'] });
 
 /* A `cargo metadata --format-version 1` document for `graph`. */
 function metadata(graph, { members = WORKSPACE, sqlx = SQLX, dev = {} } = {}) {
@@ -91,12 +95,15 @@ const weakenings = [
   ['the store serves HTTP', withEdges({ 'nv-authority-pg': ['axum'] }), ['nv-authority-pg reaches axum (axum)', 'nv-authority-pg reaches hyper (hyper)']],
   ['the store leans on the control plane', withEdges({ 'nv-authority-pg': ['nv-control-plane'] }), ['nv-authority-pg reaches nv-control-plane', 'nv-authority-pg depends on nv-control-plane, which is a leaf']],
   ['sqlx with its defaults', metadata(BASE, { sqlx: { ...SQLX, uses_default_features: true } }), ['nv-authority-pg takes sqlx with its default features']],
-  ['sqlx with its macros', metadata(BASE, { sqlx: { ...SQLX, features: ['macros', 'postgres', 'runtime-tokio'] } }), ['nv-authority-pg takes sqlx with features macros, postgres, runtime-tokio']],
-  ['sqlx without its runtime', metadata(BASE, { sqlx: { ...SQLX, features: ['postgres'] } }), ['nv-authority-pg takes sqlx with features postgres']],
+  ['sqlx with its macros', metadata(BASE, { sqlx: { ...SQLX, features: ['macros', 'postgres', 'runtime-tokio', 'tls-rustls-ring-native-roots'] } }), ['nv-authority-pg takes sqlx with features macros, postgres, runtime-tokio, tls-rustls-ring-native-roots']],
+  ['sqlx without its runtime', metadata(BASE, { sqlx: { ...SQLX, features: ['postgres', 'tls-rustls-ring-native-roots'] } }), ['nv-authority-pg takes sqlx with features postgres, tls-rustls-ring-native-roots']],
+  ['sqlx without TLS', metadata(BASE, { sqlx: { ...SQLX, features: ['postgres', 'runtime-tokio'] } }), ['nv-authority-pg takes sqlx with features postgres, runtime-tokio']],
+  ['sqlx over OpenSSL', metadata(BASE, { sqlx: { ...SQLX, features: ['postgres', 'runtime-tokio', 'tls-native-tls'] } }), ['nv-authority-pg takes sqlx with features postgres, runtime-tokio, tls-native-tls']],
+  ['the store reaches OpenSSL', withEdges({ 'sqlx-core': ['tokio', 'native-tls'] }), ['nv-authority-pg reaches native-tls (native-tls)', 'nv-authority-pg reaches openssl-sys (openssl-sys)']],
   ['the adapter stores', withEdges({ 'nv-github': ['sqlx'] }), ['nv-github reaches sqlx (sqlx)', 'nv-github depends on sqlx']],
   ['the adapter serves', withEdges({ 'nv-github': ['axum'] }), ['nv-github reaches axum (axum)']],
   ['the adapter leans on the authority', withEdges({ 'nv-github': ['nv-authority'] }), ['nv-github reaches nv-authority']],
-  ['the store reaches TLS', withEdges({ 'nv-authority-pg': ['nv-github'] }), ['nv-authority-pg reaches nv-github', 'nv-authority-pg reaches rustls (rustls)']],
+  ['the store reaches the provider adapter', withEdges({ 'nv-authority-pg': ['nv-github'] }), ['nv-authority-pg reaches nv-github', 'nv-authority-pg reaches hyper (hyper)']],
   ['something ships the simulator', withEdges({ 'nv-control-plane': ['nv-github-sim'] }), ['nv-control-plane reaches nv-github-sim', 'nv-control-plane depends on nv-github-sim, which is a leaf']],
   ['the control plane takes sqlx itself', withEdges({ 'nv-control-plane': ['sqlx'] }), ['nv-control-plane depends on sqlx']],
   ['a crate the policy does not place', withEdges({ 'nv-extra': ['serde'] }, { members: [...WORKSPACE, 'nv-extra'] }), ['nv-extra is a workspace crate the policy does not place']],

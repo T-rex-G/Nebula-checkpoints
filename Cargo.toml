@@ -53,10 +53,11 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # ci/native-dependency-policy.js. No macros (no build-time database; sqlx-macros
 # is never built), no migrate feature (db/migrations has one runner, the
 # TypeScript one; sqlx still compiles sqlx-core's migration types, which nothing
-# here calls), no TLS yet (loopback qualification; TLS is a cutover
-# prerequisite), no time or uuid types (instants are read as integers and the
-# database's own text).
-sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
+# here calls), TLS on the one stack the workspace already runs (rustls over
+# ring, the platform's roots; the store refuses a database beyond this host
+# without sslmode=verify-full), no time or uuid types (instants are read as
+# integers and the database's own text).
+sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots"] }
 # The session value's digest (accountSessionHash), the same version sqlx's own
 # authentication already builds.
 sha2 = { version = "=0.11.3", default-features = false }

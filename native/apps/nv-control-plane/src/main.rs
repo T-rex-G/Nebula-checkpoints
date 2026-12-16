@@ -7,7 +7,10 @@
 //! workspace contract route reads (NX-3, ADR-111). The service refuses to
 //! start when the address is unreadable or the role it names may do more than
 //! read the authority's tables. The address is never logged: it may carry a
-//! credential.
+//! credential. A database beyond this host is reached only with
+//! `sslmode=verify-full` (the platform's roots, or the `sslrootcert` the
+//! address names for a private CA); any other mode is refused at start. A
+//! loopback address or a local socket may go without, for local work.
 //!
 //! `NV_NATIVE_ASSETS_DATABASE_URL`, when set, turns on the connected-asset
 //! routes (NX-4, ADR-112), and then every one of these is required, or the
@@ -31,7 +34,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
-use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
+use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
 use nv_control_plane::assets::Assets;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
 use nv_github::{AppConfig, Base, Github};
@@ -87,13 +90,23 @@ fn secret_file(name: &str) -> Result<String, String> {
         .map_err(|_| format!("the file {name} names cannot be read"))
 }
 
+/// Why a database address is refused, without repeating the address.
+fn address_refused(name: &str, error: &StoreError) -> String {
+    match error {
+        StoreError::Transport => {
+            format!("{name} names a database beyond this host without sslmode=verify-full")
+        }
+        _ => format!("{name} is not a PostgreSQL address"),
+    }
+}
+
 /// The authority store, when the deployment names a database; verified before it serves.
 async fn authority() -> Result<Option<AuthorityStore>, String> {
     let Some(address) = variable("NV_NATIVE_AUTHORITY_DATABASE_URL")? else {
         return Ok(None);
     };
     let store = AuthorityStore::connect_lazy(&address, StoreLimits::DEFAULT)
-        .map_err(|_| "NV_NATIVE_AUTHORITY_DATABASE_URL is not a PostgreSQL address".to_owned())?;
+        .map_err(|error| address_refused("NV_NATIVE_AUTHORITY_DATABASE_URL", &error))?;
     store
         .verify_role()
         .await
@@ -109,7 +122,7 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
     let sessions =
         sessions.ok_or("NV_NATIVE_ASSETS_DATABASE_URL needs NV_NATIVE_AUTHORITY_DATABASE_URL")?;
     let store = AssetStore::connect_lazy_in(&address, "public", StoreLimits::DEFAULT)
-        .map_err(|_| "NV_NATIVE_ASSETS_DATABASE_URL is not a PostgreSQL address".to_owned())?;
+        .map_err(|error| address_refused("NV_NATIVE_ASSETS_DATABASE_URL", &error))?;
     store
         .verify_role()
         .await

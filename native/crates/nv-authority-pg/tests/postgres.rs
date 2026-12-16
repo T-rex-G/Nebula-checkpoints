@@ -936,3 +936,32 @@ async fn an_unreachable_database_or_a_bad_address_refuses() -> Outcome {
     );
     Ok(())
 }
+
+/// A database beyond this host is reached only over TLS that verifies the
+/// server's certificate and name; a loopback address or a local socket may
+/// go without, for local qualification. Nothing here connects.
+#[tokio::test]
+async fn a_database_beyond_this_host_is_reached_only_over_verified_tls() {
+    let held = |address: &str| AuthorityStore::connect_lazy(address, Limits::DEFAULT).map(|_| ());
+    for refused in [
+        "postgresql://reader@db.example.test/nebula",
+        "postgresql://reader@db.example.test/nebula?sslmode=disable",
+        "postgresql://reader@db.example.test/nebula?sslmode=prefer",
+        "postgresql://reader@db.example.test/nebula?sslmode=require",
+        "postgresql://reader@db.example.test/nebula?sslmode=verify-ca",
+        "postgresql://reader@10.0.0.7:5432/nebula?sslmode=require",
+        "postgresql://reader@[2001:db8::7]/nebula",
+    ] {
+        assert_eq!(held(refused), Err(StoreError::Transport), "{refused}");
+    }
+    for admitted in [
+        "postgresql://reader@db.example.test/nebula?sslmode=verify-full",
+        "postgresql://reader@db.example.test/nebula?sslmode=verify-full&sslrootcert=/etc/nebula/db-ca.pem",
+        "postgresql://reader@127.0.0.1:5432/nebula?sslmode=disable",
+        "postgresql://reader@localhost/nebula",
+        "postgresql://reader@[::1]:5432/nebula",
+        "postgresql://reader@%2Fvar%2Frun%2Fpostgresql/nebula",
+    ] {
+        assert_eq!(held(admitted), Ok(()), "{admitted}");
+    }
+}

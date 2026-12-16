@@ -330,40 +330,30 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
         )
     };
 
-    let connection = store
-        .bind(
-            &alice.principal,
-            &alice.workspace,
-            &issuer,
-            verified(),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    let connection = bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer,
+        verified(),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
     assert_eq!(
-        store
-            .bind(
-                &bob.principal,
-                &bob.workspace,
-                &issuer,
-                verified(),
-                CORRELATION
-            )
-            .await,
+        bind_now(&store, &bob.principal, &bob.workspace, &issuer, verified()).await,
         Ok(Err(Refused::ClaimedElsewhere)),
         "one installation, one workspace"
     );
     assert_eq!(
-        store
-            .bind(
-                &bob.principal,
-                &alice.workspace,
-                &issuer,
-                verified(),
-                CORRELATION
-            )
-            .await,
+        bind_now(
+            &store,
+            &bob.principal,
+            &alice.workspace,
+            &issuer,
+            verified()
+        )
+        .await,
         Ok(Err(Refused::NotOwner))
     );
     let overview = store
@@ -547,14 +537,7 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
             .await,
         Ok(Err(Refused::Unknown))
     );
-    store
-        .bind(
-            &bob.principal,
-            &bob.workspace,
-            &issuer,
-            verified(),
-            CORRELATION,
-        )
+    bind_now(&store, &bob.principal, &bob.workspace, &issuer, verified())
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -602,17 +585,16 @@ async fn a_stale_verification_never_restores_what_was_revoked_or_fenced() -> Out
             Ok::<_, Failure>(facts.state)
         }
     };
-    let connection = store
-        .bind(
-            &alice.principal,
-            &alice.workspace,
-            &issuer,
-            verified_for(INSTALLATION),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    let connection = bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer,
+        verified_for(INSTALLATION),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
 
     // Read, then fenced before the answer lands: refused, the fence stands.
     let read = revision(&store, &alice, &connection).await?;
@@ -676,17 +658,16 @@ async fn a_stale_verification_never_restores_what_was_revoked_or_fenced() -> Out
     // connection ends revoked, and no authority under it is live.
     for round in 0..12_u64 {
         let installation = 100 + round;
-        let connection = store
-            .bind(
-                &alice.principal,
-                &alice.workspace,
-                &issuer,
-                verified_for(installation),
-                CORRELATION,
-            )
-            .await
-            .map_err(fail)?
-            .map_err(fail)?;
+        let connection = bind_now(
+            &store,
+            &alice.principal,
+            &alice.workspace,
+            &issuer,
+            verified_for(installation),
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
         let read = revision(&store, &alice, &connection).await?;
         let (verifying, ending) = tokio::join!(
             store.record_verification(
@@ -740,22 +721,21 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     let alice = account(&mut owner).await?;
     owner.close().await?;
     let issuer = issuer_id(APP);
-    store
-        .bind(
-            &alice.principal,
-            &alice.workspace,
-            &issuer,
-            seen(
-                ConnectionState::Verified,
-                "verified",
-                READ_ONLY,
-                Some(&[101, 102]),
-            ),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer,
+        seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101, 102]),
+        ),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
     let overview = store
         .overview(&alice.principal, &alice.workspace)
         .await
@@ -1133,9 +1113,9 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go);
-    let (state, _, findings, coverage) = state(scan).await?;
-    assert_eq!((state.as_str(), findings.len()), ("succeeded", 1));
-    let broker = coverage
+    let (ended, _, findings, kept) = state(scan).await?;
+    assert_eq!((ended.as_str(), findings.len()), ("succeeded", 1));
+    let broker = kept
         .as_ref()
         .and_then(|value| value.get("broker"))
         .cloned()
@@ -1144,7 +1124,258 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         broker,
         serde_json::json!({ "filesListed": 2, "entriesNotFollowed": 1, "filesServed": 1, "bytesServed": 6, "treeTruncated": false, "rulesetDigest": RULESET })
     );
+
+    // Two paths with the same content: one blob served, two files honestly read.
+    let blob = |path: &str, sha: &str| TreeFile {
+        path: path.to_owned(),
+        kind: "blob".to_owned(),
+        sha: Some(sha.to_owned()),
+        size: Some(6),
+    };
+    let (scan, lease) = fresh("twins-0001", generous).await?;
+    let twins = Listing {
+        files: vec![blob("a/__init__.py", &a_sha), blob("b/__init__.py", &a_sha)],
+        truncated: false,
+    };
+    store
+        .record_tree(&scan, &lease, 60, Some(twins), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let verdict = store
+        .publish_scan(
+            &scan,
+            &lease,
+            RULESET,
+            vec![finding("b/__init__.py")],
+            coverage(2, true),
+            go,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go, "identical files are each read");
+
+    // A file withheld as too large: a coverage that says it read everything is refused.
+    let (scan, lease) = fresh("withheld-0001", generous).await?;
+    let mixed = Listing {
+        files: vec![blob("a.js", &a_sha), blob("big.js", &b_sha)],
+        truncated: false,
+    };
+    store
+        .record_tree(&scan, &lease, 60, Some(mixed), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, _, held) = store
+        .reserve_blob(&scan, &lease, 60, &b_sha, 5, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(held, Some(Reserve::TooLarge));
+    store
+        .reserve_blob(&scan, &lease, 60, &a_sha, 1024, go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let verdict = store
+        .publish_scan(
+            &scan,
+            &lease,
+            RULESET,
+            vec![finding("a.js")],
+            coverage(1, true),
+            go,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Stop(
+            nv_authority_pg::scans::Ending::Failed,
+            "publication_invalid"
+        ),
+        "complete over a withheld file"
+    );
     scratch.drop().await
+}
+
+/// An answer GitHub gave before an event never undoes what the event took
+/// away: a removal that only revokes moves the connection's revision too, and
+/// a connect callback records over the revision it read before asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_answer_never_restores_what_an_event_took_away() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let alice = account(&mut owner).await?;
+    owner.close().await?;
+    let issuer = issuer_id(APP);
+    let listed = || {
+        seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101, 102]),
+        )
+    };
+    let connection = bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer,
+        listed(),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
+    let repositories = store
+        .overview(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .repositories;
+    let removed = repositories
+        .iter()
+        .find(|one| one.full_name.ends_with("101"))
+        .ok_or("repository 101")?
+        .asset_id
+        .clone();
+    store
+        .select(&alice.principal, &alice.workspace, &removed, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let event = |delivery: &'static str, change: ProviderEvent| {
+        let (store, issuer) = (store.clone(), issuer.clone());
+        async move {
+            store
+                .apply_event(
+                    delivery,
+                    &issuer,
+                    "installation_repositories",
+                    "removed",
+                    Some(INSTALLATION),
+                    &"0".repeat(64),
+                    effect(ConnectionState::Verified, &change),
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+
+    // A verification read the revision and asked GitHub; the removal lands first.
+    let read = revision(&store, &alice, &connection).await?;
+    event(
+        "delivery-removed",
+        ProviderEvent::RepositoriesRemoved(vec![101]),
+    )
+    .await?;
+    assert_eq!(
+        store
+            .record_verification(None, &connection, read, &issuer, listed(), CORRELATION)
+            .await,
+        Ok(Err(Refused::Changed)),
+        "a removal moves the revision"
+    );
+    let after = store
+        .overview(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let shown = after
+        .repositories
+        .iter()
+        .find(|one| one.asset_id == removed)
+        .ok_or("still listed here")?;
+    assert_ne!(shown.presence, "listed", "the removal stands");
+    assert!(
+        matches!(
+            store
+                .select(&alice.principal, &alice.workspace, &removed, CORRELATION)
+                .await,
+            Ok(Err(_))
+        ),
+        "and the repository cannot be selected again"
+    );
+
+    // A connect callback read what stood and asked GitHub; the suspension lands first.
+    let expected = store
+        .binding_revision(&alice.principal, &alice.workspace, &issuer, INSTALLATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(expected.is_some());
+    event("delivery-suspended", ProviderEvent::InstallationSuspended).await?;
+    assert_eq!(
+        store
+            .bind(
+                &alice.principal,
+                &alice.workspace,
+                &issuer,
+                expected,
+                listed(),
+                CORRELATION
+            )
+            .await,
+        Ok(Err(Refused::Changed))
+    );
+    let facts = store
+        .connection(&alice.principal, &alice.workspace, &connection)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_ne!(
+        facts.state,
+        ConnectionState::Verified,
+        "the suspension stands"
+    );
+    // A callback that found nothing does not record over a connection made meanwhile.
+    assert_eq!(
+        store
+            .bind(
+                &alice.principal,
+                &alice.workspace,
+                &issuer,
+                None,
+                listed(),
+                CORRELATION
+            )
+            .await,
+        Ok(Err(Refused::Changed))
+    );
+    scratch.drop().await
+}
+
+/// Binds as the control plane does: the revision standing for the
+/// installation read first, then GitHub's answer recorded over it.
+async fn bind_now(
+    store: &AssetStore,
+    principal: &str,
+    workspace: &str,
+    issuer: &str,
+    seen: Observation,
+) -> Result<Result<String, Refused>, StoreError> {
+    match store
+        .binding_revision(principal, workspace, issuer, seen.installation_id)
+        .await?
+    {
+        Ok(expected) => {
+            store
+                .bind(principal, workspace, issuer, expected, seen, CORRELATION)
+                .await
+        }
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 /// Connecting an installation again is held to the account it was bound for:
@@ -1181,17 +1412,16 @@ async fn a_second_bind_is_held_to_the_account_it_was_bound_for() -> Outcome {
         (901, ("failed", "account_changed")),
         (900, ("verified", "verified")),
     ] {
-        store
-            .bind(
-                &alice.principal,
-                &alice.workspace,
-                &issuer,
-                bound(account),
-                CORRELATION,
-            )
-            .await
-            .map_err(fail)?
-            .map_err(fail)?;
+        bind_now(
+            &store,
+            &alice.principal,
+            &alice.workspace,
+            &issuer,
+            bound(account),
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
         assert_eq!(
             state().await?,
             (expected.0.to_owned(), expected.1.to_owned()),
@@ -1209,22 +1439,21 @@ async fn provider_events_apply_once_and_only_narrow() -> Outcome {
     let alice = account(&mut owner).await?;
     owner.close().await?;
     let issuer = issuer_id(APP);
-    let connection = store
-        .bind(
-            &alice.principal,
-            &alice.workspace,
-            &issuer,
-            seen(
-                ConnectionState::Verified,
-                "verified",
-                READ_ONLY,
-                Some(&[101]),
-            ),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    let connection = bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer,
+        seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101]),
+        ),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
     let asset = store
         .overview(&alice.principal, &alice.workspace)
         .await
@@ -1317,22 +1546,21 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     let mut owner = scratch.owner().await?;
     let (alice, bob) = (account(&mut owner).await?, account(&mut owner).await?);
     owner.close().await?;
-    store
-        .bind(
-            &alice.principal,
-            &alice.workspace,
-            &issuer_id(APP),
-            seen(
-                ConnectionState::Verified,
-                "verified",
-                READ_ONLY,
-                Some(&[101]),
-            ),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    bind_now(
+        &store,
+        &alice.principal,
+        &alice.workspace,
+        &issuer_id(APP),
+        seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101]),
+        ),
+    )
+    .await
+    .map_err(fail)?
+    .map_err(fail)?;
     let mut writer_connection = sqlx::PgConnection::connect(&address).await?;
     let mut count = async |setting: Option<(&str, &str)>| -> Result<i64, Failure> {
         sqlx::raw_sql("BEGIN")

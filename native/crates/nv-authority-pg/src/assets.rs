@@ -556,6 +556,38 @@ impl AssetStore {
         .await
     }
 
+    /// The revision of this workspace's live connection of an installation,
+    /// if it has one, read before the provider is asked: what
+    /// [`Self::bind`] must still find when it records the answer.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn binding_revision(
+        &self,
+        principal: &str,
+        workspace: &str,
+        issuer: &str,
+        installation_id: u64,
+    ) -> Outcome<Option<i64>> {
+        let (w, i) = (workspace.to_owned(), issuer.to_owned());
+        self.transact(Scope::Owner { principal, workspace }, move |c| {
+            Box::pin(async move {
+                let revision: Option<i64> = sqlx::query_scalar(
+                    "SELECT revision FROM nv_asset_connections
+                      WHERE workspace_id = $1::uuid AND issuer_id = $2 AND installation_id = $3 AND state <> 'revoked'",
+                )
+                .bind(&w)
+                .bind(&i)
+                .bind(as_i64(installation_id)?)
+                .fetch_optional(&mut *c)
+                .await?;
+                Ok(Ok(revision))
+            })
+        })
+        .await
+    }
+
     /// Binds an installation to the workspace (or updates its binding) with
     /// what the provider said, in one transaction. Another workspace's binding
     /// of the same installation refuses it.
@@ -563,11 +595,16 @@ impl AssetStore {
     /// # Errors
     ///
     /// Any [`StoreError`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the binding's who, where, what was read before asking and what was seen"
+    )]
     pub async fn bind(
         &self,
         principal: &str,
         workspace: &str,
         issuer: &str,
+        expected: Option<i64>,
         seen: Observation,
         correlation: &str,
     ) -> Outcome<String> {
@@ -579,8 +616,8 @@ impl AssetStore {
         );
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                let existing: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT connection_id::text, account_id FROM nv_asset_connections
+                let existing: Option<(String, i64, i64)> = sqlx::query_as(
+                    "SELECT connection_id::text, account_id, revision FROM nv_asset_connections
                       WHERE workspace_id = $1::uuid AND issuer_id = $2 AND installation_id = $3 AND state <> 'revoked' FOR UPDATE",
                 )
                 .bind(&w)
@@ -588,8 +625,15 @@ impl AssetStore {
                 .bind(as_i64(seen.installation_id)?)
                 .fetch_optional(&mut *c)
                 .await?;
+                // GitHub's answer is recorded only over what stood when it was asked:
+                // a connection written to since (an event, a disconnect, another
+                // connect) or made or ended since refuses it, and records nothing.
+                if existing.as_ref().map(|(_, _, revision)| *revision) != expected {
+                    audit(c, Some(&w), "connect", "deny", Refused::Changed.reason(), &k, Some(&p), existing.as_ref().map(|(id, _, _)| id.as_str()), None).await?;
+                    return Ok(Err(Refused::Changed));
+                }
                 let mut seen = seen;
-                let connection = if let Some((id, account)) = existing {
+                let connection = if let Some((id, account, _)) = existing {
                     // Connected again: the installation must still be the account it was bound for.
                     if account != as_i64(seen.account_id)? {
                         seen.state = ConnectionState::Failed;
@@ -1150,8 +1194,14 @@ impl AssetStore {
                 };
                 let connection: String = row.try_get("connection_id")?;
                 let workspace: String = row.try_get("workspace_id")?;
+                // Every event applied moves the revision, a removal that only
+                // revokes included, so no verification read before it records.
+                sqlx::query("UPDATE nv_asset_connections SET revision = revision + 1, updated_at = now() WHERE connection_id = $1::uuid")
+                    .bind(&connection)
+                    .execute(&mut *c)
+                    .await?;
                 if let Some((state, reason)) = effect.state {
-                    sqlx::query("UPDATE nv_asset_connections SET state = $2, reason = $3, revision = revision + 1, updated_at = now() WHERE connection_id = $1::uuid")
+                    sqlx::query("UPDATE nv_asset_connections SET state = $2, reason = $3, updated_at = now() WHERE connection_id = $1::uuid")
                         .bind(&connection)
                         .bind(state.as_str())
                         .bind(reason)
@@ -1159,7 +1209,7 @@ impl AssetStore {
                         .await?;
                 }
                 if effect.fence {
-                    sqlx::query("UPDATE nv_asset_connections SET epoch = epoch + 1, revision = revision + 1, updated_at = now() WHERE connection_id = $1::uuid")
+                    sqlx::query("UPDATE nv_asset_connections SET epoch = epoch + 1, updated_at = now() WHERE connection_id = $1::uuid")
                         .bind(&connection)
                         .execute(&mut *c)
                         .await?;

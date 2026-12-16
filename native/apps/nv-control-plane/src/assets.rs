@@ -731,6 +731,22 @@ async fn callback(
         Ok(_) => return deny(Refused::FlowInvalid.reason()).await,
         Err(_) => return land("unavailable", &correlation),
     };
+    // What stands for this installation here before GitHub is asked: its
+    // answer is recorded only if nothing was written to it meanwhile.
+    let expected = match assets
+        .store
+        .binding_revision(
+            &who.principal,
+            &who.workspace,
+            &assets.issuer,
+            installation_id,
+        )
+        .await
+    {
+        Ok(Ok(expected)) => expected,
+        Ok(Err(refusal)) => return deny(refusal.reason()).await,
+        Err(_) => return land("unavailable", &correlation),
+    };
     let user = match assets
         .github
         .exchange_code(code, &verifier, &assets.callback_uri())
@@ -776,6 +792,7 @@ async fn callback(
             &who.principal,
             &who.workspace,
             &assets.issuer,
+            expected,
             seen,
             &correlation,
         )

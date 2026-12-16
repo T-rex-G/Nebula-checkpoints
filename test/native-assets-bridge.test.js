@@ -20,7 +20,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
-const { NATIVE_ASSET_WEBHOOK_PATH, registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
+const { NATIVE_ASSET_WEBHOOK_PATH, nativeDeliveryBucket, registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
 const { loadNativeAssetsUrl } = require('../apps/api/src/platform/config/config.ts');
 const { loadServerSettings } = require('../apps/api/src/platform/config/server-settings.ts');
 const { CORRELATION_HEADER } = require('../packages/contracts/src/api-envelope.ts');
@@ -200,6 +200,11 @@ const BROWSER = {
 
   /* ---- A sender over its delivery rate is refused before its body is read; an unanswerable rate refuses too ---- */
   assert.equal(NATIVE_ASSET_WEBHOOK_PATH, '/integrations/github/webhook', 'the staging boundary names the path the route serves');
+  /* Counted by the hook GitHub says sent it, so another repository's webhook pointed here is counted apart. */
+  assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': '421337' }), 'native-assets:421337');
+  for (const hook of [undefined, '', 'abc', '1'.repeat(21), ['1', '2'], '12 34']) {
+    assert.equal(nativeDeliveryBucket({ 'x-github-hook-id': hook }), 'native-assets:unidentified', `${JSON.stringify(hook)} is not a hook id`);
+  }
   let reached = 0;
   const counted = await listen((req, res) => { reached += 1; res.writeHead(202); res.end(); });
   try {

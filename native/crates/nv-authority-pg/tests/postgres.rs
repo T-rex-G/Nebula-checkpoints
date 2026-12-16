@@ -951,6 +951,8 @@ async fn a_database_beyond_this_host_is_reached_only_over_verified_tls() {
         "postgresql://reader@db.example.test/nebula?sslmode=verify-ca",
         "postgresql://reader@10.0.0.7:5432/nebula?sslmode=require",
         "postgresql://reader@[2001:db8::7]/nebula",
+        "postgresql://reader@localhost/nebula?hostaddr=203.0.113.9&sslmode=disable",
+        "postgresql://reader@127.0.0.1/nebula?hostaddr=203.0.113.9",
     ] {
         assert_eq!(held(refused), Err(StoreError::Transport), "{refused}");
     }

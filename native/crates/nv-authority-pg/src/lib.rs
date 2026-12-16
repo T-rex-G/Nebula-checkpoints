@@ -212,11 +212,19 @@ fn transport_holds(options: &PgConnectOptions) -> bool {
         .get_host()
         .trim_start_matches('[')
         .trim_end_matches(']');
-    let local = options.get_socket().is_some()
-        || host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
+    let loopback = |text: &str| {
+        text.parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+    };
+    // A `hostaddr` (in the address or PGHOSTADDR) is where sqlx connects,
+    // whatever the host says, so it too must be this host.
+    let elsewhere = sqlx::ConnectOptions::to_url_lossy(options)
+        .query_pairs()
+        .any(|(key, value)| key == "hostaddr" && !loopback(&value));
+    let local = !elsewhere
+        && (options.get_socket().is_some()
+            || host.eq_ignore_ascii_case("localhost")
+            || loopback(host));
     local || matches!(options.get_ssl_mode(), PgSslMode::VerifyFull)
 }
 

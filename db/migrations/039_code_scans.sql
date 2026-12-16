@@ -74,10 +74,14 @@ CREATE TABLE nv_code_scan_files (
   blob_sha text CHECK (blob_sha ~ '^[0-9a-f]{40}$'),
   size bigint CHECK (size >= 0),
   served boolean NOT NULL DEFAULT false,
+  -- Asked for, and refused as larger than one read may be: never served, so
+  -- a coverage that says it read everything is refused while one stands.
+  withheld boolean NOT NULL DEFAULT false,
   PRIMARY KEY (scan_id, path),
   FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE,
   CHECK ((kind = 'blob') = (blob_sha IS NOT NULL AND size IS NOT NULL)),
-  CHECK (kind = 'blob' OR NOT served)
+  CHECK (kind = 'blob' OR NOT (served OR withheld)),
+  CHECK (NOT (served AND withheld))
 );
 CREATE INDEX nv_code_scan_files_blob_idx ON nv_code_scan_files(scan_id, blob_sha) WHERE kind = 'blob';
 

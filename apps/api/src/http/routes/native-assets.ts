@@ -53,6 +53,17 @@ const RATE_LIMITED = () => refusal(TOO_MANY, 'ASSETS_WEBHOOK_RATE_LIMITED', 'Web
 /* Where GitHub delivers the plane's events, outside /api and /hooks: the route below names it literally, for the route policy's reader. */
 export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
 
+/*
+ * The bucket a delivery is counted in, beside its sender's address: the hook
+ * GitHub says sent it, so deliveries of anyone's repository webhook pointed
+ * here are not counted with the app's own. A value that is not a hook id is
+ * counted as unidentified.
+ */
+export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>): string {
+  const hook = headers['x-github-hook-id'];
+  return `native-assets:${typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified'}`;
+}
+
 /* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
 export interface NativeAssetWebhookDeps extends NativeAssetRouteDeps {
   readonly allow?: (req: Request) => Promise<boolean>;
@@ -155,7 +166,7 @@ export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWe
   const readDelivery = express.raw({ type: () => true, limit: WEBHOOK_LIMIT, inflate: false });
   const allow = deps.allow ?? (async () => true);
   app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
-    /* Unanswerable is not permission: a sender that can retry is refused, and GitHub redelivers. */
+    /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
     if (!(await allow(req).catch(() => false))) {
       sendFailure(res, RATE_LIMITED());
       return;

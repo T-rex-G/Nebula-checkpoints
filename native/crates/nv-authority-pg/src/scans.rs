@@ -285,7 +285,14 @@ impl AssetStore {
                     }
                     scan
                 } else {
-                    let now = match sqlx::query(AUTHORITY).bind(&w).bind(&a).fetch_optional(&mut *c).await? {
+                    // Held while the scan is recorded: a revocation or fence that
+                    // lands meanwhile waits for it, and one before it is read here.
+                    let now = match sqlx::query(sqlx::AssertSqlSafe(format!("{AUTHORITY} FOR SHARE OF g, c")))
+                        .bind(&w)
+                        .bind(&a)
+                        .fetch_optional(&mut *c)
+                        .await?
+                    {
                         Some(found) => Some(authorised(&found)?),
                         None => None,
                     };
@@ -750,7 +757,8 @@ async fn earlier(
 
 /// What in a publication the broker's own records contradict, if anything:
 /// another ruleset than the claim declared, a path the commit's tree does not
-/// hold, more files read than were served, a tree said whole that was not.
+/// hold, more files read than paths served, a coverage said complete over a
+/// truncated tree, entries not followed or a file withheld as too large.
 /// The broker's numbers are written into the coverage it keeps.
 async fn contradiction(
     c: &mut sqlx::PgConnection,
@@ -780,8 +788,12 @@ async fn contradiction(
     if outside > 0 {
         return Ok(Some("finding_outside_tree"));
     }
-    let (blobs, others): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE kind = 'blob'), count(*) FILTER (WHERE kind <> 'blob') FROM nv_code_scan_files WHERE scan_id = $1::uuid",
+    // Paths, not blob ids: two paths with the same content are two files read
+    // for one served.
+    let (blobs, others, served_paths, withheld): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE kind = 'blob'), count(*) FILTER (WHERE kind <> 'blob'),
+                count(*) FILTER (WHERE kind = 'blob' AND served), count(*) FILTER (WHERE kind = 'blob' AND withheld)
+           FROM nv_code_scan_files WHERE scan_id = $1::uuid",
     )
     .bind(&step.scan_id)
     .fetch_one(&mut *c)
@@ -790,14 +802,14 @@ async fn contradiction(
     let read = said("read")
         .and_then(|value| value.as_u64())
         .unwrap_or(u64::MAX);
-    if read > step.served.files {
+    if read > u64::try_from(served_paths).unwrap_or(0) {
         return Ok(Some("coverage_exceeds_served"));
     }
     if said("treeTruncated").and_then(|value| value.as_bool()) != Some(step.served.tree_truncated) {
         return Ok(Some("coverage_truncation_mismatch"));
     }
     let whole = said("complete").and_then(|value| value.as_bool()) == Some(true);
-    if whole && (step.served.tree_truncated || others > 0) {
+    if whole && (step.served.tree_truncated || others > 0 || withheld > 0) {
         return Ok(Some("coverage_overstated"));
     }
     if let Some(fields) = coverage.as_object_mut() {
@@ -806,7 +818,7 @@ async fn contradiction(
             serde_json::json!({
                 "filesListed": blobs,
                 "entriesNotFollowed": others,
-                "filesServed": step.served.files,
+                "filesServed": served_paths,
                 "bytesServed": step.served.bytes,
                 "treeTruncated": step.served.tree_truncated,
                 "rulesetDigest": declared,
@@ -1086,6 +1098,11 @@ impl AssetStore {
                     let size = u64::try_from(size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
                     renew(c, &id, renew_seconds).await?;
                     if size > file_limit {
+                        sqlx::query("UPDATE nv_code_scan_files SET withheld = true WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2")
+                            .bind(&id)
+                            .bind(&sha)
+                            .execute(&mut *c)
+                            .await?;
                         return Ok(Ok((step, verdict, Some(Reserve::TooLarge))));
                     }
                     let files = step.served.files.saturating_add(u64::from(!served));

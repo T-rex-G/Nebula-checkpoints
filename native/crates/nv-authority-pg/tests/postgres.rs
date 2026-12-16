@@ -69,6 +69,13 @@ impl Scratch {
         sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .execute(&mut connection)
             .await?;
+        // Provisioning (ADR-111 §4): no role but those granted it may create
+        // temporary tables, which PostgreSQL otherwise grants to PUBLIC.
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "REVOKE TEMPORARY ON DATABASE {database} FROM PUBLIC"
+        )))
+        .execute(&mut connection)
+        .await?;
         connection.close().await?;
         let owner = service.clone().database(&database);
         let mut connection = PgConnection::connect_with(&owner).await?;
@@ -227,6 +234,15 @@ async fn session(
     .execute(&mut *connection)
     .await?;
     Ok(())
+}
+
+/// The role an address from [`Scratch::role`] connects as.
+fn role_name(address: &str) -> Result<String, Failure> {
+    address
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .map(|(name, _)| name.to_owned())
+        .ok_or_else(|| "a role address names its role".into())
 }
 
 fn store(address: &str, limits: Limits) -> Result<AuthorityStore, Failure> {
@@ -768,6 +784,180 @@ async fn the_role_reaches_nothing_beyond_its_tables() -> Outcome {
         .await?;
     owner.close().await?;
     assert_eq!(store(&reader, Limits::DEFAULT)?.verify_role().await, Ok(()));
+    scratch.drop().await
+}
+
+/// Temporary tables, `MAINTAIN` (PostgreSQL 17) and large objects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_role_creates_nothing_and_maintains_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(
+        "CREATE SCHEMA nv_probe; CREATE TABLE nv_probe.other (id int);
+         CREATE TABLE nv_probe.nv_account_sessions (LIKE public.nv_account_sessions)",
+    )
+    .execute(&mut owner)
+    .await?;
+    let seventeen =
+        sqlx::query_scalar::<_, i32>("SELECT current_setting('server_version_num')::int")
+            .fetch_one(&mut owner)
+            .await?
+            >= 170_000;
+    owner.close().await?;
+
+    let temporary = format!("GRANT TEMPORARY ON DATABASE {} TO ", scratch.database);
+    let address = scratch.role(&[READS, &temporary]).await?;
+    assert_eq!(
+        store(&address, Limits::DEFAULT)?.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::CreatesTemporaryTables]))
+    );
+
+    if seventeen {
+        let address = scratch
+            .role(&[
+                READS,
+                "GRANT USAGE ON SCHEMA nv_probe TO ",
+                "GRANT MAINTAIN ON nv_probe.other TO ",
+            ])
+            .await?;
+        assert_eq!(
+            store(&address, Limits::DEFAULT)?.verify_role().await,
+            Err(StoreError::Role(vec![RoleProblem::ReachesOtherRelations(
+                1
+            )]))
+        );
+        let address = scratch
+            .role(&[READS, "GRANT MAINTAIN ON nv_account_sessions TO "])
+            .await?;
+        assert_eq!(
+            store(&address, Limits::DEFAULT)?.verify_role().await,
+            Err(StoreError::Role(vec![RoleProblem::MayWrite(
+                "nv_account_sessions"
+            )]))
+        );
+    }
+
+    // A large object is an object the role owns.
+    let address = scratch.reader().await?;
+    let mut owner = scratch.owner().await?;
+    let object: i64 = sqlx::query_scalar("SELECT lo_create(0)::int8")
+        .fetch_one(&mut owner)
+        .await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER LARGE OBJECT {object} OWNER TO {}",
+        role_name(&address)?
+    )))
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        store(&address, Limits::DEFAULT)?.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::OwnsObjects]))
+    );
+
+    scratch.drop().await
+}
+
+/// A search path the role sets does not move the store, and a grant given
+/// after the store verified refuses the next connection the pool opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_store_is_pinned_and_rechecks_each_connection() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(
+        "CREATE SCHEMA nv_probe; CREATE TABLE nv_probe.nv_account_sessions (LIKE public.nv_account_sessions)",
+    )
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+
+    // A search path the role sets for itself does not move the store: the
+    // lookalike table in nv_probe is never read.
+    let reader = scratch
+        .role(&[
+            READS,
+            "GRANT USAGE ON SCHEMA nv_probe TO ",
+            "GRANT SELECT ON nv_probe.nv_account_sessions TO ",
+        ])
+        .await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER ROLE {} SET search_path = nv_probe, public",
+        role_name(&reader)?
+    )))
+    .execute(&mut owner)
+    .await?;
+    let account = account(&mut owner).await?;
+    let value = value_of(None);
+    session(
+        &mut owner,
+        &account,
+        &value,
+        &new_lineage(),
+        Some("10 minutes"),
+        "12 hours",
+    )
+    .await?;
+    owner.close().await?;
+    let pinned = store(&reader, Limits::DEFAULT)?;
+    // Pinned to public, the lookalike is another relation it reaches, and the
+    // read still meets the real table.
+    assert_eq!(
+        pinned.verify_role().await,
+        Err(StoreError::Role(vec![RoleProblem::ReachesOtherRelations(
+            1
+        )]))
+    );
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "REVOKE SELECT ON nv_probe.nv_account_sessions FROM {}",
+        role_name(&reader)?
+    )))
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(pinned.verify_role().await, Ok(()));
+    assert!(admitted_to(&decide(&pinned, &value).await?, &account));
+    // A schema the role cannot use, or that is missing, is not pinned.
+    let elsewhere = AuthorityStore::connect_lazy_in(&reader, "nv_missing", Limits::DEFAULT)
+        .map_err(|error| format!("{error:?}"))?;
+    let Err(StoreError::Role(problems)) = elsewhere.verify_role().await else {
+        return Err("a store pinned to a missing schema is refused".into());
+    };
+    assert!(
+        problems.contains(&RoleProblem::SchemaNotPinned),
+        "{problems:?}"
+    );
+    assert!(AuthorityStore::connect_lazy_in(&reader, "a,public", Limits::DEFAULT).is_err());
+
+    // A grant given after the store verified refuses the next connection the
+    // pool opens: the read does not serve on it.
+    let late = scratch.reader().await?;
+    let late_name = role_name(&late)?;
+    let drifting = store(
+        &late,
+        Limits {
+            acquire: Duration::from_millis(600),
+            ..Limits::DEFAULT
+        },
+    )?;
+    assert_eq!(drifting.verify_role().await, Ok(()));
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "GRANT INSERT ON nv_account_sessions TO {late_name}"
+    )))
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert!(drifting.decide(Some(&value)).await.is_err());
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "REVOKE INSERT ON nv_account_sessions FROM {late_name}"
+    )))
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert!(admitted_to(&decide(&drifting, &value).await?, &account));
     scratch.drop().await
 }
 

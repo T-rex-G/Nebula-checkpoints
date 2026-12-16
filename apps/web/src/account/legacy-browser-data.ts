@@ -60,17 +60,13 @@ const DEFAULT_BOUND: CountBound = { waitMs: COUNT_WAIT_MS, later: (run, ms) => s
  *    (one this code does not know, or a database removed between the listing
  *    and the open: its creation is aborted, so counting never makes it);
  *  - the read errs or its transaction aborts;
- *  - nothing answers within the bound. A database that opens after that is
+ *  - nothing answers within the bound, the listing included. A listing that
+ *    answers after that opens nothing; a database that opens after that is
  *    closed at once.
  * Each of those is unknown, never a failure, and never a count.
  */
 export async function queuedCommits(factory: IDBFactory | undefined, bound: CountBound = DEFAULT_BOUND): Promise<number | null> {
   if (!factory || typeof factory.databases !== 'function') return null;
-  try {
-    if (!(await factory.databases()).some(database => database.name === LEGACY_QUEUE_DATABASE)) return 0;
-  } catch {
-    return null;
-  }
   return new Promise(resolve => {
     let settled = false;
     let opened: IDBDatabase | null = null;
@@ -83,8 +79,15 @@ export async function queuedCommits(factory: IDBFactory | undefined, bound: Coun
       resolve(count);
     };
     const timer = bound.later(() => settle(null), bound.waitMs);
+    /* The listing is under the same bound as the read: a browser whose listing never answers leaves the count unknown, and one that answers after that opens nothing. */
+    Promise.resolve().then(() => factory.databases()).then(listed => {
+      if (settled) return;
+      if (!listed.some(database => database.name === LEGACY_QUEUE_DATABASE)) settle(0);
+      else count();
+    }, () => settle(null));
+    function count(): void {
     let request: IDBOpenDBRequest;
-    try { request = factory.open(LEGACY_QUEUE_DATABASE); } catch { settle(null); return; }
+    try { request = factory!.open(LEGACY_QUEUE_DATABASE); } catch { settle(null); return; }
     request.onerror = () => settle(null);
     request.onblocked = () => settle(null);
     request.onupgradeneeded = () => { try { request.transaction?.abort(); } catch { /* already ending */ } settle(null); };
@@ -103,6 +106,7 @@ export async function queuedCommits(factory: IDBFactory | undefined, bound: Coun
         settle(null);
       }
     };
+    }
   });
 }
 

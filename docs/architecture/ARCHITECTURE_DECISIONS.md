@@ -1944,14 +1944,16 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
    - every connection defaults to read-only transactions.
 4. **A role that can only read.** `verify_role` runs before the store serves and refuses a role that:
    - is a superuser, bypasses row security, creates roles or databases, or replicates;
-   - may create in any schema, or create schemas in the database;
-   - owns any object, holds any privilege on another relation or sequence, or may call a `SECURITY DEFINER` function;
+   - may create in any schema, create schemas in the database, or create temporary tables (`TEMPORARY`, which PostgreSQL grants to `PUBLIC` unless revoked);
+   - owns any object (large objects included), holds any privilege on another relation or sequence (PostgreSQL 17 `MAINTAIN` and `PUBLIC` grants included), or may call a `SECURITY DEFINER` function;
    - cannot read one of the four tables or call `nv_request_principal()`;
    - may write, truncate, reference, trigger or (PostgreSQL 17) maintain one of them, by a grant on the table or on any of its columns;
    - owns one, or is a member of its owner, inherited or not;
    - is a member of any other role, since it could act as that role (`SET ROLE`) beyond what this check reads.
 
    It also refuses when row security is off on the workspace tables. The least privilege is `SELECT` on `nv_account_sessions`, `nv_identity_principals`, `nv_account_workspaces` and `nv_account_workspace_members`. No migration grants it: the role is the operator's, and the tests create it. Row security stays a second wall.
+
+   Since NX-4 (`role.rs`, shared with the asset store): every connection starts with `search_path` set to the store's schema and `pg_temp` last, from its startup options, which win over `ALTER ROLE … SET`; the check names each table in that schema and asks nothing of `current_schema()`. The pool runs the same check on every connection it opens (`after_connect`), so a grant given or a membership added after start refuses the next connection. A grant given while a connection is open takes effect at once and is not seen until the pool replaces that connection: connections live at most five minutes. Provisioning must `REVOKE TEMPORARY ON DATABASE … FROM PUBLIC` (and grant it back to the roles that need it); a role without it cannot create the temporary schema, which is also why nothing asks for `current_schema()`.
 5. **The route, a shadow.** `GET /api/native/v1/workspaces/current/contract` exists only when `NV_NATIVE_AUTHORITY_DATABASE_URL` names a database. `nv-control-plane` refuses to start when that role fails the check, and never logs the address. The route:
    - reads the cookie as `readCookie` does: repeated headers joined, the first part named wins, JS `trim`;
    - answers the reference's status and body for the same rows;

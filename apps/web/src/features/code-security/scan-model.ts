@@ -9,6 +9,7 @@
  * a scan with no findings over incomplete coverage says that it is not a
  * clean result. A finding's words are the rule's own and are only ever text.
  */
+import { isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
 
 export const SCANS_PATH = '/api/code-security/v1/scans';
 
@@ -109,13 +110,11 @@ function readCoverage(one: unknown): Coverage | null {
   return { filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[] };
 }
 
-const DIGEST = /^[0-9a-f]{64}$/;
-
 function readBroker(one: unknown): BrokerRecord | null {
   if (!isRecord(one)) return null;
   const { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest } = one;
   if (!isCount(filesListed) || !isCount(entriesNotFollowed) || !isCount(filesServed) || !isCount(bytesServed)) return null;
-  if (typeof treeTruncated !== 'boolean' || typeof rulesetDigest !== 'string' || !DIGEST.test(rulesetDigest)) return null;
+  if (typeof treeTruncated !== 'boolean' || typeof rulesetDigest !== 'string' || !isSha256Hex(rulesetDigest)) return null;
   return { filesListed, entriesNotFollowed, filesServed, bytesServed, treeTruncated, rulesetDigest };
 }
 

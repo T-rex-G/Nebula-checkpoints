@@ -201,8 +201,9 @@ export async function runOnce(deps: { readonly broker: Broker; readonly worker: 
     await end('worker_failed');
     return 'failed';
   } catch (error) {
-    if (stopped || (error as { code?: string })?.code === 'SCAN_STOPPED') return 'stopped';
-    await end(signal.aborted ? 'budget_exceeded' : (error as { code?: string })?.code === 'SOURCE_UNAVAILABLE' ? 'source_unavailable' : 'engine_error');
+    const code = isObject(error) ? error.code : undefined;
+    if (stopped || code === 'SCAN_STOPPED') return 'stopped';
+    await end(signal.aborted ? 'budget_exceeded' : code === 'SOURCE_UNAVAILABLE' ? 'source_unavailable' : 'engine_error');
     return 'failed';
   } finally {
     clearInterval(renew);

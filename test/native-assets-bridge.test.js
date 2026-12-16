@@ -1,0 +1,231 @@
+'use strict';
+/*
+ * The bridge to the native control plane's connected-asset and code-security
+ * routes (apps/api/src/http/routes/native-assets.ts; NX-4, NX-5, ADR-112),
+ * against a stand-in plane that records what reaches it.
+ *
+ *   - Each route reaches the plane with its method, path and query as
+ *     received, and with nothing but the cookie line, a correlation id and,
+ *     for the one JSON body, its type: never authorization, never a header
+ *     the browser added.
+ *   - Back come the status, the body and a fixed few headers: a 303 and its
+ *     location pass, a cookie the plane sets does not.
+ *   - A delivery is read raw and whole: one over 1 MiB is refused 413 before
+ *     it travels; one within reaches the plane's webhook path as the same
+ *     bytes, with only the four headers the plane reads.
+ *   - A plane that is down, slow to answer, slow to finish or too long in its
+ *     answer is 503 ASSETS_UNAVAILABLE, in bounded time.
+ *   - The plane's address is a loopback origin, or the server does not start.
+ */
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const express = require('express');
+const { registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
+const { loadNativeAssetsUrl } = require('../apps/api/src/platform/config/config.ts');
+const { loadServerSettings } = require('../apps/api/src/platform/config/server-settings.ts');
+const { CORRELATION_HEADER } = require('../packages/contracts/src/api-envelope.ts');
+const { isCorrelationId } = require('../packages/contracts/src/ids.ts');
+
+const ID = '6f1c2a40-9a0b-4c2e-8f3d-0c5b6a7e8f90';
+const PLANE_CORRELATION = 'nvx-00112233aabbccdd';
+const LANDING = '/workspace/management/integrations?connection=connected';
+/* What fetch writes on every request of its own accord; anything else that reaches the plane the bridge chose to send. */
+const FETCH_OWN = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'user-agent', 'accept', 'accept-encoding', 'accept-language', 'sec-fetch-mode']);
+const chosen = headers => Object.keys(headers).filter(name => !FETCH_OWN.has(name)).sort();
+const MIB = 1024 * 1024;
+
+const listen = async handler => {
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { server, origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }) };
+};
+
+/* The stand-in plane: records each request and answers as the real one would, setting a cookie the bridge must not pass on. */
+async function plane() {
+  const seen = [];
+  const served = await listen((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks) });
+      const head = { 'cache-control': 'no-store', [CORRELATION_HEADER]: PLANE_CORRELATION, 'set-cookie': 'nv_account=planted; Path=/', 'x-plane-internal': 'yes' };
+      if (req.url.startsWith('/api/assets/v1/connections/github/setup')) {
+        res.writeHead(303, { ...head, location: LANDING });
+        res.end();
+      } else if (req.url === '/api/assets/v1/webhooks/github') {
+        res.writeHead(202, head);
+        res.end();
+      } else if (req.url === '/api/code-security/v1/scans/oversized') {
+        res.writeHead(200, { ...head, 'content-type': 'application/octet-stream' });
+        res.end(Buffer.alloc(4 * MIB + 1));
+      } else {
+        res.writeHead(200, { ...head, 'content-type': 'application/json' });
+        res.end(JSON.stringify({ answered: `${req.method} ${req.url}` }));
+      }
+    });
+  });
+  return { ...served, seen };
+}
+
+/* The bridge as the server mounts it: the delivery before the JSON parser, the browser's routes after it. */
+async function bridgeTo(target, deps = {}) {
+  const app = express();
+  registerNativeAssetWebhook(app, { target: new URL(target), ...deps });
+  app.use(express.json({ limit: '1mb' }));
+  registerNativeAssetRoutes(app, { target: new URL(target), ...deps });
+  const served = await listen(app);
+  const ask = async (route, { method = 'GET', headers = {}, body } = {}) => {
+    const response = await fetch(`${served.origin}${route}`, { method, headers, body, redirect: 'manual' });
+    const text = await response.text();
+    let parsed = text;
+    try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: response.status, headers: response.headers, body: parsed };
+  };
+  return { ...served, ask };
+}
+
+const ROUTES = [
+  ['GET', '/api/assets/v1/overview'],
+  ['POST', '/api/assets/v1/connections/github/start'],
+  ['GET', '/api/assets/v1/connections/github/callback?state=abc_-1&code=xyz'],
+  ['POST', `/api/assets/v1/connections/${ID}/verify`],
+  ['POST', `/api/assets/v1/connections/${ID}/disconnect`],
+  ['POST', `/api/assets/v1/repositories/${ID}/select`],
+  ['POST', `/api/assets/v1/repositories/${ID}/deselect`],
+  ['GET', `/api/code-security/v1/scans?assetId=${ID}&assetId=twice`],
+  ['GET', `/api/code-security/v1/scans/${ID}`],
+  ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
+  /* Spelt otherwise, it still goes on as received: the plane, not the bridge, decides what a path names. */
+  ['GET', '/API/assets/v1/OVERVIEW?x=%2F']
+];
+const BROWSER = {
+  cookie: 'nv_account=session-value; nv_staging=other', authorization: 'Bearer not-for-the-plane', 'x-forwarded-for': '203.0.113.9',
+  'x-nv': '1', origin: 'http://127.0.0.1', 'x-custom': 'dropped'
+};
+
+(async () => {
+  /* ---- The address ---- */
+  assert.equal(loadNativeAssetsUrl({}), null, 'unset, there is no bridge');
+  assert.equal(loadNativeAssetsUrl({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }).origin, 'http://127.0.0.1:7410');
+  assert.equal(loadNativeAssetsUrl({ NV_NATIVE_ASSETS_URL: 'http://localhost:7410' }).origin, 'http://localhost:7410');
+  for (const refused of ['http://10.0.0.5:7410', 'https://127.0.0.1:7410', 'http://127.0.0.1', 'http://127.0.0.1:80', 'http://127.0.0.1:7410/',
+    'http://127.0.0.1:7410/api', 'http://plane.example:7410', 'http://127.0.0.1.plane.example:7410', 'http://user:pw@127.0.0.1:7410', 'http://[::1]:7410',
+    'http://0.0.0.0:7410', 'not a url']) {
+    assert.throws(() => loadNativeAssetsUrl({ NV_NATIVE_ASSETS_URL: refused }), /NV_NATIVE_ASSETS_URL must be the native control plane's loopback origin/, refused);
+  }
+  assert.throws(() => loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://plane.example:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }),
+    /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
+  assert.equal(loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssets.origin,
+    'http://127.0.0.1:7410');
+
+  const native = await plane();
+  const optionsSeen = [];
+  const bridge = await bridgeTo(native.origin, { fetch: (url, options) => { optionsSeen.push(options); return fetch(url, options); } });
+  try {
+    /* ---- Each route, as received, with nothing but the cookie and a correlation id ---- */
+    for (const [method, route] of ROUTES) {
+      const answer = await bridge.ask(route, { method, headers: BROWSER });
+      const reached = native.seen.at(-1);
+      assert.deepEqual([reached.method, reached.url], [method, route], `${method} ${route} reaches the plane as received`);
+      assert.deepEqual(chosen(reached.headers), ['cookie', CORRELATION_HEADER], `${method} ${route} carries only the cookie and a correlation id`);
+      assert.equal(reached.headers.cookie, BROWSER.cookie, 'the cookie line goes on as the browser sent it');
+      assert(isCorrelationId(reached.headers[CORRELATION_HEADER]), 'with a correlation id');
+      assert.equal(reached.body.length, 0, 'and no body');
+      assert.equal(answer.status, 200);
+      assert.deepEqual(answer.body, { answered: `${method} ${route}` }, 'the answer comes back as the plane gave it');
+      assert.equal(answer.headers.get('set-cookie'), null, 'a cookie the plane sets is never passed on');
+      assert.equal(answer.headers.get('x-plane-internal'), null, 'nor any header outside the fixed few');
+      assert.equal(answer.headers.get('cache-control'), 'no-store');
+      assert.equal(answer.headers.get(CORRELATION_HEADER), PLANE_CORRELATION, 'the plane\'s correlation id comes back with its answer');
+      assert.match(answer.headers.get('content-type'), /^application\/json/);
+    }
+    assert(optionsSeen.length >= ROUTES.length && optionsSeen.every(options => options.redirect === 'manual' && options.signal instanceof AbortSignal),
+      'every request leaves without following redirects, and with a deadline');
+
+    /* The scan request's JSON goes on as JSON, with its type. */
+    const started = await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ assetId: ID }) });
+    assert.equal(started.status, 200);
+    const scan = native.seen.at(-1);
+    assert.deepEqual([scan.method, scan.url], ['POST', '/api/code-security/v1/scans']);
+    assert.deepEqual(chosen(scan.headers), ['content-type', 'cookie', CORRELATION_HEADER], 'a JSON body adds its type and nothing else');
+    assert.equal(scan.headers['content-type'], 'application/json');
+    assert.deepEqual(JSON.parse(scan.body.toString('utf8')), { assetId: ID });
+    const before = native.seen.length;
+    const crowded = await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ assetId: 'a'.repeat(4096) }) });
+    assert.deepEqual([crowded.status, crowded.body.code], [413, 'ASSETS_BODY_TOO_LARGE'], 'a scan request over 4 KiB is refused');
+    assert.equal(native.seen.length, before, 'before it reaches the plane');
+
+    /* ---- A redirect is the browser's to follow ---- */
+    const setup = await bridge.ask(`/api/assets/v1/connections/github/setup?state=s1&installation_id=7&setup_action=install`, { headers: BROWSER });
+    assert.equal(native.seen.at(-1).url, '/api/assets/v1/connections/github/setup?state=s1&installation_id=7&setup_action=install');
+    assert.deepEqual([setup.status, setup.headers.get('location')], [303, LANDING], 'a 303 and its location pass through');
+    assert.equal(setup.headers.get('set-cookie'), null);
+
+    /* ---- GitHub's deliveries ---- */
+    const delivery = Buffer.from(JSON.stringify({ action: 'deleted', installation: { id: 7 } }));
+    const GITHUB = {
+      'x-github-event': 'installation', 'x-github-delivery': '72d3162e-cc78-11e3-81ab-4c9367dc0958', 'x-hub-signature-256': `sha256=${'a'.repeat(64)}`,
+      'content-type': 'application/json', 'user-agent': 'GitHub-Hookshot/abc', 'x-github-hook-id': '1', cookie: 'nv_account=x', authorization: 'Bearer y'
+    };
+    const heard = await bridge.ask('/integrations/github/webhook?ignored=1', { method: 'POST', headers: GITHUB, body: delivery });
+    const forwarded = native.seen.at(-1);
+    assert.deepEqual([forwarded.method, forwarded.url], ['POST', '/api/assets/v1/webhooks/github'], 'a delivery reaches the plane\'s webhook path');
+    assert.deepEqual(chosen(forwarded.headers), ['content-type', 'x-github-delivery', 'x-github-event', 'x-hub-signature-256'], 'with only the four headers the plane reads');
+    for (const name of ['content-type', 'x-github-delivery', 'x-github-event', 'x-hub-signature-256']) assert.equal(forwarded.headers[name], GITHUB[name], name);
+    assert.notEqual(forwarded.headers['user-agent'], GITHUB['user-agent'], 'the sender\'s own agent is not passed on');
+    assert(forwarded.body.equals(delivery), 'as the exact bytes GitHub sent');
+    assert.equal(heard.status, 202, 'and the plane\'s answer comes back');
+    assert.equal(heard.headers.get('set-cookie'), null);
+
+    const whole = Buffer.alloc(MIB, 0x20);
+    assert.equal((await bridge.ask('/integrations/github/webhook', { method: 'POST', headers: GITHUB, body: whole })).status, 202, 'a delivery of 1 MiB is heard');
+    assert.equal(native.seen.at(-1).body.length, MIB);
+    const count = native.seen.length;
+    const tooLarge = await bridge.ask('/integrations/github/webhook', { method: 'POST', headers: GITHUB, body: Buffer.alloc(MIB + 1, 0x20) });
+    assert.deepEqual([tooLarge.status, tooLarge.body.code], [413, 'ASSETS_BODY_TOO_LARGE'], 'one byte more is refused');
+    assert.equal(native.seen.length, count, 'without reaching the plane');
+
+    /* ---- An answer longer than the bridge relays ---- */
+    const oversized = await bridge.ask('/api/code-security/v1/scans/oversized', { headers: BROWSER });
+    assert.deepEqual([oversized.status, oversized.body.code], [503, 'ASSETS_UNAVAILABLE'], 'an answer over 4 MiB is not relayed');
+  } finally {
+    await bridge.close();
+    await native.close();
+  }
+
+  /* ---- A plane that is down ---- */
+  const gone = await listen(() => {});
+  await gone.close();
+  const orphan = await bridgeTo(gone.origin);
+  try {
+    for (const [method, route] of [['GET', '/api/assets/v1/overview'], ['POST', '/integrations/github/webhook']]) {
+      const answer = await orphan.ask(route, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
+      assert.deepEqual([answer.status, answer.body.code], [503, 'ASSETS_UNAVAILABLE'], `${method} ${route} with the plane down`);
+      assert(isCorrelationId(answer.body.correlationId), 'in the server\'s error envelope');
+    }
+  } finally {
+    await orphan.close();
+  }
+
+  /* ---- A plane that never answers, or never finishes, is cut off at the deadline ---- */
+  const silent = await listen(() => {});
+  const stalled = await listen((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"partial":'); });
+  try {
+    for (const target of [silent, stalled]) {
+      const waiting = await bridgeTo(target.origin, { timeoutMs: 300 });
+      try {
+        const from = Date.now();
+        const answer = await waiting.ask('/api/assets/v1/overview');
+        assert.deepEqual([answer.status, answer.body.code], [503, 'ASSETS_UNAVAILABLE'], 'a plane past its deadline is unavailable');
+        assert(Date.now() - from < 5000, 'and the wait is bounded');
+      } finally {
+        await waiting.close();
+      }
+    }
+  } finally {
+    await silent.close();
+    await stalled.close();
+  }
+
+  console.log(`native assets bridge tests passed (${ROUTES.length + 2} browser requests and 2 deliveries forwarded; 7 refusals)`);
+})().catch(error => { console.error(error); process.exit(1); });

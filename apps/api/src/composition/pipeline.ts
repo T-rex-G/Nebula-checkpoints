@@ -17,7 +17,7 @@ import {
 import { sendFailure } from '../http/errors.ts';
 import { ACCOUNT_ROUTE_TABLE } from './account-route-table.ts';
 import { describeStagingAccess } from '../platform/config/staging-access.ts';
-import { registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
+import { registerNativeAssetWebhook, registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
 import { accountCookieName, accountSessionLineage, accountSessionValueIssued, githubSignInClosedRefusal } from '../modules/identity-access/index.ts';
 import { createRequestAttribution } from './rate-attribution.ts';
@@ -116,6 +116,9 @@ export function registerPipeline(app: Application, release: Release, settings: S
     evidenceKey: scopedEvidenceKey, appendEvidence: core.evidenceChain.appendEvidence, liveHub: core.liveHub
   });
   registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
+  /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge is configured (NX-4). */
+  const nativeAssets = settings.settings.nativeAssets;
+  if (accountsSignIn && nativeAssets) registerNativeAssetWebhook(app, { target: nativeAssets });
   app.use(jsonBody());
   registerWebShellRoutes(app, { webBuild: release.webBuild, accountEntry: accountsSignIn });
   app.use('/api', apiMaintenance(maintenance));

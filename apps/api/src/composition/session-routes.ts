@@ -19,7 +19,7 @@ import { registerWorkspacePostureRoutes } from '../modules/posture/index.ts';
 import { exposureSeverityOf, safeDisplayPath } from '../modules/quasar/index.ts';
 import { auditTriage } from '../modules/uranus/index.ts';
 import { sendFailure } from '../http/errors.ts';
-import { registerConfigRoutes, registerProviderRateRoute } from '../http/routes/index.ts';
+import { registerConfigRoutes, registerNativeAssetRoutes, registerProviderRateRoute } from '../http/routes/index.ts';
 import type { maintenanceMode } from '../http/pipeline/index.ts';
 import { scannerStatus } from '../platform/files/file-security.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
@@ -59,8 +59,15 @@ export function registerSessionSurface(app: Application, release: Release, setti
       record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail })),
       sessionFor: core.accountSessionFor ?? undefined,
       /* A sign-in is counted as the subject its verified token names, before the database is asked anything (ADR-105). */
-      admitSignIn: (req, res, verified) => admitDeferred(req, res, rateAttribution.subjectKey(verified))
+      admitSignIn: (req, res, verified) => admitDeferred(req, res, rateAttribution.subjectKey(verified)),
+      /* The pages the native control plane's routes serve, offered only where the bridge to it is configured (NX-4, NX-5). */
+      offered: env.nativeAssets ? ['assets', 'integrations', 'code-security'] : []
     });
+    /*
+     * The connected-asset and code-security routes, bridged to the native control plane where the deployment names one
+     * (NV_NATIVE_ASSETS_URL): behind this pipeline like the account's own, and decided by the plane.
+     */
+    if (env.nativeAssets) registerNativeAssetRoutes(app, { target: env.nativeAssets });
     registerAccountPageRoute(app, {
       page: release.webBuild.accountPage, frontendApi: env.accountIdentity.issuer, publishableKey: env.accountIdentity.publishableKey,
       production: () => process.env.NODE_ENV === 'production'

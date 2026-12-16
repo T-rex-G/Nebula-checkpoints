@@ -1,0 +1,278 @@
+/*
+ * The workspace's Code Security page, drawn inside the workspace shell once
+ * the contract says security.code is available. What a scan's states,
+ * findings and coverage mean is scan-model.ts's; this draws them.
+ *
+ * Only repositories selected in Assets can be scanned. A scan reads one
+ * commit, and the commit is shown with it. A scan still queued or running is
+ * asked about again every two seconds while the page is visible, one request
+ * at a time, and not at all while the page is hidden or the scan is done.
+ * Its outcome is said once in the page's live region.
+ */
+import { useEffect, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+
+import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
+import { Fact, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import {
+  SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted,
+  resultSummary, scanPath, scanReasonText, scansPath, shortCommit, stateLabel, stateSentence, verdictLabel
+} from './scan-model.ts';
+import type { Finding, Scan, ScanDetail, ScanState } from './scan-model.ts';
+
+function useVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
+  useEffect(() => {
+    const changed = (): void => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', changed);
+    return () => document.removeEventListener('visibilitychange', changed);
+  }, []);
+  return visible;
+}
+
+function Commit({ commit }: { readonly commit: string | null }): ReactElement {
+  if (!commit) return <>Not fixed yet</>;
+  return (
+    <details className="ws-commit">
+      <summary><span className="ws-mono">{shortCommit(commit)}</span><span className="ws-sr">, show the full commit</span></summary>
+      <code className="ws-mono">{commit}</code>
+    </details>
+  );
+}
+
+function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
+  return (
+    <li className="ws-row ws-row-stack">
+      <p className="ws-row-title">{finding.title}</p>
+      <p className="ws-row-meta">
+        <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
+        <span aria-hidden="true"> · </span>{categoryLabel(finding.category)}
+        <span aria-hidden="true"> · </span>{verdictLabel(finding.verdict)}
+        <span aria-hidden="true"> · </span>rule <span className="ws-mono">{finding.ruleId}</span>
+      </p>
+      {finding.why ? <p className="ws-text">{finding.why}</p> : null}
+      {finding.fix ? <p className="ws-text ws-muted">Fix: {finding.fix}</p> : null}
+    </li>
+  );
+}
+
+function ScanView({ detail, cancelling, cancelError, onCancel }: {
+  readonly detail: ScanDetail; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
+}): ReactElement {
+  const { scan, findings, coverage } = detail;
+  const summary = resultSummary(detail);
+  const why = scanReasonText(scan.reason);
+  const statement = coverage ? coverageStatement(coverage) : null;
+  const groups = groupFindings(findings);
+  return (
+    <>
+      <section className="ws-card" aria-labelledby="wsScanTitle">
+        <div className="ws-card-head">
+          <h2 className="ws-card-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
+          <span className="ws-state">{stateLabel(scan.state)}</span>
+        </div>
+        <dl className="ws-facts">
+          <Fact label="State">{stateSentence(scan.state)}</Fact>
+          {why ? <Fact label="Why">{why}</Fact> : null}
+          <Fact label="Commit"><Commit commit={scan.commit} /></Fact>
+          <Fact label="Requested"><When at={scan.requestedAt} /></Fact>
+          {scan.finishedAt ? <Fact label="Finished"><When at={scan.finishedAt} /></Fact> : null}
+        </dl>
+        {isActive(scan.state) ? (
+          <>
+            <p className="ws-text ws-muted">This page asks about the scan again every two seconds while it is open.</p>
+            <div className="ws-actions">
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={cancelling} aria-label={`Cancel scan of ${scan.fullName}`}
+                onClick={() => onCancel(scan)}>{cancelling ? 'Cancelling…' : 'Cancel scan'}</button>
+            </div>
+          </>
+        ) : null}
+        {cancelError ? <p className="ws-text ws-error" role="alert">{cancelError}</p> : null}
+        {summary ? <p className="ws-summary">{summary}</p> : null}
+      </section>
+      {statement ? (
+        <section className="ws-card" aria-labelledby="wsCoverageTitle">
+          <h2 className="ws-card-title" id="wsCoverageTitle">Coverage</h2>
+          <p className="ws-text">{statement.headline}</p>
+          <ul className="ws-list">{statement.details.map(line => <li key={line}>{line}</li>)}</ul>
+        </section>
+      ) : null}
+      {groups.length ? (
+        <section className="ws-card" aria-labelledby="wsFindingsTitle">
+          <h2 className="ws-card-title" id="wsFindingsTitle">Findings</h2>
+          {groups.map(group => (
+            <section className="ws-group" key={group.severity} aria-labelledby={`wsSeverity-${group.severity}`}>
+              <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>{group.label} <span className="ws-state">({group.findings.length})</span></h3>
+              <ul className="ws-rows">{group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} />)}</ul>
+            </section>
+          ))}
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+/* A value read from one path, asked again when `again` moves; what was shown stays while the same thing is asked again. */
+function useLoaded<T>(send: Send, path: string | null, again: number, read: (body: unknown) => T | null, unreadable: string) {
+  const [standing, setStanding] = useState<{ readonly path: string | null; readonly loaded: Loaded<T> }>({ path: null, loaded: { kind: 'loading' } });
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (!path) return undefined;
+    let live = true;
+    setAsking(true);
+    void (async () => {
+      const answer = await send('GET', path);
+      if (!live) return;
+      setStanding({ path, loaded: loaded(answer, read, unreadable) });
+      setAsking(false);
+    })();
+    return () => { live = false; };
+  }, [send, path, again, read, unreadable]);
+  /* An answer for another path than the one asked about now is not shown under it. */
+  return { loaded: standing.path === path ? standing.loaded : { kind: 'loading' } as const, asking };
+}
+
+export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+  const send = useSend(deps);
+  const { standing: overview, reload: reloadOverview } = useOverview(send);
+  const [said, say] = useState('');
+  const [chosen, choose] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [scansAgain, setScansAgain] = useState(0);
+  const [detailAgain, setDetailAgain] = useState(0);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const visible = useVisible();
+  const was = useRef<{ readonly id: string; readonly state: ScanState } | null>(null);
+
+  const repositories = overview.kind === 'ready' ? selectedRepositories(overview.value) : [];
+  const ids = repositories.map(one => one.assetId).join(' ');
+  const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
+  const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
+  const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
+
+  /* The repository chosen stays chosen while it is selected; otherwise the first selected one is. */
+  useEffect(() => {
+    if (overview.kind !== 'ready') return;
+    const listed = ids ? ids.split(' ') : [];
+    if (!chosen || !listed.includes(chosen)) choose(listed[0] ?? null);
+  }, [ids, chosen, overview.kind]);
+
+  /* The scan open stays open while it is listed; otherwise the newest is. */
+  useEffect(() => {
+    if (scans.loaded.kind !== 'ready') return;
+    const listed = scans.loaded.value;
+    setOpen(now => (now && listed.some(one => one.scanId === now) ? now : listed[0]?.scanId ?? null));
+  }, [scans.loaded]);
+
+  /* A scan still going is asked about again, once the last answer is in, while the page is visible. */
+  const state = shown?.scan.state ?? null;
+  useEffect(() => {
+    const wait = state ? nextPoll({ state, visible, asking: detail.asking }) : null;
+    if (wait === null) return undefined;
+    const timer = window.setTimeout(() => setDetailAgain(n => n + 1), wait);
+    return () => window.clearTimeout(timer);
+  }, [state, visible, detail.asking]);
+
+  /* A scan that has just ended: said once, and the list read again. */
+  useEffect(() => {
+    if (!shown) return;
+    const before = was.current;
+    was.current = { id: shown.scan.scanId, state: shown.scan.state };
+    if (!before || before.id !== shown.scan.scanId || !isActive(before.state) || isActive(shown.scan.state)) return;
+    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? stateSentence(shown.scan.state)}`);
+    setScansAgain(n => n + 1);
+  }, [shown]);
+
+  const chosenName = repositories.find(one => one.assetId === chosen)?.fullName ?? '';
+
+  const start = async (): Promise<void> => {
+    if (!chosen) return;
+    setStarting(true);
+    setStartError(null);
+    const answer = await send('POST', SCANS_PATH, { assetId: chosen });
+    setStarting(false);
+    const started = answer && succeeded(answer) ? readStarted(answer.body) : null;
+    if (started) {
+      setOpen(started.scanId);
+      setScansAgain(n => n + 1);
+      say(`A scan of ${chosenName} was requested: ${stateLabel(started.state).toLowerCase()}.`);
+      return;
+    }
+    if (!answer) { setStartError(NO_ANSWER); return; }
+    setScansAgain(n => n + 1);
+    setStartError(succeeded(answer) ? 'The service did not say which scan it started. The list below is as it now stands.' : failureText(answer));
+  };
+
+  const cancel = async (scan: Scan): Promise<void> => {
+    setCancelling(true);
+    setCancelError(null);
+    const answer = await send('POST', cancelPath(scan.scanId));
+    setCancelling(false);
+    setDetailAgain(n => n + 1);
+    if (answer && succeeded(answer)) { say(`Cancelling the scan of ${scan.fullName} was asked for.`); return; }
+    setCancelError(answer ? failureText(answer) : NO_ANSWER);
+  };
+
+  if (overview.kind === 'loading') return <Reading what="Reading this workspace's selected repositories…" />;
+  if (overview.kind === 'failed') return <Failed said={overview.said} retry={reloadOverview} />;
+  if (repositories.length === 0) {
+    return (
+      <section className="ws-card ws-card-quiet" aria-labelledby="wsCodeEmpty">
+        <h2 className="ws-card-title" id="wsCodeEmpty">No repository selected</h2>
+        <p className="ws-text">Code Security reads only repositories selected in Assets, and none is selected in this workspace. Nothing has been scanned.</p>
+        {link(ASSETS_PAGE, 'Select repositories in Assets')}
+      </section>
+    );
+  }
+  return (
+    <>
+      <Outcome said={said} />
+      <section className="ws-card" aria-labelledby="wsScanStartTitle">
+        <h2 className="ws-card-title" id="wsScanStartTitle">Repository</h2>
+        <div className="ws-field">
+          <label className="ws-fact-label" htmlFor="wsScanRepository">Selected repository</label>
+          <select id="wsScanRepository" className="ws-select" value={chosen ?? ''}
+            onChange={event => { choose(event.target.value); setOpen(null); setStartError(null); setCancelError(null); }}>
+            {repositories.map(one => <option key={one.assetId} value={one.assetId}>{one.fullName}</option>)}
+          </select>
+        </div>
+        <p className="ws-text ws-muted">A scan reads the repository at one commit and changes nothing in it.</p>
+        <div className="ws-actions">
+          <button type="button" className="ws-btn ws-btn-primary" disabled={starting || !chosen} onClick={() => { void start(); }}>
+            {starting ? 'Requesting…' : 'Start a scan'}
+          </button>
+        </div>
+        {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
+      </section>
+      <section className="ws-card" aria-labelledby="wsScansTitle">
+        <h2 className="ws-card-title" id="wsScansTitle">Scans of {chosenName}</h2>
+        {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
+        {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
+        {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}
+        {scans.loaded.kind === 'ready' && scans.loaded.value.length > 0 ? (
+          <ul className="ws-rows">
+            {scans.loaded.value.map(scan => (
+              <li key={scan.scanId}>
+                <button type="button" className="ws-row-button" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
+                  <span className="ws-row-title">{stateLabel(scan.state)}</span>
+                  <span className="ws-row-meta">
+                    Requested <When at={scan.requestedAt} />
+                    <span aria-hidden="true"> · </span>{scan.commit ? <>commit <span className="ws-mono">{shortCommit(scan.commit)}</span></> : 'commit not fixed yet'}
+                    {scan.findingCount ? <><span aria-hidden="true"> · </span>{scan.findingCount} {scan.findingCount === 1 ? 'finding' : 'findings'}</> : null}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
+      {open && detail.loaded.kind === 'loading' ? <Reading what="Reading this scan…" /> : null}
+      {open && detail.loaded.kind === 'failed' ? <Failed said={detail.loaded.said} retry={() => setDetailAgain(n => n + 1)} /> : null}
+      {shown ? <ScanView detail={shown} cancelling={cancelling} cancelError={cancelError} onCancel={one => { void cancel(one); }} /> : null}
+    </>
+  );
+}

@@ -43,6 +43,7 @@ const { createIdentityDirectory } = require('../apps/api/src/modules/identity-ac
 const { ACCOUNT_ROUTE_TABLE } = require('../apps/api/src/composition/account-route-table.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const MATRIX = require('./oracles/account-negative-matrix.json');
+const { INTENDED_CHANGES } = require('./oracles/intended-changes');
 
 const root = path.join(__dirname, '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
@@ -187,11 +188,17 @@ async function main() {
     const FOREIGN = beta.body.workspace.id;
     assert.notEqual(OWN, FOREIGN);
 
-    /* 1. The table and the matrix name the same routes: every route the server registers, decided once and pinned. */
+    /*
+     * 1. The table and the matrix name the same routes: every route the server registers, decided once and pinned. The
+     * routes bridged to the native control plane are not registered here (no NV_NATIVE_ASSETS_URL); their test holds them.
+     */
     const pinned = new Set(MATRIX.routes.map(route => `${route.method} ${route.path}`));
     const decidedRoutes = new Set(ACCOUNT_ROUTE_TABLE.map(rule => `${rule.method} ${rule.path}`));
-    assert.deepEqual([...decidedRoutes].filter(route => !pinned.has(route)).sort(), ['DELETE /api/account/session', 'POST /api/account/session'],
-      'the matrix pins every decided route but the sign-in and sign-out, which the sections below hold');
+    const bridged = Object.entries(INTENDED_CHANGES.addedRoutes).filter(([route, added]) => route.includes(' /api/') && added.heldBy === 'test/native-assets-bridge.test.js')
+      .map(([route]) => route);
+    assert.equal(bridged.length, 12, 'the bridged /api routes are the twelve the native plane serves');
+    assert.deepEqual([...decidedRoutes].filter(route => !pinned.has(route)).sort(), ['DELETE /api/account/session', 'POST /api/account/session', ...bridged].sort(),
+      'the matrix pins every decided route but the sign-in and sign-out, which the sections below hold, and the bridged routes');
     assert.deepEqual([...pinned].filter(route => !decidedRoutes.has(route)), [], 'and nothing the table does not decide');
 
     /* 2. Pinned answers: anonymous and with a live account session, each route as it answered before the policy. */

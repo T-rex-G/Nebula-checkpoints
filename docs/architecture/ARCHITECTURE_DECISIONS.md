@@ -2034,3 +2034,35 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `native/crates/nv-authority-pg/tests/assets.rs` | On PostgreSQL 16 and 17: the writer role, one-time states (a concurrent consume), binding, epochs, events once, row security |
 | `native/apps/nv-control-plane/tests/assets_flow.rs` | The routes over HTTP on PostgreSQL and the simulator: two tenants, borrowed, tampered and replayed states, a claimed or unreachable installation, wider permissions, an all-repositories installation, provider 404/429/503/timeout, unsigned and repeated webhooks, refusal before any provider read |
 | `test/role-grants.test.js`, `test/runtime-role-postgres.test.js` | The runtime role holds nothing on the asset tables |
+
+## ADR-113 — A code security scan is a durable job whose every step and publication the repository's authority must still allow
+
+**Status:** Accepted for the bounded NX-5 slice on the milestone draft pull request. Local development only, under ADR-112's conditions: the simulator stands in for GitHub, fixtures are synthetic, and nothing is deployed.
+
+**Context.** ADR-112 connects a repository and grants a read-only authority over it. NX-5 is the first use of that authority: Uranus 3.0.0 reads one exact commit and reports what it finds. The authority can be revoked, fenced or narrowed at any moment while the work runs, and the worker that reads source must never hold a provider credential.
+
+**Decision.**
+
+1. **Admission.** `POST /api/code-security/v1/scans` (body `{assetId}`, an optional `Idempotency-Key`) resolves the caller from the session, reads the repository's authority as an active owner of the workspace (the store's transaction checks the role and the principal's status), and asks `judge_scan` at the admission stage. A stale proof is verified once with GitHub before refusing. The default branch is resolved to one commit with a token minted for that repository only, and the job records the commit, the authority id and epoch it was admitted under, the engine (`uranus`, `3.0.0`), the ruleset and a budget (5,000 files, 64 MiB, 600 s, 3 attempts). The same idempotency key returns the same job.
+2. **Lifecycle (039).** `queued → running → succeeded | failed | cancelled | fenced`, in PostgreSQL only. A worker claims with `FOR UPDATE SKIP LOCKED` and gets a lease token the store keeps as a digest (60 s, renewed by heartbeat). A lease that lapses returns the job to the queue until its attempts are spent, so a crashed worker loses nothing. Cancellation is a request the next step honours. Row security keys on the workspace's membership, as in 038, and the asset store's role is the only writer.
+3. **Separation.** The control plane admits and publishes; the broker (`/internal/scans/v1/*`, present only with a worker secret, compared by digest) reads the tree and blobs from GitHub with the repository token it keeps; the worker (`apps/api/src/modules/uranus/application/scan-worker.ts`, a separate process, loopback broker only) runs Uranus over the broker's reader and sees source text and its lease, never a token. The worker does not execute, install or build anything: Uranus reads text.
+4. **Every step is judged.** Each broker read, heartbeat, publication and ending re-reads the scan by its lease, its authority and current epoch, and the requester's membership, and asks `judge_scan` in the same transaction as the write: a revoked authority, a moved epoch, a lapsed membership, a cancellation or a spent budget stops the work and records why. The findings and the scan's success land in one transaction or not at all.
+5. **The source boundary.** Paths are the tree's as GitHub reports them, never joined to a file system. Symbolic links, submodules and files over 1 MiB are not read and are counted. A truncated tree, unreadable files, skipped kinds and the budget's limits are written into the coverage the page shows; dependency advisories are always listed as not checked. The coverage is never reported complete when anything was left out.
+6. **Results.** Each finding carries the workspace, asset, commit, engine, version and ruleset of its scan, the rule, category, severity, path, line and Uranus's explanation; no source text is stored. At most 5,000 findings and the control plane's body bound are accepted; a worker that held some back says so in the coverage.
+7. **Not active.** No scheduled or webhook-triggered scans, no AI, no dependency advisories, no website or host assessment, no secret values in findings.
+
+**Consequences.**
+
+- What can be shown locally: request, run, list, read, cancel and fence a scan of a simulated repository, and its findings and coverage in the workspace's Code Security page.
+- What cannot be claimed: GitHub's live tree and blob behaviour, a hosted worker, production throughput, or Uranus's results on customer source.
+- A worker that dies mid-scan costs one lease (60 s) before another may claim the job.
+- A large repository may end `failed` with its budget named rather than partly published.
+
+**Held by tests:**
+
+| Test | What it holds |
+|---|---|
+| `native/crates/nv-authority/src/connection/tests.rs` | `judge_scan` at each stage: cancellation, time, membership, authority id and epoch, then `asset.rs` v2 |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | A scan end to end on PostgreSQL 16 and 17 and the simulator: admission, idempotency, the worker's secret and lease, broker reads, an engine mismatch, publication, cancellation, and fencing on disconnect |
+| `test/scan-worker.test.js` | The worker against a broker it cannot leave: the reader, coverage, finding rows, the publication bound, and Uranus finding the synthetic injection |
+| `test/role-grants.test.js`, `test/runtime-role-postgres.test.js` | The runtime role holds nothing on the scan tables |

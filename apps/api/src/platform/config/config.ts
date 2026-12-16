@@ -238,3 +238,20 @@ export function loadAccountIdentityConfig(env: Environment = process.env, option
   }
   return Object.freeze({ enabled: true, provider: 'clerk', issuer, authorizedParties: Object.freeze(authorizedParties), keys, publishableKey });
 }
+
+/*
+ * Where the native control plane serves the connected-asset routes (NX-4,
+ * ADR-112), for the server's bridge to forward to: unset, or an http origin
+ * on this machine's loopback, with its port. The bridge hands the plane the
+ * account's session cookie, so an address anywhere else is refused at start.
+ */
+export function loadNativeAssetsUrl(env: Environment = process.env): URL | null {
+  const raw = String(env.NV_NATIVE_ASSETS_URL || '').trim();
+  if (!raw) return null;
+  let url: URL | null = null;
+  try { url = new URL(raw); } catch { url = null; }
+  if (!url || url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) || !url.port || url.origin !== raw) {
+    throw new Error('NV_NATIVE_ASSETS_URL must be the native control plane\'s loopback origin, http://127.0.0.1:<port> or http://localhost:<port>');
+  }
+  return url;
+}

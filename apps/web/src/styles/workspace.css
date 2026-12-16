@@ -100,7 +100,42 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-btn-secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-control)}
 .ws-btn-secondary:hover,.ws-menu:hover{background:var(--surface-hover);border-color:var(--border-strong)}
 
-.ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible{
+/* -- Assets, Integrations and Code Security ---------------------------------------- */
+/* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
+.ws-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ws-notice{margin:0;padding:var(--space-3) var(--space-4);border:1px solid var(--border-default);border-left:2px solid var(--border-control);
+  border-radius:var(--radius-md);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem}
+.ws-error{font-weight:var(--font-weight-medium)}
+.ws-summary{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
+.ws-card-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-3)}
+.ws-subtitle{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
+.ws-group{display:grid;gap:var(--space-2)}
+.ws-rows{margin:0;padding:0;list-style:none;display:grid}
+.ws-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);
+  padding:var(--space-3) 0;border-top:1px solid var(--border-subtle)}
+.ws-row-stack{display:grid;align-items:start;gap:var(--space-2)}
+.ws-row-main{display:grid;gap:2px;min-width:0;flex:1 1 16rem}
+.ws-row-title{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+.ws-row-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-secondary);overflow-wrap:anywhere}
+.ws-row-button{appearance:none;display:grid;gap:2px;width:100%;margin:var(--space-1) 0;padding:var(--space-2) var(--space-3);text-align:left;
+  background:transparent;color:var(--text-primary);font:inherit;border:1px solid transparent;border-radius:var(--radius-md);cursor:pointer}
+.ws-row-button:hover{background:var(--surface-hover)}
+.ws-row-button[aria-current="true"]{background:var(--surface-selected);border-color:var(--border-strong)}
+.ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem}
+.ws-field{display:grid;gap:var(--space-1);max-width:28rem}
+.ws-select{appearance:auto;min-height:40px;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
+  background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
+.ws-commit summary{cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs)}
+.ws-commit code{display:block;margin-top:var(--space-1);overflow-wrap:anywhere;font-size:var(--font-size-xs)}
+.ws-btn:disabled{cursor:default;opacity:.6}
+.ws-dialog{width:min(30rem,calc(100% - 2 * var(--space-4)));padding:var(--space-5);color:var(--text-primary);background:var(--surface-overlay);
+  border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-overlay)}
+.ws-dialog[open]{display:grid;gap:var(--space-4)}
+.ws-dialog::backdrop{background:var(--surface-scrim)}
+.ws-dialog-body{display:grid;gap:var(--space-3)}
+
+.ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible,
+.ws-row-button:focus-visible,.ws-select:focus-visible,.ws-commit summary:focus-visible{
   outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
 @media (prefers-reduced-motion:reduce){.ws-btn{transition:none}}

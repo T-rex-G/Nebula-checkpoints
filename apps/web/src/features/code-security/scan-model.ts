@@ -88,7 +88,7 @@ export interface ScanDetail {
   readonly findings: readonly Finding[];
   /* Null when the service reported none: a scan that has not finished has read nothing to report on. */
   readonly coverage: Coverage | null;
-  /* Null for a scan published before the broker kept its own record, or not yet published. */
+  /* Null for a scan published before the broker kept its release record, or not yet published. */
   readonly broker: BrokerRecord | null;
 }
 
@@ -152,8 +152,10 @@ export function readScanDetail(body: unknown): ScanDetail | null {
   if (!scan || !findings.every((one): one is Finding => one !== null)) return null;
   if (coverage === null && body.coverage !== undefined && body.coverage !== null) return null;
   const kept = isRecord(body.coverage) ? body.coverage.broker : undefined;
-  const broker = kept === undefined ? null : readBroker(kept);
-  if (kept !== undefined && broker === null) return null;
+  /* A scan published before the broker told reserved from released kept `filesServed`: it has no release record to show. */
+  const before = isRecord(kept) && 'filesServed' in kept && !('filesReleased' in kept);
+  const broker = kept === undefined || before ? null : readBroker(kept);
+  if (kept !== undefined && !before && broker === null) return null;
   return { scan, findings, coverage, broker };
 }
 

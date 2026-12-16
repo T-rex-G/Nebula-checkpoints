@@ -46,14 +46,20 @@ CREATE TRIGGER nv_account_workspace_members_standing BEFORE DELETE ON nv_account
 -- blob asked for (git's object id over them is its sha), are text of its
 -- listed size, and the scan's authority, standing, lease and cancellation
 -- still allowed them then; `not_text`, `too_large` or `unavailable`
--- otherwise, none of them source the worker was given. A released path stays
--- released; a reserved path with no delivery was asked for and never
--- answered (the worker or its lease went first). The release counts sit
--- beside the reservation counts (`files_served`, `bytes_served`, which the
--- budget bounds and nothing refunds), and never exceed them.
+-- otherwise, none of them source the worker was given. A release is of one
+-- attempt (`released_attempt`, the scan's `attempts` when it was released):
+-- a worker that claims the scan again has been given nothing yet, and its
+-- publication is held to its own releases. Within an attempt a released
+-- path stays released; a reserved path with no delivery was asked for and
+-- never answered (the worker or its lease went first). The release counts
+-- are the current attempt's (a claim starts them again) and sit beside the
+-- reservation counts (`files_served`, `bytes_served`), which are the
+-- scan's: the budget bounds them across attempts and nothing refunds them.
 ALTER TABLE nv_code_scan_files
   ADD COLUMN delivery text CHECK (delivery IN ('released', 'not_text', 'too_large', 'unavailable')),
-  ADD CONSTRAINT nv_code_scan_files_delivery_reserved CHECK (delivery IS NULL OR served);
+  ADD COLUMN released_attempt integer CHECK (released_attempt >= 1),
+  ADD CONSTRAINT nv_code_scan_files_delivery_reserved CHECK (delivery IS NULL OR served),
+  ADD CONSTRAINT nv_code_scan_files_released_attempt CHECK ((delivery = 'released') = (released_attempt IS NOT NULL));
 ALTER TABLE nv_code_scans
   ADD COLUMN files_released integer NOT NULL DEFAULT 0,
   ADD COLUMN bytes_released bigint NOT NULL DEFAULT 0,

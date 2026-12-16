@@ -54,10 +54,13 @@ assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: brok
 for (const bad of [
   broker({ filesReleased: -1 }), broker({ filesUnanswered: undefined }), broker({ filesReleased: 3 }), broker({ bytesReleased: 4096 }),
   broker({ rulesetDigest: 'AB'.repeat(32) }), broker({ rulesetDigest: 'ab' }), broker({ treeTruncated: 'no' }),
-  { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST }, 'served', null
+  broker({ filesReleased: undefined }), 'served', null
 ]) {
   assert.equal(readScanDetail(detail({ coverage: { ...coverage(), broker: bad } })), null, `a broker record ${JSON.stringify(bad)} is not read`);
 }
+/* A scan published before the broker told reserved from released is still read, with no release record to show. */
+const before = { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST };
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: coverage(), broker: null });
 assert.deepEqual(model.brokerLines(broker()), ['The broker released the text of 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.']);
 assert.deepEqual(model.brokerLines(broker({ filesListed: 1, filesReserved: 1, filesReleased: 0, bytesReserved: 1, bytesReleased: 0, filesUnavailable: 1 })), [
   'The broker released the text of 0 of the 1 file listed at this commit (0 bytes), and nothing else.',

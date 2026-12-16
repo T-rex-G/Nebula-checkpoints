@@ -19,7 +19,7 @@ use nv_authority::connection::{
 };
 use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Ending, Listing, Step, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Ending, Finding, Listing, Step, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, StoreError};
 use sqlx::Connection;
@@ -119,12 +119,17 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         state: ConnectionState::Verified,
         reason: "verified",
         provider_user: Some(900_u64.saturating_add(installation)),
-        repositories: Some(vec![RepositoryFacts {
-            provider_repository_id: 101,
-            full_name: format!("octo-{installation}/repo"),
-            default_branch: "main".to_owned(),
-            private: true,
-        }]),
+        repositories: Some(
+            [101_u64, 102]
+                .iter()
+                .map(|id| RepositoryFacts {
+                    provider_repository_id: *id,
+                    full_name: format!("octo-{installation}/repo-{id}"),
+                    default_branch: "main".to_owned(),
+                    private: true,
+                })
+                .collect(),
+        ),
         source: "connect",
     };
     let expected = store
@@ -144,14 +149,28 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         .await
         .map_err(fail)?
         .map_err(fail)?;
+    scan_of(store, alice, connection, installation, 101).await
+}
+
+/// A scan of the connection's repository `repository`, selected, queued,
+/// claimed, its tree recorded.
+async fn scan_of(
+    store: &AssetStore,
+    alice: Account,
+    connection: String,
+    installation: u64,
+    repository: u64,
+) -> Result<Ready, Failure> {
+    let named = format!("octo-{installation}/repo-{repository}");
     let asset = store
         .overview(&alice.principal, &alice.workspace)
         .await
         .map_err(fail)?
         .map_err(fail)?
         .repositories
-        .first()
-        .ok_or("a repository")?
+        .iter()
+        .find(|one| one.full_name == named)
+        .ok_or("the repository")?
         .asset_id
         .clone();
     store
@@ -169,7 +188,7 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         .map_err(fail)?
         .map_err(fail)?
         .ok_or("an authority")?;
-    let key = format!("race-{installation}-key");
+    let key = format!("race-{installation}-{repository}-key");
     let admitted = Admitted {
         asset_id: &asset,
         authority_id: &found.grant.authority_id,
@@ -198,7 +217,7 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         .map_err(fail)?
         .map_err(fail)?
         .scan_id;
-    let lease = format!("lease-{installation}-0123456789abcdef0123456789");
+    let lease = format!("lease-{installation}-{repository}-0123456789abcdef0123456789");
     let claimed = store
         .claim_scan("race-test", &lease, 60, RULESET)
         .await
@@ -299,6 +318,12 @@ async fn arrived(on_reached: mpsc::Receiver<()>) -> Outcome {
 /// Whether some session of the scratch database waits on a lock now (a row
 /// or an advisory lock), asked of the database for up to five seconds.
 async fn someone_waits(scratch: &Scratch) -> Result<bool, Failure> {
+    at_least_waiting(scratch, 1).await
+}
+
+/// Whether `count` sessions of the scratch database wait on a lock at once,
+/// asked of the database for up to five seconds.
+async fn at_least_waiting(scratch: &Scratch, count: i64) -> Result<bool, Failure> {
     let mut owner = scratch.owner().await?;
     for _ in 0..50 {
         let waiting: i64 = sqlx::query_scalar(
@@ -306,7 +331,7 @@ async fn someone_waits(scratch: &Scratch) -> Result<bool, Failure> {
         )
         .fetch_one(&mut owner)
         .await?;
-        if waiting > 0 {
+        if waiting >= count {
             owner.close().await?;
             return Ok(true);
         }
@@ -1158,6 +1183,311 @@ async fn an_admission_waits_for_a_revocation_that_wrote_first() -> Outcome {
     assert_eq!(
         asked,
         Err(nv_authority_pg::assets::Refused::AuthorityChanged)
+    );
+    let mut owner = scratch.owner().await?;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_code_scans WHERE asset_id = $1::uuid AND state = 'queued'",
+    )
+    .bind(&first.asset)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(queued, 0, "nothing queued");
+    scratch.drop().await
+}
+
+/// A revocation waiting for one scan's step is not overtaken by another
+/// scan's step under the same installation: the later step queues behind it
+/// and reads what it left. (PostgreSQL grants a share lock past a waiting
+/// change, so shared steps could hold a revocation off indefinitely.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_revocation_is_not_held_off_by_other_scans_steps() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1200).await?;
+    let second = scan_of(
+        &store,
+        first.owner.clone(),
+        first.connection.clone(),
+        1200,
+        102,
+    )
+    .await?;
+    let (judge, on_reached, release) = held_judge(reading);
+    let stepping = {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), first.lease.clone());
+        tokio::spawn(async move {
+            store
+                .step(&scan, &lease, 60, judge, CORRELATION)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        })
+    };
+    arrived(on_reached).await?;
+    let fencing = {
+        let (store, connection) = (store.clone(), first.connection.clone());
+        tokio::spawn(async move {
+            store
+                .fence(None, &connection, "provider_unreachable", CORRELATION)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        })
+    };
+    assert!(
+        someone_waits(&scratch).await?,
+        "the fence waits for the step that read first"
+    );
+    let later = {
+        let (store, scan, lease) = (store.clone(), second.scan.clone(), second.lease.clone());
+        tokio::spawn(async move {
+            store
+                .step(&scan, &lease, 60, reading, CORRELATION)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        })
+    };
+    let queued = at_least_waiting(&scratch, 2).await?;
+    let early = later.is_finished();
+    release
+        .send(())
+        .map_err(|_| "the first step was still held in its judge")?;
+    let (_, first_verdict) = stepping.await.map_err(fail)?.map_err(fail)?.map_err(fail)?;
+    fencing.await.map_err(fail)?.map_err(fail)?.map_err(fail)?;
+    let (_, later_verdict) = later.await.map_err(fail)?.map_err(fail)?.map_err(fail)?;
+    assert!(
+        queued && !early,
+        "the later step queued behind the fence (queued {queued}, answered early {early})"
+    );
+    assert_eq!(
+        first_verdict,
+        Verdict::Go,
+        "the step that read first stands"
+    );
+    assert!(
+        matches!(later_verdict, Verdict::Stop(Ending::Fenced, _)),
+        "the later step read the fence ({later_verdict:?})"
+    );
+    scratch.drop().await
+}
+
+/// What a scan's earlier attempt was released is nothing its next worker
+/// read: a publication is held to its own attempt's releases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_is_of_its_attempt() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1300).await?;
+    let take = |lease: String| {
+        let (store, scan) = (store.clone(), first.scan.clone());
+        async move {
+            store
+                .reserve_blob(&scan, &lease, 60, BLOB, 1024, reading, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            let (_, _, released) = store
+                .release_blob(
+                    &scan,
+                    &lease,
+                    60,
+                    BLOB,
+                    Delivered::Text(6),
+                    reading,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            Ok::<bool, Failure>(released)
+        }
+    };
+    assert!(
+        take(first.lease.clone()).await?,
+        "released to the first attempt"
+    );
+    // The first worker goes; its lease lapses and a second claims the scan.
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE scan_id = $1::uuid")
+        .bind(&first.scan)
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let lease = "lease-second-attempt-0123456789abcdef0123".to_owned();
+    let claimed = store
+        .claim_scan("race-second", &lease, 60, RULESET)
+        .await
+        .map_err(fail)?
+        .ok_or("the scan claimed again")?;
+    assert_eq!(claimed.scan_id, first.scan);
+    let claim = |read: u64| {
+        serde_json::json!({
+            "filesInTree": 1, "eligible": 1, "read": read, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": false, "limits": []
+        })
+    };
+    let finding = Finding {
+        finding_id: "f-attempt".to_owned(),
+        rule_id: "SEC-011".to_owned(),
+        category: "injection".to_owned(),
+        severity: "critical".to_owned(),
+        verdict: "confirmed".to_owned(),
+        title: "t".to_owned(),
+        why: String::new(),
+        fix: String::new(),
+        path: Some("a.js".to_owned()),
+        line: Some(1),
+    };
+    // A copy of the scan to publish against twice: the refusal ends it, so
+    // the second worker's own read is tried on a scan of its own below.
+    let refused = store
+        .publish_scan(
+            &first.scan,
+            &lease,
+            RULESET,
+            vec![finding.clone()],
+            claim(1),
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        refused,
+        Verdict::Stop(Ending::Failed, "publication_invalid"),
+        "the first attempt's release is not the second's read"
+    );
+    let mut owner = scratch.owner().await?;
+    let why: String = sqlx::query_scalar(
+        "SELECT reason FROM nv_asset_audit WHERE job_id = $1::uuid AND decision = 'deny' ORDER BY at DESC LIMIT 1",
+    )
+    .bind(&first.scan)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(why, "finding_line_unreleased");
+
+    // The same, read by the second attempt itself: it stands.
+    let other = ready(&store, &scratch, 1301).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE scan_id = $1::uuid")
+        .bind(&other.scan)
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let again = "lease-second-attempt-of-other-0123456789ab".to_owned();
+    store
+        .claim_scan("race-second", &again, 60, RULESET)
+        .await
+        .map_err(fail)?
+        .ok_or("the other scan claimed again")?;
+    for lease in [&again] {
+        store
+            .reserve_blob(&other.scan, lease, 60, BLOB, 1024, reading, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let (_, _, released) = store
+            .release_blob(
+                &other.scan,
+                lease,
+                60,
+                BLOB,
+                Delivered::Text(6),
+                reading,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert!(released);
+    }
+    let stood = store
+        .publish_scan(
+            &other.scan,
+            &again,
+            RULESET,
+            vec![finding],
+            claim(1),
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        stood,
+        Verdict::Go,
+        "the second attempt's own release is its read"
+    );
+    scratch.drop().await
+}
+
+/// Admission reads the requester's standing as it is once the scan is
+/// recorded: a suspension that wrote first is read (the request waits, then
+/// is refused), and nothing is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admission_waits_for_a_suspension_that_wrote_first() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1400).await?;
+    assert_eq!(publish(&store, &first, publishing).await?, Verdict::Go);
+    let found = store
+        .authority(
+            Some((&first.owner.principal, &first.owner.workspace)),
+            &first.owner.workspace,
+            &first.asset,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .ok_or("an authority")?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql("BEGIN").execute(&mut owner).await?;
+    sqlx::query(
+        "UPDATE nv_identity_principals SET status = 'suspended' WHERE principal_id = $1::uuid",
+    )
+    .bind(&first.owner.principal)
+    .execute(&mut owner)
+    .await?;
+    let asking = {
+        let (store, p, w, asset, authority, epoch) = (
+            store.clone(),
+            first.owner.principal.clone(),
+            first.owner.workspace.clone(),
+            first.asset.clone(),
+            found.grant.authority_id.clone(),
+            found.grant.epoch,
+        );
+        tokio::spawn(async move {
+            let admitted = Admitted {
+                asset_id: &asset,
+                authority_id: &authority,
+                authority_epoch: epoch,
+                idempotency_key: "race-suspended-key",
+                commit_sha: COMMIT,
+                engine_version: "3.0.0",
+                ruleset: "uranus-3.0.0",
+                budget: Budget::DEFAULT,
+            };
+            let judge = |now: Option<&Authorised>| now.map(|_| ()).ok_or("authority_changed");
+            store
+                .enqueue_scan(&p, &w, &admitted, judge, CORRELATION)
+                .await
+        })
+    };
+    let waited = someone_waits(&scratch).await?;
+    let early = asking.is_finished();
+    sqlx::raw_sql("COMMIT").execute(&mut owner).await?;
+    owner.close().await?;
+    let asked = asking.await.map_err(fail)?.map_err(fail)?;
+    assert!(
+        waited && !early,
+        "the request waited for the suspension (waited {waited}, answered early {early})"
+    );
+    assert_eq!(
+        asked.map(|view| view.scan_id),
+        Err(nv_authority_pg::assets::Refused::NotOwner)
     );
     let mut owner = scratch.owner().await?;
     let queued: i64 = sqlx::query_scalar(

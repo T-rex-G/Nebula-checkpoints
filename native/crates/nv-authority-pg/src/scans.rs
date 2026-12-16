@@ -370,6 +370,14 @@ impl AssetStore {
                     .bind(as_i64(budget.seconds)?)
                     .fetch_optional(&mut *c)
                     .await?;
+                    // The requester's standing, held, read after the insert: a
+                    // suspension or removal that committed first refuses (and
+                    // the insert is undone); one that comes later waits. After
+                    // the insert, because its reference to the principal waits
+                    // for a status change in progress, which waits for this.
+                    if inserted.is_some() && standing(c, &w, &p).await?.as_deref() != Some("owner") {
+                        return Ok(Err(Refused::NotOwner));
+                    }
                     // A request at the same time with the same key, or for the
                     // same asset, recorded its scan first: that one is the answer.
                     let Some(scan) = inserted else {
@@ -597,6 +605,7 @@ impl AssetStore {
                 let row = sqlx::query(
                     "UPDATE nv_code_scans s
                         SET state = 'running', reason = 'running', attempts = s.attempts + 1, lease_owner = $1, lease_digest = $2,
+                            files_released = 0, bytes_released = 0,
                             lease_expires_at = clock_timestamp() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now()),
                             ruleset_digest = $4
                       WHERE s.scan_id = (SELECT scan_id FROM nv_code_scans
@@ -826,11 +835,14 @@ async fn contradiction(
         .iter()
         .filter_map(|finding| finding.path.clone().map(|path| (path, finding.line)))
         .unzip();
+    // Released means released in this attempt: what an earlier worker of the
+    // scan was given is nothing this one read.
     let (outside, unreleased_lines, path_only): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE f.path IS NULL),
-                count(*) FILTER (WHERE f.path IS NOT NULL AND named.line IS NOT NULL AND f.delivery IS DISTINCT FROM 'released'),
-                count(*) FILTER (WHERE f.path IS NOT NULL AND f.delivery IS DISTINCT FROM 'released')
+                count(*) FILTER (WHERE f.path IS NOT NULL AND named.line IS NOT NULL AND f.released_attempt IS DISTINCT FROM s.attempts),
+                count(*) FILTER (WHERE f.path IS NOT NULL AND f.released_attempt IS DISTINCT FROM s.attempts)
            FROM unnest($2::text[], $3::int4[]) AS named(path, line)
+           JOIN nv_code_scans s ON s.scan_id = $1::uuid
            LEFT JOIN nv_code_scan_files f ON f.scan_id = $1::uuid AND f.path = named.path",
     )
     .bind(&step.scan_id)
@@ -847,13 +859,14 @@ async fn contradiction(
     // Paths, not blob ids: two paths with the same content are two files,
     // both released by one release of their blob.
     let files: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE kind = 'blob'), count(*) FILTER (WHERE kind <> 'blob'),
-                count(*) FILTER (WHERE kind = 'blob' AND served), count(*) FILTER (WHERE kind = 'blob' AND delivery = 'released'),
-                count(*) FILTER (WHERE kind = 'blob' AND (withheld OR delivery = 'too_large')),
-                count(*) FILTER (WHERE kind = 'blob' AND delivery = 'not_text'),
-                count(*) FILTER (WHERE kind = 'blob' AND delivery = 'unavailable'),
-                count(*) FILTER (WHERE kind = 'blob' AND served AND delivery IS NULL)
-           FROM nv_code_scan_files WHERE scan_id = $1::uuid",
+        "SELECT count(*) FILTER (WHERE f.kind = 'blob'), count(*) FILTER (WHERE f.kind <> 'blob'),
+                count(*) FILTER (WHERE f.kind = 'blob' AND f.served),
+                count(*) FILTER (WHERE f.kind = 'blob' AND f.released_attempt = s.attempts),
+                count(*) FILTER (WHERE f.kind = 'blob' AND (f.withheld OR f.delivery = 'too_large')),
+                count(*) FILTER (WHERE f.kind = 'blob' AND f.delivery = 'not_text'),
+                count(*) FILTER (WHERE f.kind = 'blob' AND f.delivery = 'unavailable'),
+                count(*) FILTER (WHERE f.kind = 'blob' AND f.served AND (f.delivery IS NULL OR (f.delivery = 'released' AND f.released_attempt <> s.attempts)))
+           FROM nv_code_scan_files f JOIN nv_code_scans s ON s.scan_id = f.scan_id WHERE f.scan_id = $1::uuid",
     )
     .bind(&step.scan_id)
     .fetch_one(&mut *c)
@@ -927,12 +940,21 @@ async fn contradiction(
 }
 
 /// Holds an asset's authority still until the transaction ends: its
-/// connection, then its live grants, shared, in the order every change of
-/// them takes them (connection, repository, grant; a deselection takes the
-/// grant alone). A change either committed before, and the reads that follow
-/// see it, or waits for this transaction. The locks are taken in statements
-/// of their own and read after: a read in the locking statement would see
-/// the rows it did not lock as they were before its wait.
+/// connection, then its live grants, in the order every change of them
+/// takes them (connection, repository, grant; a deselection takes the grant
+/// alone). A change either committed before, and the reads that follow see
+/// it, or waits for this transaction. The locks are taken in statements of
+/// their own and read after: a read in the locking statement would see the
+/// rows it did not lock as they were before its wait.
+///
+/// The connection is taken exclusively (`FOR NO KEY UPDATE`), not shared:
+/// PostgreSQL grants a share lock at once to a row other share lockers hold,
+/// even while a change waits for it, so steps of the installation's other
+/// scans could keep a revocation waiting past its bound. Exclusive lockers
+/// queue in turn, a revocation among them. The steps of one installation's
+/// scans therefore follow one another, each for milliseconds; and as every
+/// step holds the connection before it shares a grant, those share locks
+/// never overlap and cannot hold off a deselection either.
 async fn hold_authority(
     c: &mut sqlx::PgConnection,
     workspace: &str,
@@ -942,7 +964,7 @@ async fn hold_authority(
         "SELECT 1 FROM nv_asset_connections c
            JOIN nv_asset_repositories r ON r.connection_id = c.connection_id AND r.workspace_id = c.workspace_id
           WHERE r.workspace_id = $1::uuid AND r.asset_id = $2::uuid
-            FOR SHARE OF c",
+            FOR NO KEY UPDATE OF c",
     )
     .bind(workspace)
     .bind(asset)
@@ -1351,9 +1373,12 @@ impl AssetStore {
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok((step, verdict, false)));
                 }
+                // Released in this attempt already: the same blob again (another
+                // path with its content, or read twice) is not another file.
                 let file: Option<(i64, bool)> = sqlx::query_as(
-                    "SELECT size, delivery IS NOT DISTINCT FROM 'released' FROM nv_code_scan_files
-                      WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2 AND served LIMIT 1",
+                    "SELECT f.size, f.delivery IS NOT DISTINCT FROM 'released' AND f.released_attempt IS NOT DISTINCT FROM s.attempts
+                       FROM nv_code_scan_files f JOIN nv_code_scans s ON s.scan_id = f.scan_id
+                      WHERE f.scan_id = $1::uuid AND f.kind = 'blob' AND f.blob_sha = $2 AND f.served LIMIT 1",
                 )
                 .bind(&id)
                 .bind(&sha)
@@ -1370,13 +1395,19 @@ impl AssetStore {
                     Delivered::Text(bytes) if bytes != size => "unavailable",
                     other => other.outcome(),
                 };
+                // A release of this attempt stands against a later failure in it;
+                // one of an earlier attempt does not.
                 sqlx::query(
-                    "UPDATE nv_code_scan_files SET delivery = CASE WHEN delivery = 'released' THEN delivery ELSE $3 END
-                      WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = $2",
+                    "UPDATE nv_code_scan_files f
+                        SET delivery = CASE WHEN $4 THEN 'released' ELSE $3 END,
+                            released_attempt = CASE WHEN $4 OR $3 = 'released' THEN s.attempts END
+                       FROM nv_code_scans s
+                      WHERE s.scan_id = f.scan_id AND f.scan_id = $1::uuid AND f.kind = 'blob' AND f.blob_sha = $2",
                 )
                 .bind(&id)
                 .bind(&sha)
                 .bind(outcome)
+                .bind(already)
                 .execute(&mut *c)
                 .await?;
                 renew(c, &id, renew_seconds).await?;

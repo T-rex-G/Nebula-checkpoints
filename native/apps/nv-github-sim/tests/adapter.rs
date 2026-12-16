@@ -116,13 +116,18 @@ struct Harness {
 }
 
 async fn start(overreach: bool) -> Result<Harness, String> {
+    start_with(|base| scenario(base, overreach)).await
+}
+
+/// A simulator for the scenario `world` makes for its base URL.
+async fn start_with(world: impl FnOnce(&str) -> Value) -> Result<Harness, String> {
     let key = AppKey::from_pem(&app_key()?).or_fail("the app key")?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .or_fail("bind")?;
     let address = listener.local_addr().or_fail("address")?;
     let base = format!("http://{address}");
-    let sim = Sim::new(scenario(&base, overreach), key.public_der())?;
+    let sim = Sim::new(world(&base), key.public_der())?;
     let app = router(sim.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -367,6 +372,46 @@ async fn the_whole_flow_reaches_exactly_what_was_asked() -> Outcome {
 
     reads_only_its_repository(&github, &token).await?;
     log_names_kinds_not_tokens(&harness, &code).await
+}
+
+/// With `confirm_pages`, the install and authorize pages wait for a click, as
+/// GitHub's do: a page whose one link is the redirect, escaped, and no redirect.
+#[tokio::test]
+async fn confirm_pages_wait_for_a_click() -> Outcome {
+    let harness = start_with(|base| {
+        let mut world = scenario(base, false);
+        if let Some(fields) = world.as_object_mut() {
+            fields.insert("confirm_pages".to_owned(), json!(true));
+        }
+        world
+    })
+    .await?;
+    let github = harness.adapter(Duration::from_secs(2))?;
+    let state = random_value(16).or_fail("state")?;
+    let (status, location, page) = harness
+        .raw("GET", &github.config().install_url(&state), "")
+        .await?;
+    assert_eq!((status, location.as_str()), (200, ""));
+    assert!(
+        page.contains(&format!(
+            "<a href=\"{}/api/assets/v1/connections/github/setup?installation_id=7&amp;setup_action=install&amp;state={state}\">Install</a>",
+            harness.base
+        )),
+        "{page}"
+    );
+    let verifier = random_value(32).or_fail("verifier")?;
+    let url =
+        github
+            .config()
+            .authorize_url(&state, &pkce_challenge(&verifier), &harness.redirect_uri());
+    let (status, location, page) = harness.raw("GET", &url, "").await?;
+    assert_eq!((status, location.as_str()), (200, ""));
+    assert!(
+        page.contains(&format!("<a href=\"{}?code=", harness.redirect_uri()))
+            && page.contains(&format!("&amp;state={state}\">Authorize</a>")),
+        "{page}"
+    );
+    Ok(())
 }
 
 #[tokio::test]

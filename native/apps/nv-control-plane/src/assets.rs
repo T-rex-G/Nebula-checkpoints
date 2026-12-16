@@ -44,6 +44,8 @@ pub const LANDING: &str = "/workspace/management/integrations";
 /// The most a webhook delivery may be.
 pub const WEBHOOK_LIMIT_BYTES: usize = 1024 * 1024;
 const FLOW_SECONDS: u32 = 600;
+/// The query parameter that marks a setup or callback request resumed on this origin.
+const RESUMED: &str = "resumed";
 
 /// A repository token's place: workspace, installation, repository, epoch.
 type TokenKey = (String, u64, u64, u64);
@@ -229,6 +231,65 @@ fn land(outcome: &str, correlation: &str) -> Response {
         response.headers_mut().insert(header::LOCATION, location);
     }
     finish(response, correlation)
+}
+
+/// GitHub sends the browser to the setup and callback addresses from its own
+/// site, and a browser does not send a `SameSite=Strict` cookie on a
+/// navigation another site began. A request that carries no account cookie
+/// and was not resumed yet is answered with a page of this origin that loads
+/// the same address again, marked resumed: a navigation this origin begins,
+/// which carries the cookie. A resumed request without it lands refused, so
+/// the page never loops. The page sends nowhere but this route's own address,
+/// and the query it repeats is escaped and travels no further than it came.
+fn resume(
+    path: &str,
+    raw: Option<&str>,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    cookie: &str,
+    correlation: &str,
+) -> Option<Response> {
+    if read_cookie(headers, cookie).is_some_and(|value| !value.is_empty())
+        || query.get(RESUMED).map(String::as_str) == Some("1")
+    {
+        return None;
+    }
+    let target = match raw.filter(|raw| !raw.is_empty()) {
+        Some(raw) => format!("{path}?{raw}&{RESUMED}=1"),
+        None => format!("{path}?{RESUMED}=1"),
+    };
+    let escaped = target
+        .chars()
+        .fold(String::with_capacity(target.len()), |mut kept, c| {
+            match c {
+                '&' => kept.push_str("&amp;"),
+                '<' => kept.push_str("&lt;"),
+                '>' => kept.push_str("&gt;"),
+                '"' => kept.push_str("&quot;"),
+                '\'' => kept.push_str("&#39;"),
+                other => kept.push(other),
+            }
+            kept
+        });
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"0;url={escaped}\"><title>Continuing</title></head><body><p>Continuing with GitHub&hellip;</p></body></html>"
+    );
+    let mut response = (StatusCode::OK, page).into_response();
+    let fixed = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+    ];
+    for (name, value) in fixed {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    Some(finish(response, correlation))
 }
 
 fn go(location: &str, correlation: &str) -> Response {
@@ -493,9 +554,18 @@ async fn setup(
 ) -> Response {
     let correlation = mint_correlation_id();
     let query = query_of(raw.as_deref());
-    let who = match caller(&assets, &headers, &correlation).await {
-        Ok(who) => who,
-        Err(response) => return response,
+    if let Some(page) = resume(
+        &format!("{PREFIX}/connections/github/setup"),
+        raw.as_deref(),
+        &query,
+        &headers,
+        assets.cookie,
+        &correlation,
+    ) {
+        return page;
+    }
+    let Ok(who) = caller(&assets, &headers, &correlation).await else {
+        return land("refused", &correlation);
     };
     let Some(state) = query_token(&query, "state") else {
         return land("refused", &correlation);
@@ -581,9 +651,18 @@ async fn callback(
 ) -> Response {
     let correlation = mint_correlation_id();
     let query = query_of(raw.as_deref());
-    let who = match caller(&assets, &headers, &correlation).await {
-        Ok(who) => who,
-        Err(response) => return response,
+    if let Some(page) = resume(
+        &format!("{PREFIX}/connections/github/callback"),
+        raw.as_deref(),
+        &query,
+        &headers,
+        assets.cookie,
+        &correlation,
+    ) {
+        return page;
+    }
+    let Ok(who) = caller(&assets, &headers, &correlation).await else {
+        return land("refused", &correlation);
     };
     let (Some(state), Some(code)) = (query_token(&query, "state"), query_token(&query, "code"))
     else {

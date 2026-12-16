@@ -117,6 +117,10 @@ struct World {
     install_user: u64,
     install_installation: u64,
     token_overreach: bool,
+    /// Whether the install and authorize pages wait for a click, as GitHub's
+    /// do, instead of redirecting at once: the browser then arrives at the
+    /// setup and callback addresses from this site, as it does from GitHub's.
+    confirm_pages: bool,
     public_der: Vec<u8>,
     users: BTreeMap<u64, User>,
     /// Each with the JSON it was read from, which admin patches merge into.
@@ -165,6 +169,31 @@ fn reply(value: Value) -> Response {
 
 fn redirect(location: &str) -> Response {
     (StatusCode::FOUND, [(header::LOCATION, location.to_owned())]).into_response()
+}
+
+/// A page that sends the browser on only when its one link is followed.
+fn confirm(location: &str, action: &str) -> Response {
+    let escaped = location
+        .chars()
+        .fold(String::with_capacity(location.len()), |mut kept, c| {
+            match c {
+                '&' => kept.push_str("&amp;"),
+                '<' => kept.push_str("&lt;"),
+                '>' => kept.push_str("&gt;"),
+                '"' => kept.push_str("&quot;"),
+                '\'' => kept.push_str("&#39;"),
+                other => kept.push(other),
+            }
+            kept
+        });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{action}</title></head><body><main><h1>{action}</h1><a href=\"{escaped}\">{action}</a></main></body></html>"
+        ),
+    )
+        .into_response()
 }
 
 fn now_seconds() -> i64 {
@@ -612,6 +641,9 @@ impl Sim {
             install_user,
             install_installation,
             token_overreach: flag(&scenario, "token_overreach")?,
+            confirm_pages: scenario
+                .get("confirm_pages")
+                .map_or(Ok(false), |_| flag(&scenario, "confirm_pages"))?,
             public_der: app_public_key_der,
             users,
             installations,
@@ -796,7 +828,11 @@ impl World {
         if let Some(state) = query.get("state") {
             let _ = write!(location, "&state={}", encode(state));
         }
-        Ok(redirect(&location))
+        Ok(if self.confirm_pages {
+            confirm(&location, "Install")
+        } else {
+            redirect(&location)
+        })
     }
 
     fn authorize(&mut self, query: &Query) -> Result<Response, Refusal> {
@@ -830,7 +866,11 @@ impl World {
                 expires: now.saturating_add(CODE_LIFETIME),
             },
         );
-        Ok(redirect(&location))
+        Ok(if self.confirm_pages {
+            confirm(&location, "Authorize")
+        } else {
+            redirect(&location)
+        })
     }
 
     fn access_token(&mut self, body: &[u8]) -> Result<Response, Refusal> {

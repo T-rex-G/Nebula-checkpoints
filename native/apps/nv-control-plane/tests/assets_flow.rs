@@ -54,6 +54,7 @@ struct Answer {
     status: u16,
     location: String,
     body: Value,
+    text: String,
 }
 
 async fn http(
@@ -105,6 +106,7 @@ async fn http(
         status,
         location,
         body,
+        text: payload.to_owned(),
     })
 }
 
@@ -427,6 +429,50 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
             .await?
             .location,
         landing("refused")
+    );
+    // GitHub's redirect comes from GitHub's site, so the browser leaves the
+    // Strict cookie out: the plane answers a page of its own origin that
+    // loads the same address again, resumed, and consumes nothing.
+    let bare = gate.plane("GET", &setup, None).await?;
+    assert_eq!(bare.status, 200, "{}", bare.text);
+    let again = format!(
+        "{}&amp;resumed=1",
+        local(&setup, &gate.plane_base).replace('&', "&amp;")
+    );
+    assert!(
+        bare.text
+            .contains(&format!("http-equiv=\"refresh\" content=\"0;url={again}\"")),
+        "{}",
+        bare.text
+    );
+    assert!(bare.location.is_empty(), "the page, not a redirect");
+    let hostile = gate.plane("GET", &format!("{setup}&x='%22"), None).await?;
+    assert!(
+        hostile.text.contains("x=&#39;%22&amp;resumed=1\"") && !hostile.text.contains("x='"),
+        "what the page repeats is escaped: {}",
+        hostile.text
+    );
+    let resumed = gate
+        .plane("GET", &format!("{setup}&resumed=1"), None)
+        .await?;
+    assert_eq!(
+        resumed.location,
+        landing("refused"),
+        "a resumed request without the cookie is refused, never bounced again"
+    );
+    let bare_callback = gate
+        .plane(
+            "GET",
+            "/api/assets/v1/connections/github/callback?code=c&state=s",
+            None,
+        )
+        .await?;
+    assert!(
+        bare_callback
+            .text
+            .contains("callback?code=c&amp;state=s&amp;resumed=1"),
+        "{}",
+        bare_callback.text
     );
     assert_eq!(
         gate.sim.requests().len(),

@@ -1,0 +1,412 @@
+'use strict';
+
+/*
+ * The NX-4/NX-5 local vertical slice in a real browser (ADR-112, ADR-113).
+ *
+ * Everything runs here, against PostgreSQL and a deterministic GitHub
+ * simulator; nothing reaches GitHub or an identity provider:
+ *
+ *   PostgreSQL (NV_TEST_DATABASE_URL): a database of the run's own, migrated,
+ *     with the server's runtime role, the native reader and the asset writer
+ *     granted exactly what they hold in a deployment.
+ *   nv-github-sim on 127.0.0.1, nv-control-plane on 127.0.0.1, the
+ *     TypeScript server in account mode on localhost -- another site than the
+ *     simulator's, as github.com is another site than the product's -- and
+ *     the scan worker, a separate process that sees the broker only.
+ *
+ * Two accounts sign in with tokens signed by keys made here. In Chromium,
+ * the first connects GitHub through the simulator's install and authorize
+ * pages (the SameSite=Strict session cookie is left out of GitHub's
+ * cross-site redirects, and the plane's resume page brings it back),
+ * selects a repository, scans it and reads the findings and coverage; the
+ * second cannot claim the same installation, nor read the first's assets or
+ * scans. A signed delivery through the server's webhook narrows the
+ * installation; an unsigned one changes nothing. Disconnecting fences the
+ * repository, and a scan is then refused. Each page has no critical or
+ * serious axe violation.
+ *
+ * Needs the release (or NV_SLICE_PROFILE=debug) binaries of nv-control-plane
+ * and nv-github-sim, the built web (node scripts/build-web.js) and Chromium.
+ * A missing piece is a failure, never a skip. With NV_SLICE_SCREENSHOTS set,
+ * the pages are captured there, with synthetic data only.
+ */
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { Client } = require('pg');
+const { chromium } = require('playwright');
+const { default: AxeBuilder } = require('@axe-core/playwright');
+const { runMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
+const { accountPagePolicy } = require('../../apps/api/src/modules/identity-access/http/account-page-route.ts');
+const grantsTool = require('../../scripts/db-role-grants.js');
+const { freePort } = require('../../test/helpers/free-port');
+const { serverEntry } = require('../../test/helpers/server-entry');
+
+const ROOT = path.join(__dirname, '..', '..');
+const ADMIN = process.env.NV_TEST_DATABASE_URL;
+const PROFILE = process.env.NV_SLICE_PROFILE || 'release';
+const SHOTS = process.env.NV_SLICE_SCREENSHOTS;
+const TAG = crypto.randomBytes(5).toString('hex');
+const DATABASE = `nv_slice_${TAG}`;
+const ROLES = { owner: `nv_slice_owner_${TAG}`, runtime: `nv_slice_runtime_${TAG}`, reader: `nv_slice_reader_${TAG}`, writer: `nv_slice_writer_${TAG}` };
+const ISSUER = 'https://fixture-slice.clerk.accounts.dev';
+const PUBLISHABLE = `pk_test_${Buffer.from('fixture-slice.clerk.accounts.dev$').toString('base64')}`;
+/* The native store's profiles (native/crates/nv-authority-pg: READER, ASSET_WRITER); the plane refuses to start on anything else. */
+const READER_GRANTS = ['GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO'];
+const WRITER_GRANTS = [
+  'GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO',
+  'GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans TO',
+  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO',
+  'GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO'
+];
+/* A synthetic repository Uranus finds a command injection in; no customer source. */
+const VULNERABLE = [
+  "const { exec } = require('child_process');",
+  "const app = require('express')();",
+  "app.get('/run', (req, res) => {",
+  '  exec(req.query.cmd, (error, out) => res.send(out));',
+  '});',
+  ''
+].join('\n');
+const OUTCOME_CONNECTED = 'GitHub is connected. The installation was verified.';
+const OUTCOME_REFUSED = 'The connection was refused, so nothing was connected.';
+
+const children = [];
+const pages = [];
+let logs = '';
+const secretOf = () => crypto.randomBytes(24).toString('hex');
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const urlAs = (role, password) => { const url = new URL(ADMIN); url.pathname = `/${DATABASE}`; url.username = role; url.password = password; url.searchParams.set('sslmode', 'disable'); return url.toString(); };
+
+async function onDatabase(url, work) { const client = new Client({ connectionString: url }); await client.connect(); try { return await work(client); } finally { await client.end(); } }
+
+function start(name, command, args, env) {
+  const child = spawn(command, args, { cwd: ROOT, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  const said = chunk => { logs += String(chunk).split('\n').filter(Boolean).map(line => `[${name}] ${line}\n`).join(''); };
+  child.stdout.on('data', said);
+  child.stderr.on('data', said);
+  return child;
+}
+
+async function listening(port, child, name) {
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`${name} exited before listening`);
+    const open = await new Promise(resolve => { const socket = net.connect(port, '127.0.0.1', () => { socket.end(); resolve(true); }); socket.on('error', () => resolve(false)); });
+    if (open) return;
+    if (Date.now() >= deadline) throw new Error(`${name} did not listen on ${port}`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+
+function binary(name) {
+  const file = path.join(ROOT, 'target', PROFILE, name);
+  assert(fs.existsSync(file), `${file} is missing: cargo build --locked ${PROFILE === 'release' ? '--release ' : ''}-p ${name} --bin ${name}`);
+  return file;
+}
+
+async function provision() {
+  const passwords = Object.fromEntries(Object.keys(ROLES).map(key => [key, secretOf()]));
+  await onDatabase(ADMIN, async admin => {
+    await admin.query(`CREATE ROLE ${ROLES.owner} LOGIN PASSWORD '${passwords.owner}' NOSUPERUSER CREATEROLE`);
+    await admin.query(`CREATE DATABASE ${DATABASE} OWNER ${ROLES.owner}`);
+  });
+  await onDatabase(urlAs(ROLES.owner, passwords.owner), async owner => {
+    /* Provisioning (ADR-111 §4): no role but those granted it may create temporary tables. */
+    await owner.query(`REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM PUBLIC`);
+    await runMigrations(owner, { directory: path.join(ROOT, 'db/migrations'), logger: null });
+    await owner.query(`CREATE ROLE ${ROLES.runtime} LOGIN PASSWORD '${passwords.runtime}'`);
+    for (const statement of (await grantsTool.main(['statements', ROLES.runtime, ROLES.owner, DATABASE])).statements) await owner.query(statement);
+    for (const [role, grants] of [[ROLES.reader, READER_GRANTS], [ROLES.writer, WRITER_GRANTS]]) {
+      const key = role === ROLES.reader ? 'reader' : 'writer';
+      await owner.query(`CREATE ROLE ${role} LOGIN PASSWORD '${passwords[key]}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
+      for (const grant of grants) await owner.query(`${grant} ${role}`);
+    }
+  });
+  return passwords;
+}
+
+async function deprovision() {
+  await onDatabase(ADMIN, async admin => {
+    await admin.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`);
+    for (const role of [ROLES.runtime, ROLES.reader, ROLES.writer, ROLES.owner]) await admin.query(`DROP ROLE IF EXISTS ${role}`);
+  });
+}
+
+function scenario(origin) {
+  const files = name => [{ path: 'README.md', content: `# ${name}\n` }, { path: 'src/app.js', content: 'export const answer = 42;\n' }];
+  return {
+    app_id: 42, app_slug: 'nebulavisory-dev', client_id: 'Iv1simclient', client_secret: null,
+    setup_url: `${origin}/api/assets/v1/connections/github/setup`,
+    users: [{ id: 900, login: 'octo-owner', installations: [7] }],
+    install_as: { user: 900, installation: 7 },
+    installations: [{
+      id: 7, account: { id: 900, login: 'octo-owner', type: 'User' }, repository_selection: 'selected',
+      permissions: { contents: 'read', metadata: 'read' }, suspended: false, repositories: [101, 102]
+    }],
+    repositories: [
+      { id: 101, full_name: 'octo-owner/alpha', default_branch: 'main', private: true, files: [...files('alpha'), { path: 'src/run.js', content: VULNERABLE }] },
+      { id: 102, full_name: 'octo-owner/beta', default_branch: 'main', private: false, files: files('beta') }
+    ],
+    token_overreach: false,
+    /* GitHub's install and authorize pages wait for a click, so the browser leaves them as a navigation GitHub's site began. */
+    confirm_pages: true
+  };
+}
+
+/* The built account page at the workspace's addresses, mounting the built shell for `state` as the page does once signed in. */
+async function openShell(page, shell, state) {
+  const built = fs.readFileSync(path.join(ROOT, 'dist', 'web', 'account.html'), 'utf8')
+    .replace(/<script type="module"[^>]*><\/script>/g, '')
+    .replace('__NV_CLERK_PUBLISHABLE_KEY__', '')
+    .replace('</head>', '<script type="module" src="/__slice-harness.js"></script></head>');
+  const policy = accountPagePolicy(ISSUER, false);
+  await page.route(url => url.pathname === '/workspace' || url.pathname.startsWith('/workspace/'), route => route.fulfill({
+    status: 200, contentType: 'text/html', headers: { 'content-security-policy': policy, 'cache-control': 'no-cache' }, body: built
+  }));
+  await page.route('**/__slice-harness.js', route => route.fulfill({ status: 200, contentType: 'text/javascript', body: `
+    import { mountWorkspaceShell } from '/build/${shell}';
+    const api = async (method, where, body) => {
+      const headers = { 'x-nv': '1' };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const response = await fetch(where, { method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error', body: body === undefined ? undefined : JSON.stringify(body) });
+      let read = null;
+      try { read = await response.json(); } catch { read = null; }
+      return { status: response.status, body: read };
+    };
+    const host = document.getElementById('nvWorkspace');
+    document.body.dataset.view = 'workspace';
+    host.hidden = false;
+    window.__shell = mountWorkspaceShell(host, { api, signOut: () => {}, reauthenticate: () => {} });
+    window.__shell.update(${JSON.stringify(state)});
+  ` }));
+}
+
+async function accessible(page, label) {
+  const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  const grave = result.violations.filter(violation => ['critical', 'serious'].includes(violation.impact));
+  assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
+}
+
+async function shoot(page, name) {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
+}
+
+async function main() {
+  assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+  const [planeBinary, simBinary] = [binary('nv-control-plane'), binary('nv-github-sim')];
+  const shell = fs.readdirSync(path.join(ROOT, 'dist', 'web', 'build')).find(name => /^WorkspaceShell-[\w-]+\.js$/.test(name));
+  assert(shell, 'No built WorkspaceShell chunk in dist/web/build: run node scripts/build-web.js');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-'));
+  const secret = (name, value) => { const file = path.join(work, name); fs.writeFileSync(file, value, { mode: 0o600 }); return file; };
+  let browser = null;
+  try {
+    const passwords = await provision();
+    const [simPort, planePort, serverPort] = [await freePort(), await freePort(), await freePort()];
+    const ORIGIN = `http://localhost:${serverPort}`;
+    const SIM = `http://127.0.0.1:${simPort}`;
+    const PLANE = `http://127.0.0.1:${planePort}`;
+    const clientSecret = secretOf();
+    const webhookSecret = secretOf();
+    const app = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const keyFile = secret('app.pem', app.privateKey.export({ type: 'pkcs1', format: 'pem' }));
+    const world = scenario(ORIGIN);
+    world.client_secret = clientSecret;
+    const signing = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const jwks = JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), kid: 'ins_slice', alg: 'RS256', use: 'sig' }] });
+
+    const sim = start('sim', simBinary, [], { NV_SIM_LISTEN: `127.0.0.1:${simPort}`, NV_SIM_SCENARIO_FILE: secret('scenario.json', JSON.stringify(world)), NV_SIM_APP_KEY_FILE: keyFile });
+    await listening(simPort, sim, 'the simulator');
+    const workerSecretFile = secret('worker-secret', secretOf());
+    const plane = start('plane', planeBinary, [], {
+      NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`,
+      NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
+      NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
+      NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
+      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile
+    });
+    await listening(planePort, plane, 'the control plane');
+    const server = start('server', process.execPath, [serverEntry()], {
+      NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
+      NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
+      DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_NATIVE_ASSETS_URL: PLANE
+    });
+    await listening(serverPort, server, 'the server');
+    start('worker', process.execPath, [path.join(ROOT, 'apps/api/src/modules/uranus/application/scan-worker.ts')], {
+      NV_SCAN_BROKER_URL: PLANE, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile, NV_SCAN_WORKER_NAME: 'slice-worker'
+    });
+
+    /* The server, as the page and GitHub reach it. */
+    const ask = async (route, { cookie, method = 'GET', body, headers = {} } = {}) => {
+      const sent = { 'x-nv': '1', ...headers };
+      if (cookie) sent.cookie = cookie;
+      if (body !== undefined && !sent['content-type']) sent['content-type'] = 'application/json';
+      const response = await fetch(`${ORIGIN}${route}`, { method, headers: sent, body: typeof body === 'string' || body === undefined ? body : JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(20000) });
+      const text = await response.text();
+      let parsed = text;
+      try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+      return { status: response.status, body: parsed, setCookie: response.headers.get('set-cookie') || '' };
+    };
+    const now = () => Math.floor(Date.now() / 1000);
+    const signIn = async (sub, sid) => {
+      const head = `${encode({ alg: 'RS256', typ: 'JWT', kid: 'ins_slice' })}.${encode({ iss: ISSUER, azp: ORIGIN, sub, sid, iat: now() - 1, nbf: now() - 10, exp: now() + 59, v: 2, jti: crypto.randomBytes(8).toString('hex') })}`;
+      const token = `${head}.${crypto.sign('sha256', Buffer.from(head), signing.privateKey).toString('base64url')}`;
+      const answer = await ask('/api/account/session', { method: 'POST', body: { token } });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      const cookie = answer.setCookie.split(';')[0];
+      const account = await ask('/api/account', { cookie });
+      assert.equal(account.status, 200);
+      return { cookie, value: cookie.slice(cookie.indexOf('=') + 1), state: { kind: 'signed-in', email: `${sub}@example.test`, body: account.body } };
+    };
+    const owner = await signIn('user_sliceOwner', 'sess_owner');
+    const other = await signIn('user_sliceOther', 'sess_other');
+    const contract = await ask('/api/workspaces/current/contract', { cookie: owner.cookie });
+    assert.equal(contract.status, 200);
+    for (const capability of ['workspace.assets', 'management.integrations', 'security.code']) {
+      assert(JSON.stringify(contract.body).includes(capability), `the contract names ${capability}`);
+    }
+
+    browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    const open = async who => {
+      const context = await browser.newContext({ baseURL: ORIGIN, serviceWorkers: 'block' });
+      /* Nothing leaves this machine: the identity provider's scripts and anything else not on loopback are refused. */
+      await context.route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => route.abort());
+      await context.addCookies([{ name: 'nv_account', value: who.value, domain: 'localhost', path: '/', httpOnly: true, secure: false, sameSite: 'Strict' }]);
+      const page = await context.newPage();
+      pages.push(page);
+      page.on('console', message => { logs += `[page] ${message.type()}: ${message.text()}\n`; });
+      page.on('pageerror', error => { logs += `[page] error: ${error.message}\n`; });
+      await openShell(page, shell, who.state);
+      const arrivals = [];
+      page.on('request', request => {
+        if (!request.isNavigationRequest() || !/\/connections\/github\/(setup|callback)/.test(request.url())) return;
+        request.allHeaders().then(headers => arrivals.push({ url: request.url(), cookie: /nv_account=/.test(headers.cookie || '') }), () => {});
+      });
+      return { context, page, arrivals };
+    };
+    /*
+     * Connect from the Integrations page through the simulator's Install and Authorize pages, and back. The plane's last
+     * redirect lands on the account page, which needs the identity provider; the landed address is opened again through
+     * the harness, as the account page would show it once signed in.
+     */
+    const connectThrough = async page => {
+      await page.goto('/workspace/management/integrations');
+      await page.getByRole('heading', { level: 1, name: 'Integrations' }).waitFor();
+      await page.getByRole('button', { name: /^Connect (GitHub|another account)$/ }).click();
+      await page.waitForURL(url => url.origin === SIM && url.pathname.endsWith('/installations/new'));
+      await page.getByRole('link', { name: 'Install' }).click();
+      await page.waitForURL(url => url.origin === SIM && url.pathname === '/login/oauth/authorize');
+      await page.getByRole('link', { name: 'Authorize' }).click();
+      await page.waitForURL(url => url.pathname === '/workspace/management/integrations' && url.searchParams.has('connection'));
+      const landed = new URL(page.url());
+      await page.goto(`${landed.pathname}${landed.search}`);
+      return landed.searchParams.get('connection');
+    };
+
+    /* 1. The owner connects GitHub: the simulator's install and authorize pages, and back, cross-site. */
+    const first = await open(owner);
+    assert.equal(await connectThrough(first.page), 'connected');
+    await first.page.locator('.ws-notice', { hasText: OUTCOME_CONNECTED }).waitFor();
+    for (const step of ['setup', 'callback']) {
+      const seen = first.arrivals.filter(arrival => arrival.url.includes(`/connections/github/${step}`));
+      assert(seen.some(arrival => !arrival.url.includes('resumed=1') && !arrival.cookie), `GitHub's redirect to ${step} arrives without the Strict cookie: ${JSON.stringify(seen)}`);
+      assert(seen.some(arrival => arrival.url.includes('resumed=1') && arrival.cookie), `the resumed ${step} carries the cookie: ${JSON.stringify(seen)}`);
+    }
+    await first.page.getByRole('heading', { level: 3, name: 'octo-owner' }).waitFor();
+    await accessible(first.page, 'Integrations');
+    await shoot(first.page, 'integrations');
+
+    /* 2. The other account cannot claim the installation the owner's workspace holds. */
+    const second = await open(other);
+    assert.equal(await connectThrough(second.page), 'refused');
+    await second.page.locator('.ws-notice', { hasText: OUTCOME_REFUSED }).waitFor();
+    const theirs = await ask('/api/assets/v1/overview', { cookie: other.cookie });
+    assert.equal(theirs.status, 200);
+    assert(!JSON.stringify(theirs.body).includes('octo-owner/alpha'), 'the other workspace sees none of the owner\'s repositories');
+
+    /* 3. The owner selects one repository; the other stays unselected. */
+    await first.page.goto('/workspace/assets');
+    await first.page.getByRole('button', { name: 'Select octo-owner/alpha' }).click();
+    await first.page.getByRole('button', { name: 'Deselect octo-owner/alpha' }).waitFor();
+    await first.page.getByRole('button', { name: 'Select octo-owner/beta' }).waitFor();
+    await accessible(first.page, 'Assets');
+    await shoot(first.page, 'assets');
+
+    /* 4. A scan of the selected repository, run by the worker through the broker, and its findings and coverage. */
+    await first.page.goto('/workspace/security/code');
+    await first.page.getByRole('button', { name: 'Start a scan' }).click();
+    await first.page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/alpha' }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
+    await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
+    const shown = await first.page.locator('#wsMain').innerText();
+    assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
+    assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
+    await accessible(first.page, 'Code Security');
+    await shoot(first.page, 'code-security');
+    const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
+    const alpha = JSON.stringify(overview.body).match(/"assetId":"([0-9a-f-]{36})"[^}]*"fullName":"octo-owner\/alpha"/) || JSON.stringify(overview.body).match(/"fullName":"octo-owner\/alpha"[^}]*"assetId":"([0-9a-f-]{36})"/);
+    assert(alpha, `the overview names alpha's asset: ${JSON.stringify(overview.body)}`);
+    const scans = await ask(`/api/code-security/v1/scans?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(scans.status, 200);
+    const scanId = JSON.stringify(scans.body).match(/"scanId":"([0-9a-f-]{36})"/)[1];
+    const scan = await ask(`/api/code-security/v1/scans/${scanId}`, { cookie: owner.cookie });
+    assert.equal(scan.status, 200);
+    assert(JSON.stringify(scan.body).includes('"succeeded"'), JSON.stringify(scan.body));
+    assert(!JSON.stringify(scan.body).includes('exec(req.query.cmd'), 'no source text is stored or served');
+
+    /* 5. Neither the signed-out nor the other account reads it. */
+    assert.equal((await ask('/api/assets/v1/overview')).status, 401);
+    assert.notEqual((await ask(`/api/code-security/v1/scans/${scanId}`, { cookie: other.cookie })).status, 200, 'another workspace\'s scan is not found');
+    const borrowed = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: other.cookie, body: { assetId: alpha[1] } });
+    assert(borrowed.status >= 400 && borrowed.status < 500, `another workspace cannot scan the owner's repository: ${borrowed.status}`);
+
+    /* 6. GitHub's deliveries, through the server: unsigned changes nothing; signed, a removed repository is removed. */
+    const delivery = JSON.stringify({ action: 'removed', installation: { id: 7 }, repositories_removed: [{ id: 102 }] });
+    const deliver = signature => ask('/integrations/github/webhook', { method: 'POST', body: delivery, headers: {
+      'content-type': 'application/json', 'x-github-event': 'installation_repositories', 'x-github-delivery': `slice-${crypto.randomUUID()}`, 'x-hub-signature-256': signature
+    } });
+    const unsigned = await deliver(`sha256=${'0'.repeat(64)}`);
+    assert(unsigned.status >= 400 && unsigned.status < 500, `an unsigned delivery is refused: ${unsigned.status}`);
+    const signed = await deliver(`sha256=${crypto.createHmac('sha256', webhookSecret).update(delivery).digest('hex')}`);
+    assert(signed.status >= 200 && signed.status < 300, `a signed delivery is applied: ${signed.status} ${JSON.stringify(signed.body)}`);
+    const narrowed = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
+    assert.match(JSON.stringify(narrowed.body), /"fullName":"octo-owner\/beta"[^}]*"presence":"removed"|"presence":"removed"[^}]*"fullName":"octo-owner\/beta"/, JSON.stringify(narrowed.body));
+
+    /* 7. Disconnecting fences the repository: a scan is then refused. */
+    await first.page.goto('/workspace/management/integrations');
+    await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).click();
+    await first.page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
+    await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).waitFor({ state: 'detached', timeout: 20000 });
+    const fenced = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: owner.cookie, body: { assetId: alpha[1] } });
+    assert.equal(fenced.status, 409, JSON.stringify(fenced.body));
+    assert(['SCAN_NOT_SELECTED', 'SCAN_REFUSED'].includes(fenced.body.code), JSON.stringify(fenced.body));
+    await shoot(first.page, 'disconnected');
+
+    await browser.close();
+    browser = null;
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, webhook, disconnect');
+  } catch (error) {
+    for (const page of pages) {
+      const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');
+      logs += `[page] at ${page.url()}:\n${text}\n`;
+    }
+    console.error(logs);
+    throw error;
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    for (const child of children) child.kill('SIGTERM');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

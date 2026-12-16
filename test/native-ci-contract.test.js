@@ -34,6 +34,13 @@ const GATE_STEPS = [
   'node native/differential/authority.cjs',
   'sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl'
 ];
+/* What the native slice must run, whatever else it does. */
+const SLICE_STEPS = [
+  'cargo build --release --locked -p nv-control-plane --bin nv-control-plane',
+  'cargo build --release --locked -p nv-github-sim --bin nv-github-sim',
+  'npm run build:web',
+  'node native/slice/vertical-slice.cjs'
+];
 const CACHE_PATHS = ['~/.cargo/registry/index', '~/.cargo/registry/cache'];
 const CACHE_KEY = "native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}";
 
@@ -61,6 +68,24 @@ function problems(workflow, install, gates = GATES) {
   const needs = /^ {4}needs: \[([^\]]*)\]$/m.exec(gate);
   if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native')) found.push('ci-gate does not wait for the native job');
   if (!gates.ci.jobs.native || gates.ci.jobs.native.when !== 'always') found.push('the aggregate gate does not require the native job to succeed');
+
+  /* The local vertical slice (native/slice/vertical-slice.cjs): built for release, run, waited for, and never excused. */
+  const slice = jobText(workflow, 'native-slice');
+  if (!slice) found.push('the workflow has no native-slice job');
+  else {
+    if (!needs || !needs[1].split(',').map(item => item.trim()).includes('native-slice')) found.push('ci-gate does not wait for the native slice');
+    if (!gates.ci.jobs['native-slice'] || gates.ci.jobs['native-slice'].when !== 'always') found.push('the aggregate gate does not require the native slice to succeed');
+    if (/^ {4}(if|continue-on-error|permissions):/m.test(slice)) found.push('the native slice can be skipped, excused or widened as a whole');
+    if (!/^ {4}services:\n {6}postgres:\n {8}image: postgres:17\n/m.test(slice)) found.push('the native slice has no PostgreSQL service');
+    const sliceSteps = stepsOf(slice);
+    const sliceRuns = sliceSteps.map(step => (/^- run: (.+)$/m.exec(step) || [])[1]).filter(Boolean).map(run => run.trim());
+    for (const required of SLICE_STEPS) if (!sliceRuns.includes(required)) found.push(`the native slice does not run: ${required}`);
+    for (const step of sliceSteps) {
+      const excusable = /actions\/cache\/(restore|save)@|bash ci\/browser-packages\.sh/.test(step);
+      if (/continue-on-error:|^ *if:/m.test(step) && !excusable) found.push(`a native slice step other than the browser packages may fail or be skipped: ${step.split('\n')[0]}`);
+      if (/\|\||;\s*(true|:)\b|set \+e/.test(step) && !excusable) found.push(`a native slice step swallows its failure: ${step.split('\n')[0]}`);
+    }
+  }
 
   if (!/^permissions:\n {2}contents: read\n\n/m.test(workflow)) found.push('the workflow no longer grants contents: read and nothing else');
   if (/^ {4}permissions:/m.test(job)) found.push('the native job sets its own permissions');
@@ -117,7 +142,13 @@ const replace = (text, from, to) => {
   return text.replace(from, to);
 };
 const workflowMutations = {
-  'native dropped from ci-gate': text => replace(text, 'server-compiled, native]', 'server-compiled]'),
+  'native dropped from ci-gate': text => replace(text, 'server-compiled, native, native-slice]', 'server-compiled, native-slice]'),
+  'slice dropped from ci-gate': text => replace(text, 'server-compiled, native, native-slice]', 'server-compiled, native]'),
+  'slice not run': text => replace(text, '      - run: node native/slice/vertical-slice.cjs\n', ''),
+  'slice excused': text => replace(text, '      - run: node native/slice/vertical-slice.cjs\n', '      - run: node native/slice/vertical-slice.cjs\n        continue-on-error: true\n'),
+  'slice swallowed': text => replace(text, 'run: node native/slice/vertical-slice.cjs', 'run: node native/slice/vertical-slice.cjs || true'),
+  'slice without its simulator': text => replace(text, '      - run: cargo build --release --locked -p nv-github-sim --bin nv-github-sim\n', ''),
+  'slice job removed': text => replace(text, '\n  native-slice:\n', '\n  native-slice-old:\n'),
   'deny step dropped': text => replace(text, '      - run: cargo deny --locked check\n', ''),
   'dependency policy dropped': text => replace(text, '      - run: node ci/native-dependency-policy.js\n', ''),
   'authority differential dropped': text => replace(text, '      - run: node native/differential/authority.cjs\n', ''),
@@ -157,6 +188,11 @@ for (const [name, mutate] of Object.entries(installMutations)) {
   const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
   delete gates.ci.jobs.native;
   assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: native dropped from the aggregate gate');
+}
+{
+  const gates = { ci: { jobs: { ...GATES.ci.jobs } } };
+  delete gates.ci.jobs['native-slice'];
+  assert(problems(WORKFLOW, INSTALL, gates).length > 0, 'the contract misses: the native slice dropped from the aggregate gate');
 }
 
 /* The run's verdict: a native result other than success fails it, on every event the gate knows. */

@@ -39,6 +39,7 @@ const ANSWER_LIMIT = 4_194_304;
 const TIMEOUT_MS = 15000;
 const PAYLOAD_TOO_LARGE = 413;
 const SERVICE_UNAVAILABLE = 503;
+const TOO_MANY = 429;
 /* What the plane reads from a delivery: the event, its id, the signature over its bytes, and their type. */
 const WEBHOOK_HEADERS = Object.freeze(['x-github-event', 'x-github-delivery', 'x-hub-signature-256', 'content-type']);
 /* What the browser is handed back besides the status and the body. */
@@ -47,6 +48,15 @@ const ANSWER_HEADERS = Object.freeze(['location', 'content-type', 'cache-control
 const refusal = (status: number, code: string, message: string) => Object.assign(new Error(message), { status, code });
 const UNAVAILABLE = () => refusal(SERVICE_UNAVAILABLE, 'ASSETS_UNAVAILABLE', 'Connected assets are unavailable right now.');
 const TOO_LARGE = () => refusal(PAYLOAD_TOO_LARGE, 'ASSETS_BODY_TOO_LARGE', 'The request is larger than connected assets accept.');
+const RATE_LIMITED = () => refusal(TOO_MANY, 'ASSETS_WEBHOOK_RATE_LIMITED', 'Webhook deliveries from this sender are arriving faster than they are accepted.');
+
+/* Where GitHub delivers the plane's events, outside /api and /hooks: the route below names it literally, for the route policy's reader. */
+export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
+
+/* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
+export interface NativeAssetWebhookDeps extends NativeAssetRouteDeps {
+  readonly allow?: (req: Request) => Promise<boolean>;
+}
 
 interface Outgoing {
   readonly path: string;
@@ -140,10 +150,16 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
  * account mode retires; registered before the JSON parser, and read raw and
  * whole, because the signature the plane checks is over these exact bytes.
  */
-export function registerNativeAssetWebhook(app: Application, deps: NativeAssetRouteDeps): void {
+export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWebhookDeps): void {
   const forward = bridge(deps);
   const readDelivery = express.raw({ type: () => true, limit: WEBHOOK_LIMIT, inflate: false });
-  app.post('/integrations/github/webhook', (req: Request, res: Response) => {
+  const allow = deps.allow ?? (async () => true);
+  app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
+    /* Unanswerable is not permission: a sender that can retry is refused, and GitHub redelivers. */
+    if (!(await allow(req).catch(() => false))) {
+      sendFailure(res, RATE_LIMITED());
+      return;
+    }
     readDelivery(req, res, (error?: unknown) => {
       if (error) {
         sendFailure(res, member(error, 'status') === PAYLOAD_TOO_LARGE ? TOO_LARGE() : error);

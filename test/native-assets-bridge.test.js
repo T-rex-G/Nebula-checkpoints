@@ -20,7 +20,7 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
-const { registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
+const { NATIVE_ASSET_WEBHOOK_PATH, registerNativeAssetRoutes, registerNativeAssetWebhook } = require('../apps/api/src/http/routes/index.ts');
 const { loadNativeAssetsUrl } = require('../apps/api/src/platform/config/config.ts');
 const { loadServerSettings } = require('../apps/api/src/platform/config/server-settings.ts');
 const { CORRELATION_HEADER } = require('../packages/contracts/src/api-envelope.ts');
@@ -198,6 +198,28 @@ const BROWSER = {
     await native.close();
   }
 
+  /* ---- A sender over its delivery rate is refused before its body is read; an unanswerable rate refuses too ---- */
+  assert.equal(NATIVE_ASSET_WEBHOOK_PATH, '/integrations/github/webhook', 'the staging boundary names the path the route serves');
+  let reached = 0;
+  const counted = await listen((req, res) => { reached += 1; res.writeHead(202); res.end(); });
+  try {
+    let asked = 0;
+    for (const allow of [async () => false, async () => { throw new Error('counter down'); }]) {
+      const limited = await bridgeTo(counted.origin, { allow: async req => { asked += 1; assert(req.ip, 'the sender is known to the limiter'); return allow(); } });
+      try {
+        const refused = await limited.ask('/integrations/github/webhook', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        assert.deepEqual([refused.status, refused.body.code], [429, 'ASSETS_WEBHOOK_RATE_LIMITED']);
+        assert(isCorrelationId(refused.body.correlationId), 'in the server\'s error envelope');
+      } finally {
+        await limited.close();
+      }
+    }
+    assert.equal(asked, 2);
+    assert.equal(reached, 0, 'nothing reaches the plane');
+  } finally {
+    await counted.close();
+  }
+
   /* ---- A plane that is down ---- */
   const gone = await listen(() => {});
   await gone.close();
@@ -232,5 +254,5 @@ const BROWSER = {
     await stalled.close();
   }
 
-  console.log(`native assets bridge tests passed (${ROUTES.length + 2} browser requests and 2 deliveries forwarded; 7 refusals)`);
+  console.log(`native assets bridge tests passed (${ROUTES.length + 2} browser requests and 2 deliveries forwarded; 9 refusals)`);
 })().catch(error => { console.error(error); process.exit(1); });

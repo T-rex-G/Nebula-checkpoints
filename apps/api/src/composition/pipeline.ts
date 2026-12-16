@@ -17,7 +17,7 @@ import {
 import { sendFailure } from '../http/errors.ts';
 import { ACCOUNT_ROUTE_TABLE } from './account-route-table.ts';
 import { describeStagingAccess } from '../platform/config/staging-access.ts';
-import { registerNativeAssetWebhook, registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
+import { NATIVE_ASSET_WEBHOOK_PATH, registerNativeAssetWebhook, registerProbeRoutes, registerPublicFileRoutes, registerWebhookIntakeRoute, registerWebShellRoutes } from '../http/routes/index.ts';
 import { readCookie } from '../platform/authorization/session-cookie.ts';
 import { accountCookieName, accountSessionLineage, accountSessionValueIssued, githubSignInClosedRefusal } from '../modules/identity-access/index.ts';
 import { createRequestAttribution } from './rate-attribution.ts';
@@ -37,12 +37,14 @@ export function registerPipeline(app: Application, release: Release, settings: S
    * The staging access boundary (ADR-103), before every route, probe, file
    * and page: off unless configured, required where accounts run hosted.
    */
+  /* GitHub's deliveries for the native plane's connections, signed and checked there: past the boundary only where that route is registered. */
+  const signedDeliveries = accountsSignIn && settings.settings.nativeAssets ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
   if (settings.stagingAccess.config.mode !== 'off') {
-    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config) }));
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config), signedDeliveries }));
   }
   app.use(stagingAccess({
     config: settings.stagingAccess.config, cookieKey: settings.stagingAccess.cookieKey,
-    secureCookies: process.env.NODE_ENV === 'production'
+    secureCookies: process.env.NODE_ENV === 'production', signedDeliveries
   }));
   app.use('/api', apiNoStore(core.security.offlineCacheResponseBinding));
   app.use('/api', apiSameOrigin(process.env));
@@ -118,7 +120,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
   registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
   /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge is configured (NX-4). */
   const nativeAssets = settings.settings.nativeAssets;
-  if (accountsSignIn && nativeAssets) registerNativeAssetWebhook(app, { target: nativeAssets });
+  if (accountsSignIn && nativeAssets) registerNativeAssetWebhook(app, { target: nativeAssets, allow: req => allowWebhookRequest(req, 'native-assets') });
   app.use(jsonBody());
   registerWebShellRoutes(app, { webBuild: release.webBuild, accountEntry: accountsSignIn });
   app.use('/api', apiMaintenance(maintenance));

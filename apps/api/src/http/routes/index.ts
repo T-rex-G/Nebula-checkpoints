@@ -12,4 +12,4 @@ export { registerWebhookIntakeRoute, type WebhookIntakeRouteDeps } from './webho
 export { registerConfigRoutes, type ConfigRouteDeps, type UploadCeilings } from './config.ts';
 export { registerProviderRateRoute, type ProviderRateRouteDeps } from './provider-rate.ts';
 export { registerVersionRoute, type VersionRouteDeps } from './release.ts';
-export { registerNativeAssetRoutes, registerNativeAssetWebhook, type NativeAssetRouteDeps } from './native-assets.ts';
+export { NATIVE_ASSET_WEBHOOK_PATH, registerNativeAssetRoutes, registerNativeAssetWebhook, type NativeAssetRouteDeps, type NativeAssetWebhookDeps } from './native-assets.ts';

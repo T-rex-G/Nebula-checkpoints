@@ -108,9 +108,9 @@ process.exitCode = 1;
   let now = NOW;
   const lines = [];
   const cookieKey = deriveKey('a-session-secret-long-enough-for-derivation', KEY_PURPOSES.STAGING_ACCESS_COOKIE);
-  async function serve(stepConfig, secureCookies, key = cookieKey) {
+  async function serve(stepConfig, secureCookies, key = cookieKey, signedDeliveries = undefined) {
     const app = express();
-    app.use(stagingAccess({ config: stepConfig, cookieKey: key, secureCookies, now: () => now, log: line => lines.push(line) }));
+    app.use(stagingAccess({ config: stepConfig, cookieKey: key, secureCookies, now: () => now, log: line => lines.push(line), signedDeliveries }));
     app.all('*', (req, res) => res.json({ reached: true, sawHeader: req.get('x-nv-staging-token') !== undefined }));
     const server = http.createServer(app);
     openServers.add(server);
@@ -245,6 +245,21 @@ process.exitCode = 1;
   assert.match(pageRefusal.body, /Restricted deployment/);
   await secure.close();
   console.log('  ok  only GET/HEAD /healthz is open; every refusal is the same 401 with no challenge and no-store');
+
+  /* A signed delivery path the deployment names: its POST alone passes, and the route checks the signature. */
+  const unnamed = await serve(both, true);
+  assert.equal((await unnamed.ask('/integrations/github/webhook', { method: 'POST' })).status, 401, 'not named, not open');
+  await unnamed.close();
+  const deliveries = await serve(both, true, cookieKey, ['/integrations/github/webhook']);
+  assert.deepStrictEqual((await deliveries.ask('/integrations/github/webhook', { method: 'POST', headers: { 'x-nv-staging-token': 'anything' } })).body,
+    { reached: true, sawHeader: false }, 'a delivery passes, and no staging header goes on with it');
+  for (const [method, route] of [['GET', '/integrations/github/webhook'], ['PUT', '/integrations/github/webhook'], ['POST', '/integrations/github/webhook/'],
+    ['POST', '/integrations/github/webhook/x'], ['POST', '/integrations/github'], ['POST', '/hooks/github'], ['POST', '/api/assets/v1/webhooks/github']]) {
+    assert.equal((await deliveries.ask(route, { method })).status, 401, `${method} ${route} is not the named delivery`);
+  }
+  assert.equal((await deliveries.ask('/healthz')).status, 200);
+  await deliveries.close();
+  console.log('  ok  a named signed-delivery path admits its POST alone, exactly; nothing else opens with it');
 
   /* Locally the cookie has its plain name and no Secure attribute; closed admits nothing. */
   const local = await serve(both, false);

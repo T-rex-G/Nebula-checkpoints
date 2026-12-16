@@ -4,8 +4,13 @@
  * Installed directly after the security headers, before every route,
  * probe, public file, webhook, page and static file, so nothing the
  * deployment serves is reachable without a credential the operator issued.
- * The one exception is the platform's liveness probe, GET or HEAD /healthz,
- * which the host calls without any credential and which reads nothing.
+ * The exceptions are the platform's liveness probe, GET or HEAD /healthz,
+ * which the host calls without any credential and which reads nothing, and
+ * a POST to an exact path the deployment names as a signed delivery
+ * (signedDeliveries): GitHub cannot present a staging credential, and the
+ * route behind it admits only a body signed with the webhook secret, checked
+ * before it is parsed, and only narrows what it touches. None is named
+ * unless the deployment configures the route.
  *
  * A request is admitted by one of two things and nothing else:
  *   - the x-nv-staging-token header carrying a credential whose entry has
@@ -51,6 +56,8 @@ export interface StagingAccessOptions {
   readonly secureCookies: boolean;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /* Exact paths whose POST is a provider's signed delivery, verified by the route itself. */
+  readonly signedDeliveries?: readonly string[];
 }
 
 function cookieName(secure: boolean): string {
@@ -149,6 +156,7 @@ export function stagingAccess(options: StagingAccessOptions): RequestHandler {
   const now = options.now || Date.now;
   const log = options.log || (line => { console.log(line); });
   const name = cookieName(secureCookies);
+  const deliveries = new Set(options.signedDeliveries ?? []);
   let windowStart = 0;
   let counts: Record<RefusalReason, number> = { missing: 0, invalid: 0, scope: 0, origin: 0 };
 
@@ -206,7 +214,7 @@ export function stagingAccess(options: StagingAccessOptions): RequestHandler {
     if (config.mode === 'off') return next();
     const method = req.method;
     const read = method === 'GET' || method === 'HEAD';
-    if (req.path === '/healthz' && read) {
+    if ((req.path === '/healthz' && read) || (method === 'POST' && deliveries.has(req.path))) {
       delete req.headers[STAGING_TOKEN_HEADER];
       return next();
     }

@@ -1,0 +1,200 @@
+//! The scratch database every PostgreSQL test of the store builds on: a
+//! database of the test's own on the service `NV_TEST_DATABASE_URL` names,
+//! built from `db/migrations` and provisioned as ADR-111 says, with roles made
+//! for it. Every row is synthetic; the database and roles are dropped at the end.
+// Each test binary uses part of this module.
+#![allow(dead_code)]
+
+use std::error::Error;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, Row};
+
+pub(crate) type Failure = Box<dyn Error + Send + Sync>;
+pub(crate) type Outcome = Result<(), Failure>;
+
+pub(crate) static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Lower-case hexadecimal, different on every call in this process and across processes.
+pub(crate) fn unique() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!(
+        "{:x}{:x}{:x}",
+        std::process::id(),
+        nanos,
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ";
+
+/// A database of the test's own, and the roles made for it.
+pub(crate) struct Scratch {
+    pub(crate) service: PgConnectOptions,
+    pub(crate) owner: PgConnectOptions,
+    pub(crate) database: String,
+    pub(crate) roles: Vec<String>,
+}
+
+impl Scratch {
+    pub(crate) async fn new() -> Result<Self, Failure> {
+        let address = std::env::var("NV_TEST_DATABASE_URL").map_err(
+            |_| "NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service",
+        )?;
+        let service = PgConnectOptions::from_str(&address)?;
+        let database = format!("nv_native_authority_{}", unique());
+        let mut connection = PgConnection::connect_with(&service).await?;
+        sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))
+            .execute(&mut connection)
+            .await?;
+        // Provisioning (ADR-111 §4): no role but those granted it may create
+        // temporary tables, which PostgreSQL otherwise grants to PUBLIC.
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "REVOKE TEMPORARY ON DATABASE {database} FROM PUBLIC"
+        )))
+        .execute(&mut connection)
+        .await?;
+        connection.close().await?;
+        let owner = service.clone().database(&database);
+        let mut connection = PgConnection::connect_with(&owner).await?;
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
+        let mut files: Vec<_> = std::fs::read_dir(directory)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+            .collect();
+        files.sort();
+        // As apps/api/src/platform/persistence/migrations.ts applies them:
+        // its bookkeeping table first, then each file in its own transaction.
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS nv_schema_migrations (
+               migration_id text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())",
+        )
+        .execute(&mut connection)
+        .await?;
+        for file in files {
+            let migration = std::fs::read_to_string(&file)?;
+            let id = file
+                .file_stem()
+                .map_or_default(|stem| stem.to_string_lossy().into_owned());
+            let mut transaction = connection.begin().await?;
+            sqlx::raw_sql(AssertSqlSafe(migration))
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query(
+                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, 'fixture')",
+            )
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+        }
+        connection.close().await?;
+        Ok(Self {
+            service,
+            owner,
+            database,
+            roles: Vec::new(),
+        })
+    }
+
+    /// The owner's connection to the scratch database: it writes the fixtures.
+    pub(crate) async fn owner(&self) -> Result<PgConnection, Failure> {
+        Ok(PgConnection::connect_with(&self.owner).await?)
+    }
+
+    /// A login role granted exactly `grants` (each completed with the role's
+    /// name), and the address the store reaches the scratch database by as it.
+    pub(crate) async fn role(&mut self, grants: &[&str]) -> Result<String, Failure> {
+        let name = format!("nv_native_reader_{}", unique());
+        let secret = unique();
+        let mut connection = self.owner().await?;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE ROLE {name} LOGIN PASSWORD '{secret}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        )))
+        .execute(&mut connection)
+        .await?;
+        self.roles.push(name.clone());
+        for grant in grants {
+            sqlx::raw_sql(AssertSqlSafe(format!("{grant}{name}")))
+                .execute(&mut connection)
+                .await?;
+        }
+        connection.close().await?;
+        Ok(format!(
+            "postgresql://{name}:{secret}@{}:{}/{}?sslmode=disable",
+            self.service.get_host(),
+            self.service.get_port(),
+            self.database
+        ))
+    }
+
+    /// The least-privileged reader.
+    pub(crate) async fn reader(&mut self) -> Result<String, Failure> {
+        self.role(&[READS]).await
+    }
+
+    /// The service's own address for the scratch database: its owner, a superuser.
+    pub(crate) fn owner_address(&self) -> Result<String, Failure> {
+        let address = std::env::var("NV_TEST_DATABASE_URL")?;
+        let (base, _) = address
+            .rsplit_once('/')
+            .ok_or("an address names a database")?;
+        Ok(format!("{base}/{}?sslmode=disable", self.database))
+    }
+
+    pub(crate) async fn drop(self) -> Outcome {
+        let mut connection = PgConnection::connect_with(&self.service).await?;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&mut connection)
+        .await?;
+        for role in &self.roles {
+            sqlx::raw_sql(AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
+                .execute(&mut connection)
+                .await?;
+        }
+        connection.close().await?;
+        Ok(())
+    }
+}
+
+/// A principal, its personal workspace and its membership.
+#[derive(Debug, Clone)]
+pub(crate) struct Account {
+    pub(crate) principal: String,
+    pub(crate) workspace: String,
+}
+
+pub(crate) async fn account(connection: &mut PgConnection) -> Result<Account, Failure> {
+    let row = sqlx::query(
+        "WITH p AS (INSERT INTO nv_identity_principals(principal_id) VALUES (gen_random_uuid()) RETURNING principal_id),
+              w AS (INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id)
+                    SELECT gen_random_uuid(), 'personal', principal_id FROM p RETURNING workspace_id, owner_principal_id)
+         INSERT INTO nv_account_workspace_members(workspace_id, principal_id, role)
+         SELECT workspace_id, owner_principal_id, 'owner' FROM w
+         RETURNING principal_id::text AS principal, workspace_id::text AS workspace",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(Account {
+        principal: row.try_get("principal")?,
+        workspace: row.try_get("workspace")?,
+    })
+}
+
+/// The role an address from [`Scratch::role`] connects as.
+pub(crate) fn role_name(address: &str) -> Result<String, Failure> {
+    address
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .map(|(name, _)| name.to_owned())
+        .ok_or_else(|| "a role address names its role".into())
+}

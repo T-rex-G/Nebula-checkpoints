@@ -40,6 +40,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection, Postgres, Row};
 
+pub mod assets;
 pub mod role;
 
 pub use role::{RoleProblem, RoleProfile, RoleRefused, TableGrant, Write};

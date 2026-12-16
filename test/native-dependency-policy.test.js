@@ -11,7 +11,7 @@
 const assert = require('assert');
 const { violations } = require('../ci/native-dependency-policy');
 
-const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-control-plane'];
+const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-github', 'nv-github-sim', 'nv-control-plane'];
 
 /* Normal dependencies of each crate, shaped like the resolved workspace. */
 const BASE = Object.freeze({
@@ -19,7 +19,10 @@ const BASE = Object.freeze({
   'nv-codeowners': ['serde', 'serde_json'],
   'nv-authority': ['serde', 'sha2'],
   'nv-authority-pg': ['nv-authority', 'sqlx', 'tokio'],
-  'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'axum', 'tokio'],
+  'nv-github': ['hyper', 'rustls', 'tokio'],
+  'nv-github-sim': ['nv-github', 'axum', 'tokio'],
+  'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'nv-github', 'axum', 'tokio'],
+  rustls: [],
   serde: ['serde_derive'],
   serde_derive: [],
   serde_json: ['serde'],
@@ -90,6 +93,11 @@ const weakenings = [
   ['sqlx with its defaults', metadata(BASE, { sqlx: { ...SQLX, uses_default_features: true } }), ['nv-authority-pg takes sqlx with its default features']],
   ['sqlx with its macros', metadata(BASE, { sqlx: { ...SQLX, features: ['macros', 'postgres', 'runtime-tokio'] } }), ['nv-authority-pg takes sqlx with features macros, postgres, runtime-tokio']],
   ['sqlx without its runtime', metadata(BASE, { sqlx: { ...SQLX, features: ['postgres'] } }), ['nv-authority-pg takes sqlx with features postgres']],
+  ['the adapter stores', withEdges({ 'nv-github': ['sqlx'] }), ['nv-github reaches sqlx (sqlx)', 'nv-github depends on sqlx']],
+  ['the adapter serves', withEdges({ 'nv-github': ['axum'] }), ['nv-github reaches axum (axum)']],
+  ['the adapter leans on the authority', withEdges({ 'nv-github': ['nv-authority'] }), ['nv-github reaches nv-authority']],
+  ['the store reaches TLS', withEdges({ 'nv-authority-pg': ['nv-github'] }), ['nv-authority-pg reaches nv-github', 'nv-authority-pg reaches rustls (rustls)']],
+  ['something ships the simulator', withEdges({ 'nv-control-plane': ['nv-github-sim'] }), ['nv-control-plane reaches nv-github-sim', 'nv-control-plane depends on nv-github-sim, which is a leaf']],
   ['the control plane takes sqlx itself', withEdges({ 'nv-control-plane': ['sqlx'] }), ['nv-control-plane depends on sqlx']],
   ['a crate the policy does not place', withEdges({ 'nv-extra': ['serde'] }, { members: [...WORKSPACE, 'nv-extra'] }), ['nv-extra is a workspace crate the policy does not place']],
   ['a placed crate leaves the workspace', metadata(BASE, { members: WORKSPACE.filter(name => name !== 'nv-codeowners') }), ['nv-codeowners is placed by the policy but is not in the workspace']]

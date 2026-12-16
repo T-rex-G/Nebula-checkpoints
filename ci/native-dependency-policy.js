@@ -9,6 +9,9 @@
  *    workspace: they decide over facts handed in, and cannot fetch any;
  *  - the authority's store reaches the authority and the database, and no
  *    HTTP crate and no other crate of the workspace;
+ *  - the GitHub adapter reaches no database driver and no server crate, and
+ *    no other workspace crate; its simulator reaches the adapter and no
+ *    database driver, and nothing depends on it;
  *  - the control plane is a leaf: nothing depends on it;
  *  - sqlx is taken without its default features, with exactly PostgreSQL over
  *    tokio (no macros, no migrate, no TLS), and only by the store;
@@ -28,6 +31,10 @@ const path = require('path');
 const INPUT_OUTPUT = Object.freeze(['sqlx', 'tokio', 'mio', 'socket2', 'axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls', 'postgres', 'tokio-postgres']);
 /* Crates the store may not reach: it reads a database and serves nobody. */
 const SERVING = Object.freeze(['axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls']);
+/* Crates the provider adapter may not reach: it calls out, and stores and serves nothing. */
+/* OpenSSL's bindings by name: openssl-probe, which only finds the platform's CA files for rustls, is not them (deny.toml bans the bindings too). */
+const STORING = Object.freeze(['sqlx', 'postgres', 'tokio-postgres', 'openssl-sys', 'native-tls']);
+const STORING_OR_SERVING = Object.freeze([...STORING, 'axum', 'tower-http']);
 
 /* Every workspace crate: which workspace crates it may reach, and which crate families it may not. */
 const CRATES = Object.freeze({
@@ -35,7 +42,11 @@ const CRATES = Object.freeze({
   'nv-codeowners': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-authority': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-authority-pg': { workspace: ['nv-authority'], forbidden: SERVING },
-  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg'], forbidden: [], leaf: true }
+  /* The GitHub adapter (ADR-112): an HTTPS client and nothing that stores or serves. */
+  'nv-github': { workspace: [], forbidden: STORING_OR_SERVING },
+  /* The local simulator: the adapter's codec behind a server; nothing ships it. */
+  'nv-github-sim': { workspace: ['nv-github'], forbidden: STORING, leaf: true },
+  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true }
 });
 const SQLX_USERS = Object.freeze(['nv-authority-pg']);
 const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio']);

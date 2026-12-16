@@ -12,6 +12,8 @@ members = [
     "native/crates/nv-codeowners",
     "native/crates/nv-authority",
     "native/crates/nv-authority-pg",
+    "native/crates/nv-github",
+    "native/apps/nv-github-sim",
     "native/apps/nv-control-plane",
 ]
 
@@ -35,8 +37,16 @@ http-body-util = { version = "=0.1.5", default-features = false }
 # The serve loop's HTTP/1 connection and its timer: the same versions and
 # features axum already builds, used directly for the header-read timeout and
 # the connection bound that axum::serve does not offer.
-hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "=0.1.22", default-features = false, features = ["http1", "server", "service", "tokio"] }
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["http1", "server", "service", "tokio", "client-legacy"] }
+# NX-4's provider adapter (ADR-112): one TLS stack, rustls over ring, with the
+# platform's roots; ring also signs the app's RS256 token. No OpenSSL.
+ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+hyper-rustls = { version = "=0.27.11", default-features = false, features = ["http1", "ring", "native-tokio", "tls12"] }
+hmac = { version = "=0.13.0", default-features = false }
+base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
+form_urlencoded = { version = "=1.2.3", default-features = false, features = ["alloc"] }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 # NX-3's database reads (ADR-111): PostgreSQL over tokio only, held there by
@@ -54,6 +64,7 @@ nv-contracts = { path = "native/crates/nv-contracts" }
 nv-authority = { path = "native/crates/nv-authority" }
 nv-authority-pg = { path = "native/crates/nv-authority-pg" }
 nv-codeowners = { path = "native/crates/nv-codeowners" }
+nv-github = { path = "native/crates/nv-github" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

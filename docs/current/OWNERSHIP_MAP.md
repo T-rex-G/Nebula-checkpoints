@@ -72,8 +72,10 @@ are; a package of their own waits until build or ownership isolation needs it
 | Contracts | `native/crates/nv-contracts/` | no driver, runtime, network or HTTP crate; no other workspace crate |
 | CODEOWNERS | `native/crates/nv-codeowners/` | the same |
 | Authority | `native/crates/nv-authority/` | the same: decisions over facts handed in |
-| Authority store | `native/crates/nv-authority-pg/` | the authority and sqlx (PostgreSQL over tokio, no defaults); no HTTP crate |
-| Control plane | `native/apps/nv-control-plane/` | everything above; nothing depends on it |
+| Authority store | `native/crates/nv-authority-pg/` | the authority and sqlx (PostgreSQL over tokio, no defaults); no HTTP crate. Holds the authority's reads and the asset store (038's only writer) |
+| GitHub adapter | `native/crates/nv-github/` | HTTP over rustls (ring) and tokio; no database driver, no server, no other workspace crate |
+| GitHub simulator | `native/apps/nv-github-sim/` | the adapter's codec and an axum server; a loopback development tool, never deployed |
+| Control plane | `native/apps/nv-control-plane/` | everything above but the simulator; nothing depends on it |
 
 `ci/native-dependency-policy.js` holds these on what `cargo metadata` resolves,
 in the native CI job; `test/native-dependency-policy.test.js` holds the policy.
@@ -81,14 +83,16 @@ in the native CI job; `test/native-dependency-policy.test.js` holds the policy.
 ## Data
 
 One migration history (`db/migrations/`), written by the server's owner role
-through the server's runner. Two identity families exist:
+through the server's runner. Two identity families exist, and the connected assets:
 
 | Family | Migrations | Tables | Status |
 |---|---|---|---|
 | Personal workspaces | `db/migrations/016_personal_workspaces.sql` | `nv_principals`, `nv_login_identities`, `nv_workspaces`, `nv_workspace_bootstrap`, `nv_workspace_connections`, `nv_workspace_sessions` | Dormant: no current code reads or writes them; kept, as migrations are never removed |
 | Identity directory and accounts | `db/migrations/034_identity_directory.sql`, `db/migrations/036_account_workspaces.sql`, `db/migrations/037_account_session_lineage.sql` | `nv_identity_principals`, `nv_external_identities`, `nv_identity_scopes`, `nv_identity_scope_claims`, `nv_identity_events`, `nv_account_workspaces`, `nv_account_workspace_members`, `nv_account_sessions` | Current: identity and access writes them; a workspace is `personal` and its member the `owner`, nothing else |
 
-The two families share no table and no key. A personal workspace of 016 is not
+| Connected assets | `db/migrations/038_asset_connections.sql` | `nv_asset_issuers`, `nv_asset_connections`, `nv_asset_proofs`, `nv_asset_repositories`, `nv_asset_grants`, `nv_asset_connect_states`, `nv_asset_webhook_deliveries`, `nv_asset_audit` | Current (NX-4, ADR-112): the native asset store writes them under its own role; the server's runtime role holds nothing on them |
+
+The two identity families share no table and no key. A personal workspace of 016 is not
 an account workspace of 036, and nothing maps one to the other.
 
 ## Roles

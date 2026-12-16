@@ -27,5 +27,6 @@
 //! holds the policy to the weakenings it must refuse.
 
 pub mod asset;
+pub mod connection;
 pub mod session;
 pub mod workspace;

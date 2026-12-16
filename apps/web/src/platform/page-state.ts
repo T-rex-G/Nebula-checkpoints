@@ -123,6 +123,16 @@ export const PAGE_SLICES: readonly (keyof PageState)[] = Object.freeze(Object.ke
  * property whose value is the store's and whose assignment goes through it.
  * Sealed: a slice the store does not have cannot be made by assigning it.
  */
+/*
+ * Whether the deployment withdrew a legacy capability: its caps say `false`.
+ * Caps not read yet, or a key an older server does not send, withdraw
+ * nothing, as before; the route itself still refuses what it does not serve.
+ */
+export function capabilityWithdrawn(key: string): boolean {
+  const caps = pageStore.get().caps;
+  return typeof caps === 'object' && caps !== null && (caps as Record<string, unknown>)[key] === false;
+}
+
 export const state: PageState = (() => {
   const view = {} as PageState;
   for (const key of PAGE_SLICES) {

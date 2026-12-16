@@ -50,6 +50,7 @@ function machine(over = {}) {
     elements: () => elements,
     place: () => at.place,
     supported: () => at.supported,
+    writable: () => over.writable !== false,
     api: (path, options) => {
       log.push(['api', path, options ? JSON.stringify(options.body) : null]);
       const kind = /\/commits\?/.test(path) ? 'commits' : /\/snapshot\?/.test(path) ? 'snapshot' : 'restore';
@@ -90,6 +91,16 @@ check('opening reads the branch\'s timeline, oldest to newest, and opens at now'
   assert.deepStrictEqual([e.revert.disabled, e.restore.disabled, e.prev.disabled, e.range.disabled], [false, true, false, false], 'now cannot be restored to; it can be reverted');
   assert.deepStrictEqual(m.asked('snapshot'), [`/api/repo/sandbox/demo/snapshot?sha=${sha(3)}`], 'now read once, for both sides');
   assert.strictEqual(m.tm.isOpen(), true);
+});
+
+check('where the deployment no longer serves reverting and restoring, both stay disabled and say why (C2)', async () => {
+  const m = machine({ writable: false });
+  await m.tm.open();
+  await settle();
+  const { elements: e } = m;
+  assert.deepStrictEqual([e.revert.disabled, e.restore.disabled, e.prev.disabled, e.range.disabled], [true, true, false, false], 'the timeline still reads');
+  assert.deepStrictEqual([e.revert.title, e.restore.title], ['Reverting and restoring are not available in this release.', 'Reverting and restoring are not available in this release.']);
+  assert.deepStrictEqual(m.of('history'), [], 'nothing is handed to the history\'s actions');
 });
 
 check('a commit is compared with now: born since, deleted after and changed after, each by name, the first two restorable', async () => {

@@ -39,35 +39,68 @@ export function storedHoldings(store: KeyedStore | null): Pick<LegacyHoldings, '
   return { drafts, offline, other: kept.length - drafts - offline };
 }
 
+/* How long the count may take before it is given up as unknown, and the clock it is measured on. */
+export interface CountBound {
+  readonly waitMs: number;
+  readonly later: (run: () => void, ms: number) => unknown;
+  readonly cancel: (timer: unknown) => void;
+}
+
+const COUNT_WAIT_MS = 3000;
+const DEFAULT_BOUND: CountBound = { waitMs: COUNT_WAIT_MS, later: (run, ms) => setTimeout(run, ms), cancel: timer => clearTimeout(timer as ReturnType<typeof setTimeout>) };
+
 /*
  * How many commits wait in the earlier queue. Opening a database that does
  * not exist would create it, so it is opened only where the browser lists it;
  * a browser that cannot list its databases leaves the count unknown.
+ *
+ * Every way it can end settles it once, and closes what it opened:
+ *  - opening or reading throws at once (a sandboxed or private page, a closing database);
+ *  - the open is blocked by another tab, refused, or finds a version to upgrade
+ *    (one this code does not know, or a database removed between the listing
+ *    and the open: its creation is aborted, so counting never makes it);
+ *  - the read errs or its transaction aborts;
+ *  - nothing answers within the bound. A database that opens after that is
+ *    closed at once.
+ * Each of those is unknown, never a failure, and never a count.
  */
-export async function queuedCommits(factory: IDBFactory | undefined): Promise<number | null> {
+export async function queuedCommits(factory: IDBFactory | undefined, bound: CountBound = DEFAULT_BOUND): Promise<number | null> {
   if (!factory || typeof factory.databases !== 'function') return null;
   try {
     if (!(await factory.databases()).some(database => database.name === LEGACY_QUEUE_DATABASE)) return 0;
   } catch {
     return null;
   }
-  /* Opening or reading can also throw at once (a sandboxed page, a closing database): that is unknown too, never a failure. */
   return new Promise(resolve => {
+    let settled = false;
+    let opened: IDBDatabase | null = null;
+    const close = (): void => { try { opened?.close(); } catch { /* already closing */ } opened = null; };
+    const settle = (count: number | null): void => {
+      if (settled) return;
+      settled = true;
+      bound.cancel(timer);
+      close();
+      resolve(count);
+    };
+    const timer = bound.later(() => settle(null), bound.waitMs);
     let request: IDBOpenDBRequest;
-    try { request = factory.open(LEGACY_QUEUE_DATABASE); } catch { resolve(null); return; }
-    request.onerror = () => resolve(null);
-    /* A newer version than any this code knows is not this queue's to read. */
-    request.onupgradeneeded = () => { request.transaction?.abort(); resolve(null); };
+    try { request = factory.open(LEGACY_QUEUE_DATABASE); } catch { settle(null); return; }
+    request.onerror = () => settle(null);
+    request.onblocked = () => settle(null);
+    request.onupgradeneeded = () => { try { request.transaction?.abort(); } catch { /* already ending */ } settle(null); };
     request.onsuccess = () => {
-      const database = request.result;
+      opened = request.result;
+      /* Opened after the count was given up: closed, not read. */
+      if (settled) { close(); return; }
       try {
-        if (!database.objectStoreNames.contains(LEGACY_QUEUE_STORE)) { database.close(); resolve(0); return; }
-        const counted = database.transaction(LEGACY_QUEUE_STORE, 'readonly').objectStore(LEGACY_QUEUE_STORE).count();
-        counted.onsuccess = () => { database.close(); resolve(counted.result); };
-        counted.onerror = () => { database.close(); resolve(null); };
+        if (!opened.objectStoreNames.contains(LEGACY_QUEUE_STORE)) { settle(0); return; }
+        const transaction = opened.transaction(LEGACY_QUEUE_STORE, 'readonly');
+        transaction.onabort = () => settle(null);
+        const counted = transaction.objectStore(LEGACY_QUEUE_STORE).count();
+        counted.onsuccess = () => settle(counted.result);
+        counted.onerror = () => settle(null);
       } catch {
-        database.close();
-        resolve(null);
+        settle(null);
       }
     };
   });
@@ -75,10 +108,19 @@ export async function queuedCommits(factory: IDBFactory | undefined): Promise<nu
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
-/* What the person is told, or null when the earlier application left nothing this page can count. */
+/*
+ * What the person is told, or null when the earlier application left nothing
+ * here. A queue this browser could not count is said as such, never as none:
+ * unsent commits may be there (NX-3 C3).
+ */
+function queuedPart(queued: number | null): string {
+  if (queued === null) return 'commits it may have queued and never sent, which this browser could not count';
+  return queued ? plural(queued, 'unsent commit', 'unsent commits') : '';
+}
+
 export function legacyNotice(held: LegacyHoldings): string | null {
   const parts = [
-    held.queued ? plural(held.queued, 'unsent commit', 'unsent commits') : '',
+    queuedPart(held.queued),
     held.drafts ? plural(held.drafts, 'draft', 'drafts') : '',
     held.offline ? plural(held.offline, 'offline repository list', 'offline repository lists') : '',
     held.other ? plural(held.other, 'other saved item', 'other saved items') : ''

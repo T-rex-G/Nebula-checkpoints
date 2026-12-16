@@ -5,11 +5,16 @@ qualification evidence, immutable history, and development records. Start with
 the generated [project state](current/PROJECT_STATE.md), then use the sections
 below according to the decision you need to make.
 
-The current product and golden qualification are GitHub-only. Older development
-records and history may mention retired providers; they are not active support
-contracts. The [beta qualification plan](superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
-keeps launch blocked until exact-candidate gates pass and requires this PR to
-remain open for another AI review.
+The golden qualification (alpha.17) is GitHub-only, and it stays the immutable
+qualified baseline. Development main has moved on: where an identity provider is
+named, accounts sign in to a workspace of their own (ADR-107, ADR-108); the
+GitHub profile is kept read-only, with what is retired retired in every profile
+(ADR-110); and a native authority reads the workspace contract as a shadow that
+decides nothing for the product (ADR-111). Older development records and history
+may mention retired providers; they are not active support contracts. The
+[beta qualification plan](superpowers/plans/2026-10-06-beta-0-0-1-qualification.md)
+keeps launch blocked until exact-candidate gates pass; the generated project
+state names the next authorized action.
 
 ## Current state
 
@@ -19,6 +24,7 @@ remain open for another AI review.
 - [Continuation prompt](current/CONTINUATION_PROMPT.md) — generated handoff for the next working session
 - [Roadmap](current/ROADMAP.md) — approved delivery direction
 - [Provider capabilities](current/PROVIDER_CAPABILITIES.md) — capability and evidence boundaries
+- [Ownership map](current/OWNERSHIP_MAP.md) — who owns each area, module, table and database role
 
 ## Product intent
 

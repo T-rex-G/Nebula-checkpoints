@@ -1,0 +1,41 @@
+# Who reviews what (NX-3, audit R1). One principal is confirmed: the
+# repository's owner. No team or other handle is named until the owner
+# confirms it. Whether a code owner's review is required is a hosted branch
+# rule (config/github-main-ruleset.json, require_code_owner_review), and
+# changing it is the owner's decision alone.
+#
+# The last matching line wins, so the boundaries below restate the owner on
+# purpose: each is a place a change needs the owner's eye, and a future
+# second principal is added beside the right line, not by rewriting this.
+
+*                                                   @T-rex-G
+
+# Repository governance: this file, CI and the hosted rules.
+/.github/                                           @T-rex-G
+/config/github-main-ruleset.json                    @T-rex-G
+
+# Identity, sessions and workspaces, in the server and in the database.
+/apps/api/src/modules/identity-access/              @T-rex-G
+/apps/api/src/platform/authorization/               @T-rex-G
+/db/migrations/                                     @T-rex-G
+
+# The native authority and its dependency edges (ADR-111).
+/native/                                            @T-rex-G
+/ci/native-dependency-policy.js                     @T-rex-G
+/Cargo.toml                                         @T-rex-G
+/Cargo.lock                                         @T-rex-G
+/deny.toml                                          @T-rex-G
+
+# What a request may reach, and what a deployment offers: route policy,
+# admission, composition, the capability contract and document, and recovery.
+/apps/api/src/http/pipeline/                        @T-rex-G
+/apps/api/src/composition/                          @T-rex-G
+/packages/contracts/src/capability.ts               @T-rex-G
+/config/public-alpha-capabilities.json              @T-rex-G
+/src/capability-registry.js                         @T-rex-G
+/apps/api/src/modules/corona/http/recovery-routes.ts @T-rex-G
+
+# Release identity and packaging.
+/scripts/package-release.js                         @T-rex-G
+/scripts/qualify-candidate-archive.js               @T-rex-G
+/apps/api/src/platform/release/                     @T-rex-G

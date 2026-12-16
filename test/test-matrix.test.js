@@ -52,6 +52,21 @@ assert.strictEqual(report.tests[2].status, 'fail');
 assert.strictEqual(report.tests[3].status, 'fail', 'printed missing-module text must not be classified as blocked');
 assert.match(report.reportHash, /^[a-f0-9]{64}$/);
 
+/* Asked to, the matrix keeps what a program that did not pass printed, beside the report and never in it (NX-3 C4). */
+const keeping = runTestMatrix({
+  root: temp,
+  allowMissingDependencies: true,
+  now: new Date('2026-07-23T12:00:00.000Z'),
+  subjectHash: '1'.repeat(64),
+  requireSubjectHash: true,
+  keepFailureOutput: true
+});
+assert.strictEqual(keeping.reportHash, report.reportHash, 'keeping the output changes nothing the report holds');
+assert.deepStrictEqual(keeping.tests.map(test => Object.keys(test).includes('kept')), [false, false, false, false], 'no test in the report carries output');
+assert.deepStrictEqual(keeping.failureOutputs.map(kept => kept.path), ['test/b-missing.test.js', 'test/c-fail.test.js', 'test/d-fake-missing.test.js'], 'only what did not pass is kept');
+assert.match(keeping.failureOutputs[1].stderr, /real failure/);
+assert.strictEqual(report.failureOutputs, undefined, 'and nothing is kept unless asked');
+
 const strict = runTestMatrix({ root: temp, allowMissingDependencies: false });
 assert.strictEqual(strict.counts.blocked, 0);
 assert.strictEqual(strict.counts.failed, 3);
@@ -78,6 +93,20 @@ assert.strictEqual(cli.status, 0, cli.stderr);
 const cliReport = JSON.parse(fs.readFileSync(path.join(cliTemp, 'report.json'), 'utf8'));
 assert.strictEqual(cliReport.subjectHash, '2'.repeat(64));
 assert.deepStrictEqual(cliReport.counts, { total: 1, passed: 1, blocked: 0, failed: 0 });
+/* --failure-output: each failing program's output in a file of its own, readable by this user alone; the log says only where. */
+fs.writeFileSync(path.join(cliTemp, 'test', 'zz-fails.test.js'), "console.log('said before'); console.error('the reason'); process.exit(3)\n");
+cli = spawnSync(process.execPath, [cliScript, '--require-all', '--require-subject', '--report', 'report.json', '--failure-output', 'failures'], {
+  cwd: cliTemp,
+  env: { ...process.env, NV_STAGING_SUBJECT_SHA256: '2'.repeat(64) },
+  encoding: 'utf8'
+});
+assert.strictEqual(cli.status, 1, cli.stderr);
+const keptFile = path.join(cliTemp, 'failures', 'test__zz-fails.test.js.log');
+assert.match(cli.stdout, /FAIL test\/zz-fails\.test\.js \(exit 3 after \d+ ms\)/);
+assert(!cli.stdout.includes('the reason'), 'the log names how it ended, not what it printed');
+assert.strictEqual(fs.readFileSync(keptFile, 'utf8'), '$ node test/zz-fails.test.js\n--- stdout ---\nsaid before\n\n--- stderr ---\nthe reason\n\n');
+if (process.platform !== 'win32') assert.strictEqual(fs.statSync(keptFile).mode & 0o777, 0o600, 'readable by this user alone');
+assert.deepStrictEqual(fs.readdirSync(path.join(cliTemp, 'failures')), ['test__zz-fails.test.js.log'], 'what passed is not kept');
 fs.rmSync(cliTemp, { recursive: true, force: true });
 
 fs.rmSync(temp, { recursive: true, force: true });

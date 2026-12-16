@@ -10,7 +10,7 @@
  */
 
 import * as codeowners from '../../../../packages/contracts/src/codeowners.ts';
-import { pageStore, state } from '../platform/page-state.ts';
+import { capabilityWithdrawn, pageStore, state } from '../platform/page-state.ts';
 import { writeRoute } from '../platform/router.ts';
 import type { Route } from '../platform/router.ts';
 import { createGovernance } from '../features/governance/governance-actions.ts';
@@ -206,7 +206,8 @@ export function composeSecurity(shell: Shell, chrome: Chrome, hooks: SecurityHoo
     toast,
     body: () => document.body,
     $: selector => find(selector),
-    fileChanged: () => { const file = record(state.file); return Boolean(file && file.dirty && !file.binary); },
+    /* Nothing Commit would send where the deployment serves no commit (C2). */
+    fileChanged: () => { const file = record(state.file); return !capabilityWithdrawn('write') && Boolean(file && file.dirty && !file.binary); },
     openSafeguards: () => hooks.openSafeguards()
   });
 

@@ -355,6 +355,23 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The native authority's store reads a database of each test's own on this
+    # service (native/crates/nv-authority-pg/tests/postgres.rs); without it the
+    # store's tests fail rather than skip.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -378,11 +395,15 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo deny --locked check
+      - run: node ci/native-dependency-policy.js
       - run: cargo build --release --locked -p nv-control-plane --bin nv-control-plane
       - run: cargo build --release --locked -p nv-contracts --examples
       - run: cargo build --release --locked -p nv-codeowners --examples
       - run: node native/differential/codeowners.cjs --check-golden native/crates/nv-codeowners/tests/golden/codeowners.jsonl
       - run: node native/differential/contracts.cjs
+      # No package's install script runs in the job that saves the crate cache.
+      - run: npm ci --ignore-scripts
+      - run: node native/differential/authority.cjs
       - run: sha256sum Cargo.lock target/release/nv-control-plane target/release/examples/codeowners_jsonl target/release/examples/contracts_jsonl
       - name: Keep the crates.io downloads for the next run
         if: always() && steps.cargo-downloads.outputs.cache-hit != 'true'

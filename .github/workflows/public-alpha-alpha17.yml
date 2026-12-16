@@ -195,6 +195,7 @@ jobs:
             ${{ runner.temp }}/candidate-extracted/*/test-results/
             ${{ runner.temp }}/candidate-extracted/*/playwright-report/
             ${{ runner.temp }}/automated-evidence/playwright.json
+            ${{ runner.temp }}/automated-evidence/matrix-failures/
           if-no-files-found: ignore
           retention-days: 3
           compression-level: 6

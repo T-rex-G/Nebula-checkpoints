@@ -13,7 +13,7 @@
 import { deepFreeze, refuseWithContractError } from './guards.ts';
 import type { Refuse } from './guards.ts';
 
-export const CAPABILITY_CONTRACT_VERSION = 1;
+export const CAPABILITY_CONTRACT_VERSION = 2;
 export const CAPABILITY_SCHEMA_VERSION = '1.0.0';
 export const CAPABILITY_RELEASE = '5.3.0-alpha.17.0';
 
@@ -31,7 +31,9 @@ export type CapabilityEvidenceState = (typeof CAPABILITY_EVIDENCE_STATES)[number
 export const LEGACY_CAPABILITY_FEATURES = Object.freeze({
   prs: 'pulls.read', issues: 'issues.read', releases: 'releases.read',
   actions: 'workflows.read', lfs: 'lfs', tm: 'recovery',
-  batch: 'file.batch', search: 'search', notif: 'notifications', compare: 'recovery'
+  batch: 'file.batch', search: 'search', notif: 'notifications', compare: 'recovery',
+  /* What a page's write controls ask: a commit from the editor, and a revert or restore from history (C2). */
+  write: 'file.write', restore: 'recovery.write'
 } as const);
 export type LegacyCapabilityKey = keyof typeof LEGACY_CAPABILITY_FEATURES;
 

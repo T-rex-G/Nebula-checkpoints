@@ -18,7 +18,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { RUN_ELSEWHERE, scriptPrograms, unitPrograms, runPrograms } = require('../scripts/run-unit-tests');
+const { RUN_ELSEWHERE, scriptPrograms, strayPrograms, unitPrograms, runPrograms } = require('../scripts/run-unit-tests');
 
 const repository = path.resolve(__dirname, '..');
 const write = (root, file, text) => {
@@ -49,6 +49,13 @@ try {
   assert.throws(() => unitPrograms(root, { 'test/gone.test.js': 'test:db' }), /test\/gone\.test\.js is left to test:db but is not a test program on disk/);
   assert.throws(() => unitPrograms(root, { 'test/a.test.js': 'test:db' }), /test\/a\.test\.js is left to test:db, which does not run it/);
   assert.throws(() => unitPrograms(root, { 'test/db.test.js': 'test:other' }), /left to test:other, which does not run it/);
+  /* ---- Programs no runner finds (audit R6) -------------------------------- */
+  write(root, 'test/e2e/flow.spec.js', '\n');
+  write(root, 'test/integration/journey.spec.js', '\n');
+  write(root, 'test/tools/check.spec.js', '\n');
+  write(root, 'test/x.test.cjs', '\n');
+  assert.deepStrictEqual(strayPrograms(root), ['test/nested/d.test.js', 'test/tools/check.spec.js', 'test/x.test.cjs'],
+    'a test named where no runner looks is named, and the browser suites keep theirs');
 
   /* ---- Running them ------------------------------------------------------ */
   const reported = [];
@@ -70,6 +77,7 @@ try {
 /* ---- This repository's gate -------------------------------------------- */
 const gate = unitPrograms();
 assert.ok(gate.includes('test/run-unit-tests.test.js'), 'this program is in the gate it pins');
+assert.deepStrictEqual(strayPrograms(), [], 'every test program in this repository is where a runner finds it');
 for (const program of Object.keys(RUN_ELSEWHERE)) assert.ok(!gate.includes(program), `${program} is left to its script`);
 const listed = spawnSync(process.execPath, ['scripts/run-unit-tests.js', '--list'], { cwd: repository, encoding: 'utf8' });
 assert.strictEqual(listed.status, 0, listed.stderr);

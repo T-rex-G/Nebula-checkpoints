@@ -1,6 +1,6 @@
 # NX-0 reconciliation and NX-1 checkpoint record
 
-This file holds the Genesis NX-0 reconciliation and the facts behind the NX-1 native foundation (ADR-106). The machine-readable ledger is [NX0_LEDGER.json](NX0_LEDGER.json). It holds 28 obligations and 361 retain/retire/refactor/defer rows. Each row gives a location, the current behaviour, a replacement or verification, and notes.
+This file holds the Genesis NX-0 reconciliation and the facts behind the NX-1 native foundation (ADR-106). Section 11 records the NX-3 checkpoint (ADR-111). The machine-readable ledger is [NX0_LEDGER.json](NX0_LEDGER.json). It holds 28 obligations and 361 retain/retire/refactor/defer rows. Each row gives a location, the current behaviour, a replacement or verification, and notes.
 
 - **Baseline:** accepted main `f9eebcbff5fccbbbbb898c6662f740a38a67faf1` (the PR #87 merge). Every `path:line` cited here and in the ledger is at that commit. The NX-1 checkpoint changes no file under `apps/` or `db/`. In `packages/contracts/src/codeowners.ts`, only `escapeRegex` changed.
 - **Recorded:** 2026-12-14, locally. Nothing here has been pushed, deployed or run against a hosted service.
@@ -351,3 +351,143 @@ These records carry authority statements, so they are left for the owner to rest
 - **G0 and INF-01 acceptance.**
 - **CI plan choices:** push triggers and the candidate matrix.
 - **Licence and publication:** `"private": true`, the licence position and secret scanning.
+
+## 11. NX-3 checkpoint
+
+- **Base:** main `ab4718df` (the PR #89 merge). **Branch:** `claude/laughing-galileo-a53zqr`, from `37bb4478` on, offered as one draft PR. Recorded 2026-12-15.
+- **Not authority:** nothing here merges, cuts over, deploys or starts NX-4. The ledger (`NX0_LEDGER.json`) is unchanged: 28 obligations and 361 rows, 81 of them retired. Statuses below are evidence for the owner to restate, not new statuses.
+
+### 11.1 What runs
+
+The native authority decides `GET /api/native/v1/workspaces/current/contract` from one PostgreSQL snapshot (ADR-111).
+
+- **Crates:** `nv-authority` holds pure decisions: authentication, membership, recheck, and asset authority v1. `nv-authority-pg` is the SQLx 0.9 store. Each read is one `REPEATABLE READ READ ONLY` transaction, bound to its principal with a transaction-local setting. A connection whose read did not commit is closed, never returned to the pool.
+- **Role check:** the store refuses to start as a role that could do more than read four tables. That covers superuser, `BYPASSRLS`, any write privilege on a table or a column, ownership, membership of any other role, `CREATE` on the schema, and tables whose row security is off. The final review found the column and membership gaps; both are closed and tested.
+- **Evidence:**
+  - 10 PostgreSQL tests pass on 16.15 and 17.12. They cover other-principal denial, revocation seen by the next read, the role held to reading, a full pool refusing, a statement past its bound, cancel-closes and commit-cleans.
+  - The differential (`native/differential/authority.cjs`) runs 23 cases against the TypeScript reference, with the reference's runtime role: 8 answer 200 and 15 answer 401. It shows the native server refuses to start as the runtime role or the owner, and writes no `last_seen_at`.
+  - CI run 49644424872: the native job passed with a `postgres:17` service.
+- **Edges:** `ci/native-dependency-policy.js` reads `cargo metadata`. The decision crates reach no driver, runtime or HTTP crate. The store reaches no HTTP crate, and nothing depends on the control plane. Twelve weakenings are each caught.
+- **Not built:** TLS to the database, and a deployed least-privileged role. Both are cutover prerequisites; the native path stays a shadow.
+
+### 11.2 Continuity C1–C5
+
+| Item | Outcome | Commit |
+|---|---|---|
+| C1 | The restore preview grants no restore while `recovery.write` is withdrawn, and says so | `16176cab` |
+| C2 | Retirement words name no address. The old page disables Commit, Stage, Revert and Restore when their capability is withdrawn. The webhook intake's import closure (8 files) is fenced from the provider client, sessions, repository writes, composition and HTTP | `c47709a5`, `0bdec8c0` |
+| C3 | A queue that cannot be counted is still told. Counting always ends: blocked, refused, aborted, upgrade race and timeout. A late-opened database is closed unread. Return paths, CSRF, cross-tab and service-worker behaviour are already held (`test/e2e/account-address.spec.js`, `test/account-session-server.test.js`, `test/account-boundary.test.js`, `test/retiring-service-worker.test.js`) | `11b09fda` |
+| C4 | The matrix bound is 15 min, from a measured 583 s for 462 programs (run 49576610477). Failing output is kept as 0600 files and uploaded. The upkeep test's CI failure (6 connections where the budget says 5) is root-caused: an autovacuum worker visiting the scratch database was counted. It now counts client backends only, and passed 25 of 25 runs with autovacuum every second, where the old count failed 3 of 32. Plugin state is kept out of packaging (see R8). The journey's name says what it does | `66f35e68` |
+| C5 | Ledger and obligations preserved. The owner checklist is in 11.7 | — |
+
+**Legacy ingress and sealed values (C2 inventory):**
+
+- **Webhook intake:** `POST /hooks/github/:hookId` takes a 2 MB raw body. Where accounts sign in it meets `ROUTE_RETIRED`. Elsewhere it checks the signature against the hook's sealed value in `nv_webhooks`, records `nv_intelligence_events` and broadcasts to live listeners. No hook can be created in any profile. Hooks already made stay with GitHub until the owner removes them.
+- **Sealed values the server opens:**
+  - the `nv_session` cookie and its `nv_sessions` data;
+  - the alpha access cookie;
+  - webhook signing values;
+  - recovery restore authorizations;
+  - exposure sessions;
+  - rate attribution, which reads the `nv_session` seal.
+- No sealed value is logged or returned. This list is a read of the code, not a new proof.
+
+### 11.3 Architecture audit R1–R10
+
+| Finding | Disposition | Commit |
+|---|---|---|
+| R1 | `.github/CODEOWNERS` names only the confirmed owner, `@T-rex-G`, on the whole tree and on each trust boundary by a line of its own. A test holds the syntax, paths and owner. Requiring code-owner review is a hosted rule the owner decides | `a5d81578` |
+| R2 | `docs/current/OWNERSHIP_MAP.md` maps areas, modules, crates, data families and roles, and a test holds it. The 3bf017a8 inventory is untouched | `a3cb21b3` |
+| R3 | Native: Cargo metadata policy. TypeScript: every loader the graph cannot follow is named. There is one, Uranus's sibling `createRequire`, and a new one stops the test. Type-only imports stay outside the runtime graph | `37bb4478`, `c417a1e1` |
+| R4 | Data owners and roles are in the map. Tables 016 and 034/036/037 are disjoint, and nothing live reads 016. The principal binding, pool cleanup and revoked, unknown and other-tenant denial are proven by the native PostgreSQL tests in 11.1 | `37bb4478`, `a3cb21b3` |
+| R5 | Measured only (11.4). No split: Uranus 3.0.0 semantics are pinned by its benchmark and corpus tests | — |
+| R6 | The unit gate and matrix share one discovery. A test file where no runner looks now stops the gate | `15aa0c2e` |
+| R7 | Continuity record, generated state, docs index, tsconfig note and package description are restated | `3a1b67d9` |
+| R8 | The release ships `git ls-files --cached`. The exclusion list now only disposes of untracked tool state: a tracked file it would hide stops packaging (0 of 2155 today) | `66f35e68`, `17a9978b` |
+| R9 | One account shell, router and capability contract are kept. No placeholder page was added | — |
+| R10 | Each root `src/` module's role is declared; three are server run time. No package split | `129cbf45` |
+
+### 11.4 Measurements
+
+Hotspots (R5). Churn counts commits since each file reached `apps/`. Test files counts direct references only; Uranus is mostly tested through its module index.
+
+| File | Lines | Commits | Importers | Imports | Test files |
+|---|---:|---:|---:|---:|---:|
+| `apps/api/src/modules/uranus/domain/uranus-flow.ts` | 2515 | 20 | 6 | 15 | 1 |
+| `apps/api/src/modules/uranus/domain/uranus-cfamily.ts` | 2130 | 9 | 7 | 10 | 1 |
+| `apps/web/src/visualizations/vortex.ts` | 1447 | 2 | 1 | 1 | 5 |
+| `apps/web/src/features/governance/governance-actions.ts` | 819 | 1 | 1 | 5 | 5 |
+| `apps/api/src/modules/uranus/domain/uranus-ts-values.ts` | 777 | 12 | 6 | 16 | 0 |
+| `apps/api/src/modules/quasar/application/exposure-worker.ts` | 740 | 12 | 2 | 8 | 2 |
+
+Other measurements:
+
+- **Gates:**
+  - The unit gate ran 430 programs in 396 s in CI.
+  - The checkout matrix ran 462 programs in 583 s.
+- **Native bounds:**
+  - 4 pooled connections, 2 s to acquire and 3 s per read.
+  - Statement, lock and idle-in-transaction timeouts equal the read bound.
+  - Tests hold the pool refusal and the statement bound.
+
+### 11.5 Asset authority, designed
+
+- **Contract:** `nv-authority/src/asset.rs` version 2 is the provider-neutral contract (ADR-111 §6). It records:
+  - the immutable asset, its canonical target and its workspace;
+  - the basis: technical control, provider access or delegation, with proof method, issuer and time;
+  - the grantee and role, the purposes and actions, and the validity window;
+  - the state, epoch fence, consent, approval and revocation progress (requested, cancellation requested, execution stopped, cleanup confirmed).
+- **Decision:** `evaluate` makes the whole check at admission, before each action and before publication.
+  - It denies by default, with a named reason.
+  - Sign-in, public reachability or a typed URL grant nothing.
+  - Active assessment needs consent and an approval besides control.
+  - The proof's method must fit the basis and the asset, its issuer must be trusted for that method, and it must be fresh.
+  - An approval must come from neither the grantee nor the delegator, and must name this authority, its epoch and a well-formed reference.
+  - A delegation is checked against the delegator's own authority on the same facts, and never exceeds it. Revoking or fencing the delegator stops the delegate.
+  - Seventeen synthetic tests pass, and each new rule fails a test when removed. No store supplies the facts, so in service every asset question is refused.
+- **For NX-4 to activate it:**
+  - Kepler issues and revokes authorities deterministically, with no model in the decision.
+  - One store table holds the authority and its epoch.
+  - Every decision is written to the audit trail with its stage and reason.
+  - The job layer reports revocation progress.
+  - Kepler holds the trusted-issuer registry and the proof verifiers that refresh proofs within their age.
+  - A policy language (Cedar) is a later candidate only if the typed contract stops being enough.
+
+### 11.6 Final review of the changed trust boundaries
+
+One independent read-only review covered the native authority, the restore preview, the withdrawn-capability gating, the browser queue count, the release and qualification tooling, CI and CODEOWNERS. It found no critical, high or medium issue.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| `verify_role` passed a role with a column write grant, or a membership of another role (for example one with `BYPASSRLS`) | low | Closed. Column grants and any role membership are refused, and ownership counts non-inherited membership. Two new PostgreSQL cases were shown failing before the fix and pass on 16 and 17 |
+| The native CI job ran npm install scripts before saving the crate cache | low | Closed. It now runs `npm ci --ignore-scripts`, pinned by `test/native-ci-contract.test.js` |
+| CODEOWNERS left route policy, composition, the capability contract and document, the registry and recovery routes to the default line | note | Closed. Each has its own line, and the test requires a boundary to be named by one |
+
+Also noted, not changed: the browser queue count's 3 s bound starts after `databases()`, which has no bound of its own.
+
+The owner's review of PR #90 added three items, all closed on the branch:
+- Alpha.17 run 49659700083 failed two inventory tests that called `git ls-files` in the extracted candidate, which has no `.git`. They now read the release files there (`test/helpers/tracked-paths.js`), and a test runs them in such a tree.
+- The reader role must reach nothing else in the database. Other relations and sequences, CREATE on any schema or on the database, owned objects and callable definer functions are now refused.
+- Asset contract version 2, as in 11.5.
+
+### 11.7 Owner checklist
+
+1. Review the NX-3 draft PR. Merging, cutover and NX-4 are the owner's.
+2. B8: the manual screen-reader audit is still not executed.
+3. Rehearse real Clerk sign-in (G1b, C1, A3) and run the real-device checks.
+4. Live GitHub qualification: dispatch the alpha.17 qualification workflow when wanted; nothing here ran it.
+5. Run the hosted recovery and restore drills (DRILLS), and decide B7's scope.
+6. Decide whether `config/github-main-ruleset.json` should require code-owner review (R1).
+7. Native cutover prerequisites, none met by NX-3:
+   - a deployed reader role that passes `verify_role`: SELECT on the four tables and nothing else in the database;
+   - TLS to the database (not built), with A6 and A7 enforced rather than logged;
+   - the NX-3 obligations in item 9 restated or closed;
+   - a decision on when the shadow answers for real.
+8. Remove the GitHub-side webhooks made before retirement, before the GitHub profile retires (NX-4).
+9. NX-3 obligations still open:
+   - A1-V1: a sign-in body bound now exists, 16 KiB at `apps/api/src/composition/rate-attribution.ts:43`; restate.
+   - A1-V2, A1-V3 and A1-V4: not measured.
+   - A4-L1: the governance double-record on retry is not addressed.
+   - A4-L2: migrations still need the direct database host.
+   - A6 and A7: TLS is still logged only.
+   - G1b: not started.

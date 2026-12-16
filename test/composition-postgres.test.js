@@ -360,12 +360,14 @@ const carriedSession = application => `nv_session=${application.core.seal(withLi
       const unlocked = await page.request('/api/safety', { method: 'POST', body: { protect: { repo: 'acme/demo', path: 'docs/', on: false } }, headers: { 'x-nv-csrf': csrf } });
       assert.deepEqual((await bodyOf(unlocked)).protected, {});
 
-      const granted = await preview();
-      assert.deepEqual([granted.canRestore, (granted.actions || []).map(action => [action.name, action.action])], [true, [['feature', 'recreate']]],
-        'unprotected, the preview grants the branch\'s recreation');
+      /* Unprotected, the preview still shows the recreation, and grants nothing while the restore is withdrawn (ADR-110, C1). */
+      const shown = await preview();
+      assert.deepEqual([shown.canRestore, shown.authorization, shown.authorizationExpiresInSeconds, (shown.actions || []).map(action => [action.name, action.action])],
+        [false, '', 0, [['feature', 'recreate']]], 'unprotected, the preview shows the branch\'s recreation and grants nothing');
+      assert((shown.warnings || []).some(warning => /not available in this release/.test(warning)), 'the preview says why it grants nothing');
       const from = github.requests.length;
-      const refused = await restore(granted.authorization);
-      assert.deepEqual([refused.status, (await bodyOf(refused)).code], [409, 'PROVIDER_CAPABILITY_UNAVAILABLE'], 'the restore is held, even with the preview\'s grant');
+      const refused = await restore(shown.authorization);
+      assert.deepEqual([refused.status, (await bodyOf(refused)).code], [409, 'PROVIDER_CAPABILITY_UNAVAILABLE'], 'the restore is held');
       assert.deepEqual(github.requests.slice(from).map(request => `${request.method} ${request.url}`), [], 'nothing is asked of GitHub');
       assert.equal(branches.has('feature'), false, 'and the branch stays deleted');
     }

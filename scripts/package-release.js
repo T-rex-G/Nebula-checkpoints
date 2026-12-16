@@ -104,6 +104,13 @@ function discoverTrackedPaths() {
     ) {
       throw new Error(`Release manifest is inconsistent: invalid tracked path: ${relative}`);
     }
+    /*
+     * The exclusion list disposes of what tools leave untracked in a checkout (NX-3 R8). It never drops a tracked
+     * file: one there is a product file the list would hide, so the release stops and the list or the path changes.
+     */
+    if (!shouldInclude(relative)) {
+      throw new Error(`Release manifest is inconsistent: tracked path is excluded from the release: ${relative}`);
+    }
   }
   const untrackedResult = spawnSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
     cwd: root,

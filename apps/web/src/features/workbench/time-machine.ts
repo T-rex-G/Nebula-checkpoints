@@ -50,6 +50,8 @@ export interface TimeMachineDeps {
   readonly place: () => TimelinePlace | null;
   /* Whether the provider keeps the history the time machine reads. */
   readonly supported: () => boolean;
+  /* Whether this deployment serves reverting and restoring; where it does not, both stay shown and disabled, and say why. */
+  readonly writable: () => boolean;
   readonly api: (path: string, options?: Sent) => Promise<unknown>;
   /* A write's body, with the head it expects the branch to be at. */
   readonly guarded: (body: Record<string, unknown>, branch: string) => Record<string, unknown>;
@@ -85,6 +87,8 @@ export const PLAY_STEP_MS = 650;
 /* The most files listed for one comparison. */
 export const LISTED_FILES = 60;
 
+/* Why reverting and restoring are disabled where the deployment no longer serves them (C2). */
+const WRITES_WITHDRAWN = 'Reverting and restoring are not available in this release.';
 const text = (value: unknown): string => (value == null ? '' : String(value));
 const firstLine = (message: string): string => message.split('\n')[0] ?? '';
 const repositoryPath = (place: TimelinePlace): string => `${place.owner}/${place.repo}`;
@@ -201,8 +205,10 @@ export function createTimeMachine(deps: TimeMachineDeps): TimeMachine {
     const isHead = commit.sha === headSha;
     const author = field(commit.author, 'name');
     meta.textContent = `${commit.sha.slice(0, 7)} \u00b7 ${text(author) || '?'} \u00b7 ${deps.timeAgo(field(commit.author, 'date'))} \u00b7 ${at + 1}/${commits.length}${isHead ? ' \u00b7 NOW' : ''}`;
-    revert.disabled = false;
-    restore.disabled = isHead;
+    const writable = deps.writable();
+    revert.disabled = !writable;
+    restore.disabled = isHead || !writable;
+    for (const control of [revert, restore]) control.title = writable ? '' : WRITES_WITHDRAWN;
     drawn += 1;
     const mine = drawn;
     const opening = opened;

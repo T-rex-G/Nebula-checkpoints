@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * The native workspace's dependency edges, held to ADR-111 from what Cargo
+ * itself resolves (`cargo metadata`), not from what a manifest says:
+ *
+ *  - the decision crates (contracts, CODEOWNERS, authority) reach no database
+ *    driver, async runtime, network or HTTP crate, and no other crate of the
+ *    workspace: they decide over facts handed in, and cannot fetch any;
+ *  - the authority's store reaches the authority and the database, and no
+ *    HTTP crate and no other crate of the workspace;
+ *  - the control plane is a leaf: nothing depends on it;
+ *  - sqlx is taken without its default features, with exactly PostgreSQL over
+ *    tokio (no macros, no migrate, no TLS), and only by the store;
+ *  - every crate of the workspace has a place in this table, so a new one is
+ *    refused until it is given one.
+ *
+ * Only normal dependencies count: what a crate's tests use never ships in it.
+ * Cargo's metadata resolves features across the whole workspace and every
+ * target, so the closures here are wider than any one build, never narrower.
+ * test/native-dependency-policy.test.js holds every rule to a fixture it must
+ * refuse. The native CI job runs this file against the real workspace.
+ */
+const { execFileSync } = require('child_process');
+const path = require('path');
+
+/* Crates no decision crate may reach: drivers, runtimes, sockets, HTTP, TLS. */
+const INPUT_OUTPUT = Object.freeze(['sqlx', 'tokio', 'mio', 'socket2', 'axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls', 'postgres', 'tokio-postgres']);
+/* Crates the store may not reach: it reads a database and serves nobody. */
+const SERVING = Object.freeze(['axum', 'hyper', 'h2', 'http', 'tower', 'reqwest', 'rustls', 'openssl', 'native-tls']);
+
+/* Every workspace crate: which workspace crates it may reach, and which crate families it may not. */
+const CRATES = Object.freeze({
+  'nv-contracts': { workspace: [], forbidden: INPUT_OUTPUT },
+  'nv-codeowners': { workspace: [], forbidden: INPUT_OUTPUT },
+  'nv-authority': { workspace: [], forbidden: INPUT_OUTPUT },
+  'nv-authority-pg': { workspace: ['nv-authority'], forbidden: SERVING },
+  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg'], forbidden: [], leaf: true }
+});
+const SQLX_USERS = Object.freeze(['nv-authority-pg']);
+const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio']);
+
+/* `tokio` names tokio and tokio-util, never tokio_x or tokiofoo. */
+const inFamily = (name, family) => name === family || name.startsWith(`${family}-`);
+
+/* Every violation of the policy in one `cargo metadata --format-version 1` document. Empty means it holds. */
+function violations(metadata) {
+  const found = [];
+  const packages = new Map(metadata.packages.map(item => [item.id, item]));
+  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
+  const members = new Map(metadata.workspace_members.map(id => [packages.get(id).name, id]));
+
+  const closure = start => {
+    const seen = new Set();
+    const pending = [start];
+    while (pending.length) {
+      const node = nodes.get(pending.pop());
+      for (const dep of node ? node.deps : []) {
+        if (!dep.dep_kinds.some(kind => kind.kind === null) || seen.has(dep.pkg)) continue;
+        seen.add(dep.pkg);
+        pending.push(dep.pkg);
+      }
+    }
+    return [...seen].map(id => packages.get(id).name);
+  };
+
+  for (const [name, id] of members) {
+    const rule = CRATES[name];
+    if (!rule) {
+      found.push(`${name} is a workspace crate the policy does not place`);
+      continue;
+    }
+    const reached = closure(id);
+    for (const other of reached.filter(dep => members.has(dep))) {
+      if (!rule.workspace.includes(other)) found.push(`${name} reaches ${other}`);
+    }
+    for (const dep of reached) {
+      const family = rule.forbidden.find(item => inFamily(dep, item));
+      if (family) found.push(`${name} reaches ${dep} (${family})`);
+    }
+    for (const declared of packages.get(id).dependencies.filter(dep => dep.name === 'sqlx' && dep.kind === null)) {
+      if (!SQLX_USERS.includes(name)) found.push(`${name} depends on sqlx`);
+      if (declared.uses_default_features) found.push(`${name} takes sqlx with its default features`);
+      const features = [...declared.features].sort();
+      if (JSON.stringify(features) !== JSON.stringify(SQLX_FEATURES)) found.push(`${name} takes sqlx with features ${features.join(', ') || 'none'}`);
+    }
+  }
+  for (const [name, rule] of Object.entries(CRATES)) {
+    if (!members.has(name)) {
+      found.push(`${name} is placed by the policy but is not in the workspace`);
+      continue;
+    }
+    if (!rule.leaf) continue;
+    for (const [other, id] of members) {
+      if (other !== name && closure(id).includes(name)) found.push(`${other} depends on ${name}, which is a leaf`);
+    }
+  }
+  return found;
+}
+
+function main() {
+  const root = path.resolve(__dirname, '..');
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const found = violations(metadata);
+  for (const line of found) console.error(`native dependency policy: ${line}`);
+  if (found.length) process.exit(1);
+  console.log(`native dependency policy holds for ${metadata.workspace_members.length} crates`);
+}
+
+if (require.main === module) main();
+
+module.exports = { CRATES, SQLX_FEATURES, violations };

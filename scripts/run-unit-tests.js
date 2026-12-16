@@ -86,6 +86,26 @@ function unitPrograms(root = ROOT, runElsewhere = RUN_ELSEWHERE) {
   return discovered.filter(program => !Object.hasOwn(runElsewhere, program));
 }
 
+/*
+ * Files named as tests that no runner finds (audit R6): the unit gate takes only test/*.test.js, and the two
+ * browser suites take test/e2e/ and test/integration/. Anything else so named would never run, so the gate stops.
+ */
+function strayPrograms(root = ROOT) {
+  const stray = [];
+  const visit = relative => {
+    for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
+      const file = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && file !== 'test/e2e' && file !== 'test/integration') visit(file);
+      } else if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name) && !/^test\/[^/]+\.test\.js$/.test(file)) {
+        stray.push(file);
+      }
+    }
+  };
+  visit('test');
+  return stray.sort();
+}
+
 /* How a program ended, as one line: null when it passed. */
 function ending(result, timeoutMs) {
   if (result.error && result.error.code === 'ETIMEDOUT') return `did not finish within ${timeoutMs / 1000}s and was stopped`;
@@ -116,6 +136,8 @@ function runPrograms(programs, { root = ROOT, timeoutMs = PROGRAM_TIMEOUT_MS, st
 function main(argv) {
   const unknown = argv.filter(arg => arg !== '--list' && arg !== '--reverse');
   if (unknown.length > 0) throw new TypeError(`Unknown argument: ${unknown.join(' ')}`);
+  const stray = strayPrograms();
+  if (stray.length > 0) throw new Error(`Test programs no runner finds:\n  ${stray.join('\n  ')}`);
   const programs = unitPrograms();
   /* --list names the programs and runs none; --reverse runs them last to first, since none may depend on what another left behind. */
   if (argv.includes('--list')) {
@@ -146,4 +168,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { PROGRAM_TIMEOUT_MS, RUN_ELSEWHERE, scriptPrograms, unitPrograms, runPrograms };
+module.exports = { PROGRAM_TIMEOUT_MS, RUN_ELSEWHERE, scriptPrograms, strayPrograms, unitPrograms, runPrograms };

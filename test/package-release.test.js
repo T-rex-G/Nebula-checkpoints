@@ -103,7 +103,12 @@ function withIgnoredSentinels(callback) {
   const sentinels = [
     [`node_modules/.${sentinelId}.txt`, 'synthetic ignored dependency-state sentinel\n'],
     /* The compiled server is derived from the release, never part of it. */
-    [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n']
+    [`dist/server/.${sentinelId}.js`, 'synthetic compiled-server sentinel\n'],
+    /* What a developer's agent tools leave, untracked and unignored: neither packed nor a reason to refuse packing (NX-3 C4). */
+    [`.serena/${sentinelId}.yml`, 'synthetic agent-tool state sentinel\n'],
+    [`.graph-indexer/${sentinelId}.json`, 'synthetic agent-tool index sentinel\n'],
+    [`receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n'],
+    [`native/apps/nv-control-plane/review-receipts/${sentinelId}.json`, 'synthetic agent-tool receipt sentinel\n']
   ];
   const createdDirectories = [];
   try {
@@ -291,6 +296,29 @@ try {
     `Release manifest is inconsistent: untracked releasable path: ${untrackedSentinel}`
   ));
   assert(!fs.existsSync(untrackedOutput), 'untracked releasable paths must not create release output');
+
+  /* The exclusion list is for untracked tool state (audit R8): a tracked file it would hide stops the release. */
+  const hiddenOutput = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-hidden-tracked-')), 'release');
+  roots.push(path.dirname(hiddenOutput));
+  const hidingGitBin = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-hiding-git-'));
+  roots.push(hidingGitBin);
+  for (const hiddenMember of ['receipts/synthetic-tracked-product-file.json', 'apps/api/src/target/synthetic-tracked-product-file.ts']) {
+    fs.writeFileSync(path.join(hidingGitBin, 'git'), [
+      '#!/bin/sh',
+      'if [ "$2" = "--cached" ]; then',
+      `  printf 'package.json\\000${hiddenMember}\\000'`,
+      'fi',
+      ''
+    ].join('\n'), { mode: 0o700 });
+    const hiddenResult = runPackager(hiddenOutput, {
+      env: { PATH: `${hidingGitBin}${path.delimiter}${process.env.PATH || ''}` }
+    });
+    assert.notStrictEqual(hiddenResult.status, 0, `packager must stop on a tracked path the exclusion list hides: ${hiddenMember}`);
+    assert.match(hiddenResult.stderr, new RegExp(
+      `Release manifest is inconsistent: tracked path is excluded from the release: ${hiddenMember.replaceAll('.', '\\.')}`
+    ));
+    assert(!fs.existsSync(hiddenOutput), 'a hidden tracked path must not create release output');
+  }
 
   const ignoredOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'nebulavisory-package-ignored-state-'));
   roots.push(ignoredOutput);

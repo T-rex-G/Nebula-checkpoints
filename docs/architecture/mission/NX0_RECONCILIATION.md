@@ -491,3 +491,69 @@ The owner's review of PR #90 added three items, all closed on the branch:
    - A4-L2: migrations still need the direct database host.
    - A6 and A7: TLS is still logged only.
    - G1b: not started.
+
+## 12. NX-4 and NX-5 checkpoint
+
+- **Base:** main `326276b6` (the PR #90 merge). **Branch:** `claude/laughing-galileo-a53zqr`, offered as one draft PR. Recorded 2026-12-16.
+- **Scope:** mission v1.1 §3–§7: a local, development-only vertical slice. No app is registered, no live GitHub or identity provider is called, nothing is deployed, and the TypeScript server stays the deployed authority. Live G2, G1b and production are owner gates (12.5).
+- **Not authority:** the ledger (`NX0_LEDGER.json`) is unchanged.
+
+### 12.1 What runs
+
+| Piece | Where | Decision |
+|---|---|---|
+| Connected-asset data (038) and scan jobs (039) | `db/migrations/038_asset_connections.sql`, `039_code_scans.sql` | ADR-112 §4, ADR-113 §2 |
+| GitHub adapter, simulator | `native/crates/nv-github`, `native/apps/nv-github-sim` | ADR-112 §2–3 |
+| Connection decisions and the scan judge | `native/crates/nv-authority/src/connection.rs` | ADR-112 §5, ADR-113 §4 |
+| Asset store (the tables' only writer) and scan store | `native/crates/nv-authority-pg/src/assets.rs`, `scans.rs` | ADR-112 §4, ADR-113 §2 |
+| Asset, webhook, scan and broker routes | `native/apps/nv-control-plane/src/assets.rs`, `scans.rs` | ADR-112 §1, §6; ADR-113 §1, §3 |
+| Scan worker (Uranus 3.0.0) | `apps/api/src/modules/uranus/application/scan-worker.ts` | ADR-113 §3, §5 |
+| Bridge from the server | `apps/api/src/http/routes/native-assets.ts` (`NV_NATIVE_ASSETS_URL`, loopback only) | The plane decides; the bridge forwards the cookie and a correlation id |
+| Pages | `apps/web/src/features/assets/`, `apps/web/src/features/code-security/` | Offered in the workspace contract only where the bridge is configured |
+
+The one-path flow (start, GitHub's install, setup, authorize, callback) was found to lose the `SameSite=Strict` session cookie on GitHub's cross-site redirects in Chromium. The plane now resumes those two requests on its own origin (ADR-112 §2), and the browser slice shows both the loss and the resume.
+
+### 12.2 §3 activation gaps
+
+| Gap | Outcome | Commit |
+|---|---|---|
+| A. Trusted facts for `asset.rs` v2 | Facts come only from GitHub's answers, through the adapter, bound to app, installation, account, repository and workspace; proofs are stored with version, issuer and time and stand a day; a refresh re-issues live authorities on the new proof, a change moves the epoch; every decision is audited with stage, reason, correlation and authority, never a credential or source | `c7098b6b`, `27a42a99` |
+| B. Delegation, approvals, active assessment | Not activated. Repository static reading is the only kind | — |
+| C. Role verifier | TEMP, PG17 `MAINTAIN`, large objects, `PUBLIC` grants, the pinned `search_path` and a check on every new connection (5-minute lifetime), on PostgreSQL 16 and 17. The native listener stays loopback; asset routes exist only when configured | `8808201f` |
+| D. Browser `databases()` | Bounded with the count, by the same 3 s bound | `8808201f` |
+
+A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here. The legacy write refusals, the Corona fix and the retirement ledger are unchanged.
+
+### 12.3 Evidence (local, this branch)
+
+- **Native:** workspace fmt and Clippy (`-D warnings`) clean; `cargo deny` advisories, bans, licences and sources ok; the dependency policy holds for 7 crates.
+- **PostgreSQL 16 and 17:** the store's role tests (13), asset store tests (5), the control plane's HTTP flow tests (3: connect, tamper, replay, claims, unreachable installations, wider permissions, all-repositories, provider 404/429/503/timeout, webhooks once, the cookie-less resume, a scan admitted, read through the broker, published, cancelled and fenced), the authority differential (23 cases).
+- **Browser:** `native/slice/vertical-slice.cjs` in Chromium on PostgreSQL 16 and 17, leaving no database or role behind; CI job `native-slice`.
+- **TypeScript:** the bridge, the pages' models, the worker (Uranus finds the synthetic injection; no source text is published), route policy, codes, configuration registry, contracts, role grants and the runtime role.
+
+### 12.4 Limitations
+
+- GitHub's live behaviour, a hosted worker and throughput are not shown.
+- On a staging deployment the access boundary (ADR-103) stands in front of `/integrations/github/webhook`, so GitHub's deliveries cannot reach it there. A missed delivery is caught by the day-long proof.
+- Maintenance mode does not close the webhook route: deliveries only narrow an authority, and refusing them would keep a revoked one alive until its proof expires.
+- In a workspace with more members, only the selecting owner holds the repository's authority (`GranteeMismatch` for others) until membership roles exist.
+- A large repository can end `failed` on its budget rather than be partly published.
+
+### 12.5 Owner checklist
+
+1. Review the draft PR. Merging, deployment and cutover are the owner's.
+2. Before any live verification, register a development GitHub App yourself (nothing here registers one):
+   - Permissions: Repository **Contents: Read-only** and **Metadata: Read-only**, nothing else. Organization and account permissions: none.
+   - Installable on "Only select repositories"; installations on all repositories are held, not used.
+   - Setup URL `<origin>/api/assets/v1/connections/github/setup`; "Redirect on update" on. Callback URL `<origin>/api/assets/v1/connections/github/callback`. "Request user authorization (OAuth) during installation" off: the flow authorizes after setup, with PKCE.
+   - Webhook active, URL `<origin>/integrations/github/webhook`, with a secret; subscribe to **Repository**. GitHub sends `installation` and `installation_repositories` to every app without a subscription.
+3. Put the secrets in the deployment's secret store as mounted files, never in chat, Git, logs or arguments: the app's private key (`NV_GITHUB_PRIVATE_KEY_FILE`), the client secret (`NV_GITHUB_CLIENT_SECRET_FILE`), the webhook secret (`NV_GITHUB_WEBHOOK_SECRET_FILE`) and the worker secret, 32+ characters, given to both the plane and the worker (`NV_SCAN_WORKER_SECRET_FILE`). No PAT.
+4. Configuration: plane `NV_NATIVE_LISTEN` (loopback), `NV_NATIVE_AUTHORITY_DATABASE_URL`, `NV_NATIVE_ASSETS_DATABASE_URL`, `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`, `NV_GITHUB_CLIENT_ID`, `NV_PUBLIC_ORIGIN`; server `NV_NATIVE_ASSETS_URL`; worker `NV_SCAN_BROKER_URL`, `NV_SCAN_WORKER_NAME`.
+5. Provision the two roles on the target database, as its owner:
+   - `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
+   - reader: `CREATE ROLE <reader> LOGIN PASSWORD '<from the store>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
+   - writer, created the same way, then `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`, `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans TO <writer>;`, `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`, `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
+   - The plane refuses to start on any role that holds more.
+6. Gates before hosted use, none met here: TLS to the database with A6/A7 enforced; the staging webhook decision (12.4); G1b (real Clerk sign-in) and the real-device checks; B8.
+7. Live G2: one bounded verification on an owner-approved synthetic repository, only after items 2–5 and your confirmation.
+8. Remove the GitHub-side webhooks made before retirement (11.7 item 8) when the GitHub profile retires.

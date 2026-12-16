@@ -86,12 +86,22 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_scans",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_findings",
+            writes: INSERT,
+            row_security: true,
+        },
     ],
 };
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
-enum Scope<'a> {
+pub(crate) enum Scope<'a> {
     /// A signed-in principal, held to being an active owner of the workspace.
     Owner {
         principal: &'a str,
@@ -255,13 +265,13 @@ pub enum EventOutcome {
     },
 }
 
-fn micros_of(row: &PgRow, column: &str) -> Result<Option<Instant>, sqlx::Error> {
+pub(crate) fn micros_of(row: &PgRow, column: &str) -> Result<Option<Instant>, sqlx::Error> {
     Ok(row
         .try_get::<Option<i64>, _>(column)?
         .map(Instant::from_micros))
 }
 
-fn id_u64(row: &PgRow, column: &str) -> Result<u64, sqlx::Error> {
+pub(crate) fn id_u64(row: &PgRow, column: &str) -> Result<u64, sqlx::Error> {
     let value: i64 = row.try_get(column)?;
     u64::try_from(value).map_err(|_| sqlx::Error::Decode("a provider id is positive".into()))
 }
@@ -272,7 +282,7 @@ fn as_i64(value: u64) -> Result<i64, sqlx::Error> {
 }
 
 /// The authority over one asset, with its connection, as one row.
-const AUTHORITY: &str = "SELECT g.authority_id::text, g.workspace_id::text, g.asset_id::text, g.canonical_target, g.proof_issuer,
+pub(crate) const AUTHORITY: &str = "SELECT g.authority_id::text, g.workspace_id::text, g.asset_id::text, g.canonical_target, g.proof_issuer,
        (extract(epoch FROM g.proof_verified_at) * 1000000)::int8 AS proof_micros,
        g.grantee_principal_id::text AS grantee, g.grantee_role,
        (extract(epoch FROM g.issued_at) * 1000000)::int8 AS issued_micros,
@@ -326,7 +336,7 @@ impl AssetStore {
     }
 
     /// Runs `work` in one transaction for `scope`, under the store's bounds.
-    async fn transact<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
+    pub(crate) async fn transact<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(
             &'c mut sqlx::PgConnection,
@@ -619,6 +629,36 @@ impl AssetStore {
             },
             move |c| Box::pin(async move { connection_facts(c, Some(&w), &id).await }),
         )
+        .await
+    }
+
+    /// The connection behind an asset, for an owner verifying it again.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn connection_for_asset(
+        &self,
+        principal: &str,
+        workspace: &str,
+        asset_id: &str,
+    ) -> Outcome<ConnectionFacts> {
+        let (w, a) = (workspace.to_owned(), asset_id.to_owned());
+        self.transact(Scope::Owner { principal, workspace }, move |c| {
+            Box::pin(async move {
+                let id: Option<String> = sqlx::query_scalar(
+                    "SELECT connection_id::text FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
+                )
+                .bind(&w)
+                .bind(&a)
+                .fetch_optional(&mut *c)
+                .await?;
+                match id {
+                    Some(id) => connection_facts(c, Some(&w), &id).await,
+                    None => Ok(Err(Refused::Unknown)),
+                }
+            })
+        })
         .await
     }
 
@@ -1151,7 +1191,7 @@ async fn connection_facts(
     }))
 }
 
-fn authorised(row: &PgRow) -> Result<Authorised, sqlx::Error> {
+pub(crate) fn authorised(row: &PgRow) -> Result<Authorised, sqlx::Error> {
     let instant = |column: &str| {
         micros_of(row, column)?.ok_or_else(|| sqlx::Error::Decode("a finite instant".into()))
     };
@@ -1339,7 +1379,7 @@ async fn revoke(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn audit(
+pub(crate) async fn audit(
     c: &mut sqlx::PgConnection,
     workspace: Option<&str>,
     stage: &str,

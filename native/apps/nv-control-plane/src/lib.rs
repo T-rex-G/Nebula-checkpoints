@@ -24,6 +24,7 @@
 pub mod assets;
 pub mod authority;
 pub mod codeowners;
+pub mod scans;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -320,7 +321,9 @@ pub fn router_for(
         routes = routes.merge(authority::routes(authority));
     }
     if let Some(assets) = assets {
-        routes = routes.merge(assets::routes(assets));
+        routes = routes
+            .merge(scans::routes(assets.clone()))
+            .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)
 }

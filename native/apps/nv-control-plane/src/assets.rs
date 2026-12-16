@@ -15,7 +15,7 @@
 //! token lives for one request, and installation tokens stay in the adapter.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
@@ -45,6 +45,9 @@ pub const LANDING: &str = "/workspace/management/integrations";
 pub const WEBHOOK_LIMIT_BYTES: usize = 1024 * 1024;
 const FLOW_SECONDS: u32 = 600;
 
+/// A repository token's place: workspace, installation, repository, epoch.
+type TokenKey = (String, u64, u64, u64);
+
 /// What the asset routes need.
 #[derive(Debug, Clone)]
 pub struct Assets {
@@ -54,7 +57,12 @@ pub struct Assets {
     pub github: Github,
     /// The origin GitHub sends the browser back to, as the app is registered.
     pub public_origin: String,
-    issuer: Arc<str>,
+    pub(crate) issuer: Arc<str>,
+    /// Repository tokens by workspace, installation, repository and epoch:
+    /// a moved epoch or another workspace never meets an earlier token.
+    tokens: Arc<Mutex<HashMap<TokenKey, nv_github::InstallationToken>>>,
+    /// The digest of the secret a scan worker presents; no worker routes without it.
+    pub(crate) worker_digest: Option<Arc<str>>,
 }
 
 impl Assets {
@@ -74,7 +82,61 @@ impl Assets {
             github,
             public_origin,
             issuer,
+            tokens: Arc::default(),
+            worker_digest: None,
         }
+    }
+
+    /// Lets scan workers that present `secret` reach the broker (ADR-113).
+    #[must_use]
+    pub fn with_worker_secret(mut self, secret: &str) -> Self {
+        self.worker_digest = Some(codec::sha256_hex(secret.as_bytes()).into());
+        self
+    }
+
+    /// A token for one repository with exactly `contents: read` and
+    /// `metadata: read`, held to what was asked, reused while it has more than
+    /// two minutes left. It never leaves this process.
+    pub(crate) async fn repository_token(
+        &self,
+        workspace: &str,
+        installation: u64,
+        repository: u64,
+        epoch: u64,
+    ) -> Result<nv_github::InstallationToken, GithubError> {
+        let key = (workspace.to_owned(), installation, repository, epoch);
+        let now = now_micros();
+        if let Ok(mut held) = self.tokens.lock() {
+            held.retain(|_, token| token.scope.expires_at_micros > now.saturating_add(120_000_000));
+            if let Some(token) = held.get(&key) {
+                return Ok(token.clone());
+            }
+        }
+        let token = self
+            .github
+            .installation_token(
+                installation,
+                &connection::REQUIRED_PERMISSIONS,
+                Some(&[repository]),
+            )
+            .await?;
+        let minted = MintedScope {
+            permissions: token.scope.permissions.clone(),
+            repositories: token.scope.repositories.clone(),
+            expires_at: Instant::from_micros(token.scope.expires_at_micros),
+        };
+        if !connection::token_holds(
+            &connection::REQUIRED_PERMISSIONS,
+            Some(&[repository]),
+            &minted,
+            Instant::from_micros(now),
+        ) {
+            return Err(GithubError::Malformed);
+        }
+        if let Ok(mut held) = self.tokens.lock() {
+            held.insert(key, token.clone());
+        }
+        Ok(token)
     }
 
     fn callback_uri(&self) -> String {
@@ -83,7 +145,7 @@ impl Assets {
 }
 
 /// A refusal in the server's public envelope, never cached.
-fn refuse(
+pub(crate) fn refuse(
     status: StatusCode,
     code: &'static str,
     message: &'static str,
@@ -101,7 +163,7 @@ fn refuse(
     finish((status, Json(body)).into_response(), correlation)
 }
 
-fn finish(mut response: Response, correlation: &str) -> Response {
+pub(crate) fn finish(mut response: Response, correlation: &str) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(value) = HeaderValue::from_str(correlation) {
@@ -110,7 +172,7 @@ fn finish(mut response: Response, correlation: &str) -> Response {
     response
 }
 
-fn unavailable(correlation: &str) -> Response {
+pub(crate) fn unavailable(correlation: &str) -> Response {
     refuse(
         StatusCode::SERVICE_UNAVAILABLE,
         "ASSETS_UNAVAILABLE",
@@ -119,7 +181,7 @@ fn unavailable(correlation: &str) -> Response {
     )
 }
 
-fn refused(refusal: Refused, correlation: &str) -> Response {
+pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
     let (status, code, message) = match refusal {
         Refused::NotOwner => (
             StatusCode::FORBIDDEN,
@@ -183,13 +245,13 @@ fn go(location: &str, correlation: &str) -> Response {
 /// The signed-in owner a request comes from: principal, workspace, and the
 /// session's binding for a flow (its lineage when it has one, else its value's
 /// digest, hashed again so no session value is stored).
-struct Caller {
-    principal: String,
-    workspace: String,
+pub(crate) struct Caller {
+    pub(crate) principal: String,
+    pub(crate) workspace: String,
     binding: String,
 }
 
-async fn caller(
+pub(crate) async fn caller(
     assets: &Assets,
     headers: &HeaderMap,
     correlation: &str,
@@ -232,7 +294,7 @@ async fn caller(
     }
 }
 
-fn now_micros() -> i64 {
+pub(crate) fn now_micros() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -264,7 +326,7 @@ fn installation_of(facts: &nv_github::InstallationFacts) -> Option<Installation>
 
 /// Asks GitHub what the installation is and which repositories it lists, and
 /// judges the answer: the observation the store records.
-async fn look(
+pub(crate) async fn look(
     assets: &Assets,
     installation_id: u64,
     account: Option<u64>,

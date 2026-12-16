@@ -12,8 +12,9 @@
 use std::collections::BTreeMap;
 
 use crate::asset::{
-    ASSET_AUTHORITY_VERSION, Action, AssetAuthority, AssetKind, AssetRef, AuthorityState, Basis,
-    BasisKind, Grantee, Proof, ProofMethod, Purpose, max_proof_age_micros,
+    ASSET_AUTHORITY_VERSION, Action, AssetAuthority, AssetDecision, AssetDenial, AssetKind,
+    AssetRef, AssetRequest, AuthorityState, Basis, BasisKind, Grantee, Proof, ProofMethod, Purpose,
+    Stage, TrustedIssuer, evaluate, max_proof_age_micros,
 };
 use crate::session::Instant;
 
@@ -423,6 +424,116 @@ pub fn authority(row: &GrantRow) -> AssetAuthority {
         approval: None,
         consent: None,
         revocation: None,
+    }
+}
+
+/// The reason an asset denial is recorded under.
+#[must_use]
+pub const fn denial_reason(denial: AssetDenial) -> &'static str {
+    match denial {
+        AssetDenial::NoAuthority => "no_authority",
+        AssetDenial::VersionUnsupported => "version_unsupported",
+        AssetDenial::MalformedFacts => "malformed_facts",
+        AssetDenial::Revoked => "revoked",
+        AssetDenial::NotVerified(_) => "not_verified",
+        AssetDenial::Fenced => "fenced",
+        AssetDenial::NotYetValid => "not_yet_valid",
+        AssetDenial::Expired => "expired",
+        AssetDenial::WorkspaceMismatch => "workspace_mismatch",
+        AssetDenial::AssetMismatch => "asset_mismatch",
+        AssetDenial::ScopeExpansion => "scope_expansion",
+        AssetDenial::GranteeMismatch => "grantee_mismatch",
+        AssetDenial::PurposeNotGranted => "purpose_not_granted",
+        AssetDenial::ActionNotGranted => "action_not_granted",
+        AssetDenial::ProofMethodMismatch => "proof_method_mismatch",
+        AssetDenial::IssuerNotTrusted => "issuer_not_trusted",
+        AssetDenial::ProofStale => "proof_stale",
+        AssetDenial::DelegationInvalid => "delegation_invalid",
+        AssetDenial::DelegatorRefused => "delegator_refused",
+        AssetDenial::DelegationExceedsDelegator => "delegation_exceeds_delegator",
+        AssetDenial::ConsentRequired => "consent_required",
+        AssetDenial::ApprovalRequired => "approval_required",
+        AssetDenial::SelfApproval => "self_approval",
+        AssetDenial::ApprovalInvalid => "approval_invalid",
+    }
+}
+
+/// What a scan's step stands on, read in one transaction.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanFacts<'a> {
+    pub stage: Stage,
+    pub action: Action,
+    pub workspace_id: &'a str,
+    pub asset_id: &'a str,
+    pub requester: &'a str,
+    /// The requester's role now, when still an active member.
+    pub role: Option<&'a str>,
+    /// The asset's authority now, and the connection's epoch now.
+    pub authority: Option<&'a GrantRow>,
+    pub current_epoch: u64,
+    /// The authority and epoch the scan was admitted under.
+    pub admitted_authority: &'a str,
+    pub admitted_epoch: u64,
+    pub cancel_requested: bool,
+    pub out_of_time: bool,
+    pub issuer: &'a str,
+    pub now: Instant,
+}
+
+/// Whether a scan's step may go on, and if not why it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanVerdict {
+    Go,
+    Cancelled,
+    OutOfTime,
+    /// The work no longer has the authority it was admitted under.
+    Fenced(&'static str),
+}
+
+/// The check a scan meets at admission, before each read of source, and
+/// before publication: the same authority, at the same epoch, still allowed
+/// by asset.rs for its requester, who is still an active member.
+#[must_use]
+pub fn judge_scan(facts: &ScanFacts<'_>) -> ScanVerdict {
+    if facts.cancel_requested {
+        return ScanVerdict::Cancelled;
+    }
+    if facts.out_of_time {
+        return ScanVerdict::OutOfTime;
+    }
+    let Some(role) = facts.role else {
+        return ScanVerdict::Fenced("requester_not_member");
+    };
+    let Some(row) = facts.authority else {
+        return ScanVerdict::Fenced("no_authority");
+    };
+    if row.authority_id != facts.admitted_authority || row.epoch != facts.admitted_epoch {
+        return ScanVerdict::Fenced("authority_changed");
+    }
+    let stored = authority(row);
+    let trusted = [TrustedIssuer {
+        method: ProofMethod::ProviderInstallation,
+        issuer: facts.issuer,
+    }];
+    match evaluate(
+        Some(&stored),
+        &AssetRequest {
+            stage: facts.stage,
+            workspace_id: facts.workspace_id,
+            principal_id: facts.requester,
+            role,
+            asset_id: facts.asset_id,
+            target: &row.canonical_target,
+            purpose: Purpose::StaticAnalysis,
+            action: facts.action,
+            now: facts.now,
+            current_epoch: facts.current_epoch,
+            trusted_issuers: &trusted,
+            delegator: None,
+        },
+    ) {
+        AssetDecision::Allow(_) => ScanVerdict::Go,
+        AssetDecision::Deny(denial) => ScanVerdict::Fenced(denial_reason(denial)),
     }
 }
 

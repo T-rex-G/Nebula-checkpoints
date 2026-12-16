@@ -134,7 +134,7 @@ async fn the_writer_role_is_held_to_its_profile() -> Outcome {
         .role(&[
             WRITES[0],
             WRITES[1],
-            "GRANT SELECT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit TO ",
+            "GRANT SELECT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO ",
             WRITES[3],
         ])
         .await?;

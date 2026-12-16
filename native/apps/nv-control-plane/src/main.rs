@@ -20,6 +20,8 @@
 //! returns the browser to. `NV_GITHUB_API_BASE` and `NV_GITHUB_WEB_BASE`
 //! default to GitHub's; plain HTTP to a loopback address (the local
 //! simulator) needs `NV_GITHUB_ALLOW_LOOPBACK_HTTP=1` outside production.
+//! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
+//! broker's worker routes (NX-5, ADR-113) to a worker that presents it.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -150,13 +152,18 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
     } else {
         ACCOUNT_COOKIE
     };
-    Ok(Some(Assets::new(
-        sessions.clone(),
-        cookie,
-        store,
-        github,
-        origin,
-    )))
+    let assets = Assets::new(sessions.clone(), cookie, store, github, origin);
+    // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
+    Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
+        Some(_) => {
+            let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
+            if secret.len() < 32 {
+                return Err("the scan worker's secret must be at least 32 characters".to_owned());
+            }
+            assets.with_worker_secret(&secret)
+        }
+        None => assets,
+    }))
 }
 
 async fn shutdown_signal() {

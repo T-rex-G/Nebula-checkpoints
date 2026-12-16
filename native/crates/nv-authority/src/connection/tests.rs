@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use super::{
     AccountKind, ConnectionState, Effect, Expected, GrantRow, Installation, MintedScope,
-    ProviderEvent, REQUIRED_PERMISSIONS, Refusal, Revoke, Selection, authority, canonical_target,
-    effect, issuer_id, judge, proof_fresh, token_holds,
+    ProviderEvent, REQUIRED_PERMISSIONS, Refusal, Revoke, ScanFacts, ScanVerdict, Selection,
+    authority, canonical_target, effect, issuer_id, judge, judge_scan, proof_fresh, token_holds,
 };
 use crate::asset::{
     Action, AssetDecision, AssetDenial, AssetRequest, ProofMethod, Purpose, Stage, TrustedIssuer,
@@ -328,4 +328,65 @@ fn a_repository_grant_is_an_asset_authority_for_static_reading() {
         ..row()
     });
     assert_eq!(revoked.state, crate::asset::AuthorityState::Revoked);
+}
+
+#[test]
+fn a_scan_step_needs_the_same_authority_at_the_same_epoch_and_a_live_requester() {
+    let stored = row();
+    let issuer = issuer_id(42);
+    let facts = |change: &dyn Fn(&mut ScanFacts<'_>)| {
+        let mut facts = ScanFacts {
+            stage: Stage::PreAction,
+            action: Action::ReadContent,
+            workspace_id: WORKSPACE,
+            asset_id: ASSET,
+            requester: PRINCIPAL,
+            role: Some("owner"),
+            authority: Some(&stored),
+            current_epoch: 3,
+            admitted_authority: AUTHORITY,
+            admitted_epoch: 3,
+            cancel_requested: false,
+            out_of_time: false,
+            issuer: &issuer,
+            now: Instant::from_micros(NOW),
+        };
+        change(&mut facts);
+        judge_scan(&facts)
+    };
+    assert_eq!(facts(&|_| {}), ScanVerdict::Go);
+    assert_eq!(facts(&|f| f.action = Action::Publish), ScanVerdict::Go);
+    assert_eq!(
+        facts(&|f| f.cancel_requested = true),
+        ScanVerdict::Cancelled
+    );
+    assert_eq!(facts(&|f| f.out_of_time = true), ScanVerdict::OutOfTime);
+    assert_eq!(
+        facts(&|f| f.role = None),
+        ScanVerdict::Fenced("requester_not_member")
+    );
+    assert_eq!(
+        facts(&|f| f.authority = None),
+        ScanVerdict::Fenced("no_authority")
+    );
+    assert_eq!(
+        facts(&|f| f.admitted_epoch = 2),
+        ScanVerdict::Fenced("authority_changed")
+    );
+    assert_eq!(
+        facts(&|f| f.admitted_authority = OTHER),
+        ScanVerdict::Fenced("authority_changed")
+    );
+    assert_eq!(
+        facts(&|f| f.current_epoch = 4),
+        ScanVerdict::Fenced("fenced")
+    );
+    assert_eq!(
+        facts(&|f| f.requester = OTHER),
+        ScanVerdict::Fenced("grantee_mismatch")
+    );
+    assert_eq!(
+        facts(&|f| f.now = Instant::from_micros(NOW + 23 * HOUR + 1)),
+        ScanVerdict::Fenced("proof_stale")
+    );
 }

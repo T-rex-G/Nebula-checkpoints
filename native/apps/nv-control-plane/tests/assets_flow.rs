@@ -36,6 +36,7 @@ use common::{
 
 const CLIENT_SECRET: &str = "sim-client-secret-0123456789";
 const WEBHOOK_SECRET: &str = "sim-webhook-secret-0123456789";
+const WORKER_SECRET: &str = "sim-worker-secret-0123456789-0123456789";
 
 fn app_key() -> Result<String, Failure> {
     let made = Command::new("openssl")
@@ -221,7 +222,8 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
         store,
         github,
         plane_base.clone(),
-    );
+    )
+    .with_worker_secret(WORKER_SECRET);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -326,6 +328,23 @@ impl Gate {
             .await?;
         assert_eq!(answer.status, 200, "{:?}", answer.body);
         Ok(answer.body)
+    }
+
+    async fn worker(
+        &self,
+        method: &'static str,
+        target: &str,
+        lease: Option<&str>,
+        body: &str,
+    ) -> Result<Answer, Failure> {
+        let mut headers = vec![
+            ("X-NV-Worker", WORKER_SECRET),
+            ("Content-Type", "application/json"),
+        ];
+        if let Some(lease) = lease {
+            headers.push(("X-NV-Lease", lease));
+        }
+        http(self.plane, method, target, None, &headers, body).await
     }
 
     async fn webhook(
@@ -801,5 +820,414 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         (&json!("failed"), &json!("all_repositories"))
     );
     drop(alice);
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its_authority()
+-> Outcome {
+    let (gate, _alice, alice_cookie, _bob, bob_cookie) = start().await?;
+    let setup = gate.to_setup(&alice_cookie).await?;
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("connected")
+    );
+    let overview = gate.overview(&alice_cookie).await?;
+    let repositories = at(&overview, &["repositories"])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let alpha = at(repositories.first().ok_or("alpha")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+    let beta = at(repositories.get(1).ok_or("beta")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+    let connection_id = at(&first_connection(&overview), &["connectionId"])
+        .as_str()
+        .ok_or("a connection")?
+        .to_owned();
+    let request = |asset: &str| json!({ "assetId": asset }).to_string();
+    let scans = "/api/code-security/v1/scans";
+    let json_type = ("Content-Type", "application/json");
+
+    // Not selected: no admission, and GitHub is not asked.
+    let before = gate.sim.requests().len();
+    let refused = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(
+        (refused.status, at(&refused.body, &["code"])),
+        (409, &json!("SCAN_NOT_SELECTED"))
+    );
+    assert_eq!(gate.sim.requests().len(), before);
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{alpha}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{beta}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    // Another tenant cannot ask for it.
+    assert_eq!(
+        http(
+            gate.plane,
+            "POST",
+            scans,
+            Some(&bob_cookie),
+            &[json_type],
+            &request(&alpha)
+        )
+        .await?
+        .status,
+        409
+    );
+
+    let admitted = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type, ("Idempotency-Key", "first-request-0001")],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(admitted.status, 202, "{:?}", admitted.body);
+    let scan_id = at(&admitted.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let commit = at(&admitted.body, &["scan", "commit"])
+        .as_str()
+        .ok_or("a commit")?
+        .to_owned();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "an immutable commit: {commit}"
+    );
+    let again = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(
+        at(&again.body, &["scanId"]),
+        &json!(scan_id),
+        "one live scan per repository"
+    );
+    assert_eq!(
+        gate.plane("GET", &format!("{scans}/{scan_id}"), Some(&bob_cookie))
+            .await?
+            .status,
+        404,
+        "another tenant cannot read it"
+    );
+
+    // The worker: no secret, no work; a wrong lease, no source.
+    assert_eq!(
+        http(
+            gate.plane,
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            &[],
+            "{}"
+        )
+        .await?
+        .status,
+        401
+    );
+    let claimed = gate
+        .worker(
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            r#"{"worker":"test-worker"}"#,
+        )
+        .await?;
+    assert_eq!(claimed.status, 200, "{:?}", claimed.body);
+    assert_eq!(
+        (
+            at(&claimed.body, &["scanId"]),
+            at(&claimed.body, &["commit"])
+        ),
+        (&json!(scan_id), &json!(commit))
+    );
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    assert!(
+        !claimed.body.to_string().contains("siminst_"),
+        "no provider token reaches the worker"
+    );
+    let wrong_lease = "x".repeat(43);
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&wrong_lease),
+            ""
+        )
+        .await?
+        .status,
+        409
+    );
+    let tree = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(tree.status, 200, "{:?}", tree.body);
+    assert!(!tree.body.to_string().contains("siminst_"));
+    let entries = at(&tree.body, &["entries"])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| at(entry, &["path"]).clone())
+            .collect::<Vec<_>>(),
+        [json!("README.md"), json!("src/app.js")]
+    );
+    let blob = at(entries.get(1).ok_or("app.js")?, &["sha"])
+        .as_str()
+        .ok_or("a blob")?
+        .to_owned();
+    let read = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{blob}"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(
+        at(&read.body, &["text"]),
+        &json!("export const answer = 42;\n")
+    );
+
+    // A publication from another engine is refused; Uranus 3.0.0's lands.
+    let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
+        "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
+    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+        "limits": ["dependency_advisories_not_checked"] });
+    let wrong =
+        json!({ "engine": { "version": "2.0.0" }, "findings": [finding], "coverage": coverage })
+            .to_string();
+    assert_eq!(
+        gate.worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &wrong
+        )
+        .await?
+        .status,
+        400
+    );
+    let publication =
+        json!({ "engine": { "version": "3.0.0" }, "findings": [finding], "coverage": coverage })
+            .to_string();
+    let done = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &publication,
+        )
+        .await?;
+    assert_eq!(done.status, 200, "{:?}", done.body);
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&lease),
+            ""
+        )
+        .await?
+        .status,
+        409,
+        "a finished scan's lease reads nothing"
+    );
+    let shown = gate
+        .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            at(&shown.body, &["scan", "state"]),
+            at(&shown.body, &["scan", "findingCount"])
+        ),
+        (&json!("succeeded"), &json!(1))
+    );
+    assert_eq!(
+        at(&shown.body, &["findings"]).as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(at(&shown.body, &["coverage", "complete"]), &json!(true));
+    let listed = gate
+        .plane(
+            "GET",
+            &format!("{scans}?assetId={alpha}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&listed.body, &["scans"]).as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // Cancelled while queued: it ends without a worker.
+    let queued = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&beta),
+    )
+    .await?;
+    let queued_id = at(&queued.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let cancelled = gate
+        .plane(
+            "POST",
+            &format!("{scans}/{queued_id}/cancel"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(at(&cancelled.body, &["state"]), &json!("cancelled"));
+    assert_eq!(
+        gate.worker(
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            r#"{"worker":"test-worker"}"#
+        )
+        .await?
+        .status,
+        204,
+        "nothing left to claim"
+    );
+
+    // A scan whose connection ends mid-way is fenced: no more source, no publication.
+    let second = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    let second_id = at(&second.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let claimed = gate
+        .worker(
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            r#"{"worker":"test-worker"}"#,
+        )
+        .await?;
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{second_id}/tree"),
+            Some(&lease),
+            ""
+        )
+        .await?
+        .status,
+        200
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/disconnect"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    let stopped = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{second_id}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(
+        (stopped.status, at(&stopped.body, &["code"])),
+        (409, &json!("SCAN_STOPPED"))
+    );
+    assert_eq!(
+        gate.worker(
+            "POST",
+            &format!("/internal/scans/v1/{second_id}/publish"),
+            Some(&lease),
+            &publication
+        )
+        .await?
+        .status,
+        409
+    );
+    let fenced = gate
+        .plane("GET", &format!("{scans}/{second_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            at(&fenced.body, &["scan", "state"]),
+            at(&fenced.body, &["scan", "reason"])
+        ),
+        (&json!("fenced"), &json!("revoked"))
+    );
+    assert_eq!(
+        at(&fenced.body, &["findings"]).as_array().map(Vec::len),
+        Some(0),
+        "nothing published under a revoked authority"
+    );
     gate.scratch.drop().await
 }

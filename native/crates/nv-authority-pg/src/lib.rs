@@ -42,6 +42,7 @@ use sqlx::{Connection, Postgres, Row};
 
 pub mod assets;
 pub mod role;
+pub mod scans;
 
 pub use role::{RoleProblem, RoleProfile, RoleRefused, TableGrant, Write};
 

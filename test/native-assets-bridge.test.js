@@ -150,6 +150,11 @@ const BROWSER = {
     assert.deepEqual(chosen(scan.headers), ['content-type', 'cookie', CORRELATION_HEADER], 'a JSON body adds its type and nothing else');
     assert.equal(scan.headers['content-type'], 'application/json');
     assert.deepEqual(JSON.parse(scan.body.toString('utf8')), { assetId: ID });
+    /* A client's retry key goes on with it, as it came: the plane decides whether it is well formed. */
+    await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json', 'idempotency-key': 'retry-key-0001' }, body: JSON.stringify({ assetId: ID }) });
+    const keyed = native.seen.at(-1);
+    assert.deepEqual(chosen(keyed.headers), ['content-type', 'cookie', 'idempotency-key', CORRELATION_HEADER].sort());
+    assert.equal(keyed.headers['idempotency-key'], 'retry-key-0001');
     const before = native.seen.length;
     const crowded = await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify({ assetId: 'a'.repeat(4096) }) });
     assert.deepEqual([crowded.status, crowded.body.code], [413, 'ASSETS_BODY_TOO_LARGE'], 'a scan request over 4 KiB is refused');

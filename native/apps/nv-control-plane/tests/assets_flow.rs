@@ -237,7 +237,8 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
         github,
         plane_base.clone(),
     )
-    .with_worker_secret(WORKER_SECRET);
+    .with_worker_secret(WORKER_SECRET)
+    .with_ruleset_pin(RULESET);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -1091,6 +1092,54 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         &json!(scan_id),
         "one live scan per repository"
     );
+    // A retry is the same scan, its key in the header or the body; that key
+    // on another repository, or a key not well formed, is refused and starts
+    // nothing.
+    let retried = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &json!({ "assetId": alpha, "idempotencyKey": "first-request-0001" }).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        (retried.status / 100, at(&retried.body, &["scanId"])),
+        (2, &json!(scan_id)),
+        "a retry is the same scan"
+    );
+    for (key, status, code) in [
+        ("first-request-0001", 409, "SCAN_KEY_REUSED"),
+        ("not a key", 400, "SCAN_REQUEST_INVALID"),
+    ] {
+        let refused = http(
+            gate.plane,
+            "POST",
+            scans,
+            Some(&alice_cookie),
+            &[json_type, ("Idempotency-Key", key)],
+            &request(&beta),
+        )
+        .await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (status, &json!(code)),
+            "{key}"
+        );
+    }
+    let listed = gate
+        .plane(
+            "GET",
+            &format!("{scans}?assetId={beta}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&listed.body, &["scans"]),
+        &json!([]),
+        "nothing was started for the refused keys"
+    );
     assert_eq!(
         gate.plane("GET", &format!("{scans}/{scan_id}"), Some(&bob_cookie))
             .await?
@@ -1113,6 +1162,26 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .status,
         401
     );
+    // A worker declaring another engine or ruleset than this broker runs.
+    for engine in [
+        json!({ "version": "3.0.0", "ruleset": "f".repeat(64) }),
+        json!({ "version": "2.9.0", "ruleset": RULESET }),
+        json!({ "version": "3.0.0" }),
+    ] {
+        let refused = gate
+            .worker(
+                "POST",
+                "/internal/scans/v1/claim",
+                None,
+                &json!({ "worker": "test-worker", "engine": engine }).to_string(),
+            )
+            .await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (409, &json!("SCAN_ENGINE_REFUSED")),
+            "{engine}"
+        );
+    }
     let claimed = gate
         .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
         .await?;

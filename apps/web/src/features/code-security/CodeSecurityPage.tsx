@@ -16,10 +16,10 @@ import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../as
 import { Fact, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import {
-  SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted,
-  resultSummary, scanPath, scanReasonText, scansPath, shortCommit, stateLabel, stateSentence, verdictLabel
+  SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
+  resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
-import type { Finding, Scan, ScanDetail, ScanState } from './scan-model.ts';
+import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
 function useVisible(): boolean {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
@@ -147,6 +147,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   const [cancelError, setCancelError] = useState<string | null>(null);
   const visible = useVisible();
   const was = useRef<{ readonly id: string; readonly state: ScanState } | null>(null);
+  const held = useRef<HeldRequest | null>(null);
 
   const repositories = overview.kind === 'ready' ? selectedRepositories(overview.value) : [];
   const ids = repositories.map(one => one.assetId).join(' ');
@@ -193,7 +194,11 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     if (!chosen) return;
     setStarting(true);
     setStartError(null);
-    const answer = await send('POST', SCANS_PATH, { assetId: chosen });
+    /* Asked again after no answer, or the service's own failure: the same key, so the same scan. */
+    const request = requestKey(held.current, chosen, () => crypto.randomUUID());
+    held.current = request;
+    const answer = await send('POST', SCANS_PATH, { assetId: chosen, idempotencyKey: request.key });
+    if (settles(answer ? answer.status : null)) held.current = null;
     setStarting(false);
     const started = answer && succeeded(answer) ? readStarted(answer.body) : null;
     if (started) {

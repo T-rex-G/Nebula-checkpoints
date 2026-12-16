@@ -54,6 +54,20 @@ const malformedDetails = [
 for (const [at, one] of malformedDetails.entries()) assert.equal(readScanDetail(one), null, `malformed scan ${at} is not a scan`);
 assert.deepEqual(readStarted({ scanId: 's9', state: 'queued' }), { scanId: 's9', state: 'queued' });
 assert.equal(readStarted({ scanId: 's9' }), null);
+
+/* A scan request's key: held for the same repository until an answer settles it, so asking again is the same scan. */
+{
+  const { requestKey, settles } = model;
+  let minted = 0;
+  const mint = () => `key-${++minted}-00000000`;
+  const first = requestKey(null, 'asset-a', mint);
+  assert.deepEqual(first, { assetId: 'asset-a', key: 'key-1-00000000' });
+  assert.equal(requestKey(first, 'asset-a', mint), first, 'the same repository, the same key');
+  assert.deepEqual(requestKey(first, 'asset-b', mint), { assetId: 'asset-b', key: 'key-2-00000000' }, 'another repository, a new key');
+  assert.equal(settles(null), false, 'no answer: ask again with the same key');
+  assert.equal(settles(502), false, "the service's own failure: the same key");
+  for (const status of [200, 202, 400, 409, 401]) assert.equal(settles(status), true, `${status} settles it`);
+}
 assert.equal(scansPath('a b'), '/api/code-security/v1/scans?assetId=a%20b');
 assert.equal(scanPath('s/1'), '/api/code-security/v1/scans/s%2F1');
 assert.equal(cancelPath('s1'), '/api/code-security/v1/scans/s1/cancel');

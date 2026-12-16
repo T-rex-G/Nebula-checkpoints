@@ -120,6 +120,17 @@ export function readStarted(body: unknown): { readonly scanId: string; readonly 
   return isRecord(body) && isText(body.scanId) && oneOf(SCAN_STATES, body.state) ? { scanId: body.scanId, state: body.state } : null;
 }
 
+/*
+ * The key a scan request carries, so asking again is the same scan: the key
+ * still held for this repository, or a new one. It is held until an answer
+ * settles the request -- any answer but none or the service's own failure.
+ */
+export type HeldRequest = { readonly assetId: string; readonly key: string };
+export const requestKey = (held: HeldRequest | null, assetId: string, mint: () => string): HeldRequest =>
+  held && held.assetId === assetId ? held : { assetId, key: mint() };
+const SERVICE_FAILED_FROM = 500;
+export const settles = (status: number | null): boolean => status !== null && status < SERVICE_FAILED_FROM;
+
 export const scansPath = (assetId: string): string => `${SCANS_PATH}?assetId=${encodeURIComponent(assetId)}`;
 export const scanPath = (scanId: string): string => `${SCANS_PATH}/${encodeURIComponent(scanId)}`;
 export const cancelPath = (scanId: string): string => `${scanPath(scanId)}/cancel`;

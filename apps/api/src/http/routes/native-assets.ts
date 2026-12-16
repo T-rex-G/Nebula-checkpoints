@@ -114,7 +114,10 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
       sendFailure(res, TOO_LARGE());
       return;
     }
-    void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), 'content-type': 'application/json' }, body });
+    /* A client's retry key goes on as it came, so a retry is the same scan; the plane refuses one not well formed rather than start another. */
+    const key = req.headers['idempotency-key'];
+    const retry: Record<string, string> = typeof key === 'string' ? { 'idempotency-key': key } : {};
+    void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), ...retry, 'content-type': 'application/json' }, body });
   };
 
   app.get('/api/assets/v1/overview', relay);

@@ -259,7 +259,8 @@ export const selectedRepositories = (overview: Overview): readonly Repository[] 
 const CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
   ASSET_NOT_VERIFIED: 'Its connection is not verified. Verify the connection again in Integrations, then select it.',
   ASSET_PROOF_STALE: 'Its connection was last verified more than a day ago. Verify the connection again in Integrations, then select it.',
-  ASSET_NOT_LISTED: 'GitHub no longer lists this repository for the installation, so it cannot be selected.'
+  ASSET_NOT_LISTED: 'GitHub no longer lists this repository for the installation, so it cannot be selected.',
+  ASSET_CHANGED: 'The connection changed while GitHub was being asked, so nothing was recorded. Verify it again.'
 });
 
 export const SIGNED_OUT = 401;

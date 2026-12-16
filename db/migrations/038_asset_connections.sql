@@ -42,6 +42,10 @@ CREATE TABLE nv_asset_connections (
   -- Moves whenever what the connection grants could have changed: in-flight
   -- work that was admitted under an earlier epoch is fenced.
   epoch bigint NOT NULL CHECK (epoch >= 1),
+  -- Moves on every write to the connection. A verification asks GitHub
+  -- outside any transaction, so it records only if the revision it read is
+  -- still the connection's: a disconnect or an event in between wins.
+  revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
   proof_version integer NOT NULL CHECK (proof_version >= 0),
   verified_at timestamptz,
   verified_provider_user bigint CHECK (verified_provider_user > 0),

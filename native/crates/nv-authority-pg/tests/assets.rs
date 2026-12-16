@@ -76,6 +76,16 @@ fn seen(
 
 const READ_ONLY: &str = r#"{"contents": "read", "metadata": "read"}"#;
 
+/// The connection's revision now, as a verification reads it before asking GitHub.
+async fn revision(store: &AssetStore, who: &Account, connection: &str) -> Result<i64, Failure> {
+    Ok(store
+        .connection(&who.principal, &who.workspace, connection)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .revision)
+}
+
 fn fail<E: std::fmt::Debug>(error: E) -> Failure {
     format!("{error:?}").into()
 }
@@ -438,6 +448,7 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
         .record_verification(
             Some((&alice.principal, &alice.workspace)),
             &connection,
+            revision(&store, &alice, &connection).await?,
             &issuer,
             verified(),
             CORRELATION,
@@ -462,7 +473,14 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
         None,
     );
     store
-        .record_verification(None, &connection, &issuer, wider, CORRELATION)
+        .record_verification(
+            None,
+            &connection,
+            revision(&store, &alice, &connection).await?,
+            &issuer,
+            wider,
+            CORRELATION,
+        )
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -489,6 +507,7 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
         .record_verification(
             None,
             &connection,
+            revision(&store, &alice, &connection).await?,
             &issuer,
             seen(
                 ConnectionState::Verified,
@@ -546,6 +565,160 @@ async fn an_installation_binds_one_workspace_and_its_epoch_fences_the_authority(
             .await?;
     owner.close().await?;
     assert!(decisions >= 7, "every decision is audited ({decisions})");
+    scratch.drop().await
+}
+
+/// A verification asks GitHub outside any transaction. What it saw is recorded
+/// only over the connection it read: after a fence, an event or a disconnect in
+/// between it is refused, and a revoked connection is never verified again,
+/// however the two interleave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_verification_never_restores_what_was_revoked_or_fenced() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let alice = account(&mut owner).await?;
+    owner.close().await?;
+    let issuer = issuer_id(APP);
+    let verified_for = |installation| {
+        let mut observed = seen(
+            ConnectionState::Verified,
+            "verified",
+            READ_ONLY,
+            Some(&[101]),
+        );
+        observed.installation_id = installation;
+        observed
+    };
+    let state = |connection: String| {
+        let (store, alice) = (store.clone(), alice.clone());
+        async move {
+            let facts = store
+                .connection(&alice.principal, &alice.workspace, &connection)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            Ok::<_, Failure>(facts.state)
+        }
+    };
+    let connection = store
+        .bind(
+            &alice.principal,
+            &alice.workspace,
+            &issuer,
+            verified_for(INSTALLATION),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+
+    // Read, then fenced before the answer lands: refused, the fence stands.
+    let read = revision(&store, &alice, &connection).await?;
+    store
+        .fence(None, &connection, "installation_unreachable", CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        store
+            .record_verification(
+                None,
+                &connection,
+                read,
+                &issuer,
+                verified_for(INSTALLATION),
+                CORRELATION
+            )
+            .await,
+        Ok(Err(Refused::Changed))
+    );
+    assert_eq!(state(connection.clone()).await?, ConnectionState::Stale);
+    // Read again, nothing in between: recorded.
+    let read = revision(&store, &alice, &connection).await?;
+    store
+        .record_verification(
+            None,
+            &connection,
+            read,
+            &issuer,
+            verified_for(INSTALLATION),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(state(connection.clone()).await?, ConnectionState::Verified);
+    // Read, then disconnected: the revoked connection stays revoked.
+    let read = revision(&store, &alice, &connection).await?;
+    store
+        .disconnect(&alice.principal, &alice.workspace, &connection, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        store
+            .record_verification(
+                None,
+                &connection,
+                read,
+                &issuer,
+                verified_for(INSTALLATION),
+                CORRELATION
+            )
+            .await,
+        Ok(Err(Refused::Unknown))
+    );
+    assert_eq!(state(connection.clone()).await?, ConnectionState::Revoked);
+
+    // A verification and a disconnect at once, many times over: every
+    // connection ends revoked, and no authority under it is live.
+    for round in 0..12_u64 {
+        let installation = 100 + round;
+        let connection = store
+            .bind(
+                &alice.principal,
+                &alice.workspace,
+                &issuer,
+                verified_for(installation),
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let read = revision(&store, &alice, &connection).await?;
+        let (verifying, ending) = tokio::join!(
+            store.record_verification(
+                None,
+                &connection,
+                read,
+                &issuer,
+                verified_for(installation),
+                CORRELATION
+            ),
+            store.disconnect(&alice.principal, &alice.workspace, &connection, CORRELATION),
+        );
+        assert!(
+            verifying.is_ok() && matches!(ending, Ok(Ok(()))),
+            "round {round}"
+        );
+        assert_eq!(
+            state(connection.clone()).await?,
+            ConnectionState::Revoked,
+            "round {round}"
+        );
+    }
+    let mut owner = scratch.owner().await?;
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_grants g
+           JOIN nv_asset_repositories r ON r.asset_id = g.asset_id
+           JOIN nv_asset_connections n ON n.connection_id = r.connection_id
+          WHERE g.state = 'verified' AND n.state = 'revoked'",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(live, 0, "no live authority under a revoked connection");
     scratch.drop().await
 }
 

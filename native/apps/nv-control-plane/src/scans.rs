@@ -187,6 +187,7 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
                             .record_verification(
                                 Some((&who.principal, &who.workspace)),
                                 &connection.connection_id,
+                                connection.revision,
                                 &assets.issuer,
                                 seen,
                                 &correlation,

@@ -128,6 +128,8 @@ pub enum Refused {
     ProofStale,
     /// The provider no longer lists the repository.
     NotListed,
+    /// The connection changed while GitHub was asked: ask again.
+    Changed,
 }
 
 impl Refused {
@@ -141,6 +143,7 @@ impl Refused {
             Self::NotVerified => "connection_not_verified",
             Self::ProofStale => "proof_stale",
             Self::NotListed => "repository_not_listed",
+            Self::Changed => "connection_changed",
         }
     }
 }
@@ -235,6 +238,9 @@ pub struct ConnectionFacts {
     pub installation_id: u64,
     pub account_id: u64,
     pub state: ConnectionState,
+    /// The connection's revision when it was read: what a verification
+    /// started from, and must still find when it records.
+    pub revision: i64,
 }
 
 /// An asset's authority with what acting on it needs.
@@ -564,7 +570,7 @@ impl AssetStore {
             Box::pin(async move {
                 let existing: Option<(String, i64)> = sqlx::query_as(
                     "SELECT connection_id::text, account_id FROM nv_asset_connections
-                      WHERE workspace_id = $1::uuid AND issuer_id = $2 AND installation_id = $3 AND state <> 'revoked'",
+                      WHERE workspace_id = $1::uuid AND issuer_id = $2 AND installation_id = $3 AND state <> 'revoked' FOR UPDATE",
                 )
                 .bind(&w)
                 .bind(&i)
@@ -693,6 +699,7 @@ impl AssetStore {
         &self,
         actor: Option<(&str, &str)>,
         connection_id: &str,
+        expected_revision: i64,
         issuer: &str,
         seen: Observation,
         correlation: &str,
@@ -709,18 +716,52 @@ impl AssetStore {
         );
         self.transact(scope, move |c| {
             Box::pin(async move {
-                let workspace: Option<String> = sqlx::query_scalar(
-                    "SELECT workspace_id::text FROM nv_asset_connections WHERE connection_id = $1::uuid AND state <> 'revoked'",
+                // Locked, so a disconnect or an event waits for this record or
+                // lands first; either way the revision says whether what GitHub
+                // answered is still about the connection as it now stands.
+                let current: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT workspace_id::text, revision FROM nv_asset_connections
+                      WHERE connection_id = $1::uuid AND state <> 'revoked' FOR UPDATE",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *c)
                 .await?;
-                let Some(workspace) = workspace else {
+                let Some((workspace, revision)) = current else {
                     return Ok(Err(Refused::Unknown));
                 };
+                if revision != expected_revision {
+                    audit(
+                        c,
+                        Some(&workspace),
+                        "verify",
+                        "deny",
+                        Refused::Changed.reason(),
+                        &k,
+                        who.as_deref(),
+                        Some(&id),
+                        None,
+                    )
+                    .await?;
+                    return Ok(Err(Refused::Changed));
+                }
                 observe(c, &workspace, &id, &i, &seen).await?;
-                let decision = if seen.state == ConnectionState::Verified { "allow" } else { "deny" };
-                audit(c, Some(&workspace), "verify", decision, seen.reason, &k, who.as_deref(), Some(&id), None).await?;
+                let decision = if seen.state == ConnectionState::Verified {
+                    "allow"
+                } else {
+                    "deny"
+                };
+                audit(
+                    c,
+                    Some(&workspace),
+                    "verify",
+                    decision,
+                    seen.reason,
+                    &k,
+                    who.as_deref(),
+                    Some(&id),
+                    None,
+                )
+                .await?;
                 Ok(Ok(()))
             })
         })
@@ -935,7 +976,7 @@ impl AssetStore {
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let ended = sqlx::query(
-                    "UPDATE nv_asset_connections SET state = 'revoked', reason = 'disconnected', epoch = epoch + 1, updated_at = now()
+                    "UPDATE nv_asset_connections SET state = 'revoked', reason = 'disconnected', epoch = epoch + 1, revision = revision + 1, updated_at = now()
                       WHERE workspace_id = $1::uuid AND connection_id = $2::uuid AND state <> 'revoked'",
                 )
                 .bind(&w)
@@ -979,7 +1020,7 @@ impl AssetStore {
         self.transact(scope, move |c| {
             Box::pin(async move {
                 let workspace: Option<String> = sqlx::query_scalar(
-                    "UPDATE nv_asset_connections SET state = 'stale', reason = $2, epoch = epoch + 1, updated_at = now()
+                    "UPDATE nv_asset_connections SET state = 'stale', reason = $2, epoch = epoch + 1, revision = revision + 1, updated_at = now()
                       WHERE connection_id = $1::uuid AND state <> 'revoked' RETURNING workspace_id::text",
                 )
                 .bind(&id)
@@ -1099,7 +1140,7 @@ impl AssetStore {
                 let connection: String = row.try_get("connection_id")?;
                 let workspace: String = row.try_get("workspace_id")?;
                 if let Some((state, reason)) = effect.state {
-                    sqlx::query("UPDATE nv_asset_connections SET state = $2, reason = $3, updated_at = now() WHERE connection_id = $1::uuid")
+                    sqlx::query("UPDATE nv_asset_connections SET state = $2, reason = $3, revision = revision + 1, updated_at = now() WHERE connection_id = $1::uuid")
                         .bind(&connection)
                         .bind(state.as_str())
                         .bind(reason)
@@ -1107,7 +1148,7 @@ impl AssetStore {
                         .await?;
                 }
                 if effect.fence {
-                    sqlx::query("UPDATE nv_asset_connections SET epoch = epoch + 1, updated_at = now() WHERE connection_id = $1::uuid")
+                    sqlx::query("UPDATE nv_asset_connections SET epoch = epoch + 1, revision = revision + 1, updated_at = now() WHERE connection_id = $1::uuid")
                         .bind(&connection)
                         .execute(&mut *c)
                         .await?;
@@ -1177,7 +1218,7 @@ async fn connection_facts(
     id: &str,
 ) -> Result<Result<ConnectionFacts, Refused>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT connection_id::text, workspace_id::text, installation_id, account_id, state FROM nv_asset_connections
+        "SELECT connection_id::text, workspace_id::text, installation_id, account_id, state, revision FROM nv_asset_connections
           WHERE connection_id = $1::uuid AND ($2::uuid IS NULL OR workspace_id = $2::uuid)",
     )
     .bind(id)
@@ -1195,6 +1236,7 @@ async fn connection_facts(
         account_id: id_u64(&row, "account_id")?,
         state: ConnectionState::from_text(&state)
             .ok_or_else(|| sqlx::Error::Decode("a connection state".into()))?,
+        revision: row.try_get("revision")?,
     }))
 }
 
@@ -1254,7 +1296,7 @@ async fn observe(
                 account_kind = CASE WHEN $9 OR n.state = 'pending' THEN $4 ELSE n.account_kind END,
                 repository_selection = CASE WHEN $9 OR n.state = 'pending' THEN $5 ELSE n.repository_selection END,
                 permissions = CASE WHEN $9 OR n.state = 'pending' THEN $6::jsonb ELSE n.permissions END,
-                state = $7, reason = $8, proof_version = n.proof_version + 1,
+                state = $7, reason = $8, proof_version = n.proof_version + 1, revision = n.revision + 1,
                 verified_at = CASE WHEN $9 THEN now() ELSE n.verified_at END,
                 verified_provider_user = COALESCE($10, n.verified_provider_user),
                 epoch = n.epoch + CASE WHEN n.state = 'pending' THEN 0

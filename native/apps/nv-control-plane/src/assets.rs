@@ -210,6 +210,11 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "ASSET_NOT_VERIFIED",
             "The connection is not verified.",
         ),
+        Refused::Changed => (
+            StatusCode::CONFLICT,
+            "ASSET_CHANGED",
+            "The connection changed while GitHub was asked. Verify it again.",
+        ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,
             "ASSET_PROOF_STALE",
@@ -847,6 +852,7 @@ async fn verify(
         .record_verification(
             Some((&who.principal, &who.workspace)),
             &connection_id,
+            facts.revision,
             &assets.issuer,
             seen,
             &correlation,
@@ -1111,7 +1117,14 @@ async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
     {
         let _ = assets
             .store
-            .record_verification(None, connection_id, &assets.issuer, seen, correlation)
+            .record_verification(
+                None,
+                connection_id,
+                facts.revision,
+                &assets.issuer,
+                seen,
+                correlation,
+            )
             .await;
     }
 }

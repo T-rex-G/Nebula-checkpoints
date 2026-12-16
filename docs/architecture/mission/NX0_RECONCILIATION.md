@@ -545,30 +545,56 @@ A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here
 ### 12.5 Limitations
 
 - GitHub's live behaviour, a hosted worker and throughput are not shown.
-- On a staging deployment the access boundary (ADR-103) stands in front of `/integrations/github/webhook`, so GitHub's deliveries cannot reach it there. A missed delivery is caught by the day-long proof.
 - Maintenance mode does not close the webhook route: deliveries only narrow an authority, and refusing them would keep a revoked one alive until its proof expires.
 - In a workspace with more members, only the selecting owner holds the repository's authority (`GranteeMismatch` for others) until membership roles exist.
 - Organization installations are refused until a proof of the user's organization role exists; only installations on the user's own account connect.
 - A large repository can end `failed` on its budget rather than be partly published.
+- A worker stopped mid-scan publishes nothing; the scan returns to the queue when its 60 s lease lapses, until its three attempts are spent.
 
 ### 12.6 Owner checklist
 
-1. Review the draft PR. Merging, deployment and cutover are the owner's.
-2. Before any live verification, register a development GitHub App yourself (nothing here registers one):
-   - Permissions: Repository **Contents: Read-only** and **Metadata: Read-only**, nothing else. Organization and account permissions: none.
-   - Installable on "Only select repositories"; installations on all repositories are held, not used.
-   - Setup URL `<origin>/api/assets/v1/connections/github/setup`; "Redirect on update" on. Callback URL `<origin>/api/assets/v1/connections/github/callback`. "Request user authorization (OAuth) during installation" off: the flow authorizes after setup, with PKCE.
-   - Webhook active, URL `<origin>/integrations/github/webhook`, with a secret; subscribe to **Repository**. GitHub sends `installation` and `installation_repositories` to every app without a subscription.
-3. Put the secrets in the deployment's secret store as mounted files, never in chat, Git, logs or arguments: the app's private key (`NV_GITHUB_PRIVATE_KEY_FILE`), the client secret (`NV_GITHUB_CLIENT_SECRET_FILE`), the webhook secret (`NV_GITHUB_WEBHOOK_SECRET_FILE`) and the worker secret, 32+ characters, given to both the plane and the worker (`NV_SCAN_WORKER_SECRET_FILE`). No PAT.
-4. Configuration: plane `NV_NATIVE_LISTEN` (loopback), `NV_NATIVE_AUTHORITY_DATABASE_URL`, `NV_NATIVE_ASSETS_DATABASE_URL`, `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`, `NV_GITHUB_CLIENT_ID`, `NV_PUBLIC_ORIGIN`; server `NV_NATIVE_ASSETS_URL`; worker `NV_SCAN_BROKER_URL`, `NV_SCAN_WORKER_NAME`.
-5. Provision the two roles on the target database, as its owner:
-   - `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
-   - reader: `CREATE ROLE <reader> LOGIN PASSWORD '<from the store>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
-   - writer, created the same way, then `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`, `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans TO <writer>;`, `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`, `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
-   - The plane refuses to start on any role that holds more.
-6. Gates before hosted use, none met here: TLS to the database with A6/A7 enforced; the staging webhook decision (12.5); G1b (real Clerk sign-in) and the real-device checks; B8.
-7. Live G2: one bounded verification on an owner-approved synthetic repository of your personal GitHub account (an organization's installation is refused), only after items 2–5 and your confirmation.
-8. Remove the GitHub-side webhooks made before retirement (11.7 item 8) when the GitHub profile retires.
+Exact against this branch. Secret values go into the deployment's secret store as mounted files only: never chat, Git, a PR, logs, artifacts, command lines or documentation. No PAT or owner token is needed.
+
+1. **Review** the draft PR. Merging, deployment and cutover are yours.
+2. **Register a development GitHub App** on your personal account (nothing here registers one):
+   - Repository permissions **Contents: Read-only** and **Metadata: Read-only**; nothing else; no organization or account permissions.
+   - Installable on **Only select repositories** (an all-repositories installation is held, never used).
+   - Setup URL `<origin>/api/assets/v1/connections/github/setup`, "Redirect on update" on. Callback URL `<origin>/api/assets/v1/connections/github/callback`. "Request user authorization (OAuth) during installation" **off**.
+   - Webhook active, URL `<origin>/integrations/github/webhook`, a secret set; subscribe to **Repository**.
+3. **Mount four secret files** (generate the two random ones on your own machine, e.g. `openssl rand -base64 48`):
+   - the app's private key → `NV_GITHUB_PRIVATE_KEY_FILE` (plane);
+   - the app's client secret → `NV_GITHUB_CLIENT_SECRET_FILE` (plane);
+   - the webhook secret, as entered in GitHub → `NV_GITHUB_WEBHOOK_SECRET_FILE` (plane);
+   - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
+4. **Database** (one PostgreSQL 16 or 17, the server's):
+   - Apply migrations 038 and 039 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
+   - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
+   - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
+   - Writer, created the same way, then:
+     - `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`
+     - `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO <writer>;`
+     - `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`
+     - `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
+   - Both addresses end `?sslmode=verify-full` (add `&sslrootcert=<mounted CA file>` for a private CA). The plane refuses any other mode for a database beyond its host, and refuses a role that holds more than its grants.
+5. **Configure the three processes** (12.7): server `NV_IDENTITY_PROVIDER=clerk`, `NV_NATIVE_ASSETS_URL=http://127.0.0.1:7810`; plane `NODE_ENV=production`, `NV_NATIVE_LISTEN=127.0.0.1:7810`, `NV_NATIVE_AUTHORITY_DATABASE_URL` (reader), `NV_NATIVE_ASSETS_DATABASE_URL` (writer), `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`, `NV_GITHUB_CLIENT_ID`, `NV_PUBLIC_ORIGIN=https://<origin>`, the four file variables, `NV_SCAN_RULESET_DIGEST=5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a` (Uranus 3.0.0's, from `apps/api/src/modules/uranus/domain/uranus-ruleset.ts` at the commit you deploy); worker `NV_SCAN_BROKER_URL=http://127.0.0.1:7810`, `NV_SCAN_WORKER_SECRET_FILE`, `NV_SCAN_WORKER_NAME`. Leave `NV_GITHUB_ALLOW_LOOPBACK_HTTP`, `NV_GITHUB_API_BASE` and `NV_GITHUB_WEB_BASE` unset.
+6. **Gates before hosted use**, none met here: A6/A7 on the hosted database; G1b (real Clerk sign-in) and the real-device checks; B8.
+7. **Live G2**: one bounded verification on an owner-approved synthetic repository of your personal account, only after items 2–5 and your confirmation.
+8. When the GitHub profile retires, remove the GitHub-side webhooks made before retirement (11.7 item 8).
+
+### 12.7 Development deployment
+
+One host, three processes, one database. Only the server listens beyond the host.
+
+| Process | Command | Listens | Reaches |
+|---|---|---|---|
+| Server | `node apps/api/src/main.ts` | the platform's port | the database (`DATABASE_URL`, normalised to `verify-full`); the plane on loopback |
+| Control plane | `target/release/nv-control-plane` (`cargo build --release --locked -p nv-control-plane`) | `127.0.0.1:7810` only; any other address refused | the database twice (reader, writer), `api.github.com` and `github.com` over rustls |
+| Scan worker | `node apps/api/src/modules/uranus/application/scan-worker.ts` | nothing | the broker on loopback only; never GitHub, a registry or the database |
+
+- **Database.** TLS `verify-full` on every connection beyond the host, in both runtimes. Four roles: the owner (migrations only), the server's runtime role (nothing on the native tables), the plane's reader and its writer (exactly 12.6 item 4, verified on every new connection, replaced every five minutes). Row security keys every native table on the request's workspace or the system scope.
+- **Ingress.** The browser reaches the plane only through the server's bridge (`/api/assets/v1/*`, `/api/code-security/v1/*`), which forwards the cookie, a correlation id and a scan request's `Idempotency-Key`. GitHub reaches `POST /integrations/github/webhook`: held to a per-sender rate, then relayed whole (1 MiB at most) for the plane's signature check. Where `NV_STAGING_ACCESS` is on, that POST alone passes the staging boundary (ADR-112 §6); everything else still needs a staging credential.
+- **Lifecycle.** Start the plane, then the server, then the worker. The plane refuses to start, with the reason and never a secret, on any misconfiguration: an unreadable address, a database without `verify-full`, a role with more than its grants, a missing file or variable, a ruleset pin that is not 64 hex. Health: `GET /healthz` on the plane (loopback) and on the server. Stop with SIGTERM: the plane and the server shut down gracefully, the worker finishes or abandons its current scan (12.5) and exits. A worker the broker will not run (another engine or ruleset) exits 1 and says so; a supervisor that restarts it will see the same refusal until the pin or the build matches.
+- **Credentials.** GitHub App key, client secret, webhook secret and worker secret are files the secret store mounts, read once at start; none is logged, passed on a command line, stored in the database or sent to the browser or the worker. Installation tokens are minted per repository with exactly `contents: read` and `metadata: read` and live in the plane's memory only.
 
 ## 13. Capabilities against the asset-centric architecture
 

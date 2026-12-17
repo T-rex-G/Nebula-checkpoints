@@ -6393,7 +6393,7 @@
       "area": "shared",
       "behaviour": "Severity and state shown with a shape, a word and a tint, never colour alone.",
       "legacy": "apps/web/src/styles/tokens.css:82",
-      "genesis": "apps/web/src/styles/workspace.css:232",
+      "genesis": "apps/web/src/styles/workspace.css:236",
       "status": "delivered",
       "value": "Critical and serious findings stand out without relying on colour vision.",
       "proof": "native/slice/vertical-slice.cjs runs axe on Findings, Reports and Overview"
@@ -6404,7 +6404,7 @@
       "area": "Uranus",
       "behaviour": "One finding opened: kind of evidence, trace steps with roles, reach, blocker and check, CWE and OWASP, subject.",
       "legacy": "apps/web/src/features/uranus/AuditFindings.tsx:332",
-      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:155",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:346",
       "status": "delivered",
       "value": "A reviewer sees why the engine reported the finding and what would confirm it.",
       "proof": "test/standing-model.test.js; the slice opens a finding and reads its evidence"
@@ -6612,7 +6612,7 @@
       "area": "shared",
       "behaviour": "Motion stops when the reader asks for reduced motion.",
       "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
-      "genesis": "apps/web/src/styles/workspace.css:282",
+      "genesis": "apps/web/src/styles/workspace.css:295",
       "status": "delivered",
       "value": "Readers sensitive to motion can use the workspace.",
       "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block"

@@ -87,6 +87,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* The caption: mono, widely tracked, in the tertiary text, which holds AA at 11px. Never on a heading, whose name is matched as written. */
 .ws-eyebrow,.ws-stat dt,.ws-nav-family,.ws-coverage-family,.ws-trace-role,.ws-caption{font-family:var(--font-mono);font-size:var(--font-size-2xs);
   font-weight:var(--font-weight-medium);letter-spacing:.12em;text-transform:uppercase;color:var(--text-tertiary)}
+/* A caption of its own is a paragraph: its block's gap spaces it, not the browser's margins. */
+.ws-caption{margin:0}
 /* Figures that sit in a column or change in place keep their width. */
 :is(.ws-stat dd,.ws-row-meta,.ws-activity-meta,.ws-chip,.ws-sev,.ws-split-legend){font-variant-numeric:tabular-nums}
 .ws-coverage{display:grid;gap:var(--space-4)}
@@ -154,6 +156,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-block{display:grid;gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
 .ws-block-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .ws-block-head .ws-row-meta{flex-basis:100%}
+/* Actions on what a block holds sit at the end of its heading's row, and wrap under it on a narrow screen. */
+.ws-block-head>.ws-actions{margin-left:auto}
 .ws-toolbar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3) var(--space-4)}
 .ws-toolbar .ws-text{flex:1 1 20rem}
 .ws-toolbar .ws-field{flex:1 1 16rem}
@@ -243,8 +247,15 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-textarea{min-height:5rem;padding:var(--space-2) var(--space-3);resize:vertical}
 .ws-finding-list{gap:2px}
 .ws-finding-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}
+/* A finding opened; brought into view below the bar along the top (57px), not under it. */
 .ws-detail{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);min-width:0;
-  --ws-ground:var(--surface-raised)}
+  scroll-margin-top:calc(57px + var(--space-4));--ws-ground:var(--surface-raised)}
+/* Words set apart under a caption: the fix on a tile's wash, never green; what would settle a lead dashed in the pending tone, not yet settled. */
+.ws-panel{display:grid;gap:var(--space-1);align-content:start;min-width:0;padding:var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-wash)}
+.ws-panel-pending{border-style:dashed;border-color:color-mix(in oklab,var(--status-pending) 42%,transparent);background:transparent}
+.ws-panels{display:grid;gap:var(--space-3)}
+@media (min-width:640px){.ws-panels{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}}
 .ws-evidence{display:grid;gap:var(--space-3);min-width:0}
 .ws-trace{margin:0;padding:0;list-style:none;display:grid;gap:0;counter-reset:step}
 .ws-trace-step{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-2) 0 var(--space-2) var(--space-6);
@@ -253,6 +264,8 @@ body[data-view="workspace"] .acct-shell{display:none}
   height:var(--space-6);display:grid;place-items:center;font-size:var(--font-size-2xs);color:var(--text-secondary);background:var(--surface-raised);
   border:1px solid var(--border-strong);border-radius:50%}
 .ws-trace-sink .ws-trace-role{color:var(--text-primary)}
+/* Where input is used: the step filled in the finding's severity tone, its number in the canvas colour, 5.3:1 or more in both themes. */
+.ws-trace-sink::before{background:var(--tone,var(--text-primary));border-color:var(--tone,var(--text-primary));color:var(--surface-canvas)}
 .ws-decide{display:grid;gap:var(--space-4)}
 .ws-form{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
 .ws-form .ws-field{flex:1 1 12rem}
@@ -285,4 +298,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   .ws-nav-link,.ws-row-button,.ws-toggle{transition:background-color var(--duration-fast) var(--ease),box-shadow var(--duration-fast) var(--ease),color var(--duration-fast) var(--ease)}
   /* A part of the split eases to its new share when a decision changes what is open; the first paint has nothing to move from, and the figures change at once. */
   .ws-split-part{transition:flex-grow var(--duration-slow) var(--ease)}
+  /* A finding opened rises into place, once for each finding: the detail is keyed by it, so a decision's reload does not replay it. */
+  .ws-detail{animation:ws-rise var(--duration-base) var(--ease) both}
+  @keyframes ws-rise{from{opacity:0;transform:translateY(6px)}}
 }

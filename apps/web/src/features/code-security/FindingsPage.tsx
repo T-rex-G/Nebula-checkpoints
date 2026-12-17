@@ -15,7 +15,7 @@ import type { ReactElement, ReactNode } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, motionAllowed, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
@@ -186,7 +186,20 @@ function FilterBar({ filters, setFilters, standing }: {
   );
 }
 
-/* How the finding was reached: the kind of reading, the flow step by step, the endpoint, and what would settle a lead. */
+/* Words set apart under a caption: the fix, or what would settle a lead. A pending panel is dashed: not yet settled. */
+function Panel({ caption, pending = false, children }: { readonly caption: string; readonly pending?: boolean; readonly children: ReactNode }): ReactElement {
+  return (
+    <div className={pending ? 'ws-panel ws-panel-pending' : 'ws-panel'}>
+      <p className="ws-caption">{caption}</p>
+      <p className="ws-text">{children}</p>
+    </div>
+  );
+}
+
+/*
+ * How the finding was reached: the kind of reading, the flow step by step (the step where input is used filled in
+ * the finding's severity tone), the endpoint, and what would settle a lead.
+ */
 function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement {
   const { evidence } = finding;
   if (!evidence) return <p className="ws-text ws-muted">This finding was published before evidence was kept: only its rule, place and words are known.</p>;
@@ -195,7 +208,7 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
     <div className="ws-evidence">
       <p className="ws-text">{kindSentence(evidence.kind)}{evidence.origin ? ` Input: ${evidence.origin}.` : ''}</p>
       {evidence.trace.length ? (
-        <ol className="ws-trace" aria-label="Flow, from where input enters to where it is used">
+        <ol className="ws-trace" data-tone={finding.severity} aria-label="Flow, from where input enters to where it is used">
           {evidence.trace.map((step, at) => (
             <li key={`${step.path}:${step.line}:${at}`} className={`ws-trace-step ws-trace-${step.role}`}>
               <span className="ws-trace-role">{roleLabel(step.role)}</span>
@@ -206,28 +219,34 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
         </ol>
       ) : null}
       {evidence.traceTruncated ? <p className="ws-text ws-muted">The flow is longer than the steps kept here.</p> : null}
-      <dl className="ws-facts">
-        {evidence.reach ? (
-          <div className="ws-fact"><dt className="ws-fact-label">Reached from</dt>
-            <dd className="ws-fact-value"><span className="ws-mono">{evidence.reach.method} {evidence.reach.route ?? '(route not named)'}</span>
-              {' · '}{authLabel(evidence.reach.auth)}{evidence.reach.framework ? ` · ${evidence.reach.framework}` : ''}</dd></div>
-        ) : null}
-        {evidence.standards ? (
-          <div className="ws-fact"><dt className="ws-fact-label">Standards</dt>
-            <dd className="ws-fact-value">
-              {cwe ? <a className="ws-link" href={cwe} target="_blank" rel="noopener noreferrer">{evidence.standards.cwe}</a> : evidence.standards.cwe}
-              {evidence.standards.cweName ? ` ${evidence.standards.cweName}` : ''}
-              {evidence.standards.owasp ? ` · OWASP ${evidence.standards.owasp}${evidence.standards.owaspName ? ` ${evidence.standards.owaspName}` : ''}` : ''}
-              {evidence.standards.top25 ? ` · CWE Top 25 #${evidence.standards.top25}` : ''}
-            </dd></div>
-        ) : null}
-        {evidence.subject ? (
-          <div className="ws-fact"><dt className="ws-fact-label">About</dt>
-            <dd className="ws-fact-value">{Object.entries(evidence.subject).map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}</dd></div>
-        ) : null}
-        {evidence.blocker ? <div className="ws-fact"><dt className="ws-fact-label">Not yet confirmed</dt><dd className="ws-fact-value">{evidence.blocker}</dd></div> : null}
-        {evidence.check ? <div className="ws-fact"><dt className="ws-fact-label">To confirm</dt><dd className="ws-fact-value">{evidence.check}</dd></div> : null}
-      </dl>
+      {evidence.reach || evidence.standards || evidence.subject ? (
+        <dl className="ws-facts">
+          {evidence.reach ? (
+            <div className="ws-fact"><dt className="ws-fact-label">Reached from</dt>
+              <dd className="ws-fact-value"><span className="ws-mono">{evidence.reach.method} {evidence.reach.route ?? '(route not named)'}</span>
+                {' · '}{authLabel(evidence.reach.auth)}{evidence.reach.framework ? ` · ${evidence.reach.framework}` : ''}</dd></div>
+          ) : null}
+          {evidence.standards ? (
+            <div className="ws-fact"><dt className="ws-fact-label">Standards</dt>
+              <dd className="ws-fact-value">
+                {cwe ? <a className="ws-link" href={cwe} target="_blank" rel="noopener noreferrer">{evidence.standards.cwe}</a> : evidence.standards.cwe}
+                {evidence.standards.cweName ? ` ${evidence.standards.cweName}` : ''}
+                {evidence.standards.owasp ? ` · OWASP ${evidence.standards.owasp}${evidence.standards.owaspName ? ` ${evidence.standards.owaspName}` : ''}` : ''}
+                {evidence.standards.top25 ? ` · CWE Top 25 #${evidence.standards.top25}` : ''}
+              </dd></div>
+          ) : null}
+          {evidence.subject ? (
+            <div className="ws-fact"><dt className="ws-fact-label">About</dt>
+              <dd className="ws-fact-value">{Object.entries(evidence.subject).map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}</dd></div>
+          ) : null}
+        </dl>
+      ) : null}
+      {evidence.blocker || evidence.check ? (
+        <div className="ws-panels">
+          {evidence.blocker ? <Panel caption="Not yet confirmed" pending>{evidence.blocker}</Panel> : null}
+          {evidence.check ? <Panel caption="To confirm" pending>{evidence.check}</Panel> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -323,13 +342,14 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
 /* An acceptance past its last day: the finding is counted open again, and needs a decision. */
 const LAPSED_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 
+/* A finding opened. Its heading takes focus when it opens, so it is said; the fix and the identifiers are set apart. */
 function Detail({ finding, send, onDecided }: { readonly finding: Tracked; readonly send: Send; readonly onDecided: () => void }): ReactElement {
   const status = statusOf(finding);
   return (
-    <section className="ws-detail" aria-labelledby="wsFindingTitle">
+    <section className="ws-detail" id="wsFindingDetail" aria-labelledby="wsFindingTitle">
       <div className="ws-block-head">
         <SeverityMark severity={finding.severity} />
-        <h2 className="ws-section-title" id="wsFindingTitle">{finding.title}</h2>
+        <h2 className="ws-section-title" id="wsFindingTitle" tabIndex={-1}>{finding.title}</h2>
         <p className="ws-row-meta">
           <span className="ws-mono">{finding.fullName}</span><span aria-hidden="true"> · </span>
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span><span aria-hidden="true"> · </span>
@@ -338,14 +358,14 @@ function Detail({ finding, send, onDecided }: { readonly finding: Tracked; reado
         </p>
       </div>
       {finding.why ? <p className="ws-text">{finding.why}</p> : null}
-      {finding.fix ? <p className="ws-text"><strong>Fix.</strong> {finding.fix}</p> : null}
+      {finding.fix ? <Panel caption="Fix">{finding.fix}</Panel> : null}
       <dl className="ws-stats">
         <Stat label="Verdict">{verdictLabel(finding.verdict)}</Stat>
         <Stat label="Category">{categoryLabel(finding.category)}</Stat>
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
         <Stat label="Found in">{finding.occurrences} {finding.occurrences === 1 ? 'scan' : 'scans'}</Stat>
-        <Stat label="Commit"><span className="ws-mono">{shortCommit(finding.commit)}</span></Stat>
-        <Stat label="Rule"><span className="ws-mono">{finding.ruleId}</span></Stat>
+        <Stat label="Commit"><span className="ws-mono ws-id">{shortCommit(finding.commit)}</span></Stat>
+        <Stat label="Rule"><span className="ws-mono ws-id">{finding.ruleId}</span></Stat>
       </dl>
       <h3 className="ws-subtitle">How it was found</h3>
       <EvidenceView finding={finding} />
@@ -355,6 +375,10 @@ function Detail({ finding, send, onDecided }: { readonly finding: Tracked; reado
   );
 }
 
+/* New since the scan before: a fact about when it was first seen, not a verdict, so in ink. */
+const NEW_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
+
+/* A finding in the list: its severity edge, mark and title, a chip when it is new, then where it is and since when. */
 function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked; readonly selected: boolean; readonly onSelect: () => void }): ReactElement {
   const status = statusOf(finding);
   return (
@@ -363,12 +387,14 @@ function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />
           <span className="ws-row-title">{finding.title}</span>
+          {finding.trend === 'new' ? <StatusChip look={NEW_LOOK}>{trendLabel(finding.trend)}</StatusChip> : null}
         </span>
         <span className="ws-row-meta">
           <span className="ws-mono">{finding.fullName}</span><span aria-hidden="true"> · </span>
-          <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span><span aria-hidden="true"> · </span>
-          {trendLabel(finding.trend)}{status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
-          {finding.evidence?.standards ? <><span aria-hidden="true"> · </span>{finding.evidence.standards.cwe}</> : null}
+          <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
+          {finding.trend === 'new' ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
+          {status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
+          {finding.evidence?.standards ? <><span aria-hidden="true"> · </span><span className="ws-mono">{finding.evidence.standards.cwe}</span></> : null}
         </span>
       </button>
     </li>
@@ -380,6 +406,15 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
   const { standing, reload } = useStanding(send);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [selected, setSelected] = useState<string | null>(null);
+  /*
+   * A finding opened: its detail brought into view under the top bar, gliding only for a reader who allows motion,
+   * and its heading focused, so a screen reader says what opened. A decision reloads the list, not this.
+   */
+  useEffect(() => {
+    if (!selected) return;
+    document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() ? 'smooth' : 'auto' });
+    document.getElementById('wsFindingTitle')?.focus({ preventScroll: true });
+  }, [selected]);
   if (standing.kind === 'loading') return <Reading what="the workspace's findings" />;
   if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
   const { value } = standing;
@@ -408,10 +443,10 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
       <section className="ws-block" aria-labelledby="wsFindingsListTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
+          <Exports standing={value} findings={shown} label="Export the findings shown" />
           <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
         </div>
         <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
-        <Exports standing={value} findings={shown} label="Export the findings shown" />
         {shown.length ? (
           <ul className="ws-rows ws-finding-list">
             {shown.map(one => (
@@ -421,7 +456,8 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
           </ul>
         ) : <p className="ws-text ws-muted">No finding matches these filters.</p>}
       </section>
-      {current ? <Detail finding={current} send={send} onDecided={reload} /> : null}
+      {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
+      {current ? <Detail key={`${current.assetId}/${current.findingId}`} finding={current} send={send} onDecided={reload} /> : null}
     </>
   );
 }

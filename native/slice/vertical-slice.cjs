@@ -418,8 +418,36 @@ async function main() {
     await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
     const opened = await first.page.locator('#wsMain').innerText();
     assert(/A traced flow|A pattern|A fact the file states|An endpoint/.test(opened), `the evidence is said:\n${opened}`);
+    /* Opened, the finding's heading has focus, so it is said; it rose into place once, and nothing moves forever. */
+    const entered = await first.page.evaluate(() => ({
+      focused: document.activeElement && document.activeElement.id,
+      moving: document.getAnimations().map(one => ({ name: one.animationName || one.transitionProperty, iterations: one.effect.getComputedTiming().iterations }))
+    }));
+    assert.equal(entered.focused, 'wsFindingTitle', 'focus lands on the opened finding\'s heading');
+    assert(entered.moving.some(one => one.name === 'ws-rise') && entered.moving.every(one => Number.isFinite(one.iterations)), `the detail rises once, nothing repeats: ${JSON.stringify(entered)}`);
+    /* Contrast is read once nothing is half faded in. */
+    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
     await accessible(first.page, 'Findings');
     await shoot(first.page, 'findings');
+    /* Asked for reduced motion: closed and opened again, the finding still takes focus and nothing moves. */
+    await first.page.emulateMedia({ reducedMotion: 'reduce' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.locator('#wsFindingDetail').waitFor({ state: 'detached' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const still = await first.page.evaluate(() => ({ focused: document.activeElement && document.activeElement.id, moving: document.getAnimations().length }));
+    assert.deepEqual(still, { focused: 'wsFindingTitle', moving: 0 }, 'with reduced motion focus still moves, and nothing else does');
+    await first.page.emulateMedia({ reducedMotion: 'no-preference' });
+    /* The dark appearance, chosen at load from the colour scheme: the same page holds contrast there too. */
+    await first.page.emulateMedia({ colorScheme: 'dark' });
+    await first.page.goto('/workspace/findings');
+    assert.equal(await first.page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'the page loaded in its dark appearance');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+    await accessible(first.page, 'Findings, dark');
+    await shoot(first.page, 'findings-dark');
+    await first.page.emulateMedia({ colorScheme: 'light' });
     await first.page.goto('/workspace/reports');
     await first.page.getByRole('heading', { level: 2, name: 'Findings report' }).waitFor();
     await accessible(first.page, 'Reports');

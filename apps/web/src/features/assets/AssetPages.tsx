@@ -114,6 +114,14 @@ export function Outcome({ said }: { readonly said: string }): ReactElement {
   );
 }
 
+/*
+ * Whether the reader allows motion: neither the product's own switch nor the system asks for less. Asked each time it
+ * is used, so a change of either is followed at once.
+ */
+export function motionAllowed(): boolean {
+  return document.documentElement.dataset.motion !== 'off' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 /* ---- The status language: a word in ink, a glyph in its tone ----------------- */
 
 /* Each glyph on a 16-unit square, stroked, so two states differ by shape as well as by tone. */

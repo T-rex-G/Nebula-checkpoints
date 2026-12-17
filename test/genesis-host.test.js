@@ -29,5 +29,14 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
     await assert.rejects(main({ PORT: port }), /PORT/, `PORT ${JSON.stringify(port)} is refused`);
   }
   await assert.rejects(main({ PORT: '10000' }), /database roles/, 'the plane needs both its roles');
+  /* With no worker secret mounted, the host writes one to a private temporary directory: if that cannot be made, it refuses before starting anything. */
+  const tmp = process.env.TMPDIR;
+  process.env.TMPDIR = '/nonexistent-nv-host-tmp';
+  try {
+    await assert.rejects(main({ PORT: '10000', NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://b' }),
+      /ENOENT/, 'an unwritable temporary directory refuses the host');
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
+  }
   console.log('genesis host tests passed');
 })().catch(error => { console.error(error); process.exit(1); });

@@ -10,30 +10,16 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 
-import { Failed, Reading, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
-import { ACTIVITY_PATH, MAX_EVENTS, actorLabel, decisionLabel, onlyDecision, readActivity, reasonLabel, stageLabel } from './activity-model.ts';
+import { ACTIVITY_PATH, MAX_EVENTS, actorLabel, decisionLabel, decisionLook, onlyDecision, readActivity, reasonLabel, stageLabel } from './activity-model.ts';
 import type { Activity, Decision } from './activity-model.ts';
 
 const UNREADABLE = 'The activity could not be read, so none is shown.';
 
-/* A decision's mark: a shape for each, so the three differ without their tint. */
-const DECISION_SHAPES: Readonly<Record<Decision, string>> = Object.freeze({
-  allow: 'M3 8.5 6.5 12 13 4.5',
-  deny: 'M4 4l8 8M12 4l-8 8',
-  record: 'M4 8h8'
-});
-
-/* The status tone each decision's shape is drawn in; its word stays in ink. */
-const DECISION_TONES: Readonly<Record<Decision, 'good' | 'critical' | 'info'>> = Object.freeze({ allow: 'good', deny: 'critical', record: 'info' });
-
+/* A decision's mark: its word in ink, and a shape for each in its tone, so the three differ without their tone. */
 function DecisionMark({ decision }: { readonly decision: Decision }): ReactElement {
-  return (
-    <span className="ws-sev" data-tone={DECISION_TONES[decision]}>
-      <svg className="ws-sev-icon ws-act-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={DECISION_SHAPES[decision]} /></svg>
-      {decisionLabel(decision)}
-    </span>
-  );
+  return <StatusMark look={decisionLook(decision)}>{decisionLabel(decision)}</StatusMark>;
 }
 
 /*
@@ -92,7 +78,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
         {value.truncated ? `The newest ${MAX_EVENTS} records; older ones are kept but not shown.` : `${value.events.length} records, newest first.`}{' '}
         Read when this page was opened.
       </p>
-      {againFailed ? <p className="ws-notice" role="alert">{againFailed} The records below are from the earlier read.</p> : null}
+      {againFailed ? <Callout tone="critical" alert>{againFailed} The records below are from the earlier read.</Callout> : null}
       <div className="ws-filters">
         <div className="ws-field">
           <label className="ws-field-label" htmlFor={filterId}>Show</label>

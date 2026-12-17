@@ -176,6 +176,31 @@ export function proofText(connection: Connection): string | null {
     : 'Last verified more than a day ago. Verify it again before new work uses it.';
 }
 
+/* ---- Looks ------------------------------------------------------------------ */
+
+/*
+ * How a status is drawn beside its word: a tone, as the workspace's stylesheet
+ * names its tones (a severity's name is a tone's name), and a glyph, so that
+ * two states differ without their tone. The word is always said as well.
+ */
+export const TONES = Object.freeze(['critical', 'serious', 'warning', 'good', 'info', 'pending', 'neutral'] as const);
+export type Tone = (typeof TONES)[number];
+export const GLYPH_NAMES = Object.freeze(['check', 'cross', 'alert', 'stop', 'ring', 'dot', 'dash'] as const);
+export type Glyph = (typeof GLYPH_NAMES)[number];
+export interface Look { readonly tone: Tone; readonly glyph: Glyph }
+
+const CONNECTION_LOOKS: Readonly<Record<ConnectionState, Look>> = Object.freeze({
+  pending: { tone: 'pending', glyph: 'ring' },
+  verified: { tone: 'good', glyph: 'check' },
+  stale: { tone: 'serious', glyph: 'alert' },
+  revoked: { tone: 'neutral', glyph: 'dash' },
+  failed: { tone: 'critical', glyph: 'cross' }
+});
+
+/* Only a verified connection whose proof still stands is good: one verified more than a day ago needs a look, as a stale one does. */
+export const connectionLook = (connection: Connection): Look =>
+  (connection.state === 'verified' && !connection.proofFresh ? CONNECTION_LOOKS.stale : CONNECTION_LOOKS[connection.state]);
+
 /* What can be done to a connection here: nothing once it is disconnected. */
 export const canAct = (connection: Connection): boolean => connection.state !== 'revoked';
 

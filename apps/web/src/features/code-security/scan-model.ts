@@ -10,6 +10,7 @@
  * clean result. A finding's words are the rule's own and are only ever text.
  */
 import { isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
+import type { Look } from '../assets/assets-model.ts';
 
 export const SCANS_PATH = '/api/code-security/v1/scans';
 
@@ -232,6 +233,26 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
 
+/*
+ * A scan's state as it is drawn beside its word. A finished scan is neutral,
+ * not good: finishing says nothing about what it found or how much it read,
+ * which its coverage says.
+ */
+const SCAN_LOOKS: Readonly<Record<ScanState, Look>> = Object.freeze({
+  queued: { tone: 'pending', glyph: 'ring' },
+  running: { tone: 'info', glyph: 'dot' },
+  succeeded: { tone: 'neutral', glyph: 'check' },
+  failed: { tone: 'critical', glyph: 'cross' },
+  cancelled: { tone: 'neutral', glyph: 'dash' },
+  fenced: { tone: 'serious', glyph: 'stop' }
+});
+export const scanLook = (state: ScanState): Look => SCAN_LOOKS[state];
+
+const COMPLETE_LOOK: Look = Object.freeze({ tone: 'good', glyph: 'check' });
+const INCOMPLETE_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
+/* Coverage is good only when every eligible file was read; anything less needs a look. */
+export const coverageLook = (complete: boolean): Look => (complete ? COMPLETE_LOOK : INCOMPLETE_LOOK);
+
 /* Reasons that only repeat the state say nothing more; the rest in words, and one with no words here as recorded. */
 const ECHOES = new Set(['requested', 'queued', 'running', 'published', 'cancelled']);
 const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
@@ -253,10 +274,11 @@ export function scanReasonText(reason: string | null): string | null {
 /* A commit as it is shown, git's own short length; the full one stays available beside it. */
 const SHORT_COMMIT = 7;
 /* A size in the units a person reads: bytes, then KiB and MiB to one decimal. */
+const KIB = 1024;
 export function sizeText(bytes: number): string {
-  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
-  const kib = bytes / 1024;
-  return kib < 1024 ? `${kib.toFixed(1)} KiB` : `${(kib / 1024).toFixed(1)} MiB`;
+  if (bytes < KIB) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const kib = bytes / KIB;
+  return kib < KIB ? `${kib.toFixed(1)} KiB` : `${(kib / KIB).toFixed(1)} MiB`;
 }
 
 /* What the broker recorded, from its own numbers: what it released, what it was asked for and kept, and the findings it gave no text for. */
@@ -273,7 +295,9 @@ export function brokerLines(broker: BrokerRecord): readonly string[] {
   return lines;
 }
 
-export const shortDigest = (digest: string): string => digest.slice(0, 12);
+/* A digest as it is shown: enough of it to tell two apart; the full one stays available beside it. */
+const SHORT_DIGEST = 12;
+export const shortDigest = (digest: string): string => digest.slice(0, SHORT_DIGEST);
 
 export const shortCommit = (commit: string): string => commit.slice(0, SHORT_COMMIT);
 
@@ -333,7 +357,11 @@ const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object
   unsupported_entry: count => `${count} ${count === 1 ? 'entry' : 'entries'} of a kind the scanner does not read`
 });
 
-/* The limits the numbers do not already say, in words; one with no words here is shown as recorded. */
+/*
+ * The limits the numbers do not already say, in words; one with no words here is shown as recorded.
+ * SAID_BY_NUMBERS: "tree_truncated" and "skipped_budget" match; "findings_truncated" does not.
+ * https://regex101.com/?flavor=javascript&regex=%5E(tree_truncated%7Cunreadable_files%7Cskipped_.%2B)%24&testString=skipped_budget%0Afindings_truncated
+ */
 const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
 const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
@@ -386,6 +414,8 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const reasons = coverage.unreadable > 0 ? [...unread, `${coverage.unreadable} could not be read`] : unread;
   const truncated = 'GitHub cut the file listing short, so files that were never listed were not analysed.';
   const held = coverage.limits.includes('findings_truncated');
+  /* Where each headline stands below, so a fact said as the headline is not said again under it. */
+  const [NOT_FOLLOWED_AT, TRUNCATED_AT, HELD_AT] = [1, 2, 3] as const;
   const headlines: readonly (readonly [boolean, string])[] = [
     [missed > 0, `Incomplete: ${files(missed)} ${was(missed)} not analysed${reasons.length ? ` because ${joined(reasons)}` : ''}.`],
     [notFollowed !== null, `Incomplete: ${notFollowed ?? ''}`],
@@ -396,9 +426,9 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const at = headlines.findIndex(([applies]) => applies);
   const headline = headlines[at]?.[1] ?? '';
   const more = [
-    ...(notFollowed && at !== 1 ? [notFollowed] : []),
-    ...(coverage.treeTruncated && at !== 2 ? [truncated] : []),
-    ...limits.filter(line => !(held && at === 3 && line === limitText('findings_truncated')))
+    ...(notFollowed && at !== NOT_FOLLOWED_AT ? [notFollowed] : []),
+    ...(coverage.treeTruncated && at !== TRUNCATED_AT ? [truncated] : []),
+    ...limits.filter(line => !(held && at === HELD_AT && line === limitText('findings_truncated')))
   ];
   return { complete: false, headline, details: [counted, ...outside, ...more] };
 }

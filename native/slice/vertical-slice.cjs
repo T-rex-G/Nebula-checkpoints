@@ -363,6 +363,14 @@ async function main() {
     assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
     assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
     assert(/The broker released the text of \d+ of the \d+ files? listed at this commit/.test(shown), `the broker's own record is shown apart from the scanner's:\n${shown}`);
+    /* A state is a word in ink beside a glyph in its tone: finished is neutral, not a verdict; coverage says complete or not. */
+    const scanChip = first.page.locator('section[aria-labelledby="wsScanTitle"] .ws-chip[data-tone]');
+    assert.equal((await scanChip.innerText()).trim(), 'Finished', 'the scan\'s chip says it finished');
+    assert.equal(await scanChip.getAttribute('data-tone'), 'neutral', 'a finished scan is not drawn as a clean result');
+    assert.equal(await scanChip.locator('svg').count(), 1, 'the scan\'s chip has its glyph');
+    const coverageChip = first.page.locator('section[aria-labelledby="wsCoverageTitle"] .ws-chip[data-tone]');
+    assert(/^(Complete|Incomplete)$/.test((await coverageChip.innerText()).trim()), `the coverage chip says whether coverage is complete: ${await coverageChip.innerText()}`);
+    assert.equal(await coverageChip.locator('svg').count(), 1, 'the coverage chip has its glyph');
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
     const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });

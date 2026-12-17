@@ -136,6 +136,14 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   });
 });
 
+/* A tone map entry. Example: ".ws [data-tone="critical"]" reads "critical"; ".ws-chip[data-tone="pending"]" is not one. */
+const TONE_RULE = /^\.ws \[data-tone="([a-z]+)"\]$/;
+check('every tone a status can be drawn in has its place in the one tone map', () => {
+  const { TONES } = require('../apps/web/src/features/assets/assets-model.ts');
+  const mapped = new Set(topRules.filter(rule => rule.decl['--tone']).flatMap(rule => rule.selectors.map(tidy).map(one => TONE_RULE.exec(one)?.[1]).filter(Boolean)));
+  assert.deepEqual(TONES.filter(tone => !mapped.has(tone)), [], 'a tone the models name has no colour in the stylesheet');
+});
+
 process.exitCode = 1;
 checks.forEach(([name, run]) => {
   try { run(); } catch (error) { console.error(`FAIL ${name}`); throw error; }

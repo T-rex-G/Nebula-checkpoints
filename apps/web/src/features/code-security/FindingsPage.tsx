@@ -14,7 +14,8 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
-import { Failed, Outcome, Reading, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import type { Look } from '../assets/assets-model.ts';
+import { Callout, Failed, Outcome, Reading, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
@@ -33,7 +34,10 @@ function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonl
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
-    void send('GET', findingsPath()).then(answer => { if (live) setStanding(loaded(answer, readStanding, UNREADABLE)); });
+    void (async () => {
+      const answer = await send('GET', findingsPath());
+      if (live) setStanding(loaded(answer, readStanding, UNREADABLE));
+    })();
     return () => { live = false; };
   }, [send, attempt]);
   return { standing, reload: useCallback(() => setAttempt(n => n + 1), []) };
@@ -67,13 +71,15 @@ function download(name: string, type: string, text: string): void {
 }
 
 const stamp = (): string => dayAfter(new Date(), 0);
+/* Exports are written to be read by a person as well as a tool. */
+const JSON_INDENT = 2;
 
 /* The three exports of a set of findings, each a download named with the day it was taken. */
 function Exports({ standing, findings, label }: { readonly standing: Standing; readonly findings: readonly Tracked[]; readonly label: string }): ReactElement {
   return (
     <div className="ws-actions" role="group" aria-label={label}>
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
-        onClick={() => download(`nebulavisory-findings-${stamp()}.sarif`, 'application/sarif+json', `${JSON.stringify(toSarif(findings), null, 2)}\n`)}>
+        onClick={() => download(`nebulavisory-findings-${stamp()}.sarif`, 'application/sarif+json', `${JSON.stringify(toSarif(findings), null, JSON_INDENT)}\n`)}>
         SARIF
       </button>
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
@@ -82,7 +88,7 @@ function Exports({ standing, findings, label }: { readonly standing: Standing; r
       </button>
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
         onClick={() => download(`nebulavisory-findings-${stamp()}.json`, 'application/json',
-          `${JSON.stringify(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings), null, 2)}\n`)}>
+          `${JSON.stringify(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings), null, JSON_INDENT)}\n`)}>
         JSON evidence
       </button>
     </div>
@@ -218,7 +224,10 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
   const path = decisionsPath(finding.assetId, finding.findingId);
   useEffect(() => {
     let live = true;
-    void send('GET', path).then(answer => { if (live && answer && succeeded(answer)) setHistory(readDecisions(answer.body)); });
+    void (async () => {
+      const answer = await send('GET', path);
+      if (live && answer && succeeded(answer)) setHistory(readDecisions(answer.body));
+    })();
     return () => { live = false; };
   }, [send, path, decided]);
   const problem = decisionProblem(request, today);
@@ -282,6 +291,9 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
   );
 }
 
+/* An acceptance past its last day: the finding is counted open again, and needs a decision. */
+const LAPSED_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
+
 function Detail({ finding, send, onDecided }: { readonly finding: Tracked; readonly send: Send; readonly onDecided: () => void }): ReactElement {
   const status = statusOf(finding);
   return (
@@ -292,7 +304,8 @@ function Detail({ finding, send, onDecided }: { readonly finding: Tracked; reado
         <p className="ws-row-meta">
           <span className="ws-mono">{finding.fullName}</span><span aria-hidden="true"> · </span>
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span><span aria-hidden="true"> · </span>
-          {statusLabel(status)}{finding.disposition?.lapsed ? ' (acceptance lapsed)' : ''}
+          {statusLabel(status)}
+          {finding.disposition?.lapsed ? <>{' '}<StatusChip look={LAPSED_LOOK}>Acceptance lapsed</StatusChip></> : null}
         </p>
       </div>
       {finding.why ? <p className="ws-text">{finding.why}</p> : null}
@@ -360,7 +373,7 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
         <Posture standing={value} />
         <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>
         {value.trackedTruncated || value.resolvedTruncated ? (
-          <p className="ws-notice">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</p>
+          <Callout tone="serious">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</Callout>
         ) : null}
       </section>
       <section className="ws-block" aria-labelledby="wsFindingsListTitle">

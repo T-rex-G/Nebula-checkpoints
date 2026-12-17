@@ -8,6 +8,8 @@
  * page has no words for is shown as its code, spelt out, never hidden.
  */
 
+import type { Look } from '../assets/assets-model.ts';
+
 export const ACTIVITY_PATH = '/api/assets/v1/activity';
 
 export type Decision = 'allow' | 'deny' | 'record';
@@ -31,11 +33,14 @@ export interface Activity {
 
 const DECISIONS: ReadonlySet<string> = new Set(['allow', 'deny', 'record']);
 const ACTORS: ReadonlySet<string> = new Set(['you', 'member', 'service']);
-/* A stage or reason code as migration 038 checks it: "not_owner" matches; "Not-Owner" and "" do not. */
+/* A stage or reason code as migration 038 checks it: "not_owner" matches; "Not-Owner" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%5Ba-z0-9_%5D%7B0%2C63%7D%24&testString=not_owner%0ANot-Owner */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
-/* The plane's UTC instant: "2026-12-17T09:30:00Z" matches; "2026-12-17 09:30" does not. */
+/* The plane's UTC instant: "2026-12-17T09:30:00Z" matches; "2026-12-17 09:30" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-17T09%3A30%3A00Z%0A2026-12-17%2009%3A30 */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-/* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not. */
+/* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=0a1b2c3d-0000-4000-8000-000000000001%0Aabc */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME_MAX = 200;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
@@ -101,6 +106,14 @@ export const stageLabel = (stage: string): string => own(STAGES, stage) ?? stage
 export const reasonLabel = (reason: string): string => own(REASONS, reason) ?? reason.replaceAll('_', ' ');
 export const decisionLabel = (decision: Decision): string => DECISION_LABELS[decision];
 export const actorLabel = (actor: Actor): string => ACTOR_LABELS[actor];
+
+/* A decision as it is drawn beside its word: a shape for each, so the three differ without their tone. */
+const DECISION_LOOKS: Readonly<Record<Decision, Look>> = Object.freeze({
+  allow: { tone: 'good', glyph: 'check' },
+  deny: { tone: 'critical', glyph: 'cross' },
+  record: { tone: 'info', glyph: 'dash' }
+});
+export const decisionLook = (decision: Decision): Look => DECISION_LOOKS[decision];
 
 /* Events narrowed to one decision, or all of them. */
 export const onlyDecision = (events: readonly ActivityEvent[], decision: Decision | 'all'): readonly ActivityEvent[] =>

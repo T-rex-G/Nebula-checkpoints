@@ -30,7 +30,7 @@ import {
   NAVIGATION, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, coverage, documentTitle, explanation, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
-import { AssetsPage, IntegrationsPage } from '../features/assets/AssetPages.tsx';
+import { AssetsPage, Callout, IntegrationsPage } from '../features/assets/AssetPages.tsx';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, PostureCard, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import { ActivityPage } from '../features/activity/ActivityPage.tsx';
@@ -219,18 +219,18 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
   if (standing.kind === 'loading') return <p className="ws-text ws-status" role="status">Reading what this workspace can do…</p>;
   if (standing.kind === 'failed') {
     return (
-      <div className="ws-card ws-card-quiet" role="alert">
+      <Callout tone="critical" alert>
         <p className="ws-text">What this workspace can do could not be read, so nothing is shown as available.</p>
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-primary" onClick={retry}>Try again</button></div>
-      </div>
+      </Callout>
     );
   }
   if (standing.kind === 'incompatible') {
     return (
-      <div className="ws-card ws-card-quiet" role="alert">
+      <Callout tone="critical" alert>
         <p className="ws-text">This page is out of date: {PRODUCT_NAME} has changed since it loaded. Reload to use the current version.</p>
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-primary" onClick={() => window.location.reload()}>Reload</button></div>
-      </div>
+      </Callout>
     );
   }
   const { contract } = standing;

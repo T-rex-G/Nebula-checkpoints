@@ -13,11 +13,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
-import { Badge, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, StatusChip, StatusMark, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { SeverityMark } from './FindingsPage.tsx';
 import {
-  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageStatement, ineligibleLine, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
-  brokerLines, resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
+  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, ineligibleLine, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans,
+  readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -39,11 +40,6 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
       <code className="ws-mono">{commit}</code>
     </details>
   );
-}
-
-/* A scan's state as a badge: quiet while it runs or once it finished, stronger when it ended without a result. */
-function ScanBadge({ state }: { readonly state: ScanState }): ReactElement {
-  return <Badge tone={state === 'failed' || state === 'fenced' ? 'strong' : 'quiet'}>{stateLabel(state)}</Badge>;
 }
 
 function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
@@ -79,7 +75,7 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
       <section className="ws-block" aria-labelledby="wsScanTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
-          <ScanBadge state={scan.state} />
+          <StatusChip look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusChip>
         </div>
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
@@ -106,13 +102,13 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
             </div>
           </>
         ) : null}
-        {cancelError ? <p className="ws-text ws-error" role="alert">{cancelError}</p> : null}
+        {cancelError ? <Callout tone="critical" alert>{cancelError}</Callout> : null}
       </section>
       {statement ? (
         <section className="ws-block" aria-labelledby="wsCoverageTitle">
           <div className="ws-block-head">
             <h2 className="ws-section-title" id="wsCoverageTitle">Coverage</h2>
-            <Badge tone={statement.complete ? 'quiet' : 'strong'}>{statement.complete ? 'Complete' : 'Incomplete'}</Badge>
+            <StatusChip look={coverageLook(statement.complete)}>{statement.complete ? 'Complete' : 'Incomplete'}</StatusChip>
           </div>
           <p className="ws-text">{statement.headline}</p>
           <h3 className="ws-subtitle">As the scanner reports</h3>
@@ -149,7 +145,7 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
           {groups.map(group => (
             <section className="ws-group" key={group.severity} aria-labelledby={`wsSeverity-${group.severity}`}>
               <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>
-                {group.label} <Badge tone={group.severity === 'critical' ? 'ink' : group.severity === 'serious' ? 'strong' : 'quiet'}>{group.findings.length}</Badge>
+                {group.label} <SeverityMark severity={group.severity}>{group.findings.length}</SeverityMark>
               </h3>
               <ul className="ws-rows">{group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} />)}</ul>
             </section>
@@ -298,7 +294,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           </button>
         </div>
         <p className="ws-text ws-muted">A scan reads the repository at one commit, through the service, and changes nothing in it.</p>
-        {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
+        {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       <section className="ws-block" aria-labelledby="wsScansTitle">
         <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
@@ -310,7 +306,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
             {scans.loaded.value.map(scan => (
               <li key={scan.scanId}>
                 <button type="button" className="ws-row-button ws-scan-row" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
-                  <span className="ws-row-title">{stateLabel(scan.state)}</span>
+                  <span className="ws-row-title"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark></span>
                   <span className="ws-row-meta">Requested <When at={scan.requestedAt} /></span>
                   <span className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'}</span>
                   <span className="ws-row-meta">{scan.findingCount === null ? '—' : `${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`}</span>

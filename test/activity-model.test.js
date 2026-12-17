@@ -8,7 +8,7 @@
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -65,5 +65,9 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
   assert.deepEqual(onlyDecision(events, 'deny').map(item => item.reason), ['not_owner']);
   assert.deepEqual(onlyDecision([], 'deny'), []);
 }
+
+/* How a decision is drawn beside its word: a refusal is critical, an allowance good, a record only information; each its own shape. */
+assert.deepEqual(['deny', 'allow', 'record'].map(decision => decisionLook(decision).tone), ['critical', 'good', 'info']);
+assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(decision).glyph)).size, 3, 'the three differ without their tone');
 
 console.log('activity model tests passed');

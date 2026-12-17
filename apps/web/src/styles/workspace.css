@@ -121,6 +121,19 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws [data-tone="pending"]{--tone:var(--status-pending)}
 /* Neutral is a state with nothing to warn of: ink, and a fainter edge and wash than a status. */
 .ws [data-tone="neutral"]{--tone:var(--text-primary);--status-edge:16%;--status-wash:3%}
+/* A state in a chip: its word in ink, its glyph, edge and wash in its tone. Pending is also dashed, so it holds in greyscale and forced colours. */
+.ws-chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;max-width:100%;padding:2px var(--space-2) 2px 6px;
+  border:1px solid color-mix(in oklab,var(--tone) var(--status-edge),transparent);border-radius:var(--radius-full);
+  background:color-mix(in oklab,var(--tone) var(--status-wash),transparent);color:var(--text-primary);font-size:var(--font-size-xs);
+  font-weight:var(--font-weight-medium);line-height:1.2;overflow-wrap:anywhere}
+.ws-chip[data-tone="pending"]{border-style:dashed}
+/* A glyph is stroked in its tone, which holds 3:1 against the ground in both themes; it is never read. */
+.ws-tone-icon{width:13px;height:13px;flex:none;fill:none;stroke:var(--tone,currentColor);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* Something to act on: edged and washed in its tone, its glyph beside the words. A plain notice is an outcome, in ink. */
+.ws-notice[data-tone]{display:flex;gap:var(--space-2);align-items:flex-start;border-color:color-mix(in oklab,var(--tone) var(--status-edge),transparent);
+  border-left:2px solid var(--tone);background:color-mix(in oklab,var(--tone) var(--status-wash),transparent)}
+.ws-notice>.ws-tone-icon{margin-top:var(--space-1)}
+.ws-notice-body{display:grid;gap:var(--space-2);min-width:0}
 
 /* -- Assets, Integrations and Code Security ---------------------------------------- */
 /* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
@@ -144,15 +157,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-toolbar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3) var(--space-4)}
 .ws-toolbar .ws-text{flex:1 1 20rem}
 .ws-toolbar .ws-field{flex:1 1 16rem}
-
-/* State in one word, by weight rather than colour: quiet when all is well, stronger when it needs a look, ink when it is grave. */
-.ws-badge{display:inline-flex;align-items:center;gap:6px;padding:0 var(--space-2);min-height:22px;border:1px solid var(--border-default);
-  border-radius:var(--radius-full);font-size:var(--font-size-xs);line-height:1;color:var(--text-secondary);white-space:nowrap}
-.ws-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45}
-.ws-badge-strong{color:var(--text-primary);border-color:var(--border-strong);font-weight:var(--font-weight-medium)}
-.ws-badge-strong::before{opacity:1}
-.ws-badge-ink{color:var(--ink-contrast);background:var(--ink);border-color:var(--ink);font-weight:var(--font-weight-medium)}
-.ws-badge-ink::before{background:var(--ink-contrast);opacity:1}
 
 /* A compact table: hairline rows, the action at the row's end, as wide as the page. Two columns, so it fits a phone without scrolling. */
 .ws-table{width:100%;border-collapse:collapse;font-size:var(--font-size-sm)}
@@ -185,7 +189,6 @@ body[data-view="workspace"] .acct-shell{display:none}
   border-radius:var(--radius-full);background:var(--tone,var(--border-control))}
 .ws-scan-row{display:grid;gap:2px var(--space-4)}
 @media (min-width:640px){.ws-scan-row{grid-template-columns:8rem minmax(0,1fr) 6rem 6rem;align-items:center}}
-.ws-error{font-weight:var(--font-weight-medium)}
 .ws-summary{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
 .ws-subtitle{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
 .ws-group{display:grid;gap:var(--space-2)}
@@ -254,7 +257,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-activity-item:first-child{border-top:0}
 .ws-activity-deny{border-left-color:var(--status-critical)}
 .ws-activity-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary);overflow-wrap:anywhere}
-.ws-act-icon{fill:none;stroke:var(--tone,currentColor);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
 /* -- The keyboard ------------------------------------------------------------------- */
 /* One ring for whatever takes focus in the workspace; a field is focused on its own edge instead, and the page's heading a little further out. */

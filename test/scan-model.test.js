@@ -188,4 +188,21 @@ for (const one of incomplete) {
 }
 assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())].join(' '), /score|grade|secure|safe/i, 'no score, nothing beyond what was read');
 
+/* How a state is drawn beside its word: every state has a look of its own, and finishing is not a verdict. */
+{
+  const { scanLook, coverageLook } = model;
+  const { TONES, GLYPH_NAMES } = require('../apps/web/src/features/assets/assets-model.ts');
+  for (const state of SCAN_STATES) {
+    const look = scanLook(state);
+    assert.ok(TONES.includes(look.tone) && GLYPH_NAMES.includes(look.glyph), `${state} is drawn in a known tone and glyph: ${JSON.stringify(look)}`);
+  }
+  assert.equal(new Set(SCAN_STATES.map(state => `${scanLook(state).tone}/${scanLook(state).glyph}`)).size, SCAN_STATES.length, 'no two states look the same');
+  assert.notEqual(scanLook('succeeded').tone, 'good', 'a finished scan is not a clean result');
+  assert.equal(scanLook('succeeded').tone, 'neutral');
+  assert.equal(scanLook('failed').tone, 'critical');
+  assert.equal(scanLook('queued').tone, 'pending');
+  assert.deepEqual(coverageLook(true), { tone: 'good', glyph: 'check' });
+  assert.deepEqual(coverageLook(false), { tone: 'serious', glyph: 'alert' }, 'incomplete coverage needs a look');
+}
+
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

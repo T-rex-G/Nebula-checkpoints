@@ -31,6 +31,12 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:26.15.0-bookworm-slim
 ENV NODE_ENV=production
+# The slim image installs ca-certificates only to fetch Node, then purges it.
+# The control plane verifies its databases (sslmode=verify-full) and GitHub
+# against the platform's roots (rustls-native-certs), so the store is put back.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=web --chown=node:node /app /app
 COPY --from=native --chown=node:node /build/target/release/nv-control-plane /app/bin/nv-control-plane

@@ -19,7 +19,7 @@ and that every tracked top-level area, server module and native crate is named.
 | Tooling | `scripts/`, `src/`, `ci/` | Build, release, qualification and CI tooling (CommonJS); three `src/` modules are server run time (below) | the server's modules through their index | `test/module-boundaries.test.js`, `test/package-contract.test.js` |
 | Tests | `test/` | Unit, server, PostgreSQL, browser and integration programs | anything | `scripts/run-unit-tests.js`, `test/package-contract.test.js` |
 | Records | `docs/`, `README.md`, `CHANGELOG.md`, `WORK_CONTINUITY.json`, `PUBLIC_ALPHA_PROVENANCE.json` | Current truth, decisions, history and qualification records | none | `test/documentation-architecture.test.js` |
-| Configuration | `config/`, `staging/`, `.github/`, `render.yaml` | Capability documents, hosted rules, CI and deployment description | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
+| Configuration | `config/`, `staging/`, `.github/`, `render.yaml`, `deploy/`, `.dockerignore` | Capability documents, hosted rules, CI and deployment description; the single-host development image | none | `test/repository-codeowners.test.js`, `test/public-alpha-workflow-contract.test.js` |
 
 The root also holds the manifests and tool settings (`package.json`,
 `package-lock.json`, `tsconfig.base.json`, `jsconfig.json`, `eslint.config.js`,

@@ -58,5 +58,12 @@ function record(fixture) {
   }));
 }
 
-if (require.main === module) process.stdout.write(`${JSON.stringify(record(readFixture()), null, 2)}\n`);
+if (require.main === module) {
+  try {
+    process.stdout.write(`${JSON.stringify(record(readFixture()), null, 2)}\n`);
+  } catch (error) {
+    process.stderr.write(`The recall record could not be made from ${FIXTURE}: ${error.message}\n`);
+    process.exitCode = 1;
+  }
+}
 module.exports = { SETS, judge, readFixture, record, score };

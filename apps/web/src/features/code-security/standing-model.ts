@@ -215,7 +215,8 @@ export const authLabel = (auth: string): string => AUTH_LABELS[auth] ?? auth;
 
 /* A CWE's page at MITRE, or null when the id is not one. */
 export function cweUrl(cwe: string): string | null {
-  /* A CWE id: matches "CWE-89", refuses "CWE89" and "CWE-123456". */
+  /* A CWE id: matches "CWE-89", refuses "CWE89" and "CWE-123456".
+     https://regex101.com/?flavor=javascript&regex=%5ECWE-%28%5Cd%7B1%2C5%7D%29%24&testString=CWE-89%0ACWE89%0ACWE-123456 */
   const number = /^CWE-(\d{1,5})$/.exec(cwe)?.[1];
   return number ? `https://cwe.mitre.org/data/definitions/${number}.html` : null;
 }
@@ -232,7 +233,8 @@ export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', s
 
 /* The findings the filters let through, in the service's order (most severe first). */
 export function filterFindings(findings: readonly Tracked[], filters: Filters): readonly Tracked[] {
-  /* Words split on runs of white space: "sql  injection" is two words. */
+  /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
+     https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return findings.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
     && (filters.status === 'all' || statusOf(one) === filters.status)
@@ -283,12 +285,25 @@ export function summarise(standing: Standing): Summary {
   };
 }
 
+export interface SplitPart { readonly severity: Severity; readonly count: number }
+
+/*
+ * What is open, split by severity, most severe first, with no part for a severity that has none: the parts sum to
+ * the open count, because every finding read has one of the three severities. Null when nothing is open, so a bar
+ * is never drawn for nothing.
+ */
+export function severitySplit(summary: Summary): readonly SplitPart[] | null {
+  if (summary.open === 0) return null;
+  return SEVERITIES.map(severity => ({ severity, count: summary.openBySeverity[severity] })).filter(part => part.count > 0);
+}
+
 /* ---- Decisions ------------------------------------------------------------------- */
 
 export const REASON_MAX = 1000;
 export const ACCEPT_MAX_DAYS = 366;
 const DAY_MS = 86_400_000;
-/* A day as the plane takes it: matches "2027-01-31", refuses "2027-1-31". */
+/* A day as the plane takes it: matches "2027-01-31", refuses "2027-1-31".
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7D%24&testString=2027-01-31%0A2027-1-31 */
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_LENGTH = 'YYYY-MM-DD'.length;
 export const dayAfter = (today: Date, days: number): string => new Date(today.getTime() + days * DAY_MS).toISOString().slice(0, DAY_LENGTH);
@@ -299,9 +314,12 @@ export interface DecisionRequest {
   readonly expiresOn: string;
 }
 
-/* A reason as it is sent: one paragraph, every run of white space (line breaks included) a single space. */
+/* A reason as it is sent: one paragraph, every run of white space (line breaks included) a single space:
+   "two\n  lines" is sent as "two lines"; "one" has no run to collapse.
+   https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=two%0A%20%20lines%0Aone&flags=gu */
 export const reasonOf = (request: DecisionRequest): string => request.reason.replace(/\s+/gu, ' ').trim();
-/* Control characters (Unicode category Cc), which the plane refuses in a reason: "a\u0007b" holds one; "a b" holds none. */
+/* Control characters (Unicode category Cc), which the plane refuses in a reason: "a\u0007b" holds one; "a b" holds none.
+   https://regex101.com/?flavor=javascript&regex=%5Cp%7BCc%7D&testString=a%07b%0Aa%20b&flags=u */
 const CONTROL = /\p{Cc}/u;
 const REASON_BYTES = new TextEncoder();
 
@@ -405,9 +423,11 @@ export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
 /* A spreadsheet cell: quoted, and a leading formula character neutralised so a spreadsheet does not run it. */
 function cell(value: unknown): string {
   const text = value === null || value === undefined ? '' : String(value);
-  /* A cell a spreadsheet would run: matches "=SUM(A1)" and "@cmd", refuses "SUM". */
+  /* A cell a spreadsheet would run: matches "=SUM(A1)" and "@cmd", refuses "SUM".
+     https://regex101.com/?flavor=javascript&regex=%5E%5B%3D%2B%5C-%40%5Ct%5Cr%5D&testString=%3DSUM%28A1%29%0A%40cmd%0ASUM */
   const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
-  /* Every double quote, doubled inside the quoted cell: 'say "hi"' becomes 'say ""hi""'. */
+  /* Every double quote, doubled inside the quoted cell: 'say "hi"' becomes 'say ""hi""'; 'say hi' holds none.
+     https://regex101.com/?flavor=javascript&regex=%22&testString=say%20%22hi%22%0Asay%20hi&flags=g */
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

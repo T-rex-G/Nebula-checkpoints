@@ -174,13 +174,23 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-cell-stack{display:grid;gap:2px;min-width:0}
 .ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
 
-/* Facts in one grid joined by hairlines: the rule between two cells is the grid's own ground showing through a 1px gap. */
-.ws-stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(8.5rem,100%),1fr));gap:1px;background:var(--border-subtle);
+/* Facts in one band joined by hairlines: the rule between two cells is the band's own ground showing through a 1px gap.
+   Facts of a full row are as wide as each other; the last of a row grows to take the rest of it, so no empty cell shows the rule's colour. */
+.ws-stats{margin:0;display:flex;flex-wrap:wrap;gap:1px;background:var(--border-subtle);
   border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden}
-.ws-stat{display:grid;gap:2px;align-content:start;min-width:0;padding:var(--space-2) var(--space-3);background:var(--ws-ground)}
-/* The last fact takes the rest of its row, so no empty cell shows the rule's colour. */
-.ws-stat:last-child{grid-column:auto/-1}
+.ws-stat{flex:1 1 8.5rem;display:grid;gap:2px;align-content:start;min-width:0;padding:var(--space-2) var(--space-3);background:var(--ws-ground)}
 .ws-stat dd{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+/* What a fact is out of, or since when, under it. */
+.ws-stat .ws-stat-detail{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary)}
+/* Facts as tiles: the figure large and in ink, never tinted, what it is out of under it; two columns in a phone's card at 320px. */
+.ws-tiles .ws-stat{flex-basis:7.5rem}
+.ws-tiles .ws-stat>dd:first-of-type{font-family:var(--font-display);font-size:var(--font-size-3xl);font-weight:var(--font-weight-semibold);line-height:1.1;letter-spacing:-.02em}
+@media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
+/* What is open, split by severity: each part as wide as its share and no wider, so a small share is not overstated. The legend says the figures. */
+.ws-split-block{display:grid;gap:var(--space-2);min-width:0}
+.ws-split{display:flex;gap:2px;height:8px;border-radius:var(--radius-full);overflow:hidden;background:var(--chart-track)}
+.ws-split-part{flex:0 1 0;background:var(--tone)}
+.ws-split-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
 
 /* A finding: a rule at its edge in its severity's tone, its words beside it. One edge, drawn the same for a listed finding and a row. */
 .ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle)}
@@ -273,4 +283,6 @@ body[data-view="workspace"] .acct-shell{display:none}
   .ws-btn{transition:background-color var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease)}
   /* Selection is a ring drawn as a shadow over an edge already there, so a change of state moves nothing. */
   .ws-nav-link,.ws-row-button,.ws-toggle{transition:background-color var(--duration-fast) var(--ease),box-shadow var(--duration-fast) var(--ease),color var(--duration-fast) var(--ease)}
+  /* A part of the split eases to its new share when a decision changes what is open; the first paint has nothing to move from, and the figures change at once. */
+  .ws-split-part{transition:flex-grow var(--duration-slow) var(--ease)}
 }

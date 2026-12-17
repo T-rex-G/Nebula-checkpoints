@@ -15,16 +15,16 @@ import type { ReactElement, ReactNode } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
 import type { Look } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
-  filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, statusLabel, statusOf, summarise, toCsv,
+  filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, toSarif, trendLabel
 } from './standing-model.ts';
-import type { Decision, DecisionRequest, DispositionState, Filters, Standing, Tracked } from './standing-model.ts';
+import type { Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
 
@@ -49,10 +49,10 @@ const SEVERITY_SHAPES: Readonly<Record<Severity, string>> = Object.freeze({
   serious: 'M8 2 14.5 13.5h-13z',
   warning: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z'
 });
-/* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). */
-export function SeverityMark({ severity, children }: { readonly severity: Severity; readonly children?: ReactNode }): ReactElement {
+/* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). A count of none recedes. */
+export function SeverityMark({ severity, zero = false, children }: { readonly severity: Severity; readonly zero?: boolean; readonly children?: ReactNode }): ReactElement {
   return (
-    <span className="ws-sev" data-tone={severity}>
+    <span className="ws-sev" data-tone={severity} data-zero={zero ? 'true' : undefined}>
       <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>
       {children ?? severityLabel(severity)}
     </span>
@@ -95,25 +95,54 @@ function Exports({ standing, findings, label }: { readonly standing: Standing; r
   );
 }
 
-function Stat({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
-  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd></div>;
+/*
+ * What is open, by severity: a bar to see the shares at a glance, and the legend that says them, the bar's whole
+ * text equivalent. Every severity is in the legend, a count of none receding; the bar has a part only for a
+ * severity that has some, each as wide as its share and no wider.
+ */
+function SeveritySplit({ summary }: { readonly summary: Summary }): ReactElement {
+  const caption = useId();
+  const parts = severitySplit(summary);
+  if (!parts) return <p className="ws-text ws-muted">Nothing is open, so there is nothing to split by severity.</p>;
+  return (
+    <div className="ws-split-block">
+      <p className="ws-caption" id={caption}>Open findings by severity</p>
+      <div className="ws-split" aria-hidden="true">
+        {parts.map(part => <span key={part.severity} className="ws-split-part" data-tone={part.severity} style={{ flexGrow: part.count }} />)}
+      </div>
+      <ul className="ws-split-legend" aria-labelledby={caption}>
+        {SEVERITIES.map(severity => {
+          const count = summary.openBySeverity[severity];
+          return (
+            <li key={severity}>
+              <SeverityMark severity={severity} zero={count === 0}><b>{count}</b> {severityLabel(severity).toLowerCase()} of {summary.open} open</SeverityMark>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
-/* The numbers a reader starts from, each out of what it counts. */
+/* The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity. */
 function Posture({ standing }: { readonly standing: Standing }): ReactElement {
   const summary = summarise(standing);
   const assets = `${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`;
+  /* Out of the findings the service returned: on the Findings page a callout says when that is not all of them. */
+  const tracked = `of ${standing.tracked.length} tracked`;
+  const lapsed = summary.lapsed ? `; ${summary.lapsed} lapsed, counted open` : '';
+  const notSeen = summary.notSeen ? `${summary.notSeen} more not seen by an incomplete scan` : null;
   return (
-    <dl className="ws-stats">
-      <Stat label="Open findings">{summary.open} <span className="ws-muted">in {assets} scanned</span></Stat>
-      {SEVERITIES.map(severity => (
-        <Stat key={severity} label={severityLabel(severity)}><SeverityMark severity={severity}>{summary.openBySeverity[severity]}</SeverityMark></Stat>
-      ))}
-      <Stat label="New since the scan before">{summary.newOpen}</Stat>
-      <Stat label="Accepted risk">{summary.accepted}{summary.lapsed ? <span className="ws-muted"> · {summary.lapsed} lapsed</span> : null}</Stat>
-      <Stat label="False positive">{summary.falsePositive}</Stat>
-      <Stat label="No longer found">{summary.resolved}{summary.notSeen ? <span className="ws-muted"> · {summary.notSeen} not seen</span> : null}</Stat>
-    </dl>
+    <>
+      <dl className="ws-stats ws-tiles">
+        <Stat label="Open findings" detail={`in ${assets} scanned`}>{summary.open}</Stat>
+        <Stat label="New since the scan before" detail={`of ${summary.open} open`}>{summary.newOpen}</Stat>
+        <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{summary.accepted}</Stat>
+        <Stat label="False positive" detail={tracked}>{summary.falsePositive}</Stat>
+        <Stat label="No longer found" detail={notSeen}>{summary.resolved}</Stat>
+      </dl>
+      <SeveritySplit summary={summary} />
+    </>
   );
 }
 

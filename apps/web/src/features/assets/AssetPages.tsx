@@ -99,6 +99,11 @@ export function Fact({ label, children }: { readonly label: string; readonly chi
   );
 }
 
+/* A fact in a grid of facts, and what it is out of or since when, if that is not already in its label. */
+export function Stat({ label, detail, children }: { readonly label: string; readonly detail?: ReactNode; readonly children: ReactNode }): ReactElement {
+  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd>{detail ? <dd className="ws-stat-detail">{detail}</dd> : null}</div>;
+}
+
 /* An outcome, said once to a screen reader and kept in view until the next. The region is there before anything is said in it. */
 export function Outcome({ said }: { readonly said: string }): ReactElement {
   return (

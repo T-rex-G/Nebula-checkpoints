@@ -70,6 +70,18 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false) =>
   assert.deepEqual({ ...summary, openBySeverity: { ...summary.openBySeverity } }, {
     assetsScanned: 2, open: 2, openBySeverity: { critical: 1, serious: 0, warning: 1 }, newOpen: 1, accepted: 1, falsePositive: 1, lapsed: 1, notSeen: 1, resolved: 1
   });
+  /* The split of what is open: most severe first, no part for a severity with none, and the parts make up the whole. */
+  const split = model.severitySplit(summary);
+  assert.deepEqual(split, [{ severity: 'critical', count: 1 }, { severity: 'warning', count: 1 }]);
+  assert.equal(split.reduce((sum, part) => sum + part.count, 0), summary.open, 'the parts sum to what is open');
+  assert.equal(model.severitySplit(model.summarise(model.readStanding(answer([])))), null, 'nothing open, no split');
+  const closed = model.summarise(model.readStanding(answer([finding({ disposition: decided('false_positive') })])));
+  assert.equal(closed.open, 0);
+  assert.equal(model.severitySplit(closed), null, 'nothing open is not a split of nothing, even with findings decided');
+  const many = model.summarise(model.readStanding(answer(['critical', 'serious', 'serious', 'warning', 'warning', 'warning']
+    .map((severity, at) => finding({ findingId: `m-${at}`, severity })))));
+  assert.deepEqual(model.severitySplit(many).map(part => [part.severity, part.count]), [['critical', 1], ['serious', 2], ['warning', 3]]);
+  assert.equal(model.severitySplit(many).reduce((sum, part) => sum + part.count, 0), many.open);
   const ids = filters => model.filterFindings(standing.tracked, { ...model.NO_FILTERS, ...filters }).map(one => one.findingId);
   assert.deepEqual(ids({}), ['a', 'c'], 'open by default');
   assert.deepEqual(ids({ status: 'all' }), ['a', 'b', 'c', 'd']);

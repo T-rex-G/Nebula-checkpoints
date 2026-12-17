@@ -10,10 +10,10 @@
  * Its outcome is said once in the page's live region.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, StatusChip, StatusMark, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
@@ -56,10 +56,6 @@ function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
       {finding.fix ? <p className="ws-text ws-muted">Fix: {finding.fix}</p> : null}
     </li>
   );
-}
-
-function Stat({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
-  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
 function ScanView({ detail, cancelling, cancelError, onCancel }: {

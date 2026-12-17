@@ -401,6 +401,18 @@ async function main() {
     await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
     const listed = await first.page.locator('#wsMain').innerText();
     assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
+    const posture = await first.page.evaluate(() => ({
+      tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
+      open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
+      parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim())
+    }));
+    assert.equal(posture.tiles, 5, `the posture is five tiles: ${JSON.stringify(posture)}`);
+    assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
+    assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
+    assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
     assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
     await first.page.locator('.ws-finding-row').first().click();
     await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();

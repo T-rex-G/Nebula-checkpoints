@@ -186,3 +186,42 @@ classes that claim more files, or more releases, than the broker recorded
 The broker's own counts stay beside these claims, unchanged. The difference
 is the one §12.5 draws: what the broker observed against what the engine
 claims.
+
+### 4.2 Findings across scans, and decisions (042)
+
+A finding keeps its identity from scan to scan: Uranus's fingerprint, which
+does not move with the commit. `GET /api/code-security/v1/findings` (for one
+asset with `?assetId=`) returns the findings of each asset's latest
+succeeded scan. Each one carries:
+
+- **First seen**: when the first scan that found it finished.
+- **Occurrences**: how many succeeded scans found it.
+- **Trend**: `new`, `persisting`, or `first_scan` when there is no earlier
+  scan.
+- **Disposition**: the owner's latest decision, if any.
+
+The response also lists what the previous scan held and the latest does not.
+Each such finding is marked with whether the latest scan's coverage was
+complete. A finding missing from an incomplete scan was only not seen. It is
+not reported as fixed. `assetsScanned` is the denominator for "found now".
+
+Decisions (`POST .../assets/{asset}/findings/{finding}/decisions`) are
+append-only, in `nv_code_finding_decisions`. There are three:
+
+- **Accepted risk**: lasts until a day after today and within a year, by
+  the database's clock. It lapses when that day ends.
+- **False positive.**
+- **Open again.**
+
+Each decision needs the owner's reason and an idempotency key. A retry with
+the same key returns the same decision. The same key on another finding is
+refused. Only a finding that the asset's succeeded scans found can be
+decided.
+
+The write runs inside the fence that admissions use (040): the owner check
+on entry, then the principal-standing lock, read after the insert. A
+suspension or removal that committed first refuses the write. One that comes
+later waits for it. Each decision also writes a `triage` row to the asset
+audit, which holds the disposition and never the reason text. The runtime
+role holds no privilege on the new table, and the asset store's role
+verifier lists it.

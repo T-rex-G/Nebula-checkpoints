@@ -17,6 +17,7 @@ use nv_authority::session::Instant;
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
+use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
     Admitted, Budget, Delivered, Evidence, Finding, Listing, Reserve, TraceStep, TreeFile, Verdict,
 };
@@ -1540,6 +1541,233 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             "publication_invalid"
         ),
         "complete over files none of which was released"
+    );
+
+    // Findings across scans (042). Two scans of alpha in turn: the second
+    // keeps one finding, finds a new one, and no longer holds the first,
+    // over coverage it says is incomplete.
+    let named = |id: &str, line: i32| Finding {
+        finding_id: id.to_owned(),
+        ..finding("a.js", Some(line))
+    };
+    for (key, found) in [
+        (
+            "trend-0001",
+            vec![named("trend-gone", 1), named("trend-kept", 2)],
+        ),
+        (
+            "trend-0002",
+            vec![named("trend-kept", 2), named("trend-new", 1)],
+        ),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        store
+            .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert!(
+            take(
+                scan.clone(),
+                lease.clone(),
+                a_sha.clone(),
+                Delivered::Text(6, 2)
+            )
+            .await?
+        );
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                RULESET,
+                found,
+                cover(3, 2, 1, 0, false),
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(verdict, Verdict::Go, "{key}");
+    }
+    let standing = store
+        .findings(&alice.principal, &alice.workspace, Some(&alpha))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let trend = |id: &str| {
+        standing
+            .tracked
+            .iter()
+            .find(|one| one.finding.finding_id == id)
+            .map(|one| (one.trend.clone(), one.occurrences))
+    };
+    assert_eq!(trend("trend-kept"), Some(("persisting".to_owned(), 2)));
+    assert_eq!(trend("trend-new"), Some(("new".to_owned(), 1)));
+    assert_eq!(trend("trend-gone"), None, "not found now");
+    let gone: Vec<(&str, bool)> = standing
+        .resolved
+        .iter()
+        .map(|one| (one.finding_id.as_str(), one.latest_complete))
+        .collect();
+    assert_eq!(
+        gone,
+        vec![("trend-gone", false)],
+        "not seen, over incomplete coverage: not fixed"
+    );
+    assert_eq!(standing.assets_scanned, 1);
+    let everywhere = store
+        .findings(&alice.principal, &alice.workspace, None)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        everywhere.tracked.len(),
+        standing.tracked.len(),
+        "beta has no succeeded scan"
+    );
+
+    // Decisions: the owner's, about a finding the asset's scans found.
+    let mut owner = scratch.owner().await?;
+    let day = |days: i32| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_char((clock_timestamp() AT TIME ZONE 'UTC')::date + $1, 'YYYY-MM-DD')",
+        )
+        .bind(days)
+    };
+    let (soon, today, far) = (
+        day(30).fetch_one(&mut owner).await?,
+        day(0).fetch_one(&mut owner).await?,
+        day(400).fetch_one(&mut owner).await?,
+    );
+    let bob = account(&mut owner).await?;
+    owner.close().await?;
+    let decide = |finding: &'static str,
+                  disposition: &'static str,
+                  expires: Option<String>,
+                  key: &'static str| {
+        let (store, alice, alpha) = (store.clone(), alice.clone(), alpha.clone());
+        async move {
+            store
+                .decide_finding(
+                    &alice.principal,
+                    &alice.workspace,
+                    Decide {
+                        asset_id: &alpha,
+                        finding_id: finding,
+                        disposition,
+                        reason: "Reviewed: behind the admin gateway.",
+                        expires_at: expires.as_deref(),
+                        idempotency_key: key,
+                    },
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    let accepted = decide(
+        "trend-kept",
+        "accepted_risk",
+        Some(soon.clone()),
+        "decide-0001",
+    )
+    .await?
+    .map_err(fail)?;
+    assert!(accepted.by_you && accepted.disposition == "accepted_risk");
+    assert!(
+        accepted
+            .expires_at
+            .as_deref()
+            .is_some_and(|at| at > soon.as_str()),
+        "it lapses when the day ends"
+    );
+    let again = decide(
+        "trend-kept",
+        "accepted_risk",
+        Some(soon.clone()),
+        "decide-0001",
+    )
+    .await?
+    .map_err(fail)?;
+    assert_eq!(
+        again.decision_id, accepted.decision_id,
+        "the same key is the same decision"
+    );
+    assert_eq!(
+        decide("trend-new", "false_positive", None, "decide-0001").await?,
+        Err(Refused::KeyReused)
+    );
+    assert_eq!(
+        decide("never-found", "false_positive", None, "decide-0002").await?,
+        Err(Refused::Unknown)
+    );
+    for (expires, key) in [(today, "decide-0003"), (far, "decide-0004")] {
+        assert_eq!(
+            decide("trend-kept", "accepted_risk", Some(expires), key).await?,
+            Err(Refused::OutOfRange)
+        );
+    }
+    decide("trend-new", "false_positive", None, "decide-0005")
+        .await?
+        .map_err(fail)?;
+    decide("trend-new", "open", None, "decide-0006")
+        .await?
+        .map_err(fail)?;
+    let history = store
+        .decisions(&alice.principal, &alice.workspace, &alpha, "trend-new")
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let said: Vec<&str> = history.iter().map(|one| one.disposition.as_str()).collect();
+    assert_eq!(said, vec!["open", "false_positive"], "newest first");
+    let standing = store
+        .findings(&alice.principal, &alice.workspace, Some(&alpha))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let state = |id: &str| {
+        standing
+            .tracked
+            .iter()
+            .find(|one| one.finding.finding_id == id)
+            .and_then(|one| one.disposition.as_ref())
+            .map(|now| (now.state.clone(), now.lapsed))
+    };
+    assert_eq!(
+        state("trend-kept"),
+        Some(("accepted_risk".to_owned(), false))
+    );
+    assert_eq!(
+        state("trend-new"),
+        Some(("open".to_owned(), false)),
+        "the latest decision stands"
+    );
+    // Another account, naming this workspace, decides and reads nothing.
+    let foreign = store
+        .decide_finding(
+            &bob.principal,
+            &alice.workspace,
+            Decide {
+                asset_id: &alpha,
+                finding_id: "trend-new",
+                disposition: "false_positive",
+                reason: "x",
+                expires_at: None,
+                idempotency_key: "decide-0007",
+            },
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert_eq!(foreign, Err(Refused::NotOwner));
+    assert_eq!(
+        store
+            .findings(&bob.principal, &alice.workspace, None)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::NotOwner)
     );
     scratch.drop().await
 }

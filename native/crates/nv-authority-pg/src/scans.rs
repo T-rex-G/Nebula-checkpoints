@@ -421,6 +421,26 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
     })
 }
 
+/// A finding read back: the columns of `nv_code_scan_findings`, its
+/// evidence read as text (sqlx is built without its JSON types, ADR-111 §7).
+pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
+    Ok(Finding {
+        finding_id: row.try_get("finding_id")?,
+        rule_id: row.try_get("rule_id")?,
+        category: row.try_get("category")?,
+        severity: row.try_get("severity")?,
+        verdict: row.try_get("verdict")?,
+        title: row.try_get("title")?,
+        why: row.try_get("why")?,
+        fix: row.try_get("fix")?,
+        path: row.try_get("path")?,
+        line: row.try_get("line")?,
+        evidence: row
+            .try_get::<Option<String>, _>("evidence")?
+            .and_then(|text| serde_json::from_str::<Evidence>(&text).ok()),
+    })
+}
+
 fn digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes())
@@ -654,23 +674,7 @@ impl AssetStore {
                 .fetch_all(&mut *c)
                 .await?
                 .iter()
-                .map(|row| {
-                    Ok(Finding {
-                        finding_id: row.try_get("finding_id")?,
-                        rule_id: row.try_get("rule_id")?,
-                        category: row.try_get("category")?,
-                        severity: row.try_get("severity")?,
-                        verdict: row.try_get("verdict")?,
-                        title: row.try_get("title")?,
-                        why: row.try_get("why")?,
-                        fix: row.try_get("fix")?,
-                        path: row.try_get("path")?,
-                        line: row.try_get("line")?,
-                        evidence: row
-                            .try_get::<Option<String>, _>("evidence")?
-                            .and_then(|text| serde_json::from_str::<Evidence>(&text).ok()),
-                    })
-                })
+                .map(finding_of)
                 .collect::<Result<Vec<_>, sqlx::Error>>()?;
                 Ok(Ok((scan, findings, coverage)))
             })
@@ -1224,7 +1228,7 @@ async fn hold_authority(
 /// takes the same lock exclusively (migration 040), so it either committed
 /// before this read or waits for this transaction. An advisory lock, not a
 /// row lock: this role reads the identity tables and may not lock their rows.
-async fn standing(
+pub(crate) async fn standing(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     principal: &str,

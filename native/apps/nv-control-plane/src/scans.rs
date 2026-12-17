@@ -27,6 +27,7 @@ use nv_authority::connection::{ScanFacts, ScanVerdict, judge_scan};
 use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
+use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
     Admitted, Budget, Delivered, Ending, Evidence, Finding, Listing, Reserve, Step, TreeFile,
     Verdict,
@@ -388,6 +389,171 @@ async fn read_scan(
         Ok(Ok((scan, findings, coverage))) => finish(
             Json(json!({ "scan": scan, "findings": findings, "coverage": coverage }))
                 .into_response(),
+            &correlation,
+        ),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// The workspace's findings as they stand, of every scanned asset or of
+/// the one `assetId` names: their history, trend and disposition.
+async fn list_findings(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    let asset = query.as_deref().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("assetId="))
+            .map(str::to_owned)
+    });
+    if asset.as_deref().is_some_and(|id| !is_lower_uuid(id)) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    match assets
+        .store
+        .findings(&who.principal, &who.workspace, asset.as_deref())
+        .await
+    {
+        Ok(Ok(standing)) => finish(Json(standing).into_response(), &correlation),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// A finding's identity as Uranus writes it: letters, digits, `_` and `-`.
+fn is_finding_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Every decision about one finding of one asset, newest first.
+async fn list_decisions(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path((asset_id, finding_id)): Path<(String, String)>,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    if !is_lower_uuid(&asset_id) || !is_finding_id(&finding_id) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    match assets
+        .store
+        .decisions(&who.principal, &who.workspace, &asset_id, &finding_id)
+        .await
+    {
+        Ok(Ok(decisions)) => finish(
+            Json(json!({ "decisions": decisions })).into_response(),
+            &correlation,
+        ),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// `YYYY-MM-DD`: the last day an accepted risk stands. The store holds it to
+/// a day after today and within a year.
+fn is_day(value: &str) -> bool {
+    value.len() == 10
+        && value.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
+/// An owner's decision about a finding: accepted as a risk until a day, a
+/// false positive, or open again, with the owner's reason. A retry with the
+/// same idempotency key is the same decision.
+async fn decide(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path((asset_id, finding_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    if !is_lower_uuid(&asset_id) || !is_finding_id(&finding_id) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    let invalid = |message: &'static str| {
+        refuse(
+            StatusCode::BAD_REQUEST,
+            "FINDING_DECISION_INVALID",
+            message,
+            &correlation,
+        )
+    };
+    let Ok(document) = serde_json::from_slice::<Value>(&body) else {
+        return invalid("The decision is malformed.");
+    };
+    let text = |key: &str| document.get(key).and_then(Value::as_str);
+    let Some(disposition) = text("disposition")
+        .filter(|state| matches!(*state, "open" | "accepted_risk" | "false_positive"))
+    else {
+        return invalid("Decide open, accepted risk or false positive.");
+    };
+    let Some(reason) = text("reason").map(str::trim).filter(|reason| {
+        (1..=1000).contains(&reason.len()) && !reason.chars().any(char::is_control)
+    }) else {
+        return invalid("Give a reason of up to 1000 characters.");
+    };
+    let expires = text("expiresOn");
+    match (disposition, expires) {
+        ("accepted_risk", Some(on)) if is_day(on) => {}
+        ("accepted_risk", _) => return invalid("An accepted risk needs the day it lapses."),
+        (_, Some(_)) => return invalid("Only an accepted risk lapses."),
+        _ => {}
+    }
+    let well_formed = |key: &str| {
+        (8..=128).contains(&key.len())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    };
+    let given = headers
+        .get("idempotency-key")
+        .map(|value| value.to_str().unwrap_or_default().to_owned())
+        .or_else(|| text("idempotencyKey").map(str::to_owned));
+    if given.as_deref().is_some_and(|key| !well_formed(key)) {
+        return invalid("The request's idempotency key is not well formed.");
+    }
+    let Some(key) = given.or_else(|| codec::random_value(24)) else {
+        return unavailable(&correlation);
+    };
+    let decision = Decide {
+        asset_id: &asset_id,
+        finding_id: &finding_id,
+        disposition,
+        reason,
+        expires_at: expires,
+        idempotency_key: &key,
+    };
+    match assets
+        .store
+        .decide_finding(&who.principal, &who.workspace, decision, &correlation)
+        .await
+    {
+        Ok(Ok(decision)) => finish(
+            (StatusCode::CREATED, Json(json!({ "decision": decision }))).into_response(),
             &correlation,
         ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
@@ -1123,6 +1289,13 @@ pub fn routes(assets: Assets) -> Router {
         .route(
             &format!("{PREFIX}/scans/{{scan_id}}/cancel"),
             post(cancel_scan),
+        )
+        .route(&format!("{PREFIX}/findings"), get(list_findings))
+        .route(
+            &format!("{PREFIX}/assets/{{asset_id}}/findings/{{finding_id}}/decisions"),
+            get(list_decisions)
+                .post(decide)
+                .layer(DefaultBodyLimit::max(8192)),
         );
     if assets.worker_digest.is_some() {
         router = router

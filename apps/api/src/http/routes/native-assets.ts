@@ -153,6 +153,9 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
   app.post('/api/code-security/v1/scans', relayJson);
   app.get('/api/code-security/v1/scans/:scanId', relay);
   app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
+  app.get('/api/code-security/v1/findings', relay);
+  app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
+  app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);
 }
 
 /*

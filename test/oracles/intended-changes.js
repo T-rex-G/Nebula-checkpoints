@@ -90,7 +90,8 @@ const INTENDED_CHANGES = Object.freeze({
       'GET /api/assets/v1/connections/github/callback', 'POST /api/assets/v1/connections/:connectionId/verify',
       'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/repositories/:assetId/select',
       'POST /api/assets/v1/repositories/:assetId/deselect', 'GET /api/code-security/v1/scans', 'POST /api/code-security/v1/scans',
-      'GET /api/code-security/v1/scans/:scanId', 'POST /api/code-security/v1/scans/:scanId/cancel', 'POST /integrations/github/webhook'
+      'GET /api/code-security/v1/scans/:scanId', 'POST /api/code-security/v1/scans/:scanId/cancel', 'GET /api/code-security/v1/findings',
+      'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /integrations/github/webhook'
     ].map(route => [route, Object.freeze({
       guards: Object.freeze([]), publicByPosition: route.endsWith('/webhook'), heldBy: 'test/native-assets-bridge.test.js',
       reason: 'A workspace owner connects GitHub, selects repositories and scans them; GitHub\'s signed deliveries narrow a connection ' +

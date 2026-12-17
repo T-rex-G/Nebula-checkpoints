@@ -60,7 +60,7 @@ const READER_GRANTS = ['GRANT SELECT ON nv_account_sessions, nv_identity_princip
 const WRITER_GRANTS = [
   'GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO',
   'GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO',
-  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO',
+  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions TO',
   'GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO'
 ];
 /* A synthetic repository Uranus finds a command injection in; no customer source. */
@@ -386,6 +386,30 @@ async function main() {
     assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
     const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
     assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
+    /* Findings as they stand (042): the first scan's, each one a first sighting; an owner's decision, kept and read back. */
+    const standing = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(standing.status, 200, JSON.stringify(standing.body));
+    assert(standing.body.tracked.length >= 1 && standing.body.tracked.every(one => one.trend === 'first_scan' && one.occurrences === 1),
+      `a first scan's findings are first sightings: ${JSON.stringify(standing.body.tracked.map(one => [one.trend, one.occurrences]))}`);
+    assert.equal(standing.body.assetsScanned, 1);
+    const target = standing.body.tracked[0];
+    const until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const decisionPath = `/api/code-security/v1/assets/${alpha[1]}/findings/${target.findingId}/decisions`;
+    const decided = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(decided.status, 201, JSON.stringify(decided.body));
+    assert.equal(decided.body.decision.byYou, true);
+    const retried = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(retried.body.decision.decisionId, decided.body.decision.decisionId, 'a retry is the same decision');
+    const refusedDecision = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, body: { disposition: 'accepted_risk', reason: 'no day' } });
+    assert.equal(refusedDecision.status, 400, 'an accepted risk needs the day it lapses');
+    const history = await ask(decisionPath, { cookie: owner.cookie });
+    assert.deepEqual(history.body.decisions.map(one => one.disposition), ['accepted_risk']);
+    const after = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(after.body.tracked.find(one => one.findingId === target.findingId).disposition.state, 'accepted_risk');
+    assert.notEqual((await ask(decisionPath, { method: 'POST', cookie: other.cookie, body: { disposition: 'false_positive', reason: 'not mine' } })).status, 201,
+      'another workspace cannot decide');
 
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);

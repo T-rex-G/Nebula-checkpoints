@@ -230,6 +230,11 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "SCAN_KEY_REUSED",
             "That request's key already names a scan of another repository.",
         ),
+        Refused::OutOfRange => (
+            StatusCode::BAD_REQUEST,
+            "FINDING_DECISION_INVALID",
+            "An accepted risk lapses on a day after today and within a year.",
+        ),
         Refused::AuthorityChanged => (
             StatusCode::CONFLICT,
             "SCAN_REFUSED",

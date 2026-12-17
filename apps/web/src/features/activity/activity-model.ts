@@ -1,0 +1,107 @@
+/*
+ * Activity: what the native control plane recorded in this workspace, newest first.
+ *
+ * Every connection, selection, admission, scan step and finding decision the plane takes is written to its asset
+ * audit in the same transaction as the change; GET /api/assets/v1/activity reads the newest of them back for the
+ * workspace's owner. An event names no person: it is the reader's own, another member's, or the service's (a
+ * provider delivery or a scan's own step). The words here say what each stage and decision means; a reason the
+ * page has no words for is shown as its code, spelt out, never hidden.
+ */
+
+export const ACTIVITY_PATH = '/api/assets/v1/activity';
+
+export type Decision = 'allow' | 'deny' | 'record';
+export type Actor = 'you' | 'member' | 'service';
+
+export interface ActivityEvent {
+  readonly at: string;
+  readonly stage: string;
+  readonly decision: Decision;
+  readonly reason: string;
+  readonly actor: Actor;
+  readonly assetId: string | null;
+  readonly fullName: string | null;
+  readonly scanId: string | null;
+}
+
+export interface Activity {
+  readonly events: readonly ActivityEvent[];
+  readonly truncated: boolean;
+}
+
+const DECISIONS: ReadonlySet<string> = new Set(['allow', 'deny', 'record']);
+const ACTORS: ReadonlySet<string> = new Set(['you', 'member', 'service']);
+/* A stage or reason code as migration 038 checks it: "not_owner" matches; "Not-Owner" and "" do not. */
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/* The plane's UTC instant: "2026-12-17T09:30:00Z" matches; "2026-12-17 09:30" does not. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+/* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not. */
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const NAME_MAX = 200;
+/* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
+export const MAX_EVENTS = 200;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+/* null stays null; a string that passes stays; anything else is undefined, which refuses the whole answer. */
+function optional(value: unknown, valid: (text: string) => boolean): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' && valid(value) ? value : undefined;
+}
+
+function readEvent(value: unknown): ActivityEvent | null {
+  if (!isRecord(value)) return null;
+  const { at, stage, decision, reason, actor } = value;
+  if (typeof at !== 'string' || !INSTANT.test(at)) return null;
+  if (typeof stage !== 'string' || !CODE.test(stage) || typeof reason !== 'string' || !CODE.test(reason)) return null;
+  if (typeof decision !== 'string' || !DECISIONS.has(decision) || typeof actor !== 'string' || !ACTORS.has(actor)) return null;
+  const assetId = optional(value.assetId, text => ID.test(text));
+  const scanId = optional(value.scanId, text => ID.test(text));
+  const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
+  if (assetId === undefined || scanId === undefined || fullName === undefined) return null;
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId });
+}
+
+/* The plane's answer, or null when any part of it is not what the plane sends. */
+export function readActivity(body: unknown): Activity | null {
+  if (!isRecord(body) || !Array.isArray(body.events) || typeof body.truncated !== 'boolean') return null;
+  if (body.events.length > MAX_EVENTS) return null;
+  const events = body.events.map(readEvent);
+  if (events.some(event => event === null)) return null;
+  return Object.freeze({ events: Object.freeze(events as ActivityEvent[]), truncated: body.truncated });
+}
+
+const STAGES: Readonly<Record<string, string>> = Object.freeze({
+  connect: 'Connection to GitHub',
+  verify: 'Connection checked',
+  disconnect: 'Connection removed',
+  webhook: 'GitHub delivery',
+  select: 'Repository added',
+  deselect: 'Repository removed',
+  admission: 'Scan requested',
+  scan: 'Scan',
+  triage: 'Finding decision'
+});
+const REASONS: Readonly<Record<string, string>> = Object.freeze({
+  verified: 'verified',
+  granted: 'granted',
+  deselected: 'removed by its owner',
+  disconnected: 'removed by its owner',
+  admitted: 'admitted',
+  not_owner: 'not the workspace owner',
+  unmatched: 'no connection matched',
+  open: 'reopened',
+  accepted_risk: 'accepted as a risk',
+  false_positive: 'marked a false positive'
+});
+const DECISION_LABELS: Readonly<Record<Decision, string>> = Object.freeze({ allow: 'Allowed', deny: 'Refused', record: 'Recorded' });
+const ACTOR_LABELS: Readonly<Record<Actor, string>> = Object.freeze({ you: 'You', member: 'Another member', service: 'The service' });
+
+const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => Object.hasOwn(table, key) ? table[key] : undefined;
+export const stageLabel = (stage: string): string => own(STAGES, stage) ?? stage.replaceAll('_', ' ');
+export const reasonLabel = (reason: string): string => own(REASONS, reason) ?? reason.replaceAll('_', ' ');
+export const decisionLabel = (decision: Decision): string => DECISION_LABELS[decision];
+export const actorLabel = (actor: Actor): string => ACTOR_LABELS[actor];
+
+/* Events narrowed to one decision, or all of them. */
+export const onlyDecision = (events: readonly ActivityEvent[], decision: Decision | 'all'): readonly ActivityEvent[] =>
+  decision === 'all' ? events : events.filter(event => event.decision === decision);

@@ -86,6 +86,7 @@ async function bridgeTo(target, deps = {}) {
 
 const ROUTES = [
   ['GET', '/api/assets/v1/overview'],
+  ['GET', '/api/assets/v1/activity'],
   ['POST', '/api/assets/v1/connections/github/start'],
   ['GET', '/api/assets/v1/connections/github/callback?state=abc_-1&code=xyz'],
   ['POST', `/api/assets/v1/connections/${ID}/verify`],

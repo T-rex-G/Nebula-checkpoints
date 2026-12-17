@@ -434,6 +434,29 @@ async function main() {
     assert.notEqual((await ask(decisionPath, { method: 'POST', cookie: other.cookie, body: { disposition: 'false_positive', reason: 'not mine' } })).status, 201,
       'another workspace cannot decide');
 
+    /* Activity: the plane's own record, newest first; the decision is the owner's, the scan's steps the service's, and no principal is named. */
+    const activity = await ask('/api/assets/v1/activity', { cookie: owner.cookie });
+    assert.equal(activity.status, 200, JSON.stringify(activity.body));
+    const triaged = activity.body.events.filter(one => one.stage === 'triage');
+    assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha'),
+      `the decision is the owner's own and names its repository: ${JSON.stringify(triaged)}`);
+    assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'fullName', 'reason', 'scanId', 'stage'];
+    assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
+      'an event carries exactly its eight fields: no principal, correlation or connection id leaves the plane');
+    const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
+    assert.equal(theirActivity.status, 200);
+    assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');
+    assert.equal((await ask('/api/assets/v1/activity')).status, 401, 'signed out, there is no activity to read');
+    await first.page.goto('/workspace/activity');
+    await first.page.getByRole('heading', { level: 2, name: 'Recorded activity' }).waitFor();
+    const recorded = await first.page.locator('#wsMain').innerText();
+    assert(recorded.includes('Finding decision: accepted as a risk') && recorded.includes('The service'), `the page says what happened and who:\n${recorded}`);
+    await first.page.getByLabel('Show').selectOption('deny');
+    await accessible(first.page, 'Activity');
+    await first.page.getByLabel('Show').selectOption('all');
+    await shoot(first.page, 'activity');
+
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);
     assert.notEqual((await ask(`/api/code-security/v1/scans/${scanId}`, { cookie: other.cookie })).status, 200, 'another workspace\'s scan is not found');

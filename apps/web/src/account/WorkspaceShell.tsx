@@ -33,6 +33,7 @@ import type { WorkspacePage } from './workspace-routes.ts';
 import { AssetsPage, IntegrationsPage } from '../features/assets/AssetPages.tsx';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 import { FindingsPage, PostureCard, ReportsPage } from '../features/code-security/FindingsPage.tsx';
+import { ActivityPage } from '../features/activity/ActivityPage.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
@@ -254,6 +255,7 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
   if (target.capability === 'security.code') return <CodeSecurityPage deps={deps} link={link} />;
   if (target.capability === 'workspace.findings') return <FindingsPage deps={deps} link={link} />;
   if (target.capability === 'workspace.reports') return <ReportsPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.activity') return <ActivityPage deps={deps} link={link} />;
   return <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
 }
 

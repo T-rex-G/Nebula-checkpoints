@@ -507,6 +507,21 @@ async fn overview(State(assets): State<Assets>, headers: HeaderMap) -> Response 
     }
 }
 
+/// The workspace's newest recorded decisions, for its owner: no principal,
+/// correlation, authority or connection id leaves the plane.
+async fn activity(State(assets): State<Assets>, headers: HeaderMap) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    match assets.store.activity(&who.principal, &who.workspace).await {
+        Ok(Ok(activity)) => finish(Json(activity).into_response(), &correlation),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
 async fn start(State(assets): State<Assets>, headers: HeaderMap) -> Response {
     let correlation = mint_correlation_id();
     let who = match caller(&assets, &headers, &correlation).await {
@@ -1174,6 +1189,7 @@ async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
 pub fn routes(assets: Assets) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/overview"), get(overview))
+        .route(&format!("{PREFIX}/activity"), get(activity))
         .route(&format!("{PREFIX}/connections/github/start"), post(start))
         .route(&format!("{PREFIX}/connections/github/setup"), get(setup))
         .route(

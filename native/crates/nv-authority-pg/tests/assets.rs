@@ -14,6 +14,7 @@ use nv_authority::asset::{
 };
 use nv_authority::connection::{ConnectionState, ProviderEvent, authority, effect, issuer_id};
 use nv_authority::session::Instant;
+use nv_authority_pg::activity::{MAX_EVENTS, TRIAGE, actor};
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
@@ -1768,6 +1769,134 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             .map_err(fail)?
             .err(),
         Some(Refused::NotOwner)
+    );
+
+    // Activity: the decisions just recorded read back newest first, as the
+    // owner's own, naming the repository; the worker's steps are the
+    // service's; another account reads nothing of this workspace.
+    let activity = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    assert!(!activity.truncated, "a few events are not truncated");
+    let triage: Vec<_> = activity
+        .events
+        .iter()
+        .filter(|event| event.stage == TRIAGE)
+        .collect();
+    assert!(!triage.is_empty(), "the decisions appear as activity");
+    assert!(
+        triage.iter().all(|event| event.actor == actor::YOU
+            && event.decision == "record"
+            && event.full_name.is_some()),
+        "each decision is the reader's own, recorded, and names its repository: {triage:?}"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .any(|event| event.actor == actor::SERVICE),
+        "the scan's own steps are the service's"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .all(|event| event.asset_id.is_some() || event.full_name.is_none()),
+        "no repository is named for an event without an asset"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .zip(activity.events.iter().skip(1))
+            .all(|(newer, older)| newer.at >= older.at),
+        "newest first"
+    );
+    assert_eq!(
+        store
+            .activity(&stranger.principal, &alice.workspace)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::NotOwner)
+    );
+    scratch.drop().await
+}
+
+/// Activity is bounded: a workspace with nothing recorded reads empty, one
+/// with exactly the bound reads all of it, and one past it reads the newest
+/// up to the bound and says older events were left out. Another workspace's
+/// rows never appear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activity_reads_the_newest_events_up_to_its_bound() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let quiet = account(&mut owner).await?;
+    let full = account(&mut owner).await?;
+    let over = account(&mut owner).await?;
+    for (workspace, count) in [
+        (&full.workspace, MAX_EVENTS),
+        (&over.workspace, MAX_EVENTS + 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+             SELECT gen_random_uuid(), $1::uuid, now() - make_interval(secs => g), 'connect', 'record', 'verified', 'bound-' || g
+               FROM generate_series(1, $2::bigint) g",
+        )
+        .bind(workspace)
+        .bind(count)
+        .execute(&mut owner)
+        .await?;
+    }
+    owner.close().await?;
+    let read = |account: &Account| {
+        let store = store.clone();
+        let (principal, workspace) = (account.principal.clone(), account.workspace.clone());
+        async move {
+            store
+                .activity(&principal, &workspace)
+                .await
+                .map_err(|error| format!("{error:?}"))?
+                .map_err(|refusal| format!("{refusal:?}"))
+        }
+    };
+    let none = read(&quiet).await?;
+    assert!(
+        none.events.is_empty() && !none.truncated,
+        "nothing recorded reads empty"
+    );
+    let exact = read(&full).await?;
+    assert_eq!(
+        exact.events.len(),
+        usize::try_from(MAX_EVENTS)?,
+        "exactly the bound is read whole"
+    );
+    assert!(!exact.truncated, "exactly the bound leaves nothing out");
+    let past = read(&over).await?;
+    assert_eq!(
+        past.events.len(),
+        usize::try_from(MAX_EVENTS)?,
+        "past the bound reads the bound"
+    );
+    assert!(
+        past.truncated,
+        "past the bound says older events were left out"
+    );
+    assert!(
+        past.events.iter().all(|event| event.actor == actor::SERVICE
+            && event.asset_id.is_none()
+            && event.full_name.is_none()),
+        "rows with no principal and no asset are the service's and name nothing"
+    );
+    assert!(
+        past.events
+            .iter()
+            .zip(past.events.iter().skip(1))
+            .all(|(newer, older)| newer.at >= older.at),
+        "newest first"
     );
     scratch.drop().await
 }

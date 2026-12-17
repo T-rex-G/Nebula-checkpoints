@@ -6632,18 +6632,12 @@
       "id": "interaction.activity",
       "kind": "interaction",
       "area": "Pulsar",
-      "behaviour": "What happened in the workspace: connections, scans, decisions and refusals, newest first.",
+      "behaviour": "What happened in the workspace: connections, repositories, scans and decisions, newest first, each the reader's own, another member's or the service's, with what was refused.",
       "legacy": "apps/api/src/modules/pulsar/http/activity-routes.ts:72",
-      "genesis": null,
-      "status": "deferred",
+      "genesis": "apps/web/src/features/activity/ActivityPage.tsx:60",
+      "status": "delivered",
       "value": "Answers what changed and who decided it.",
-      "proof": "none",
-      "prerequisite": {
-        "kind": "resource",
-        "what": "A scoped read of the asset audit through the plane; the rows exist (nv_asset_audit) but no route serves them yet.",
-        "fallback": "Each finding keeps its own decision history.",
-        "user_state": "Activity is not in the navigation."
-      }
+      "proof": "native test activity_reads_the_newest_events_up_to_its_bound and the decisions scenario; test/activity-model.test.js; the slice reads the API and the page, and checks another workspace reads none of it"
     }
   ]
 }

@@ -40,6 +40,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRow, PgSslMode};
 use sqlx::{Connection, Postgres, Row};
 
+pub mod activity;
 pub mod assets;
 pub mod findings;
 pub mod role;

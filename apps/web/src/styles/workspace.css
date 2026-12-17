@@ -235,3 +235,15 @@ body[data-view="workspace"] .acct-shell{display:none}
   outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
 @media (prefers-reduced-motion:reduce){.ws-btn{transition:none}}
+
+/* -- Activity (NX-6) -------------------------------------------------------------- */
+/* An outcome is a word and a shape; the tint only adds to them. */
+.ws-activity{list-style:none;margin:0;padding:0;display:grid}
+.ws-activity-item{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-3);border-top:1px solid var(--border-subtle);border-left:3px solid transparent;min-width:0}
+.ws-activity-item:first-child{border-top:0}
+.ws-activity-deny{border-left-color:var(--status-critical)}
+.ws-activity-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary);overflow-wrap:anywhere}
+.ws-act-icon{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ws-act-allow{color:var(--status-good)}
+.ws-act-deny{color:var(--status-critical)}
+.ws-act-record{color:var(--status-info)}

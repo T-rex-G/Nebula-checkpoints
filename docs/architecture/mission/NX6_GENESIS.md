@@ -352,3 +352,94 @@ a free plan stops there.
 | G1b: real Clerk sign-in on the dev host | A Clerk development instance and its keys, entered by the owner. |
 | A6/A7: a connection and a scan against a real repository | The owner registers a development GitHub App (read-only contents and metadata; webhooks to the dev host) and installs it on one test repository. |
 | B8: the hosted checklist | The two steps above. |
+
+## 6. Static benchmark: Juice Shop against an adjudicated expected set
+
+**Corpus.** OWASP Juice Shop at
+[`266448a`](https://github.com/juice-shop/juice-shop/tree/266448aba68cd8ba5915f526a128da4fa7bc3f9f)
+(MIT), the revision the Uranus 3.0 qualification already pins. The tree is
+read through the offline transport. No Juice Shop code is installed or run,
+and no hosted Juice Shop is contacted.
+
+**Expected set.** The set is in
+[`juice-shop-expected-set.json`](../../qualification/juice-shop-expected-set.json).
+Its base is every upstream `vuln-code-snippet vuln-line` marker outside
+`data/static/codefixes`: 40 marker lines. Each was adjudicated before the
+run, by whether the weakness shows in the code or configuration at that
+line. The engine's rules were not consulted. The result is 17 entries in
+scope, each with a CWE, and 6 groups out of scope, each with a reason.
+
+Out of scope:
+
+- guessable security answers held as data;
+- contract snippets the application only serves;
+- client routes;
+- stale allowlist entries;
+- chatbot prompts;
+- the passkey ceremony.
+
+Before it scores, the scorer reads the markers again and refuses the set
+when either is true:
+
+- a marker has no entry;
+- a listed line is not its entry's marker.
+
+**Counting.**
+
+- **Located:** a finding lies in the entry's file within 3 lines of a marked line.
+- **Classified:** the finding's rule also maps to the entry's CWE.
+- **Confirmed:** that classified finding is also confirmed.
+- **Unadjudicated:** a finding that lies on no marker. The set says nothing about these findings, so they are not counted as false positives.
+
+**Run (17 Dec 2026).** Uranus 3.0.0, ruleset `5d8fdeab…`, engine commit
+`faf3f708`. No engine rule changed. [proof: `node scripts/uranus-expected-set.js <juice-shop at 266448a>`, exit 0, 11 s]
+
+| Measure | Value |
+| --- | --- |
+| Eligible files read | 999 of 1,000 (analysis incomplete: one oversized asset) |
+| Findings | 139 (28 confirmed, 111 need validation) |
+| In scope | 17 |
+| Located | 8 of 17 |
+| Classified (CWE matches) | 7 of 17 |
+| Confirmed and classified | 4 of 17 |
+| On out-of-scope markers | 0 |
+| Unadjudicated | 132 (24 confirmed, 108 need validation) |
+
+| Entry | CWE | Result |
+| --- | --- | --- |
+| sqli-login, sqli-search | 89 | confirmed |
+| iac-key-infrastructure, iac-key-terraform | 798 | confirmed |
+| nosqli-reviews | 943 | classified, needs validation |
+| xss-restful, xss-local | 79 | classified, needs validation |
+| forged-review | 639 | located by the CWE-943 finding on the shared line; not classified |
+| open-redirect | 601 | missed |
+| directory-listing, log-disclosure, exposed-metrics | 548, 538, 200 | missed |
+| rate-limit-key | 348 | missed |
+| change-product, register-admin | 862, 915 | missed |
+| weak-password-hash | 916 | missed |
+| vulnerable-image | 1104 | missed |
+
+**Reading.**
+
+- Uranus finds injection and embedded keys at the exact line.
+- Uranus has source rules for some missed classes, and none of them fired at these lines:
+  - CWE-862: SEC-014, SEC-015, ACC-001 and ACC-004;
+  - mass assignment: SEC-028;
+  - weak password storage: SEC-023;
+  - exposure: SEC-006 and SEC-019;
+  - redirects: SEC-020.
+- The redirect miss matches the Uranus 3.0 record.
+- CWE-548 and CWE-538 are mapped only to Parallax checks of a running site, such as WEB-022. A static run cannot reach them.
+- The image miss is expected: registry and advisory lookups are off in this run.
+
+These misses are about where the rules reach. The evidence path is not at
+fault. Widening the rules changes the Uranus ruleset and so its digest.
+That needs the owner's decision under the Uranus 3.0 pins, so it is not
+part of NX-6.
+
+The 132 unadjudicated findings need their own adjudication before anyone
+states a false-positive rate. No rate is stated here.
+
+The figures from `scripts/uranus-repository-benchmark.js` are unchanged
+after this change: 139 findings, and each of the four labelled sites
+matched in its file.

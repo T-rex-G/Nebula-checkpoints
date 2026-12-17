@@ -28,7 +28,8 @@ use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Ending, Finding, Listing, Reserve, Step, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Ending, Evidence, Finding, Listing, Reserve, Step, TreeFile,
+    Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -816,7 +817,12 @@ async fn blob(
     let (delivered, text, failure) = match read.await {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => (
-                Delivered::Text(u64::try_from(text.len()).unwrap_or(u64::MAX)),
+                Delivered::Text(
+                    u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    u32::try_from(text.bytes().filter(|&b| b == b'\n').count())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1),
+                ),
                 Some(text),
                 None,
             ),
@@ -892,7 +898,66 @@ fn coverage_holds(coverage: &Value) -> bool {
         .is_some_and(|limits| {
             limits.len() <= 64 && limits.iter().all(|limit| limit.as_str().is_some_and(name))
         });
+    // Coverage by class (NX-6): the policy it is counted under, each
+    // eligible class's files in the tree and released, and how many paths
+    // are not eligible and why. Optional, all three together.
+    let small = |value: &Value| value.as_u64().is_some_and(|n| n <= 10_000_000);
+    let policy = coverage.get("policy").map(|policy| {
+        policy.as_object().is_some_and(|fields| {
+            fields.len() == 2
+                && fields.get("name").and_then(Value::as_str) == Some("uranus-selection")
+                && fields
+                    .get("ruleset")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_digest)
+        })
+    });
+    let classes = coverage.get("classes").map(|classes| {
+        classes.as_object().is_some_and(|classes| {
+            classes.len() <= 16
+                && classes.iter().all(|(class, counts)| {
+                    name(class)
+                        && counts.as_object().is_some_and(|counts| {
+                            counts.len() == 2
+                                && counts.get("inTree").is_some_and(small)
+                                && counts.get("released").is_some_and(small)
+                                && counts.get("released").and_then(Value::as_u64)
+                                    <= counts.get("inTree").and_then(Value::as_u64)
+                        })
+                })
+        })
+    });
+    let ineligible = coverage.get("ineligible").map(|reasons| {
+        reasons.as_object().is_some_and(|reasons| {
+            reasons.len() <= 16 && reasons.iter().all(|(reason, n)| name(reason) && small(n))
+        })
+    });
+    let by_class = match (policy, classes, ineligible) {
+        (None, None, None) => true,
+        (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
+        _ => false,
+    };
+    // Nothing else: what is stored is what was checked.
+    let known = coverage.as_object().is_some_and(|fields| {
+        fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "filesInTree"
+                    | "eligible"
+                    | "read"
+                    | "unreadable"
+                    | "skipped"
+                    | "treeTruncated"
+                    | "complete"
+                    | "limits"
+                    | "policy"
+                    | "classes"
+                    | "ineligible"
+            )
+        })
+    });
     coverage.is_object()
+        && known
         && ["filesInTree", "eligible", "read", "unreadable"]
             .into_iter()
             .all(count)
@@ -900,6 +965,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && flag("complete")
         && skipped
         && limits
+        && by_class
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -921,6 +987,7 @@ fn finding_holds(finding: &Finding) -> bool {
         && finding.fix.len() <= 4000
         && finding.path.as_ref().is_none_or(|path| text(path, 4096))
         && finding.line.is_none_or(|line| line >= 1)
+        && finding.evidence.as_ref().is_none_or(Evidence::holds)
 }
 
 /// The worker's findings and coverage: published only if the scan's
@@ -1082,4 +1149,158 @@ pub fn routes(assets: Assets) -> Router {
             );
     }
     router.with_state(assets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(value: &mut Value, key: &str, field: Value) {
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert(key.to_owned(), field);
+        }
+    }
+
+    fn evidence(value: Value) -> Option<Evidence> {
+        serde_json::from_value(value).ok()
+    }
+
+    #[test]
+    fn evidence_is_held_to_its_shape_and_bounds() {
+        let good = json!({
+            "v": 1, "kind": "traced",
+            "trace": [{ "path": "src/a.js", "line": 4, "role": "entrypoint", "note": "a route parameter enters here" }],
+            "reach": { "method": "GET", "route": "/run", "auth": "open", "framework": "express" },
+            "origin": "route parameter",
+            "standards": { "cwe": "CWE-78", "cweName": "OS Command Injection", "owasp": "A05:2025", "owaspName": "Injection", "top25": 7 },
+            "subject": { "package": "express", "version": "4.17.1", "direct": true }
+        });
+        assert!(evidence(good.clone()).is_some_and(|e| e.holds()));
+        let with = |key: &str, value: Value| {
+            let mut changed = good.clone();
+            set(&mut changed, key, value);
+            evidence(changed).is_some_and(|e| e.holds())
+        };
+        assert!(!with("v", json!(2)), "another version");
+        assert!(!with("kind", json!("guess")), "an unknown kind");
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 0, "role": "sink", "note": "" }])
+            ),
+            "line zero"
+        );
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 1, "role": "source", "note": "" }])
+            ),
+            "an unknown role"
+        );
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 1, "role": "sink", "note": "x\ny" }])
+            ),
+            "a control character"
+        );
+        assert!(
+            !with(
+                "trace",
+                Value::Array(vec![
+                    json!({ "path": "a", "line": 1, "role": "sink", "note": "" });
+                    33
+                ])
+            ),
+            "too many steps"
+        );
+        assert!(
+            !with(
+                "reach",
+                json!({ "method": "GET", "route": null, "auth": "maybe", "framework": null })
+            ),
+            "an unknown guard"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "78", "cweName": null, "owasp": null, "owaspName": null, "top25": null })
+            ),
+            "a CWE without its prefix"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "CWE-78", "cweName": null, "owasp": "A5:2025", "owaspName": null, "top25": null })
+            ),
+            "an OWASP id out of notation"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "CWE-78", "cweName": null, "owasp": null, "owaspName": null, "top25": 26 })
+            ),
+            "a rank past 25"
+        );
+        assert!(
+            !with("blocker", json!("x".repeat(601))),
+            "a blocker past its bound"
+        );
+        assert!(
+            evidence(json!({ "v": 1, "kind": "fact", "value": "secret" })).is_none(),
+            "an unknown field is refused"
+        );
+        assert!(
+            evidence(json!({ "v": 1, "kind": "fact", "subject": { "token": "x" } })).is_none(),
+            "an unknown subject field is refused"
+        );
+    }
+
+    #[test]
+    fn coverage_by_class_comes_whole_or_not_at_all() {
+        let base = json!({
+            "filesInTree": 3, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": false, "limits": []
+        });
+        assert!(coverage_holds(&base));
+        let digest = "a".repeat(64);
+        let mut classed = base.clone();
+        set(
+            &mut classed,
+            "policy",
+            json!({ "name": "uranus-selection", "ruleset": digest }),
+        );
+        set(
+            &mut classed,
+            "classes",
+            json!({ "application_source": { "inTree": 2, "released": 1 } }),
+        );
+        set(&mut classed, "ineligible", json!({ "excluded": 1 }));
+        assert!(coverage_holds(&classed));
+        let mut partial = classed.clone();
+        partial
+            .as_object_mut()
+            .map(|fields| fields.remove("ineligible"));
+        assert!(!coverage_holds(&partial), "classes without the rest");
+        let mut more = classed.clone();
+        set(
+            &mut more,
+            "classes",
+            json!({ "application_source": { "inTree": 1, "released": 2 } }),
+        );
+        assert!(!coverage_holds(&more), "more released than in the tree");
+        let mut other = classed.clone();
+        set(
+            &mut other,
+            "policy",
+            json!({ "name": "mine", "ruleset": digest }),
+        );
+        assert!(!coverage_holds(&other), "another policy");
+        let mut extra = base.clone();
+        set(&mut extra, "broker", json!({ "filesReleased": 99 }));
+        assert!(
+            !coverage_holds(&extra),
+            "the broker's record is the broker's to write"
+        );
+    }
 }

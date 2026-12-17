@@ -93,7 +93,7 @@ async function main() {
       VALUES ($1, $3, $4, $5, 'clerk', $6, 'sess_earlier1', now() + interval '10 minutes', now() + interval '1 hour'),
              ($2, $3, $4, $5, 'clerk', $6, 'sess_earlier1', '-infinity', now() + interval '1 hour')`,
     [hashOf(earlierLive), hashOf(earlierReplaced), seeded.principalId, seeded.sessionEpoch, earlierWorkspace, AUTHORITY]);
-    assert.deepEqual((await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null })).applied, ['037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation']);
+    assert.deepEqual((await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null })).applied, ['037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation', '041_scan_evidence']);
     migrator.release();
     const lineages = (await owner.query(`SELECT lineage FROM nv_account_sessions WHERE principal_id = $1`, [seeded.principalId])).rows.map(row => row.lineage);
     assert.equal(lineages.length, 2);

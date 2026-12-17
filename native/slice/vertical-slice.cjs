@@ -378,6 +378,14 @@ async function main() {
     assert(read >= 1 && read <= filesReleased && filesReleased <= filesReserved && bytesReleased <= bytesReserved,
       `the broker's record bounds the claim: ${JSON.stringify(scan.body.coverage)}`);
     assert(!JSON.stringify(scan.body).includes('exec(req.query.cmd'), 'no source text is stored or served');
+    /* Evidence (041): kept through the broker, the plane's checks and the store, and read back; every step in released text. */
+    const evidenced = (scan.body.findings || []).filter(finding => finding.evidence && finding.evidence.v === 1);
+    assert(evidenced.length >= 1, `the findings carry their evidence: ${JSON.stringify(scan.body.findings)}`);
+    assert(evidenced.flatMap(finding => finding.evidence.trace).every(step => step.path === 'src/run.js' && step.line >= 1),
+      `every trace step names the released file: ${JSON.stringify(evidenced.map(finding => finding.evidence))}`);
+    assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
+    const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
+    assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
 
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);

@@ -141,3 +141,48 @@ proposals only. Every existing gate stays as it is until the owner decides.
    bytes and the same assertions.
 4. **Separate release qualification from pull request feedback.** Run
    alpha.17 on ready-for-review or on a label rather than on every push.
+
+## 4. Evidence model, version 1
+
+Before this milestone, the scan worker kept only nine fields of each Uranus
+finding (`findingRows` in `apps/api/src/modules/uranus/application/scan-worker.ts`).
+Every field that says how a finding was reached was dropped. Migration 041
+keeps them as `evidence` on each finding. Each layer has its own check:
+
+| Layer | What it does |
+| --- | --- |
+| Worker (`evidenceOf`) | Builds version 1 from the engine's own fields: `kind` (fact, pattern, traced or surface); `trace` (up to 32 steps, each with path, line, role and the engine's note, and `traceTruncated` when cut); `reach` (method, route, guard, framework); `origin`; `blocker` and `check` for a lead to confirm; `standards` (CWE, OWASP 2025, Top 25 rank, read from the rule's catalogue entry); `subject` (package, version, ecosystem, licence, the credential's kind). It never copies a value from the source. |
+| Control plane (`Evidence::holds`) | Refuses unknown fields at every level. Bounds every text and refuses control characters. Accepts only known kinds, roles and guards, CWE and OWASP ids in their own notation, and a Top 25 rank from 1 to 25. |
+| Store (`contradiction`) | A finding's line must lie within the released file. Every trace step must name a file the broker released to this attempt, at a line within it. The broker now records each released file's line count (`nv_code_scan_files.lines`), counted over the bytes it released. A step outside the release refuses the publication with `trace_outside_release`, and a line beyond the file with `finding_line_beyond_file`. |
+| Database | `evidence` must be an object of version 1, at most 16 KiB. `lines` must be at least 1, and is present only on a released file. |
+
+A finding's identity stays Uranus's own fingerprint (`findingId`), which
+does not change from one run to the next. The broker still does not attest
+what the worker analysed: it attests what it released, and the store holds
+the places the evidence names to that release.
+
+### 4.1 Coverage by class (§12.5)
+
+The worker counts the commit's tree against the engine's own file selection
+(`selectFiles`). That selection lies inside the ruleset digest, so the
+eligibility policy is named by the ruleset:
+`policy: { name: "uranus-selection", ruleset }`. If the selection changes,
+the digest moves, and that is a new policy.
+
+- **Eligible classes**: `manifests`, `locks_and_pipelines`,
+  `application_source`, `supporting_source` and `scripts_and_config`. For
+  each, the coverage gives the files in the tree and the files the broker
+  released.
+- **Ineligible paths**, counted by reason: `excluded` (vendored or generated
+  paths), `unsupported`, `size_unknown`, and `not_followed` (symbolic links
+  and submodules).
+
+The plane accepts the three fields together or not at all, and accepts no
+other key. The `broker` record is the store's to write. The store refuses
+classes counted under another ruleset (`coverage_policy_mismatch`) and
+classes that claim more files, or more releases, than the broker recorded
+(`coverage_classes_exceed_broker`).
+
+The broker's own counts stay beside these claims, unchanged. The difference
+is the one §12.5 draws: what the broker observed against what the engine
+claims.

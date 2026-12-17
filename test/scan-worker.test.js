@@ -78,6 +78,19 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
     assert(/^[A-Za-z0-9_-]{1,128}$/.test(finding.findingId) && ['critical', 'serious', 'warning'].includes(finding.severity));
     assert(!JSON.stringify(finding).includes('exec(req.query.cmd'), 'no source text is published');
   }
+  /* Evidence (version 1): how the finding was reached, the places it names, never the source. */
+  const traced = published.findings.find(finding => finding.path === 'src/server.js' && finding.evidence && finding.evidence.kind === 'traced');
+  assert(traced, `a traced finding carries its evidence: ${JSON.stringify(published.findings.map(f => f.evidence && f.evidence.kind))}`);
+  assert.equal(traced.evidence.v, 1);
+  assert(traced.evidence.trace.length >= 2 && traced.evidence.trace.every(step => step.path === 'src/server.js' && step.line >= 1 && step.line <= 8),
+    `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
+  assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
+  assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
+  /* Coverage by class, under the engine's own selection, named by its ruleset. */
+  assert.deepEqual(published.coverage.policy, { name: 'uranus-selection', ruleset: RULESET_DIGEST });
+  assert.deepEqual(published.coverage.classes.application_source, { inTree: 2, released: 1 }, 'two source files listed, one released as text');
+  assert.deepEqual(published.coverage.classes.manifests, { inTree: 1, released: 1 });
+  assert.equal(published.coverage.ineligible.not_followed, 2, 'the symlink and the submodule');
   assert.equal(published.coverage.complete, false, 'a symlink and a submodule not followed, and a binary file, leave it incomplete');
   for (const reason of ['skipped_symlink', 'skipped_submodule', 'unreadable_files', 'dependency_advisories_not_checked']) {
     assert(published.coverage.limits.includes(reason), `${reason} in ${published.coverage.limits}`);
@@ -115,6 +128,15 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
   assert.equal(rows.length, 2, 'a severity Uranus does not have is not a finding');
   assert.match(rows[1].findingId, /^[0-9a-f]{64}$/, 'an id outside the stored shape is hashed');
   assert.equal(rows[1].line, null);
+  assert.equal(rows[0].evidence, null, 'a finding that does not say how it was reached has no evidence');
+  const kept = findingRows([{ id: 'e1', rule: 'r', category: 'c', severity: 'serious', verdict: 'v', title: 't', why: 'w', fix: 'f', path: 'a.js', line: 2, evidence: 'traced',
+    trace: [...Array.from({ length: 40 }, (_, n) => ({ path: 'a.js', line: n + 1, role: 'propagation', note: 'n'.repeat(500) })), { path: '', line: 1, role: 'sink', note: '' }],
+    reach: { method: 'POST', route: '/x', auth: 'maybe', framework: 'express' }, detail: { credential: 'AWS access key', value: 'AKIA-not-kept' } }])[0].evidence;
+  assert.equal(kept.trace.length, 32, 'a trace keeps its first 32 steps');
+  assert.equal(kept.traceTruncated, true, 'and says it was cut');
+  assert(kept.trace.every(step => step.note.length <= 200));
+  assert.equal(kept.reach, undefined, 'a guard Uranus does not name is not kept');
+  assert.deepEqual(kept.subject, { credential: 'AWS access key' }, 'the kind of credential, never a value');
   const cover = coverageOf({ coverage: { filesInTree: 3, eligible: 2, read: 2, unreadable: 0, skipped: {}, treeTruncated: false, complete: true } }, {});
   assert.equal(cover.complete, true);
   const held = boundPublication(rows, cover, 300);

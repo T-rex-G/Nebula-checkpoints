@@ -18,7 +18,7 @@ use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Finding, Listing, Reserve, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Evidence, Finding, Listing, Reserve, TraceStep, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, RoleProblem, StoreError};
 use sqlx::{AssertSqlSafe, Connection};
@@ -1033,6 +1033,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         fix: String::new(),
         path: Some(path.to_owned()),
         line,
+
+        evidence: None,
     };
     // The worker's claim: files in its tree, eligible, read, unreadable, complete.
     let cover = |in_tree: u64, eligible: u64, read: u64, unreadable: u64, complete: bool| {
@@ -1040,6 +1042,49 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             "filesInTree": in_tree, "eligible": eligible, "read": read, "unreadable": unreadable, "skipped": {},
             "treeTruncated": false, "complete": complete, "limits": []
         })
+    };
+    // A finding whose evidence traces a flow through `steps`.
+    let traced = |path: &str, line: i32, steps: &[(&str, i32)]| Finding {
+        evidence: Some(Evidence {
+            v: 1,
+            kind: "traced".to_owned(),
+            trace: steps
+                .iter()
+                .map(|(path, line)| TraceStep {
+                    path: (*path).to_owned(),
+                    line: *line,
+                    role: "propagation".to_owned(),
+                    note: "passed to a function".to_owned(),
+                })
+                .collect(),
+            trace_truncated: false,
+            reach: None,
+            origin: Some("request query".to_owned()),
+            blocker: None,
+            check: None,
+            standards: None,
+            subject: None,
+        }),
+        ..finding(path, Some(line))
+    };
+    // A coverage that also counts the tree by class, under `ruleset`.
+    let classed = |ruleset: &str, in_tree: u64, released: u64| {
+        let mut claim = cover(3, 2, 1, 0, false);
+        if let Some(fields) = claim.as_object_mut() {
+            fields.insert(
+                "policy".to_owned(),
+                serde_json::json!({ "name": "uranus-selection", "ruleset": ruleset }),
+            );
+            fields.insert(
+                "classes".to_owned(),
+                serde_json::json!({ "application_source": { "inTree": in_tree, "released": released } }),
+            );
+            fields.insert(
+                "ineligible".to_owned(),
+                serde_json::json!({ "unsupported": 0 }),
+            );
+        }
+        claim
     };
     // A blob reserved and answered as `delivered`.
     let take = |scan: String, lease: String, sha: String, delivered: Delivered| {
@@ -1066,7 +1111,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "outside-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("z.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "finding_outside_tree",
@@ -1074,7 +1119,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "outside-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("z.js", None),
             cover(3, 2, 1, 0, false),
             "finding_outside_tree",
@@ -1082,7 +1127,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "unreleased-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("b.js", Some(3)),
             cover(3, 2, 1, 0, false),
             "finding_line_unreleased",
@@ -1090,7 +1135,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "overread-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 2, 0, false),
             "coverage_exceeds_released",
@@ -1122,7 +1167,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "resized-0001",
             RULESET,
-            Some(Delivered::Text(5)),
+            Some(Delivered::Text(5, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "finding_line_unreleased",
@@ -1130,7 +1175,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "tree-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(2, 2, 1, 0, false),
             "coverage_tree_mismatch",
@@ -1138,7 +1183,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "counts-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 0, 1, 0, false),
             "coverage_counts_inconsistent",
@@ -1146,7 +1191,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "counts-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 3, 1, 0, false),
             "coverage_counts_inconsistent",
@@ -1154,7 +1199,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "overstated-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, true),
             "coverage_overstated",
@@ -1162,10 +1207,53 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "ruleset-0001",
             other_ruleset,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "ruleset_mismatch",
+        ),
+        // A line past the end of the text released: one the worker never had.
+        (
+            "beyond-0001",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            finding("a.js", Some(3)),
+            cover(3, 2, 1, 0, false),
+            "finding_line_beyond_file",
+        ),
+        // A trace through a file listed but never released, or past a released one's end.
+        (
+            "trace-0001",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            traced("a.js", 1, &[("a.js", 2), ("big.js", 1)]),
+            cover(3, 2, 1, 0, false),
+            "trace_outside_release",
+        ),
+        (
+            "trace-0002",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            traced("a.js", 1, &[("a.js", 9)]),
+            cover(3, 2, 1, 0, false),
+            "trace_outside_release",
+        ),
+        // Classes counted under another ruleset, or more than the broker released.
+        (
+            "classes-0001",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            classed(other_ruleset, 1, 1),
+            "coverage_policy_mismatch",
+        ),
+        (
+            "classes-0002",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            classed(RULESET, 2, 2),
+            "coverage_classes_exceed_broker",
         ),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
@@ -1225,7 +1313,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             scan.clone(),
             lease.clone(),
             a_sha.clone(),
-            Delivered::Text(6)
+            Delivered::Text(6, 1)
         )
         .await?
     );
@@ -1281,7 +1369,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             scan.clone(),
             lease.clone(),
             a_sha.clone(),
-            Delivered::Text(6)
+            Delivered::Text(6, 2)
         )
         .await?
     );
@@ -1299,6 +1387,56 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go, "identical files are each read");
+
+    // Evidence that holds is kept with its finding and read back as written:
+    // a trace through released text, and classes within the broker's counts.
+    let (scan, lease) = fresh("evidence-0001", generous).await?;
+    store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        take(
+            scan.clone(),
+            lease.clone(),
+            a_sha.clone(),
+            Delivered::Text(6, 2)
+        )
+        .await?
+    );
+    let kept_finding = traced("a.js", 2, &[("a.js", 1), ("a.js", 2)]);
+    let verdict = store
+        .publish_scan(
+            &scan,
+            &lease,
+            RULESET,
+            vec![kept_finding.clone()],
+            classed(RULESET, 1, 1),
+            go,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Go,
+        "a trace through released text is published"
+    );
+    let (_, _, read, coverage) = state(scan.clone()).await?;
+    assert_eq!(
+        read,
+        vec![kept_finding],
+        "the evidence is read back as it was written"
+    );
+    assert_eq!(
+        coverage
+            .as_ref()
+            .and_then(|value| value.get("classes"))
+            .cloned(),
+        Some(serde_json::json!({ "application_source": { "inTree": 1, "released": 1 } }))
+    );
 
     // Complete is refused while a file is withheld (too large by its listing or
     // by GitHub's answer), answered as other than text or never answered, or
@@ -1348,7 +1486,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
                 scan.clone(),
                 lease.clone(),
                 a_sha.clone(),
-                Delivered::Text(6)
+                Delivered::Text(6, 1)
             )
             .await?
         );

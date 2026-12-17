@@ -852,7 +852,7 @@ async fn a_release_is_judged_again_after_the_answer() -> Outcome {
                 &ready.lease,
                 60,
                 BLOB,
-                Delivered::Text(6),
+                Delivered::Text(6, 1),
                 reading,
                 CORRELATION,
             )
@@ -897,7 +897,7 @@ async fn a_release_is_only_of_what_was_reserved_and_listed() -> Outcome {
             &ready_a.lease,
             60,
             BLOB,
-            Delivered::Text(6),
+            Delivered::Text(6, 1),
             reading,
             CORRELATION,
         )
@@ -932,7 +932,7 @@ async fn a_release_is_only_of_what_was_reserved_and_listed() -> Outcome {
         }
     };
     assert_eq!(
-        take(Delivered::Text(5)).await?,
+        take(Delivered::Text(5, 1)).await?,
         (Verdict::Go, false),
         "another size is not the blob listed"
     );
@@ -940,9 +940,9 @@ async fn a_release_is_only_of_what_was_reserved_and_listed() -> Outcome {
         delivery(&scratch, &ready_b.scan).await?,
         (Some("unavailable".to_owned()), true, 1, 6, 0, 0)
     );
-    assert_eq!(take(Delivered::Text(6)).await?, (Verdict::Go, true));
+    assert_eq!(take(Delivered::Text(6, 1)).await?, (Verdict::Go, true));
     assert_eq!(
-        take(Delivered::Text(6)).await?,
+        take(Delivered::Text(6, 1)).await?,
         (Verdict::Go, true),
         "read again"
     );
@@ -1067,7 +1067,7 @@ async fn every_judged_step_holds_what_it_read() -> Outcome {
                             &lease,
                             60,
                             BLOB,
-                            Delivered::Text(6),
+                            Delivered::Text(6, 1),
                             judge,
                             CORRELATION,
                         )
@@ -1291,7 +1291,7 @@ async fn a_release_is_of_its_attempt() -> Outcome {
                     &lease,
                     60,
                     BLOB,
-                    Delivered::Text(6),
+                    Delivered::Text(6, 1),
                     reading,
                     CORRELATION,
                 )
@@ -1336,6 +1336,8 @@ async fn a_release_is_of_its_attempt() -> Outcome {
         fix: String::new(),
         path: Some("a.js".to_owned()),
         line: Some(1),
+
+        evidence: None,
     };
     // A copy of the scan to publish against twice: the refusal ends it, so
     // the second worker's own read is tried on a scan of its own below.
@@ -1393,7 +1395,7 @@ async fn a_release_is_of_its_attempt() -> Outcome {
                 lease,
                 60,
                 BLOB,
-                Delivered::Text(6),
+                Delivered::Text(6, 1),
                 reading,
                 CORRELATION,
             )

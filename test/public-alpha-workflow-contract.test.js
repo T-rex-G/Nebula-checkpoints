@@ -540,12 +540,12 @@ assert(
   `every job must pin ubuntu-24.04, found: ${runnerPins.map(l => l.trim()).join(', ')}`
 );
 const actionPins = {
-  'actions/checkout': '11d5960a326750d5838078e36cf38b85af677262',
-  'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020',
-  'actions/upload-artifact': 'ea165f8d65b6e75b540449e92b4886f43607fa02',
-  'actions/download-artifact': 'd3f86a106a0bac45b974a628896c90dbdf5c8093',
-  'actions/cache/restore': '0057852bfaa89a56745cba8c7296529d2fc39830',
-  'actions/cache/save': '0057852bfaa89a56745cba8c7296529d2fc39830'
+  'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
+  'actions/setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+  'actions/upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  'actions/download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333',
+  'actions/cache/restore': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+  'actions/cache/save': '55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
 };
 for (const [action, commit] of Object.entries(actionPins)) {
   assert(workflow.includes(`uses: ${action}@${commit}`), `${action} must use its reviewed immutable commit`);
@@ -724,12 +724,12 @@ for (const [label, source] of [['standard CI', ciWorkflow], ['the qualification 
     const name = text.slice(0, text.indexOf(':'));
     const set = /bash ci\/install-browser\.sh chromium webkit\n/.test(text) ? 'chromium-webkit' : 'chromium';
     const order = [
-      'uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+      'uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
       `key: browser-packages-ubuntu-24.04-${set}.\n`,
       'bash ci/browser-packages.sh restore "${RUNNER_TEMP}/browser-packages"',
       'bash ci/install-browser.sh',
       `bash ci/browser-packages.sh collect "\${RUNNER_TEMP}/browser-packages" browser-packages-ubuntu-24.04-${set}.\n`,
-      'uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830'
+      'uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
     ].map(marker => text.indexOf(marker));
     assert(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])),
       `${label} ${name}: the browser install must sit between the package cache's restore and its keeping`);

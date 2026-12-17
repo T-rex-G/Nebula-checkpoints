@@ -1,0 +1,143 @@
+# NX-6 Genesis: integrated product delivery record
+
+This record covers milestone NX-6, which follows the merge of pull request 91
+(main `d7191f85`). It holds the measurements, decisions and deferrals the
+milestone produces, in the order the work happened. Claims carry the run,
+file or command that shows them.
+
+## 1. Starting point
+
+- Main `d7191f85` is the merge of pull request 91. Its tree is identical to
+  the qualified head `f3e67af2` (`git diff f3e67af2 d7191f85` is empty).
+- The account workspace serves three pages: Integrations, Assets and Code
+  Security (`apps/web/src/account/WorkspaceShell.tsx`). Every other contract
+  page shows "Not assessed".
+- Every legacy engine route answers 401 in account mode
+  (`apps/api/src/composition/account-route-table.ts`), and account mode
+  marks each legacy capability "Not connected". The legacy engines run only
+  in the GitHub-profile deployment.
+
+## 2. Hosting inventory (read-only, 17 Dec 2026)
+
+Nothing was created, woken, deployed or changed. The four services below
+belong to this project; the workspace's four other services do not and are
+out of scope.
+
+| Render service (role) | Branch | State | Plan |
+| --- | --- | --- | --- |
+| `srv-db6fdqfavr4c73b9io5g` (legacy staging) | `claude/failed-ci-pr-merge-399ykp` | running | free |
+| `srv-db6fe3vlot8c73a0u3s0` (staging restore) | `claude/failed-ci-pr-merge-399ykp` | suspended | free |
+| `srv-dcddjcuq1p3s73eg67e0` (G1a qualification) | `claude/failed-ci-pr-merge-399ykp` | suspended | free |
+| `srv-dabg6ufqj5pc739takeg` (public alpha) | `main` | suspended | free |
+
+All four have automatic deploys off and start with `npm start`, which runs
+the Node server alone. None of them can run the control plane or the scan
+worker, so none can host the NX-4/NX-5 asset and scan path as configured.
+
+| Neon project | Branches |
+| --- | --- |
+| `dark-lake-42832061` (staging) | `cohort` (default), `qual-g1a-20261210`, `g1a-accounts-20261209`, `rehearsal-035-20261207`, `recovery-032-20261207`, `restore` (archived) |
+| `ancient-field-09975665` (alpha.17 cohort) | `main` and three recovery branches, all archived |
+
+## 3. Continuous integration
+
+### 3.1 Measured critical path, before
+
+The measurements come from the push run of the final closure head
+(run 49921514987) and the alpha.17 qualification run of the same head
+(run 49921525345). The timings come from the job and step timestamps that
+the Actions API returns.
+
+**Developer feedback (`ci.yml`): 25 min 25 s.** The run starts at 22:31:07
+and its gate finishes at 22:56:32. The critical path is:
+
+1. `verify`: 11 min 08 s. Its longest steps are `npm test` (4 min 54 s),
+   `test:multi-instance` (1 min 36 s), `test:database-resilience` (1 min 00 s)
+   and `test:composition-postgres` (42 s).
+2. `browser`, 12 shards. It starts only after `verify` because of
+   `needs: verify`. The slowest shard is 1 at 13 min 36 s, of which
+   `test:e2e` is 12 min 53 s. The fastest shard is 10 at 6 min 53 s.
+   Shard 1 holds the two heaviest specs: `dom-contract.spec.js` (about 128 s)
+   and `command-palette.spec.js` (about 104 s).
+3. `release`: 25 s. `ci-gate`: 6 s.
+
+`native` (5 min 54 s), `native-slice` (6 min 12 s), `server-compiled`
+(5 min 12 s) and `integration` (3 min 35 s) run in parallel with `verify`.
+None of them is on the critical path.
+
+**Release qualification (`public-alpha-alpha17.yml`): 2 h 01 min.** The
+`automated` job takes 2 h 00 min 58 s. Its step "Build candidate twice and
+freeze bytes" takes 6541 s (1 h 49 min). That step builds the archive twice,
+compares the bytes, then runs the whole browser suite against the extracted
+candidate one slice after another on a single runner
+(`scripts/qualify-candidate-archive.js`, the slice loop after "Each slice is
+the command a CI shard runs"). `test:runtime:matrix` takes 533 s
+(470 programs). The workflow runs on every pull request push.
+
+### 3.2 Node 20 action runtimes
+
+Each job carried the annotation "Node.js 20 is deprecated. The following
+actions target Node.js 20 but are being forced to run on Node.js 24". Every
+pinned action was a v4 release:
+
+| Action | Pinned before | Pinned now (node24) |
+| --- | --- | --- |
+| `actions/checkout` | `11d5960a` v4.4.0 | `3d3c42e5aac5ba805825da76410c181273ba90b1` v7.0.1 |
+| `actions/setup-node` | `49933ea5` v4.4.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` v7.2.0 |
+| `actions/cache/restore`, `actions/cache/save` | `0057852b` v4.3.0 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` v6.1.0 |
+| `actions/upload-artifact` | `ea165f8d` v4.6.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` v7.0.2 |
+| `actions/download-artifact` | `d3f86a10` v4.3.0 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` v8.0.2 |
+
+Each new commit is the tag's own commit, read with `git ls-remote` and a
+shallow clone of the tag, and each `action.yml` declares `using: node24`.
+The behaviour changes between v4 and these releases, checked against our
+use:
+
+- checkout v6 keeps persisted credentials in a separate file, and v7
+  refuses fork pull request code under `pull_request_target` and
+  `workflow_run`. Every checkout here sets `persist-credentials: false`, and
+  no workflow uses either trigger.
+- setup-node v5 to v7 turn on caching automatically only when
+  `package.json` names npm in `packageManager` or `devEngines`. Ours names
+  neither, so a job without `cache: npm` still caches nothing. v7 removes the
+  dummy `NODE_AUTH_TOKEN`, which matters only with `registry-url`; no
+  workflow sets it.
+- cache v5 and v6 change only the runtime and module format.
+- download-artifact v8 fails on a digest mismatch by default
+  (`digest-mismatch: error`). This adds a check and removes none.
+
+The workflow contract tests pin these commits
+(`test/public-alpha-workflow-contract.test.js`, `test/native-ci-contract.test.js`).
+
+### 3.3 DEP0040 (`punycode`)
+
+The two runs logged 95 `[DEP0040] DeprecationWarning: The punycode module is
+deprecated` lines across 33 jobs. Each one directly follows either
+"Attempting to download 26.15.0..." (setup-node's main step) or
+"Post job cleanup." (an action's post step). None comes from a repository
+step: `npm test`, lint and the browser tests emit none.
+
+The old bundles call the built-in module: setup-node v4.4.0 twice, cache
+v4.3.0 four times, upload-artifact v4.6.2 twice and download-artifact v4.3.0
+once (`require("punycode")` in each `dist/`). The new releases call it zero
+times. Locally, `uri-js` (through `eslint` → `ajv@6`) bundles its own copy
+and does not load the built-in module.
+
+### 3.4 Proposals that need the owner
+
+These change how checks run or when qualification runs, so they are
+proposals only. Every existing gate stays as it is until the owner decides.
+
+1. **Run browser shards beside `verify`.** Dropping `needs: verify` from
+   `browser` would bring the developer path from about 25 min to about
+   14 min. Every check stays required through `ci-gate`. The cost: when
+   `verify` fails, twelve browser runners run anyway.
+2. **Balance shards by measured duration.** Shard 1 takes twice as long as
+   the median shard. Balancing by duration would bring the slowest shard to
+   about 9 min.
+3. **Spread candidate qualification across runners.** The alpha.17 browser
+   slices could run as matrix jobs against the frozen archive, fetched by
+   digest. That would take the 1 h 49 min step to about 15 min with the same
+   bytes and the same assertions.
+4. **Separate release qualification from pull request feedback.** Run
+   alpha.17 on ready-for-review or on a label rather than on every push.

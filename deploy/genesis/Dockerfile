@@ -10,11 +10,11 @@
 # and record the digests with the approval: a tag can move.
 #
 # Nothing secret is built in. The service gives the image its configuration
-# at run time: PORT, the three database URLs (DATABASE_URL for the server's
-# runtime role, NV_NATIVE_AUTHORITY_DATABASE_URL and
-# NV_NATIVE_ASSETS_DATABASE_URL for the plane's two roles), the Clerk
-# settings, and the GitHub App's settings with its secrets as files
-# (NV_GITHUB_*_FILE) mounted from the platform's secret files.
+# at run time: PORT, the database URLs (DATABASE_URL for the server's
+# runtime role, NV_NATIVE_AUTHORITY_DATABASE_URL for the plane's reader and,
+# once the GitHub App is set up, NV_NATIVE_ASSETS_DATABASE_URL for its
+# writer), the Clerk settings, and the GitHub App's settings with its secrets
+# as files (NV_GITHUB_*_FILE) mounted from the platform's secret files.
 
 FROM rust:1.100.1-slim-bookworm AS native
 WORKDIR /build

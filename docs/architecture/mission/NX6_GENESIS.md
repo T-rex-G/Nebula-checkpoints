@@ -252,14 +252,25 @@ order, each waiting for the one before to listen. If any one exits, the
 host stops the others and exits non-zero. SIGTERM stops them in reverse
 order.
 
+The plane refuses the asset store's role without the GitHub App. So until
+the deployment names that role (`NV_NATIVE_ASSETS_DATABASE_URL`), the host
+runs accounts only:
+
+- the plane holds its authority role alone;
+- the server gets no plane address, so it offers no asset page and
+  registers no asset route;
+- no worker runs.
+
 The vertical slice now launches the stack through this host, so every CI
 run of `native-slice` exercises it.
 
 `deploy/genesis/Dockerfile` builds one image from the repository's pins:
 the plane in Rust 1.100.1, then the web build and runtime dependencies on
-Node 26.15.0. It runs as `node`. **It has not been built.** This session has
-no Docker daemon, and the base images are pinned by tag only. Before any
-hosted use, each must be pinned by digest as well.
+Node 26.15.0. It runs as `node`. This session has no Docker daemon, so the
+image is first built by Render (§5.5). The runtime stage installs
+`ca-certificates`: the slim Node image purges them after installing Node,
+and the plane verifies its databases and GitHub against the platform's
+roots. The base images are still pinned by tag only (§5.5).
 
 ### 5.2 Memory
 
@@ -316,12 +327,16 @@ us-west-2, free plan.
   branch in `dark-lake-42832061` created schema-only, so that no staging
   data is copied. This alternative needs its own yes.
 
-**Secrets.** Names only; the values are the owner's to enter, in the
-platform's settings.
+**Secrets.** Names only. The plan was that the owner enters the values in
+the platform's settings. The owner then asked for them to be set during
+the deployment (§5.5). (List corrected by the rehearsal in §5.5.)
 
-- `SESSION_SECRET` (Render generates it).
-- `DATABASE_URL` (runtime role), `NV_NATIVE_AUTHORITY_DATABASE_URL`,
-  `NV_NATIVE_ASSETS_DATABASE_URL`. Each uses `sslmode=verify-full`.
+- `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET` (Render generates
+  each; production refuses to start without the second).
+- `DATABASE_URL` (runtime role) and `NV_NATIVE_AUTHORITY_DATABASE_URL`
+  (native reader). Each uses `sslmode=verify-full`.
+- `NV_NATIVE_ASSETS_DATABASE_URL` (native writer) waits for the GitHub
+  step: the plane refuses it without the App.
 - `NODE_ENV=production`. The image sets it, and the host passes it to the
   control plane as well as to the server.
 - `NV_IDENTITY_PROVIDER=clerk`. It is off by default, and nothing signs in
@@ -330,6 +345,12 @@ platform's settings.
   `NV_CLERK_PUBLISHABLE_KEY` and `NV_CLERK_AUTHORIZED_PARTIES`, for a Clerk
   development instance.
 - `NV_PUBLIC_ORIGIN`.
+- Settings that are not secret: `NV_DATABASE_MIGRATION_MODE=verify` (the
+  runtime role cannot apply migrations), `NV_SNAPSHOT_SIGNING_KEY_ID`,
+  `NV_STAGING_ACCESS` and `NV_HOST_MEASURE_MS`. The staging value is
+  `closed` until the owner issues a credential with
+  `scripts/staging-access.js` and enters its entry, which holds a digest
+  and no secret.
 - For the later GitHub step: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
   `NV_GITHUB_CLIENT_ID`, and three secret files: `github-client-secret`,
   `github-private-key.pem`, `github-webhook-secret`.
@@ -360,6 +381,68 @@ a free plan stops there.
 | G1b: real Clerk sign-in on the dev host | A Clerk development instance and its keys, entered by the owner. |
 | A6/A7: a connection and a scan against a real repository | The owner registers a development GitHub App (read-only contents and metadata; webhooks to the dev host) and installs it on one test repository. |
 | B8: the hosted checklist | The two steps above. |
+
+### 5.5 Hosting record (2026-12-17)
+
+The owner approved §5.3 in their own words: "Yes i approve u have full
+authority on render and neon".
+
+| Step | State | Evidence |
+| --- | --- | --- |
+| Neon project | Created: `withered-poetry-47836136` (`nebulavisory-genesis-dev`), PostgreSQL 17.12, AWS us-west-2, free plan. The two existing projects are untouched. | Neon project description |
+| Migrations | Applied statement by statement (the Neon SQL tool takes one statement a call), each migration in one transaction with its `nv_schema_migrations` record and checksum. The split was proven first: a local database built from it equals one built by `runMigrations`, by schema dump and by an eight-part catalog fingerprint. The same fingerprint is then compared on Neon. | Schema dumps of 6288 lines, identical; fingerprint digests |
+| Roles | Runtime, native reader and native writer, created by SQL, so none joins `neon_superuser`. Grants: `scripts/db-role-grants.js statements`, and the asset store's grants. Checked as owner: no role is a member of another, can create temporary tables, can create in any schema, owns anything, or can call a SECURITY DEFINER function. The reader reads sessions but no asset table, and the writer the reverse. | Catalog query on Neon |
+| Render service | Created: `nebulavisory-genesis-dev`, Docker, free, Oregon, this branch, automatic deploys off, `/healthz`. Render started a first deploy at creation. The service was suspended at once, which cancelled that deploy after 28 s. | Render service and deploy records |
+| Variables | Set: everything in §5.3 that is not secret. The Clerk values are the existing development instance's public ones: issuer, key set and publishable key. | Render variable names |
+| Secrets | The owner, in their own words: "if u need to set variables or credentials do it or ask me for it". The role passwords, `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET` were generated from the operating system's generator, set on Neon and Render, and the local file holding them was deleted. A staging credential (`gx01`, scope full, until 2026-12-30) was issued with `scripts/staging-access.js`. Render holds only its digest. None of these is in the repository. | Render variable names; the staging entry in the server's log |
+| Deploy | One manual deploy of `9e8cde80`. Built and live in about 2.5 minutes. | Render deploy record |
+| Checks | `/healthz` 200. `/readyz` 401 without the credential and 200 with it, migration 042 verified with nothing missing or changed. The database is reached over TLSv1.3, certificate and host name verified, SCRAM-SHA-256-PLUS. The plane verified its reader role over `verify-full`, so the certificate store fix holds. The served key set's thumbprint equals the instance's. A Clerk test user (`+clerk_test` address) signed in through the account page with the development instance's test code, and its workspace contract answered 200. | Server and plane logs; the browser check |
+| Memory | About 194 MiB resident of the instance's 512 MiB, steady over three minutes: plane 7.7 MiB, server 186.6 MiB, in accounts-only mode with no worker. | `host-memory` log lines |
+
+**What the rehearsal changed.** Before any hosted deploy, the Render start
+was rehearsed locally:
+
+- a database built from the same split statements;
+- the same role statements;
+- `scripts/genesis-host.js` in production;
+- the runtime role in verify mode;
+- TLS `verify-full` against a local CA;
+- the Clerk development instance;
+- the staging boundary.
+
+It found five things the §5.3 plan would have failed on. All are fixed or
+corrected above:
+
+1. The image had no certificate store, so the plane could not verify
+   Neon. Fixed in the Dockerfile.
+2. The plane refuses the asset store's role without the GitHub App. Fixed:
+   the host now runs accounts only.
+3. The server's default migration mode applies migrations, which the
+   runtime role cannot do. Corrected: `verify`.
+4. Production needs `NV_SNAPSHOT_SIGNING_KEY_ID` and its secret. Added.
+5. A hosted deployment with accounts needs `NV_STAGING_ACCESS`. Added:
+   `closed` until the owner issues a credential.
+
+With those fixes, the rehearsal answered:
+
+- `/healthz` 200;
+- `/readyz` 401 without the credential, and 200 with it, reporting
+  migration 042 verified with nothing missing or changed;
+- the database over TLSv1.3, certificate and host name verified,
+  authenticated with SCRAM-SHA-256-PLUS;
+- the runtime role's session settings as provisioned;
+- the Clerk key set served by its RFC 7638 thumbprint.
+
+Peak resident memory was 17 MiB for the plane and 236 MiB for the server.
+
+**Open after this record:**
+
+- The base images are still pinned by tag only: the registries
+  rate-limited this session's address before the rust digest could be
+  read.
+- The GitHub step (`NV_NATIVE_ASSETS_DATABASE_URL` and the App) waits for
+  its own approval.
+- The approval lasts until 2026-12-31. Then the service is suspended.
 
 ## 6. Static benchmark: Juice Shop against an adjudicated expected set
 

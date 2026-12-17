@@ -60,7 +60,7 @@ const READER_GRANTS = ['GRANT SELECT ON nv_account_sessions, nv_identity_princip
 const WRITER_GRANTS = [
   'GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO',
   'GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO',
-  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO',
+  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions TO',
   'GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO'
 ];
 /* A synthetic repository Uranus finds a command injection in; no customer source. */
@@ -200,11 +200,14 @@ async function shoot(page, name) {
     fs.mkdirSync(SHOTS, { recursive: true });
     await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
   }
-  await page.setViewportSize({ width: 390, height: 844 });
   try {
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert(overflow <= 0, `${name}: at 390 px the page is ${overflow} px wider than the screen`);
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+    /* A phone, then the narrowest screen the design holds: nothing wider than either. */
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      if (SHOTS && width === 390) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+    }
   } finally {
     if (wide) await page.setViewportSize(wide);
   }
@@ -235,25 +238,24 @@ async function main() {
 
     const sim = start('sim', simBinary, [], { NV_SIM_LISTEN: `127.0.0.1:${simPort}`, NV_SIM_SCENARIO_FILE: secret('scenario.json', JSON.stringify(world)), NV_SIM_APP_KEY_FILE: keyFile });
     await listening(simPort, sim, 'the simulator');
-    const workerSecretFile = secret('worker-secret', secretOf());
-    const plane = start('plane', planeBinary, [], {
-      NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`,
+    /*
+     * The plane, the server and the worker as a deployment runs them: one host (scripts/genesis-host.js), which gives each
+     * process only its own variables, makes the worker's secret, starts them in order and measures their memory.
+     */
+    const host = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], {
+      NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_SERVER_ENTRY: serverEntry(), NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
       NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
       NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
-      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile
-    });
-    await listening(planePort, plane, 'the control plane');
-    const server = start('server', process.execPath, [serverEntry()], {
+      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN,
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
-      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_NATIVE_ASSETS_URL: PLANE
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
     });
-    await listening(serverPort, server, 'the server');
-    start('worker', process.execPath, [path.join(ROOT, 'apps/api/src/modules/uranus/application/scan-worker.ts')], {
-      NV_SCAN_BROKER_URL: PLANE, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile, NV_SCAN_WORKER_NAME: 'slice-worker'
-    });
+    await listening(planePort, host, 'the control plane');
+    await listening(serverPort, host, 'the server');
+    assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
 
     /* The server, as the page and GitHub reach it. */
     const ask = async (route, { cookie, method = 'GET', body, headers = {} } = {}) => {
@@ -355,12 +357,34 @@ async function main() {
     await first.page.goto('/workspace/security/code');
     await first.page.getByRole('button', { name: 'Start a scan' }).click();
     await first.page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/alpha' }).waitFor();
+    /* While the scan is still going its chip may pulse: three times at most, never forever. */
+    const pulses = await first.page.evaluate(() => document.getAnimations().filter(one => one.animationName === 'ws-live').map(one => one.effect.getComputedTiming().iterations));
+    assert(pulses.every(count => count === 3), `the live chip pulses three times and stops: ${JSON.stringify(pulses)}`);
     await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
     await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
     const shown = await first.page.locator('#wsMain').innerText();
     assert(shown.includes('src/run.js'), `the finding names its file:\n${shown}`);
     assert(!shown.includes('exec(req.query.cmd'), 'no source text is shown');
     assert(/The broker released the text of \d+ of the \d+ files? listed at this commit/.test(shown), `the broker's own record is shown apart from the scanner's:\n${shown}`);
+    /* A state is a word in ink beside a glyph in its tone: finished is neutral, not a verdict; coverage says complete or not. */
+    const scanChip = first.page.locator('section[aria-labelledby="wsScanTitle"] .ws-chip[data-tone]');
+    assert.equal((await scanChip.innerText()).trim(), 'Finished', 'the scan\'s chip says it finished');
+    assert.equal(await scanChip.getAttribute('data-tone'), 'neutral', 'a finished scan is not drawn as a clean result');
+    assert.equal(await scanChip.locator('svg').count(), 1, 'the scan\'s chip has its glyph');
+    const coverageChip = first.page.locator('section[aria-labelledby="wsCoverageTitle"] .ws-chip[data-tone]');
+    assert(/^(Complete|Incomplete)$/.test((await coverageChip.innerText()).trim()), `the coverage chip says whether coverage is complete: ${await coverageChip.innerText()}`);
+    assert.equal(await coverageChip.locator('svg').count(), 1, 'the coverage chip has its glyph');
+    /* Where the scan stands, in steps: at its result, said as Finished; how long from request to finish; how much was read, its numbers beside a meter. */
+    const steps = await first.page.evaluate(() => ({
+      current: [...document.querySelectorAll('.ws-steps [aria-current="step"]')].map(one => one.textContent.trim()),
+      states: [...document.querySelectorAll('.ws-steps .ws-step')].map(one => one.dataset.state),
+      meters: document.querySelectorAll('.ws-meter').length,
+      hidden: [...document.querySelectorAll('.ws-meter')].every(one => one.getAttribute('aria-hidden') === 'true')
+    }));
+    assert.deepEqual(steps.current, ['Finished'], `the scan is at its result, said as Finished: ${JSON.stringify(steps)}`);
+    assert.deepEqual(steps.states, ['done', 'done', 'current'], `a finished scan was queued and ran: ${JSON.stringify(steps)}`);
+    assert(steps.meters >= 1 && steps.hidden, `coverage has a meter, hidden beside its numbers: ${JSON.stringify(steps)}`);
+    assert(/Request to finish/i.test(shown) && /Eligible files read\s*\d+ of \d+/i.test(shown), `the scan's time and what it read are said in numbers:\n${shown}`);
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
     const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });
@@ -378,6 +402,122 @@ async function main() {
     assert(read >= 1 && read <= filesReleased && filesReleased <= filesReserved && bytesReleased <= bytesReserved,
       `the broker's record bounds the claim: ${JSON.stringify(scan.body.coverage)}`);
     assert(!JSON.stringify(scan.body).includes('exec(req.query.cmd'), 'no source text is stored or served');
+    /* Evidence (041): kept through the broker, the plane's checks and the store, and read back; every step in released text. */
+    const evidenced = (scan.body.findings || []).filter(finding => finding.evidence && finding.evidence.v === 1);
+    assert(evidenced.length >= 1, `the findings carry their evidence: ${JSON.stringify(scan.body.findings)}`);
+    assert(evidenced.flatMap(finding => finding.evidence.trace).every(step => step.path === 'src/run.js' && step.line >= 1),
+      `every trace step names the released file: ${JSON.stringify(evidenced.map(finding => finding.evidence))}`);
+    assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
+    const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
+    assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
+    /* The Findings page: where things stand, each count out of what it counts; a finding opened shows how it was found. */
+    await first.page.goto('/workspace/findings');
+    await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
+    const listed = await first.page.locator('#wsMain').innerText();
+    assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    /* The posture as tiles, and what is open split by severity: the bar hidden, its parts making up the whole, the legend saying every severity. */
+    const posture = await first.page.evaluate(() => ({
+      tiles: document.querySelectorAll('.ws-tiles .ws-stat').length,
+      open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
+      parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
+      hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim())
+    }));
+    assert.equal(posture.tiles, 5, `the posture is five tiles: ${JSON.stringify(posture)}`);
+    assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
+    assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
+    assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
+    assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const opened = await first.page.locator('#wsMain').innerText();
+    assert(/A traced flow|A pattern|A fact the file states|An endpoint/.test(opened), `the evidence is said:\n${opened}`);
+    /* Opened, the finding's heading has focus, so it is said; it rose into place once, and nothing moves forever. */
+    const entered = await first.page.evaluate(() => ({
+      focused: document.activeElement && document.activeElement.id,
+      moving: document.getAnimations().map(one => ({ name: one.animationName || one.transitionProperty, iterations: one.effect.getComputedTiming().iterations }))
+    }));
+    assert.equal(entered.focused, 'wsFindingTitle', 'focus lands on the opened finding\'s heading');
+    assert(entered.moving.some(one => one.name === 'ws-rise') && entered.moving.every(one => Number.isFinite(one.iterations)), `the detail rises once, nothing repeats: ${JSON.stringify(entered)}`);
+    /* Contrast is read once nothing is half faded in. */
+    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+    await accessible(first.page, 'Findings');
+    await shoot(first.page, 'findings');
+    /* Asked for reduced motion: closed and opened again, the finding still takes focus and nothing moves. */
+    await first.page.emulateMedia({ reducedMotion: 'reduce' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.locator('#wsFindingDetail').waitFor({ state: 'detached' });
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const still = await first.page.evaluate(() => ({ focused: document.activeElement && document.activeElement.id, moving: document.getAnimations().length }));
+    assert.deepEqual(still, { focused: 'wsFindingTitle', moving: 0 }, 'with reduced motion focus still moves, and nothing else does');
+    await first.page.emulateMedia({ reducedMotion: 'no-preference' });
+    /* The dark appearance, chosen at load from the colour scheme: the same page holds contrast there too. */
+    await first.page.emulateMedia({ colorScheme: 'dark' });
+    await first.page.goto('/workspace/findings');
+    assert.equal(await first.page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'the page loaded in its dark appearance');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+    await accessible(first.page, 'Findings, dark');
+    await shoot(first.page, 'findings-dark');
+    await first.page.emulateMedia({ colorScheme: 'light' });
+    await first.page.goto('/workspace/reports');
+    await first.page.getByRole('heading', { level: 2, name: 'Findings report' }).waitFor();
+    await accessible(first.page, 'Reports');
+    await shoot(first.page, 'reports');
+    await first.page.goto('/workspace');
+    await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
+    await first.page.getByText('in 1 repository scanned').waitFor();
+    await shoot(first.page, 'overview');
+
+    /* Findings as they stand (042): the first scan's, each one a first sighting; an owner's decision, kept and read back. */
+    const standing = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(standing.status, 200, JSON.stringify(standing.body));
+    assert(standing.body.tracked.length >= 1 && standing.body.tracked.every(one => one.trend === 'first_scan' && one.occurrences === 1),
+      `a first scan's findings are first sightings: ${JSON.stringify(standing.body.tracked.map(one => [one.trend, one.occurrences]))}`);
+    assert.equal(standing.body.assetsScanned, 1);
+    const target = standing.body.tracked[0];
+    const until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const decisionPath = `/api/code-security/v1/assets/${alpha[1]}/findings/${target.findingId}/decisions`;
+    const decided = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(decided.status, 201, JSON.stringify(decided.body));
+    assert.equal(decided.body.decision.byYou, true);
+    const retried = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0001' },
+      body: { disposition: 'accepted_risk', reason: 'Synthetic fixture: reviewed in the slice.', expiresOn: until } });
+    assert.equal(retried.body.decision.decisionId, decided.body.decision.decisionId, 'a retry is the same decision');
+    const refusedDecision = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, body: { disposition: 'accepted_risk', reason: 'no day' } });
+    assert.equal(refusedDecision.status, 400, 'an accepted risk needs the day it lapses');
+    const history = await ask(decisionPath, { cookie: owner.cookie });
+    assert.deepEqual(history.body.decisions.map(one => one.disposition), ['accepted_risk']);
+    const after = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
+    assert.equal(after.body.tracked.find(one => one.findingId === target.findingId).disposition.state, 'accepted_risk');
+    assert.notEqual((await ask(decisionPath, { method: 'POST', cookie: other.cookie, body: { disposition: 'false_positive', reason: 'not mine' } })).status, 201,
+      'another workspace cannot decide');
+
+    /* Activity: the plane's own record, newest first; the decision is the owner's, the scan's steps the service's, and no principal is named. */
+    const activity = await ask('/api/assets/v1/activity', { cookie: owner.cookie });
+    assert.equal(activity.status, 200, JSON.stringify(activity.body));
+    const triaged = activity.body.events.filter(one => one.stage === 'triage');
+    assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha'),
+      `the decision is the owner's own and names its repository: ${JSON.stringify(triaged)}`);
+    assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'fullName', 'reason', 'scanId', 'stage'];
+    assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
+      'an event carries exactly its eight fields: no principal, correlation or connection id leaves the plane');
+    const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
+    assert.equal(theirActivity.status, 200);
+    assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');
+    assert.equal((await ask('/api/assets/v1/activity')).status, 401, 'signed out, there is no activity to read');
+    await first.page.goto('/workspace/activity');
+    await first.page.getByRole('heading', { level: 2, name: 'Recorded activity' }).waitFor();
+    const recorded = await first.page.locator('#wsMain').innerText();
+    assert(recorded.includes('Finding decision: accepted as a risk') && recorded.includes('The service'), `the page says what happened and who:\n${recorded}`);
+    await first.page.getByLabel('Show').selectOption('deny');
+    await accessible(first.page, 'Activity');
+    await first.page.getByLabel('Show').selectOption('all');
+    await shoot(first.page, 'activity');
 
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);
@@ -419,8 +559,14 @@ async function main() {
     throw error;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const child of children) child.kill('SIGTERM');
-    await new Promise(resolve => setTimeout(resolve, 300));
+    /* Each process asked to stop, and waited for: the host stops its own in turn before the database is removed. */
+    await Promise.all(children.map(child => (child.exitCode !== null || child.signalCode !== null ? null : new Promise(resolve => {
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+      setTimeout(resolve, 15000).unref();
+    }))));
+    const measured = logs.split('\n').filter(line => line.includes('"host-memory-peak"'));
+    if (measured.length) console.log(`slice memory: ${measured.at(-1).replace(/^\[host\] /, '')}`);
     await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
     fs.rmSync(work, { recursive: true, force: true });
   }

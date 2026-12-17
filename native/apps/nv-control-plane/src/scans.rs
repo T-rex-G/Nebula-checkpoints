@@ -27,8 +27,10 @@ use nv_authority::connection::{ScanFacts, ScanVerdict, judge_scan};
 use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
+use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Ending, Finding, Listing, Reserve, Step, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Ending, Evidence, Finding, Listing, Reserve, Step, TreeFile,
+    Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -387,6 +389,213 @@ async fn read_scan(
         Ok(Ok((scan, findings, coverage))) => finish(
             Json(json!({ "scan": scan, "findings": findings, "coverage": coverage }))
                 .into_response(),
+            &correlation,
+        ),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// The workspace's findings as they stand, of every scanned asset or of
+/// the one `assetId` names: their history, trend and disposition.
+async fn list_findings(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    let asset = query.as_deref().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("assetId="))
+            .map(str::to_owned)
+    });
+    if asset.as_deref().is_some_and(|id| !is_lower_uuid(id)) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    match assets
+        .store
+        .findings(&who.principal, &who.workspace, asset.as_deref())
+        .await
+    {
+        Ok(Ok(standing)) => finish(Json(standing).into_response(), &correlation),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// A finding's identity as Uranus writes it: letters, digits, `_` and `-`.
+fn is_finding_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Every decision about one finding of one asset, newest first.
+async fn list_decisions(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path((asset_id, finding_id)): Path<(String, String)>,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    if !is_lower_uuid(&asset_id) || !is_finding_id(&finding_id) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    match assets
+        .store
+        .decisions(&who.principal, &who.workspace, &asset_id, &finding_id)
+        .await
+    {
+        Ok(Ok(decisions)) => finish(
+            Json(json!({ "decisions": decisions })).into_response(),
+            &correlation,
+        ),
+        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
+/// `YYYY-MM-DD`: the last day an accepted risk stands. The store holds it to
+/// a day after today and within a year.
+fn is_day(value: &str) -> bool {
+    let shaped = value.len() == 10
+        && value.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    let part =
+        |range: std::ops::Range<usize>| value.get(range).and_then(|text| text.parse::<u32>().ok());
+    let (Some(year), Some(month), Some(day)) = (part(0..4), part(5..7), part(8..10)) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    shaped && year >= 1 && (1..=last).contains(&day)
+}
+
+/// A released file's lines as the TypeScript compiler numbers them, which
+/// is how Uranus places a finding: a line ends at LF, CR (CRLF counting
+/// once), U+2028 or U+2029. A count by LF alone would place an honest
+/// finding beyond the file.
+fn lines_of(text: &str) -> u32 {
+    let mut breaks: u32 = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                breaks = breaks.saturating_add(1);
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => breaks = breaks.saturating_add(1),
+            _ => {}
+        }
+    }
+    breaks.saturating_add(1)
+}
+
+/// An owner's decision about a finding: accepted as a risk until a day, a
+/// false positive, or open again, with the owner's reason. A retry with the
+/// same idempotency key is the same decision.
+async fn decide(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path((asset_id, finding_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match caller(&assets, &headers, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    if !is_lower_uuid(&asset_id) || !is_finding_id(&finding_id) {
+        return refused(Refused::Unknown, &correlation);
+    }
+    let invalid = |message: &'static str| {
+        refuse(
+            StatusCode::BAD_REQUEST,
+            "FINDING_DECISION_INVALID",
+            message,
+            &correlation,
+        )
+    };
+    let Ok(document) = serde_json::from_slice::<Value>(&body) else {
+        return invalid("The decision is malformed.");
+    };
+    let text = |key: &str| document.get(key).and_then(Value::as_str);
+    let Some(disposition) = text("disposition")
+        .filter(|state| matches!(*state, "open" | "accepted_risk" | "false_positive"))
+    else {
+        return invalid("Decide open, accepted risk or false positive.");
+    };
+    let Some(reason) = text("reason").map(str::trim).filter(|reason| {
+        (1..=1000).contains(&reason.len()) && !reason.chars().any(char::is_control)
+    }) else {
+        return invalid("Give a reason of up to 1000 characters.");
+    };
+    let expires = text("expiresOn");
+    match (disposition, expires) {
+        ("accepted_risk", Some(on)) if is_day(on) => {}
+        ("accepted_risk", _) => return invalid("An accepted risk needs the day it lapses."),
+        (_, Some(_)) => return invalid("Only an accepted risk lapses."),
+        _ => {}
+    }
+    let well_formed = |key: &str| {
+        (8..=128).contains(&key.len())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    };
+    let given = headers
+        .get("idempotency-key")
+        .map(|value| value.to_str().unwrap_or_default().to_owned())
+        .or_else(|| text("idempotencyKey").map(str::to_owned));
+    if given.as_deref().is_some_and(|key| !well_formed(key)) {
+        return invalid("The request's idempotency key is not well formed.");
+    }
+    let Some(key) = given.or_else(|| codec::random_value(24)) else {
+        return unavailable(&correlation);
+    };
+    let decision = Decide {
+        asset_id: &asset_id,
+        finding_id: &finding_id,
+        disposition,
+        reason,
+        expires_at: expires,
+        idempotency_key: &key,
+    };
+    match assets
+        .store
+        .decide_finding(&who.principal, &who.workspace, decision, &correlation)
+        .await
+    {
+        Ok(Ok(decision)) => finish(
+            (StatusCode::CREATED, Json(json!({ "decision": decision }))).into_response(),
+            &correlation,
+        ),
+        Ok(Err(Refused::KeyReused)) => refuse(
+            StatusCode::CONFLICT,
+            "FINDING_DECISION_KEY_REUSED",
+            "That request's key already names another decision. Decide again.",
             &correlation,
         ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
@@ -816,7 +1025,10 @@ async fn blob(
     let (delivered, text, failure) = match read.await {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => (
-                Delivered::Text(u64::try_from(text.len()).unwrap_or(u64::MAX)),
+                Delivered::Text(
+                    u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    lines_of(&text),
+                ),
                 Some(text),
                 None,
             ),
@@ -892,7 +1104,66 @@ fn coverage_holds(coverage: &Value) -> bool {
         .is_some_and(|limits| {
             limits.len() <= 64 && limits.iter().all(|limit| limit.as_str().is_some_and(name))
         });
+    // Coverage by class (NX-6): the policy it is counted under, each
+    // eligible class's files in the tree and released, and how many paths
+    // are not eligible and why. Optional, all three together.
+    let small = |value: &Value| value.as_u64().is_some_and(|n| n <= 10_000_000);
+    let policy = coverage.get("policy").map(|policy| {
+        policy.as_object().is_some_and(|fields| {
+            fields.len() == 2
+                && fields.get("name").and_then(Value::as_str) == Some("uranus-selection")
+                && fields
+                    .get("ruleset")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_digest)
+        })
+    });
+    let classes = coverage.get("classes").map(|classes| {
+        classes.as_object().is_some_and(|classes| {
+            classes.len() <= 16
+                && classes.iter().all(|(class, counts)| {
+                    name(class)
+                        && counts.as_object().is_some_and(|counts| {
+                            counts.len() == 2
+                                && counts.get("inTree").is_some_and(small)
+                                && counts.get("released").is_some_and(small)
+                                && counts.get("released").and_then(Value::as_u64)
+                                    <= counts.get("inTree").and_then(Value::as_u64)
+                        })
+                })
+        })
+    });
+    let ineligible = coverage.get("ineligible").map(|reasons| {
+        reasons.as_object().is_some_and(|reasons| {
+            reasons.len() <= 16 && reasons.iter().all(|(reason, n)| name(reason) && small(n))
+        })
+    });
+    let by_class = match (policy, classes, ineligible) {
+        (None, None, None) => true,
+        (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
+        _ => false,
+    };
+    // Nothing else: what is stored is what was checked.
+    let known = coverage.as_object().is_some_and(|fields| {
+        fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "filesInTree"
+                    | "eligible"
+                    | "read"
+                    | "unreadable"
+                    | "skipped"
+                    | "treeTruncated"
+                    | "complete"
+                    | "limits"
+                    | "policy"
+                    | "classes"
+                    | "ineligible"
+            )
+        })
+    });
     coverage.is_object()
+        && known
         && ["filesInTree", "eligible", "read", "unreadable"]
             .into_iter()
             .all(count)
@@ -900,6 +1171,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && flag("complete")
         && skipped
         && limits
+        && by_class
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -921,6 +1193,41 @@ fn finding_holds(finding: &Finding) -> bool {
         && finding.fix.len() <= 4000
         && finding.path.as_ref().is_none_or(|path| text(path, 4096))
         && finding.line.is_none_or(|line| line >= 1)
+        && finding
+            .evidence
+            .as_ref()
+            .is_none_or(|evidence| evidence.holds() && evidence_fits(evidence))
+}
+
+/// The most evidence one finding carries, as PostgreSQL writes jsonb as
+/// text (041: `octet_length(evidence::text) <= 16384`).
+const EVIDENCE_TEXT_MAX: usize = 16_384;
+
+/// Whether the evidence fits the database's bound. jsonb's text is compact
+/// JSON with a space after each colon and each comma between members, so
+/// that is added to serde's compact length.
+fn evidence_fits(evidence: &Evidence) -> bool {
+    fn spaces(value: &Value) -> usize {
+        match value {
+            Value::Object(members) => members.values().map(spaces).fold(
+                members.len().saturating_mul(2).saturating_sub(1),
+                usize::saturating_add,
+            ),
+            Value::Array(items) => items
+                .iter()
+                .map(spaces)
+                .fold(items.len().saturating_sub(1), usize::saturating_add),
+            _ => 0,
+        }
+    }
+    serde_json::to_value(evidence)
+        .ok()
+        .and_then(|value| {
+            serde_json::to_string(&value)
+                .ok()
+                .map(|text| text.len().saturating_add(spaces(&value)))
+        })
+        .is_some_and(|length| length <= EVIDENCE_TEXT_MAX)
 }
 
 /// The worker's findings and coverage: published only if the scan's
@@ -1056,6 +1363,13 @@ pub fn routes(assets: Assets) -> Router {
         .route(
             &format!("{PREFIX}/scans/{{scan_id}}/cancel"),
             post(cancel_scan),
+        )
+        .route(&format!("{PREFIX}/findings"), get(list_findings))
+        .route(
+            &format!("{PREFIX}/assets/{{asset_id}}/findings/{{finding_id}}/decisions"),
+            get(list_decisions)
+                .post(decide)
+                .layer(DefaultBodyLimit::max(8192)),
         );
     if assets.worker_digest.is_some() {
         router = router
@@ -1082,4 +1396,226 @@ pub fn routes(assets: Assets) -> Router {
             );
     }
     router.with_state(assets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(value: &mut Value, key: &str, field: Value) {
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert(key.to_owned(), field);
+        }
+    }
+
+    fn evidence(value: Value) -> Option<Evidence> {
+        serde_json::from_value(value).ok()
+    }
+
+    #[test]
+    fn a_decision_day_is_a_day_of_the_calendar() {
+        for day in ["2027-01-31", "2028-02-29", "2000-02-29", "2027-12-31"] {
+            assert!(is_day(day), "{day} is a day");
+        }
+        for day in [
+            "2027-02-29",
+            "1900-02-29",
+            "2027-02-30",
+            "2027-04-31",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-01-00",
+            "0000-01-01",
+            "2027-1-01",
+            "2027/01/01",
+            "",
+        ] {
+            assert!(!is_day(day), "{day} is not a day");
+        }
+    }
+
+    #[test]
+    fn lines_are_counted_as_the_engine_numbers_them() {
+        assert_eq!(lines_of(""), 1);
+        assert_eq!(lines_of("a\nb\nc"), 3);
+        assert_eq!(
+            lines_of("a\n"),
+            2,
+            "a final newline opens a last, empty line"
+        );
+        assert_eq!(lines_of("a\r\nb\r\nc"), 3, "CRLF is one break");
+        assert_eq!(lines_of("a\rb\rc"), 3, "a lone CR is a break");
+        assert_eq!(
+            lines_of("a\u{2028}b\u{2029}c"),
+            3,
+            "the Unicode line and paragraph separators are breaks"
+        );
+        assert_eq!(
+            lines_of("a\u{85}b\u{b}c\u{c}d"),
+            1,
+            "NEL, VT and FF are not"
+        );
+    }
+
+    #[test]
+    fn evidence_larger_than_the_database_holds_is_refused_here() {
+        let step = |n: usize| json!({ "path": format!("src/{}/f.js", "d".repeat(n)), "line": 1, "role": "propagation", "note": "x" });
+        let traced = |n: usize| {
+            evidence(
+                json!({ "v": 1, "kind": "traced", "trace": (0..32).map(|_| step(n)).collect::<Vec<_>>() }),
+            )
+        };
+        assert!(
+            traced(10).is_some_and(|e| e.holds() && evidence_fits(&e)),
+            "small evidence fits"
+        );
+        let large = traced(600);
+        assert!(
+            large.as_ref().is_some_and(Evidence::holds),
+            "each step is within its own bounds"
+        );
+        assert!(
+            large.is_some_and(|e| !evidence_fits(&e)),
+            "but together they pass the database's bound"
+        );
+    }
+
+    #[test]
+    fn evidence_is_held_to_its_shape_and_bounds() {
+        let good = json!({
+            "v": 1, "kind": "traced",
+            "trace": [{ "path": "src/a.js", "line": 4, "role": "entrypoint", "note": "a route parameter enters here" }],
+            "reach": { "method": "GET", "route": "/run", "auth": "open", "framework": "express" },
+            "origin": "route parameter",
+            "standards": { "cwe": "CWE-78", "cweName": "OS Command Injection", "owasp": "A05:2025", "owaspName": "Injection", "top25": 7 },
+            "subject": { "package": "express", "version": "4.17.1", "direct": true }
+        });
+        assert!(evidence(good.clone()).is_some_and(|e| e.holds()));
+        let with = |key: &str, value: Value| {
+            let mut changed = good.clone();
+            set(&mut changed, key, value);
+            evidence(changed).is_some_and(|e| e.holds())
+        };
+        assert!(!with("v", json!(2)), "another version");
+        assert!(!with("kind", json!("guess")), "an unknown kind");
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 0, "role": "sink", "note": "" }])
+            ),
+            "line zero"
+        );
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 1, "role": "source", "note": "" }])
+            ),
+            "an unknown role"
+        );
+        assert!(
+            !with(
+                "trace",
+                json!([{ "path": "a", "line": 1, "role": "sink", "note": "x\ny" }])
+            ),
+            "a control character"
+        );
+        assert!(
+            !with(
+                "trace",
+                Value::Array(vec![
+                    json!({ "path": "a", "line": 1, "role": "sink", "note": "" });
+                    33
+                ])
+            ),
+            "too many steps"
+        );
+        assert!(
+            !with(
+                "reach",
+                json!({ "method": "GET", "route": null, "auth": "maybe", "framework": null })
+            ),
+            "an unknown guard"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "78", "cweName": null, "owasp": null, "owaspName": null, "top25": null })
+            ),
+            "a CWE without its prefix"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "CWE-78", "cweName": null, "owasp": "A5:2025", "owaspName": null, "top25": null })
+            ),
+            "an OWASP id out of notation"
+        );
+        assert!(
+            !with(
+                "standards",
+                json!({ "cwe": "CWE-78", "cweName": null, "owasp": null, "owaspName": null, "top25": 26 })
+            ),
+            "a rank past 25"
+        );
+        assert!(
+            !with("blocker", json!("x".repeat(601))),
+            "a blocker past its bound"
+        );
+        assert!(
+            evidence(json!({ "v": 1, "kind": "fact", "value": "secret" })).is_none(),
+            "an unknown field is refused"
+        );
+        assert!(
+            evidence(json!({ "v": 1, "kind": "fact", "subject": { "token": "x" } })).is_none(),
+            "an unknown subject field is refused"
+        );
+    }
+
+    #[test]
+    fn coverage_by_class_comes_whole_or_not_at_all() {
+        let base = json!({
+            "filesInTree": 3, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": false, "limits": []
+        });
+        assert!(coverage_holds(&base));
+        let digest = "a".repeat(64);
+        let mut classed = base.clone();
+        set(
+            &mut classed,
+            "policy",
+            json!({ "name": "uranus-selection", "ruleset": digest }),
+        );
+        set(
+            &mut classed,
+            "classes",
+            json!({ "application_source": { "inTree": 2, "released": 1 } }),
+        );
+        set(&mut classed, "ineligible", json!({ "excluded": 1 }));
+        assert!(coverage_holds(&classed));
+        let mut partial = classed.clone();
+        partial
+            .as_object_mut()
+            .map(|fields| fields.remove("ineligible"));
+        assert!(!coverage_holds(&partial), "classes without the rest");
+        let mut more = classed.clone();
+        set(
+            &mut more,
+            "classes",
+            json!({ "application_source": { "inTree": 1, "released": 2 } }),
+        );
+        assert!(!coverage_holds(&more), "more released than in the tree");
+        let mut other = classed.clone();
+        set(
+            &mut other,
+            "policy",
+            json!({ "name": "mine", "ruleset": digest }),
+        );
+        assert!(!coverage_holds(&other), "another policy");
+        let mut extra = base.clone();
+        set(&mut extra, "broker", json!({ "filesReleased": 99 }));
+        assert!(
+            !coverage_holds(&extra),
+            "the broker's record is the broker's to write"
+        );
+    }
 }

@@ -1,9 +1,10 @@
 /*
  * The signed-in workspace (NX-2, apps/web/src/account/WorkspaceShell.tsx), in
- * the design system's own tokens: monochrome, flat, no decoration. Hue only
- * where it means the keyboard. Navigation beside the page from 960px; below,
- * a menu that opens over the page. Nothing scrolls sideways at 320 CSS pixels,
- * and nothing moves for a reader who asks for reduced motion.
+ * the design system's own tokens: monochrome, flat, no decoration. Hue only for
+ * a real status, always with its word and glyph, and for the keyboard; motion
+ * only inside the no-preference block at the end of this file. Navigation beside
+ * the page from 960px; below, a menu that opens over the page. Nothing scrolls
+ * sideways at 320 CSS pixels. test/workspace-style.test.js holds these rules.
  */
 
 /* While the workspace is open the account panel is not drawn at all, and the reverse. */
@@ -46,12 +47,12 @@ body[data-view="workspace"] .acct-shell{display:none}
 }
 .ws-scrim{display:none}
 .ws-nav-group{display:grid;gap:var(--space-1);margin-bottom:var(--space-5)}
-.ws-nav-family{margin:0 0 var(--space-1);padding:0 var(--space-3);font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);letter-spacing:.06em;text-transform:uppercase;color:var(--text-tertiary)}
+.ws-nav-family{margin:0 0 var(--space-1);padding:0 var(--space-3)}
 .ws-nav-list{margin:0;padding:0;list-style:none;display:grid;gap:2px}
 .ws-nav-link{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);min-height:36px;padding:var(--space-1) var(--space-3);
   border-radius:var(--radius-md);color:var(--text-secondary);font-size:var(--font-size-sm);text-decoration:none}
 .ws-nav-link:hover{background:var(--surface-hover);color:var(--text-primary)}
-.ws-nav-link[aria-current="page"]{background:var(--surface-selected);color:var(--text-primary);font-weight:var(--font-weight-medium)}
+.ws-nav-link[aria-current="page"]{color:var(--text-primary);font-weight:var(--font-weight-medium)}
 .ws-nav-label{min-width:0;overflow-wrap:anywhere}
 /* A page not open here is dimmed, not badged: its state is said once, in the note under the list, and in the link's name to a screen reader. */
 .ws-nav-link-off{color:var(--text-tertiary)}
@@ -60,13 +61,16 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-nav-family,.ws-coverage-family{display:flex;align-items:center;gap:var(--space-2)}
 
 /* -- The page -------------------------------------------------------------------- */
-.ws-main{grid-area:main;min-width:0;width:100%;max-width:60rem;display:grid;align-content:start;gap:var(--space-5);padding:var(--space-6) var(--space-4) var(--space-16)}
+/* --ws-ground is the surface a thing stands on, so a fact grid's cells can be cut from it. */
+.ws-main{grid-area:main;min-width:0;width:100%;max-width:60rem;display:grid;align-content:start;gap:var(--space-5);padding:var(--space-6) var(--space-4) var(--space-16);
+  --ws-ground:var(--surface-canvas)}
 @media (min-width:960px){.ws-main{padding:var(--space-8) var(--space-10) var(--space-16)}}
 .ws-page-head{display:grid;gap:var(--space-1)}
-.ws-eyebrow{margin:0;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);letter-spacing:.06em;text-transform:uppercase;color:var(--text-tertiary)}
+.ws-eyebrow{margin:0}
 .ws-title{margin:0;font-family:var(--font-display);font-size:var(--font-size-3xl);line-height:1.2;font-weight:var(--font-weight-semibold);letter-spacing:-.02em;outline:none}
-.ws-card{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg)}
-.ws-card-quiet{background:transparent;border-style:dashed}
+.ws-card{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);
+  --ws-ground:var(--surface-raised)}
+.ws-card-quiet{background:transparent;border-style:dashed;--ws-ground:var(--surface-canvas)}
 .ws-card-title{margin:0;font-size:var(--font-size-lg);font-weight:var(--font-weight-semibold)}
 .ws-text{margin:0;color:var(--text-primary);font-size:var(--font-size-sm);max-width:44rem}
 .ws-muted{color:var(--text-secondary)}
@@ -76,11 +80,21 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (min-width:480px){.ws-fact{grid-template-columns:9rem minmax(0,1fr);gap:var(--space-3)}}
 .ws-fact-label{color:var(--text-tertiary);font-size:var(--font-size-sm)}
 .ws-fact-value{margin:0;font-size:var(--font-size-sm);overflow-wrap:anywhere}
-.ws-mono{font-family:var(--font-mono)}
+/* Mono a little smaller than the words around it, never under the 11px floor. */
+.ws-mono{font-family:var(--font-mono);font-size:max(var(--font-size-2xs),.92em)}
+/* A commit, a rule or a digest that stands alone, set off as an identifier. */
+.ws-id{padding:0 var(--space-1);border:1px solid var(--border-default);border-radius:var(--radius-xs);background:var(--surface-wash)}
+/* The caption: mono, widely tracked, in the tertiary text, which holds AA at 11px. Never on a heading, whose name is matched as written. */
+.ws-eyebrow,.ws-stat dt,.ws-nav-family,.ws-coverage-family,.ws-trace-role,.ws-caption{font-family:var(--font-mono);font-size:var(--font-size-2xs);
+  font-weight:var(--font-weight-medium);letter-spacing:.12em;text-transform:uppercase;color:var(--text-tertiary)}
+/* A caption of its own is a paragraph: its block's gap spaces it, not the browser's margins. */
+.ws-caption{margin:0}
+/* Figures that sit in a column or change in place keep their width. */
+:is(.ws-stat dd,.ws-row-meta,.ws-activity-meta,.ws-chip,.ws-sev,.ws-split-legend){font-variant-numeric:tabular-nums}
 .ws-coverage{display:grid;gap:var(--space-4)}
 @media (min-width:720px){.ws-coverage{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ws-coverage-group{display:grid;gap:var(--space-2);align-content:start}
-.ws-coverage-family{margin:0;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);letter-spacing:.06em;text-transform:uppercase;color:var(--text-tertiary)}
+.ws-coverage-family{margin:0}
 .ws-coverage-list{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-1)}
 .ws-coverage-item{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-1) var(--space-3);
   padding:var(--space-1) 0;border-bottom:1px solid var(--border-subtle);font-size:var(--font-size-sm)}
@@ -92,13 +106,36 @@ body[data-view="workspace"] .acct-shell{display:none}
 
 .ws-actions{display:flex;flex-wrap:wrap;gap:var(--space-3)}
 .ws-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 var(--space-5);border-radius:var(--radius-md);
-  font:inherit;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);cursor:pointer;white-space:nowrap;
-  transition:background var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease)}
+  font:inherit;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);cursor:pointer;white-space:nowrap}
 .ws-btn-small{min-height:36px;padding:0 var(--space-3)}
 .ws-btn-primary{background:var(--ink);color:var(--ink-contrast);border:1px solid var(--ink)}
 .ws-btn-primary:hover{background:var(--ink-hover);border-color:var(--ink-hover)}
 .ws-btn-secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-control)}
 .ws-btn-secondary:hover,.ws-menu:hover{background:var(--surface-hover);border-color:var(--border-strong)}
+
+/* -- Status ---------------------------------------------------------------------- */
+/* The one map from a status to its tone. A severity's name is a tone's name, so a severity mark reads the same map. */
+.ws [data-tone="critical"]{--tone:var(--status-critical)}
+.ws [data-tone="serious"]{--tone:var(--status-serious)}
+.ws [data-tone="warning"]{--tone:var(--status-warning)}
+.ws [data-tone="good"]{--tone:var(--status-good)}
+.ws [data-tone="info"]{--tone:var(--status-info)}
+.ws [data-tone="pending"]{--tone:var(--status-pending)}
+/* Neutral is a state with nothing to warn of: ink, and a fainter edge and wash than a status. */
+.ws [data-tone="neutral"]{--tone:var(--text-primary);--status-edge:16%;--status-wash:3%}
+/* A state in a chip: its word in ink, its glyph, edge and wash in its tone. Pending is also dashed, so it holds in greyscale and forced colours. */
+.ws-chip{display:inline-flex;align-items:center;gap:6px;min-height:24px;max-width:100%;padding:2px var(--space-2) 2px 6px;
+  border:1px solid color-mix(in oklab,var(--tone) var(--status-edge),transparent);border-radius:var(--radius-full);
+  background:color-mix(in oklab,var(--tone) var(--status-wash),transparent);color:var(--text-primary);font-size:var(--font-size-xs);
+  font-weight:var(--font-weight-medium);line-height:1.2;overflow-wrap:anywhere}
+.ws-chip[data-tone="pending"]{border-style:dashed}
+/* A glyph is stroked in its tone, which holds 3:1 against the ground in both themes; it is never read. */
+.ws-tone-icon{width:13px;height:13px;flex:none;fill:none;stroke:var(--tone,currentColor);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* Something to act on: edged and washed in its tone, its glyph beside the words. A plain notice is an outcome, in ink. */
+.ws-notice[data-tone]{display:flex;gap:var(--space-2);align-items:flex-start;border-color:color-mix(in oklab,var(--tone) var(--status-edge),transparent);
+  border-left:2px solid var(--tone);background:color-mix(in oklab,var(--tone) var(--status-wash),transparent)}
+.ws-notice>.ws-tone-icon{margin-top:var(--space-1)}
+.ws-notice-body{display:grid;gap:var(--space-2);min-width:0}
 
 /* -- Assets, Integrations and Code Security ---------------------------------------- */
 /* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
@@ -119,47 +156,74 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-block{display:grid;gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
 .ws-block-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .ws-block-head .ws-row-meta{flex-basis:100%}
+/* Actions on what a block holds sit at the end of its heading's row, and wrap under it on a narrow screen. */
+.ws-block-head>.ws-actions{margin-left:auto}
 .ws-toolbar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3) var(--space-4)}
 .ws-toolbar .ws-text{flex:1 1 20rem}
 .ws-toolbar .ws-field{flex:1 1 16rem}
 
-/* State in one word, by weight rather than colour: quiet when all is well, stronger when it needs a look, ink when it is grave. */
-.ws-badge{display:inline-flex;align-items:center;gap:6px;padding:0 var(--space-2);min-height:22px;border:1px solid var(--border-default);
-  border-radius:var(--radius-full);font-size:var(--font-size-xs);line-height:1;color:var(--text-secondary);white-space:nowrap}
-.ws-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45}
-.ws-badge-strong{color:var(--text-primary);border-color:var(--border-strong);font-weight:var(--font-weight-medium)}
-.ws-badge-strong::before{opacity:1}
-.ws-badge-ink{color:var(--ink-contrast);background:var(--ink);border-color:var(--ink);font-weight:var(--font-weight-medium)}
-.ws-badge-ink::before{background:var(--ink-contrast);opacity:1}
-
-/* A compact table: hairline rows, the action at the row's end. Two columns, so it fits a phone without scrolling. */
+/* A compact table: hairline rows, the action at the row's end, as wide as the page. Two columns, so it fits a phone without scrolling. */
 .ws-table{width:100%;border-collapse:collapse;font-size:var(--font-size-sm)}
-.ws-table th{padding:var(--space-2) 0;text-align:left;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary);
-  border-bottom:1px solid var(--border-default)}
-.ws-table td{padding:var(--space-3) 0;border-top:1px solid var(--border-subtle);vertical-align:middle}
+/* A table of a few short figures stays near its labels. */
+.ws-table-narrow{max-width:36rem}
+.ws-table th,.ws-table td{padding:var(--space-2) var(--space-3) var(--space-2) 0;text-align:left;vertical-align:middle;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}
+.ws-table th{font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary)}
+.ws-table thead th{border-top:0;border-bottom:1px solid var(--border-default);overflow-wrap:normal;white-space:nowrap}
+.ws-table tbody th{font-weight:var(--font-weight-regular)}
 .ws-table tbody tr:first-child td{border-top:0}
 .ws-table td+td,.ws-table th+th{padding-left:var(--space-4)}
-.ws-table .ws-cell-end{text-align:right;white-space:nowrap}
+.ws-table td{font-variant-numeric:tabular-nums}
+.ws-table .ws-cell-end,.ws-table .ws-num{text-align:right}
+.ws-table .ws-cell-end{white-space:nowrap}
 .ws-cell-stack{display:grid;gap:2px;min-width:0}
 .ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
 
-/* Facts in one strip, ruled apart rather than boxed. */
-.ws-stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:var(--space-3) 0;
-  border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);padding:var(--space-3) 0}
-.ws-stat{display:grid;gap:2px;padding:0 var(--space-4);border-left:1px solid var(--border-subtle);min-width:0}
-.ws-stat:first-child{padding-left:0;border-left:0}
-.ws-stat dt{font-size:var(--font-size-xs);color:var(--text-tertiary)}
+/* Facts in one band joined by hairlines: the rule between two cells is the band's own ground showing through a 1px gap.
+   Facts of a full row are as wide as each other; the last of a row grows to take the rest of it, so no empty cell shows the rule's colour. */
+.ws-stats{margin:0;display:flex;flex-wrap:wrap;gap:1px;background:var(--border-subtle);
+  border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden}
+.ws-stat{flex:1 1 8.5rem;display:grid;gap:2px;align-content:start;min-width:0;padding:var(--space-2) var(--space-3);background:var(--ws-ground)}
 .ws-stat dd{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
-@media (max-width:639.98px){.ws-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}.ws-stat{padding:0;border-left:0}}
+/* What a fact is out of, or since when, under it. */
+.ws-stat .ws-stat-detail{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary)}
+/* Facts as tiles: the figure large and in ink, never tinted, what it is out of under it; two columns in a phone's card at 320px. */
+.ws-tiles .ws-stat{flex-basis:7.5rem}
+.ws-tiles .ws-stat>dd:first-of-type{font-family:var(--font-display);font-size:var(--font-size-3xl);font-weight:var(--font-weight-semibold);line-height:1.1;letter-spacing:-.02em}
+@media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
+/* What is open, split by severity: each part as wide as its share and no wider, so a small share is not overstated. The legend says the figures. */
+.ws-split-block{display:grid;gap:var(--space-2);min-width:0}
+.ws-split{display:flex;gap:2px;height:8px;border-radius:var(--radius-full);overflow:hidden;background:var(--chart-track)}
+.ws-split-part{flex:0 1 0;background:var(--tone)}
+.ws-split-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
 
-/* A finding: a rule at its edge by severity, its words beside it. */
-.ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle);
-  box-shadow:inset 2px 0 0 var(--border-control)}
-.ws-finding-critical{box-shadow:inset 3px 0 0 var(--ink)}
-.ws-finding-serious{box-shadow:inset 2px 0 0 var(--border-strong)}
+/* A finding: a rule at its edge in its severity's tone, its words beside it. One edge, drawn the same for a listed finding and a row. */
+.ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle)}
+.ws-finding,.ws-finding-row{position:relative}
+.ws-finding::before,.ws-finding-row::before{content:"";position:absolute;left:0;top:var(--space-2);bottom:var(--space-2);width:3px;
+  border-radius:var(--radius-full);background:var(--tone,var(--border-control))}
 .ws-scan-row{display:grid;gap:2px var(--space-4)}
 @media (min-width:640px){.ws-scan-row{grid-template-columns:8rem minmax(0,1fr) 6rem 6rem;align-items:center}}
-.ws-error{font-weight:var(--font-weight-medium)}
+/* Where a scan stands, as three steps in words: done in ink, the one it is at ringed in the control edge, what is not settled dashed. */
+.ws-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-2);max-width:36rem}
+.ws-step{display:flex;align-items:center;gap:var(--space-2);min-width:0;padding:var(--space-1) var(--space-3);border:1px solid var(--border-default);
+  border-radius:var(--radius-full);font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary)}
+.ws-step[data-state="done"],.ws-step[data-state="current"]{color:var(--text-primary)}
+.ws-step[data-state="current"]{border-color:var(--border-control)}
+.ws-step[data-state="next"],.ws-step[data-state="unrecorded"]{border-style:dashed}
+.ws-step-label{min-width:0;overflow-wrap:anywhere}
+/* A dot in a box as tall as a glyph, so the dots and the result's glyph stand on one line; filled once its step is done. */
+.ws-step-dot{width:7px;height:7px;margin:3px;flex:none;border:1.5px solid currentColor;border-radius:50%}
+.ws-step[data-state="done"] .ws-step-dot{background:currentColor}
+/* On a phone three pills do not fit a row: the steps become dots on a line, each word under its dot, the current dot ringed. */
+@media (max-width:479.98px){
+  .ws-steps{gap:0}
+  .ws-step{position:relative;flex-direction:column;gap:var(--space-1);padding:0;border:0;text-align:center}
+  .ws-step+.ws-step::before{content:"";position:absolute;top:6px;left:calc(-50% + var(--space-3));right:calc(50% + var(--space-3));height:1px;background:var(--border-default)}
+  .ws-step[data-state="current"] .ws-step-dot{box-shadow:0 0 0 2px var(--ws-ground),0 0 0 3px var(--border-control)}
+}
+/* How much of a whole a part is, under its numbers and never instead of them; not drawn when there is no whole. */
+.ws-meter{display:block;height:6px;margin-top:var(--space-1);border-radius:var(--radius-full);background:var(--chart-track);overflow:hidden}
+.ws-meter-fill{display:block;height:100%;background:var(--chart-series);transform-origin:left}
 .ws-summary{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
 .ws-subtitle{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
 .ws-group{display:grid;gap:var(--space-2)}
@@ -172,10 +236,12 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-row-button{appearance:none;display:grid;gap:2px;width:100%;margin:var(--space-1) 0;padding:var(--space-2) var(--space-3);text-align:left;
   background:transparent;color:var(--text-primary);font:inherit;border:1px solid transparent;border-radius:var(--radius-md);cursor:pointer}
 .ws-row-button:hover{background:var(--surface-hover)}
-.ws-row-button[aria-current="true"]{background:var(--surface-selected);border-color:var(--border-strong)}
+/* Selected or current: the selected ground, which alone is too faint to see, ringed in the control edge, which holds 3:1. After the hovers, so it stays under the pointer. */
+.ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-nav-link[aria-current="page"]{background:var(--surface-selected);
+  box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem}
 .ws-field{display:grid;gap:var(--space-1);max-width:28rem}
-.ws-select{appearance:auto;min-height:40px;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
+.ws-select{appearance:auto;min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
 .ws-commit summary{cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs)}
 .ws-commit code{display:block;margin-top:var(--space-1);overflow-wrap:anywhere;font-size:var(--font-size-xs)}
@@ -186,8 +252,88 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-dialog::backdrop{background:var(--surface-scrim)}
 .ws-dialog-body{display:grid;gap:var(--space-3)}
 
-.ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible,
-.ws-row-button:focus-visible,.ws-select:focus-visible,.ws-commit summary:focus-visible{
-  outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
+/* -- Findings (NX-6) -------------------------------------------------------------- */
+/* A severity or an outcome is a word in ink and a shape in its tone: the tone only adds to the word, and the shape holds 3:1 in both themes. */
+.ws-sev{display:inline-flex;align-items:center;gap:6px;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);white-space:nowrap;color:var(--text-primary)}
+.ws-sev-icon{width:12px;height:12px;flex:0 0 12px;fill:var(--tone,currentColor)}
+/* A count of none recedes by its colour, not by fading, so the figure still reads. */
+.ws-sev[data-zero="true"]{color:var(--text-tertiary)}
+.ws-sev[data-zero="true"] .ws-sev-icon{fill:none;stroke:var(--text-tertiary);stroke-width:1.5}
+.ws-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
+.ws-filters .ws-field{flex:1 1 10rem;min-width:0}
+.ws-field-grow{flex:2 1 16rem}
+.ws-field-label{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary)}
+.ws-input{min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
+  background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
+.ws-textarea{min-height:5rem;padding:var(--space-2) var(--space-3);resize:vertical}
+.ws-finding-list{gap:2px}
+.ws-finding-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}
+/* A finding opened; brought into view below the bar along the top (57px), not under it. */
+.ws-detail{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);min-width:0;
+  scroll-margin-top:calc(57px + var(--space-4));--ws-ground:var(--surface-raised)}
+/* Words set apart under a caption: the fix on a tile's wash, never green; what would settle a lead dashed in the pending tone, not yet settled. */
+.ws-panel{display:grid;gap:var(--space-1);align-content:start;min-width:0;padding:var(--space-3);border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-wash)}
+.ws-panel-pending{border-style:dashed;border-color:color-mix(in oklab,var(--status-pending) 42%,transparent);background:transparent}
+.ws-panels{display:grid;gap:var(--space-3)}
+@media (min-width:640px){.ws-panels{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}}
+.ws-evidence{display:grid;gap:var(--space-3);min-width:0}
+.ws-trace{margin:0;padding:0;list-style:none;display:grid;gap:0;counter-reset:step}
+.ws-trace-step{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-2) 0 var(--space-2) var(--space-6);
+  font-size:var(--font-size-sm);border-left:1px solid var(--border-strong);margin-left:var(--space-2);overflow-wrap:anywhere}
+.ws-trace-step::before{counter-increment:step;content:counter(step);position:absolute;left:calc(-1 * var(--space-3));top:var(--space-2);width:var(--space-6);
+  height:var(--space-6);display:grid;place-items:center;font-size:var(--font-size-2xs);color:var(--text-secondary);background:var(--surface-raised);
+  border:1px solid var(--border-strong);border-radius:50%}
+.ws-trace-sink .ws-trace-role{color:var(--text-primary)}
+/* Where input is used: the step filled in the finding's severity tone, its number in the canvas colour, 5.3:1 or more in both themes. */
+.ws-trace-sink::before{background:var(--tone,var(--text-primary));border-color:var(--tone,var(--text-primary));color:var(--surface-canvas)}
+.ws-decide{display:grid;gap:var(--space-4)}
+.ws-form{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
+.ws-form .ws-field{flex:1 1 12rem}
+.ws-form .ws-field-grow{flex:1 1 100%;max-width:none}
+.ws-history{display:grid;gap:var(--space-2)}
+.ws-history-row{display:grid;gap:2px;padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
+
+/* -- Activity (NX-6) -------------------------------------------------------------- */
+/* An outcome is a word and a shape; the tint only adds to them. */
+.ws-activity{list-style:none;margin:0;padding:0;display:grid}
+.ws-activity-item{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-3);border-top:1px solid var(--border-subtle);border-left:3px solid transparent;min-width:0}
+.ws-activity-item:first-child{border-top:0}
+.ws-activity-deny{border-left-color:var(--status-critical)}
+.ws-activity-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary);overflow-wrap:anywhere}
+
+/* -- The keyboard ------------------------------------------------------------------- */
+/* One ring for whatever takes focus in the workspace; a field is focused on its own edge instead, and the page's heading a little further out. */
+.ws :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+.ws-input:focus-visible,.ws-select:focus-visible{outline:1px solid var(--focus-ring);outline-offset:0;border-color:var(--focus-ring);box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
-@media (prefers-reduced-motion:reduce){.ws-btn{transition:none}}
+
+/* A finger needs a larger target than a pointer. */
+@media (pointer:coarse){.ws-btn,.ws-btn-small,.ws-menu,.ws-nav-link,.ws-input,.ws-select,.ws-toggle{min-height:44px}}
+
+/* -- Motion ---------------------------------------------------------------------- */
+/*
+ * Every transition and animation of the workspace, and only here: a reader who asks the system for reduced motion gets
+ * none of it, and neither does one who turned the product's own motion off (data-motion="off" on the root).
+ */
+@media (prefers-reduced-motion:no-preference){
+  :root:not([data-motion="off"]) .ws-btn{transition:background-color var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease)}
+  /* Selection is a ring drawn as a shadow over an edge already there, so a change of state moves nothing. */
+  :root:not([data-motion="off"]) .ws-nav-link,:root:not([data-motion="off"]) .ws-row-button,:root:not([data-motion="off"]) .ws-toggle{
+    transition:background-color var(--duration-fast) var(--ease),box-shadow var(--duration-fast) var(--ease),color var(--duration-fast) var(--ease)}
+  /* A part of the split eases to its new share when a decision changes what is open; the first paint has nothing to move from, and the figures change at once. */
+  :root:not([data-motion="off"]) .ws-split-part{transition:flex-grow var(--duration-slow) var(--ease)}
+  /* A finding opened rises into place, once for each finding: the detail is keyed by it, so a decision's reload does not replay it. */
+  :root:not([data-motion="off"]) .ws-detail{animation:ws-rise var(--duration-base) var(--ease) both}
+  @keyframes ws-rise{from{opacity:0;transform:translateY(6px)}}
+  /* A scan's step changes state in place when the page's next question finds the scan moved on; the words have already changed. */
+  :root:not([data-motion="off"]) .ws-step,:root:not([data-motion="off"]) .ws-step-dot{
+    transition:color var(--duration-slow) var(--ease),border-color var(--duration-slow) var(--ease),background-color var(--duration-slow) var(--ease)}
+  /*
+   * A state still changing pulses three times, 4.32s in all, and then is still: under the five seconds after which
+   * motion must be stoppable. The chip is keyed by its scan and state, so it plays again only when either changes.
+   */
+  :root:not([data-motion="off"]) .ws-chip[data-live]{animation:ws-live calc(var(--duration-slow) * 4) var(--ease) 3}
+  @keyframes ws-live{50%{box-shadow:0 0 0 4px color-mix(in oklab,var(--tone) 18%,transparent)}}
+  :root:not([data-motion="off"]) .ws-meter-fill{transition:transform var(--duration-slow) var(--ease)}
+}

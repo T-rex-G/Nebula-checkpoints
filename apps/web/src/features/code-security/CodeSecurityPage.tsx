@@ -10,14 +10,18 @@
  * Its outcome is said once in the page's live region.
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
-import { Badge, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
-import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import {
-  SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
-  brokerLines, resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
+  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, loaded, succeeded, useOverview, useSend
+} from '../assets/AssetPages.tsx';
+import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
+import { SeverityMark } from './FindingsPage.tsx';
+import {
+  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
+  readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
+  stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -35,20 +39,15 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   if (!commit) return <>Not fixed yet</>;
   return (
     <details className="ws-commit">
-      <summary><span className="ws-mono">{shortCommit(commit)}</span><span className="ws-sr">, show the full commit</span></summary>
+      <summary><span className="ws-mono ws-id">{shortCommit(commit)}</span><span className="ws-sr">, show the full commit</span></summary>
       <code className="ws-mono">{commit}</code>
     </details>
   );
 }
 
-/* A scan's state as a badge: quiet while it runs or once it finished, stronger when it ended without a result. */
-function ScanBadge({ state }: { readonly state: ScanState }): ReactElement {
-  return <Badge tone={state === 'failed' || state === 'fenced' ? 'strong' : 'quiet'}>{stateLabel(state)}</Badge>;
-}
-
 function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   return (
-    <li className={`ws-finding ws-finding-${finding.severity}`}>
+    <li className="ws-finding" data-tone={finding.severity}>
       <p className="ws-row-title">{finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
@@ -62,8 +61,28 @@ function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   );
 }
 
-function Stat({ label, children }: { readonly label: string; readonly children: ReactNode }): ReactElement {
-  return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd></div>;
+/*
+ * Where a scan stands, as three steps: done, the one it is at, what is still to come, and what was never recorded. The
+ * steps keep their places as the state moves, so a step's change of state eases in place.
+ */
+function ScanSteps({ state }: { readonly state: ScanState }): ReactElement {
+  const steps = scanSteps(state);
+  const look = scanLook(state);
+  const ended = !isActive(state);
+  return (
+    <ol className="ws-steps" aria-label="Scan progress">
+      {steps.map((one, at) => {
+        const result = ended && at === steps.length - 1;
+        /* Keyed by its place in the three, so the same step stays as its state changes. */
+        return (
+          <li key={at} className="ws-step" data-state={one.state} data-tone={result ? look.tone : undefined} aria-current={one.state === 'current' ? 'step' : undefined}>
+            {result ? <ToneIcon glyph={look.glyph} /> : <span className="ws-step-dot" aria-hidden="true" />}
+            <span className="ws-step-label">{one.label}{one.state === 'unrecorded' ? <span className="ws-sr">, not recorded</span> : null}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 function ScanView({ detail, cancelling, cancelError, onCancel }: {
@@ -74,29 +93,37 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
   const why = scanReasonText(scan.reason);
   const statement = coverage ? coverageStatement(coverage) : null;
   const groups = groupFindings(findings);
+  const took = elapsedText(scan.requestedAt, scan.finishedAt);
+  const unrecorded = scanSteps(scan.state).some(one => one.state === 'unrecorded');
   return (
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
-          <ScanBadge state={scan.state} />
+          {/* Keyed by the scan and its state, so the live chip's few pulses play again only when either changes. */}
+          <StatusChip key={`${scan.scanId}/${scan.state}`} look={scanLook(scan.state)} live={isActive(scan.state)}>{stateLabel(scan.state)}</StatusChip>
         </div>
+        <ScanSteps state={scan.state} />
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
           <Stat label="Requested"><When at={scan.requestedAt} /></Stat>
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
+          {/* From the request, not from the start: the time in the queue is in it, and when the scan started is not recorded. */}
+          {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
           {broker ? (
             <Stat label="Ruleset">
               <details className="ws-commit">
-                <summary><span className="ws-mono">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
+                <summary><span className="ws-mono ws-id">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
                 <code className="ws-mono">{broker.rulesetDigest}</code>
               </details>
             </Stat>
           ) : null}
         </dl>
-        {scan.state !== 'succeeded' || why ? <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}</p> : null}
+        {scan.state !== 'succeeded' || why ? (
+          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{unrecorded ? ' Whether it started running is not recorded.' : ''}</p>
+        ) : null}
         {isActive(scan.state) ? (
           <>
             <p className="ws-text ws-muted">This page asks about the scan again every two seconds while it is open.</p>
@@ -106,19 +133,45 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
             </div>
           </>
         ) : null}
-        {cancelError ? <p className="ws-text ws-error" role="alert">{cancelError}</p> : null}
+        {cancelError ? <Callout tone="critical" alert>{cancelError}</Callout> : null}
       </section>
       {statement ? (
         <section className="ws-block" aria-labelledby="wsCoverageTitle">
           <div className="ws-block-head">
             <h2 className="ws-section-title" id="wsCoverageTitle">Coverage</h2>
-            <Badge tone={statement.complete ? 'quiet' : 'strong'}>{statement.complete ? 'Complete' : 'Incomplete'}</Badge>
+            <StatusChip look={coverageLook(statement.complete)}>{statement.complete ? 'Complete' : 'Incomplete'}</StatusChip>
           </div>
           <p className="ws-text">{statement.headline}</p>
+          {coverage ? (
+            <dl className="ws-stats">
+              <Stat label="Eligible files read">{coverage.read} of {coverage.eligible}<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></Stat>
+              <Stat label="Files in the tree">{coverage.filesInTree}</Stat>
+              <Stat label="Could not be read">{coverage.unreadable}</Stat>
+            </dl>
+          ) : null}
           <h3 className="ws-subtitle">As the scanner reports</h3>
           <ul className="ws-list">
             {statement.details.map(line => <li key={line}>{line}</li>)}
           </ul>
+          {coverage && coverage.classes ? (
+            <>
+              <h3 className="ws-subtitle">By class of file, as the scanner counts</h3>
+              <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record above, not each class.</p>
+              <table className="ws-table ws-table-narrow">
+                <caption className="ws-sr">Files of each class in the tree and how many the scanner says it was given, as the scanner counts them</caption>
+                <thead><tr><th scope="col">Class</th><th scope="col" className="ws-num">In the tree</th><th scope="col" className="ws-num">Released</th></tr></thead>
+                <tbody>
+                  {coverage.classes.map(one => (
+                    <tr key={one.name}>
+                      <th scope="row">{classLabel(one.name)}</th><td className="ws-num">{one.inTree}</td>
+                      <td className="ws-num">{one.released}<Meter ratio={meterOf(one.released, one.inTree)} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {coverage.ineligible && ineligibleLine(coverage.ineligible) ? <p className="ws-text ws-muted">{ineligibleLine(coverage.ineligible)}</p> : null}
+            </>
+          ) : null}
           {broker ? (
             <>
               <h3 className="ws-subtitle">As the broker recorded</h3>
@@ -133,7 +186,7 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
           {groups.map(group => (
             <section className="ws-group" key={group.severity} aria-labelledby={`wsSeverity-${group.severity}`}>
               <h3 className="ws-subtitle" id={`wsSeverity-${group.severity}`}>
-                {group.label} <Badge tone={group.severity === 'critical' ? 'ink' : group.severity === 'serious' ? 'strong' : 'quiet'}>{group.findings.length}</Badge>
+                {group.label} <SeverityMark severity={group.severity}>{group.findings.length}</SeverityMark>
               </h3>
               <ul className="ws-rows">{group.findings.map(finding => <FindingItem key={finding.findingId} finding={finding} />)}</ul>
             </section>
@@ -282,7 +335,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           </button>
         </div>
         <p className="ws-text ws-muted">A scan reads the repository at one commit, through the service, and changes nothing in it.</p>
-        {startError ? <p className="ws-text ws-error" role="alert">{startError}</p> : null}
+        {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       <section className="ws-block" aria-labelledby="wsScansTitle">
         <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
@@ -294,7 +347,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
             {scans.loaded.value.map(scan => (
               <li key={scan.scanId}>
                 <button type="button" className="ws-row-button ws-scan-row" aria-current={scan.scanId === open ? 'true' : undefined} onClick={() => setOpen(scan.scanId)}>
-                  <span className="ws-row-title">{stateLabel(scan.state)}</span>
+                  <span className="ws-row-title"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark></span>
                   <span className="ws-row-meta">Requested <When at={scan.requestedAt} /></span>
                   <span className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'}</span>
                   <span className="ws-row-meta">{scan.findingCount === null ? '—' : `${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`}</span>

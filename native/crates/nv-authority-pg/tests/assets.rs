@@ -14,11 +14,13 @@ use nv_authority::asset::{
 };
 use nv_authority::connection::{ConnectionState, ProviderEvent, authority, effect, issuer_id};
 use nv_authority::session::Instant;
+use nv_authority_pg::activity::{MAX_EVENTS, TRIAGE, actor};
 use nv_authority_pg::assets::{
     AssetStore, Authorised, EventOutcome, FlowStart, Observation, Refused, RepositoryFacts,
 };
+use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Finding, Listing, Reserve, TreeFile, Verdict,
+    Admitted, Budget, Delivered, Evidence, Finding, Listing, Reserve, TraceStep, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, RoleProblem, StoreError};
 use sqlx::{AssertSqlSafe, Connection};
@@ -1033,6 +1035,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         fix: String::new(),
         path: Some(path.to_owned()),
         line,
+
+        evidence: None,
     };
     // The worker's claim: files in its tree, eligible, read, unreadable, complete.
     let cover = |in_tree: u64, eligible: u64, read: u64, unreadable: u64, complete: bool| {
@@ -1040,6 +1044,57 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             "filesInTree": in_tree, "eligible": eligible, "read": read, "unreadable": unreadable, "skipped": {},
             "treeTruncated": false, "complete": complete, "limits": []
         })
+    };
+    // A finding whose evidence traces a flow through `steps`.
+    let traced = |path: &str, line: i32, steps: &[(&str, i32)]| Finding {
+        evidence: Some(Evidence {
+            v: 1,
+            kind: "traced".to_owned(),
+            trace: steps
+                .iter()
+                .map(|(path, line)| TraceStep {
+                    path: (*path).to_owned(),
+                    line: *line,
+                    role: "propagation".to_owned(),
+                    note: "passed to a function".to_owned(),
+                })
+                .collect(),
+            trace_truncated: false,
+            reach: None,
+            origin: Some("request query".to_owned()),
+            blocker: None,
+            check: None,
+            standards: None,
+            subject: None,
+        }),
+        ..finding(path, Some(line))
+    };
+    // A coverage that also counts the tree by class, under `ruleset`.
+    let classed = |ruleset: &str, in_tree: u64, released: u64| {
+        let mut claim = cover(3, 2, 1, 0, false);
+        if let Some(fields) = claim.as_object_mut() {
+            fields.insert(
+                "policy".to_owned(),
+                serde_json::json!({ "name": "uranus-selection", "ruleset": ruleset }),
+            );
+            fields.insert(
+                "classes".to_owned(),
+                serde_json::json!({ "application_source": { "inTree": in_tree, "released": released } }),
+            );
+            fields.insert(
+                "ineligible".to_owned(),
+                serde_json::json!({ "unsupported": 0 }),
+            );
+        }
+        claim
+    };
+    // An honest class count beside ineligible counts the broker never saw.
+    let ineligible = |counts: serde_json::Value| {
+        let mut claim = classed(RULESET, 1, 1);
+        if let Some(fields) = claim.as_object_mut() {
+            fields.insert("ineligible".to_owned(), counts);
+        }
+        claim
     };
     // A blob reserved and answered as `delivered`.
     let take = |scan: String, lease: String, sha: String, delivered: Delivered| {
@@ -1062,11 +1117,11 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     };
     let other_ruleset = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
     // (scan key, ruleset, how a.js was answered, the finding, the claim, the reason)
-    for (key, ruleset, delivered, named, claim, why) in [
+    for (key, ruleset, delivered, named, claim, why) in vec![
         (
             "outside-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("z.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "finding_outside_tree",
@@ -1074,7 +1129,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "outside-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("z.js", None),
             cover(3, 2, 1, 0, false),
             "finding_outside_tree",
@@ -1082,7 +1137,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "unreleased-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("b.js", Some(3)),
             cover(3, 2, 1, 0, false),
             "finding_line_unreleased",
@@ -1090,7 +1145,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "overread-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 2, 0, false),
             "coverage_exceeds_released",
@@ -1122,7 +1177,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "resized-0001",
             RULESET,
-            Some(Delivered::Text(5)),
+            Some(Delivered::Text(5, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "finding_line_unreleased",
@@ -1130,7 +1185,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "tree-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(2, 2, 1, 0, false),
             "coverage_tree_mismatch",
@@ -1138,7 +1193,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "counts-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 0, 1, 0, false),
             "coverage_counts_inconsistent",
@@ -1146,7 +1201,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "counts-0002",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 3, 1, 0, false),
             "coverage_counts_inconsistent",
@@ -1154,7 +1209,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "overstated-0001",
             RULESET,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, true),
             "coverage_overstated",
@@ -1162,10 +1217,69 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         (
             "ruleset-0001",
             other_ruleset,
-            Some(Delivered::Text(6)),
+            Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, false),
             "ruleset_mismatch",
+        ),
+        // A line past the end of the text released: one the worker never had.
+        (
+            "beyond-0001",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            finding("a.js", Some(3)),
+            cover(3, 2, 1, 0, false),
+            "finding_line_beyond_file",
+        ),
+        // A trace through a file listed but never released, or past a released one's end.
+        (
+            "trace-0001",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            traced("a.js", 1, &[("a.js", 2), ("big.js", 1)]),
+            cover(3, 2, 1, 0, false),
+            "trace_outside_release",
+        ),
+        (
+            "trace-0002",
+            RULESET,
+            Some(Delivered::Text(6, 2)),
+            traced("a.js", 1, &[("a.js", 9)]),
+            cover(3, 2, 1, 0, false),
+            "trace_outside_release",
+        ),
+        // Classes counted under another ruleset, or more than the broker released.
+        (
+            "classes-0001",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            classed(other_ruleset, 1, 1),
+            "coverage_policy_mismatch",
+        ),
+        (
+            "classes-0002",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            classed(RULESET, 2, 2),
+            "coverage_classes_exceed_broker",
+        ),
+        (
+            "classes-0003",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            ineligible(serde_json::json!({ "excluded": 9_999_999 })),
+            "coverage_classes_exceed_broker",
+        ),
+        (
+            "classes-0004",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            ineligible(serde_json::json!({ "not_followed": 5 })),
+            "coverage_classes_exceed_broker",
         ),
     ] {
         let (scan, lease) = fresh(key, generous).await?;
@@ -1225,7 +1339,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             scan.clone(),
             lease.clone(),
             a_sha.clone(),
-            Delivered::Text(6)
+            Delivered::Text(6, 1)
         )
         .await?
     );
@@ -1281,7 +1395,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             scan.clone(),
             lease.clone(),
             a_sha.clone(),
-            Delivered::Text(6)
+            Delivered::Text(6, 2)
         )
         .await?
     );
@@ -1299,6 +1413,56 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go, "identical files are each read");
+
+    // Evidence that holds is kept with its finding and read back as written:
+    // a trace through released text, and classes within the broker's counts.
+    let (scan, lease) = fresh("evidence-0001", generous).await?;
+    store
+        .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        take(
+            scan.clone(),
+            lease.clone(),
+            a_sha.clone(),
+            Delivered::Text(6, 2)
+        )
+        .await?
+    );
+    let kept_finding = traced("a.js", 2, &[("a.js", 1), ("a.js", 2)]);
+    let verdict = store
+        .publish_scan(
+            &scan,
+            &lease,
+            RULESET,
+            vec![kept_finding.clone()],
+            classed(RULESET, 1, 1),
+            go,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        verdict,
+        Verdict::Go,
+        "a trace through released text is published"
+    );
+    let (_, _, read, coverage) = state(scan.clone()).await?;
+    assert_eq!(
+        read,
+        vec![kept_finding],
+        "the evidence is read back as it was written"
+    );
+    assert_eq!(
+        coverage
+            .as_ref()
+            .and_then(|value| value.get("classes"))
+            .cloned(),
+        Some(serde_json::json!({ "application_source": { "inTree": 1, "released": 1 } }))
+    );
 
     // Complete is refused while a file is withheld (too large by its listing or
     // by GitHub's answer), answered as other than text or never answered, or
@@ -1348,7 +1512,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
                 scan.clone(),
                 lease.clone(),
                 a_sha.clone(),
-                Delivered::Text(6)
+                Delivered::Text(6, 1)
             )
             .await?
         );
@@ -1402,6 +1566,373 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             "publication_invalid"
         ),
         "complete over files none of which was released"
+    );
+
+    // Findings across scans (042). Two scans of alpha in turn: the second
+    // keeps one finding, finds a new one, and no longer holds the first,
+    // over coverage it says is incomplete.
+    let named = |id: &str, line: i32| Finding {
+        finding_id: id.to_owned(),
+        ..finding("a.js", Some(line))
+    };
+    for (key, found) in [
+        (
+            "trend-0001",
+            vec![named("trend-gone", 1), named("trend-kept", 2)],
+        ),
+        (
+            "trend-0002",
+            vec![named("trend-kept", 2), named("trend-new", 1)],
+        ),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        store
+            .record_tree(&scan, &lease, 60, Some(listing()), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert!(
+            take(
+                scan.clone(),
+                lease.clone(),
+                a_sha.clone(),
+                Delivered::Text(6, 2)
+            )
+            .await?
+        );
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                RULESET,
+                found,
+                cover(3, 2, 1, 0, false),
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(verdict, Verdict::Go, "{key}");
+    }
+    let standing = store
+        .findings(&alice.principal, &alice.workspace, Some(&alpha))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let trend = |id: &str| {
+        standing
+            .tracked
+            .iter()
+            .find(|one| one.finding.finding_id == id)
+            .map(|one| (one.trend.clone(), one.occurrences))
+    };
+    assert_eq!(trend("trend-kept"), Some(("persisting".to_owned(), 2)));
+    assert_eq!(trend("trend-new"), Some(("new".to_owned(), 1)));
+    assert_eq!(trend("trend-gone"), None, "not found now");
+    let gone: Vec<(&str, bool)> = standing
+        .resolved
+        .iter()
+        .map(|one| (one.finding_id.as_str(), one.latest_complete))
+        .collect();
+    assert_eq!(
+        gone,
+        vec![("trend-gone", false)],
+        "not seen, over incomplete coverage: not fixed"
+    );
+    assert_eq!(standing.assets_scanned, 1);
+    let everywhere = store
+        .findings(&alice.principal, &alice.workspace, None)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        everywhere.tracked.len(),
+        standing.tracked.len(),
+        "beta has no succeeded scan"
+    );
+
+    // Decisions: the owner's, about a finding the asset's scans found.
+    let mut owner = scratch.owner().await?;
+    let day = |days: i32| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_char((clock_timestamp() AT TIME ZONE 'UTC')::date + $1, 'YYYY-MM-DD')",
+        )
+        .bind(days)
+    };
+    let (soon, today, far) = (
+        day(30).fetch_one(&mut owner).await?,
+        day(0).fetch_one(&mut owner).await?,
+        day(400).fetch_one(&mut owner).await?,
+    );
+    let stranger = account(&mut owner).await?;
+    owner.close().await?;
+    let decide = |finding: &'static str,
+                  disposition: &'static str,
+                  expires: Option<String>,
+                  key: &'static str| {
+        let (store, alice, alpha) = (store.clone(), alice.clone(), alpha.clone());
+        async move {
+            store
+                .decide_finding(
+                    &alice.principal,
+                    &alice.workspace,
+                    Decide {
+                        asset_id: &alpha,
+                        finding_id: finding,
+                        disposition,
+                        reason: "Reviewed: behind the admin gateway.",
+                        expires_at: expires.as_deref(),
+                        idempotency_key: key,
+                    },
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    let accepted = decide(
+        "trend-kept",
+        "accepted_risk",
+        Some(soon.clone()),
+        "decide-0001",
+    )
+    .await?
+    .map_err(fail)?;
+    assert!(accepted.by_you && accepted.disposition == "accepted_risk");
+    assert!(
+        accepted
+            .expires_at
+            .as_deref()
+            .is_some_and(|at| at > soon.as_str()),
+        "it lapses when the day ends"
+    );
+    let again = decide(
+        "trend-kept",
+        "accepted_risk",
+        Some(soon.clone()),
+        "decide-0001",
+    )
+    .await?
+    .map_err(fail)?;
+    assert_eq!(
+        again.decision_id, accepted.decision_id,
+        "the same key is the same decision"
+    );
+    assert_eq!(
+        decide("trend-new", "false_positive", None, "decide-0001").await?,
+        Err(Refused::KeyReused)
+    );
+    // A key that came back unanswered and is sent again with another
+    // decision is not the first decision: it is refused, not replayed.
+    assert_eq!(
+        decide("trend-kept", "false_positive", None, "decide-0001").await?,
+        Err(Refused::KeyReused),
+        "the same key with another disposition is refused"
+    );
+    assert_eq!(
+        decide("trend-kept", "open", None, "decide-0001").await?,
+        Err(Refused::KeyReused),
+        "nor is a reopening the accepted risk it replays"
+    );
+    assert_eq!(
+        decide("never-found", "false_positive", None, "decide-0002").await?,
+        Err(Refused::Unknown)
+    );
+    for (expires, key) in [(today, "decide-0003"), (far, "decide-0004")] {
+        assert_eq!(
+            decide("trend-kept", "accepted_risk", Some(expires), key).await?,
+            Err(Refused::OutOfRange)
+        );
+    }
+    decide("trend-new", "false_positive", None, "decide-0005")
+        .await?
+        .map_err(fail)?;
+    decide("trend-new", "open", None, "decide-0006")
+        .await?
+        .map_err(fail)?;
+    let history = store
+        .decisions(&alice.principal, &alice.workspace, &alpha, "trend-new")
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let said: Vec<&str> = history.iter().map(|one| one.disposition.as_str()).collect();
+    assert_eq!(said, vec!["open", "false_positive"], "newest first");
+    let standing = store
+        .findings(&alice.principal, &alice.workspace, Some(&alpha))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let state = |id: &str| {
+        standing
+            .tracked
+            .iter()
+            .find(|one| one.finding.finding_id == id)
+            .and_then(|one| one.disposition.as_ref())
+            .map(|now| (now.state.clone(), now.lapsed))
+    };
+    assert_eq!(
+        state("trend-kept"),
+        Some(("accepted_risk".to_owned(), false))
+    );
+    assert_eq!(
+        state("trend-new"),
+        Some(("open".to_owned(), false)),
+        "the latest decision stands"
+    );
+    // Another account, naming this workspace, decides and reads nothing.
+    let foreign = store
+        .decide_finding(
+            &stranger.principal,
+            &alice.workspace,
+            Decide {
+                asset_id: &alpha,
+                finding_id: "trend-new",
+                disposition: "false_positive",
+                reason: "x",
+                expires_at: None,
+                idempotency_key: "decide-0007",
+            },
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert_eq!(foreign, Err(Refused::NotOwner));
+    assert_eq!(
+        store
+            .findings(&stranger.principal, &alice.workspace, None)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::NotOwner)
+    );
+
+    // Activity: the decisions just recorded read back newest first, as the
+    // owner's own, naming the repository; the worker's steps are the
+    // service's; another account reads nothing of this workspace.
+    let activity = store
+        .activity(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    assert!(!activity.truncated, "a few events are not truncated");
+    let triage: Vec<_> = activity
+        .events
+        .iter()
+        .filter(|event| event.stage == TRIAGE)
+        .collect();
+    assert!(!triage.is_empty(), "the decisions appear as activity");
+    assert!(
+        triage.iter().all(|event| event.actor == actor::YOU
+            && event.decision == "record"
+            && event.full_name.is_some()),
+        "each decision is the reader's own, recorded, and names its repository: {triage:?}"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .any(|event| event.actor == actor::SERVICE),
+        "the scan's own steps are the service's"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .all(|event| event.asset_id.is_some() || event.full_name.is_none()),
+        "no repository is named for an event without an asset"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .zip(activity.events.iter().skip(1))
+            .all(|(newer, older)| newer.at >= older.at),
+        "newest first"
+    );
+    assert_eq!(
+        store
+            .activity(&stranger.principal, &alice.workspace)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::NotOwner)
+    );
+    scratch.drop().await
+}
+
+/// Activity is bounded: a workspace with nothing recorded reads empty, one
+/// with exactly the bound reads all of it, and one past it reads the newest
+/// up to the bound and says older events were left out. Another workspace's
+/// rows never appear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activity_reads_the_newest_events_up_to_its_bound() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let quiet = account(&mut owner).await?;
+    let full = account(&mut owner).await?;
+    let over = account(&mut owner).await?;
+    for (workspace, count) in [
+        (&full.workspace, MAX_EVENTS),
+        (&over.workspace, MAX_EVENTS + 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id)
+             SELECT gen_random_uuid(), $1::uuid, now() - make_interval(secs => g), 'connect', 'record', 'verified', 'bound-' || g
+               FROM generate_series(1, $2::bigint) g",
+        )
+        .bind(workspace)
+        .bind(count)
+        .execute(&mut owner)
+        .await?;
+    }
+    owner.close().await?;
+    let read = |account: &Account| {
+        let store = store.clone();
+        let (principal, workspace) = (account.principal.clone(), account.workspace.clone());
+        async move {
+            store
+                .activity(&principal, &workspace)
+                .await
+                .map_err(|error| format!("{error:?}"))?
+                .map_err(|refusal| format!("{refusal:?}"))
+        }
+    };
+    let none = read(&quiet).await?;
+    assert!(
+        none.events.is_empty() && !none.truncated,
+        "nothing recorded reads empty"
+    );
+    let exact = read(&full).await?;
+    assert_eq!(
+        exact.events.len(),
+        usize::try_from(MAX_EVENTS)?,
+        "exactly the bound is read whole"
+    );
+    assert!(!exact.truncated, "exactly the bound leaves nothing out");
+    let past = read(&over).await?;
+    assert_eq!(
+        past.events.len(),
+        usize::try_from(MAX_EVENTS)?,
+        "past the bound reads the bound"
+    );
+    assert!(
+        past.truncated,
+        "past the bound says older events were left out"
+    );
+    assert!(
+        past.events.iter().all(|event| event.actor == actor::SERVICE
+            && event.asset_id.is_none()
+            && event.full_name.is_none()),
+        "rows with no principal and no asset are the service's and name nothing"
+    );
+    assert!(
+        past.events
+            .iter()
+            .zip(past.events.iter().skip(1))
+            .all(|(newer, older)| newer.at >= older.at),
+        "newest first"
     );
     scratch.drop().await
 }

@@ -30,8 +30,10 @@ import {
   NAVIGATION, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, coverage, documentTitle, explanation, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
-import { AssetsPage, IntegrationsPage } from '../features/assets/AssetPages.tsx';
+import { AssetsPage, Callout, IntegrationsPage } from '../features/assets/AssetPages.tsx';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
+import { FindingsPage, PostureCard, ReportsPage } from '../features/code-security/FindingsPage.tsx';
+import { ActivityPage } from '../features/activity/ActivityPage.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
@@ -125,11 +127,16 @@ function sayState(capability: WorkspaceCapability | null): string | null {
   return capability ? stateLabel(capability) : 'Unconfirmed';
 }
 
-function Overview({ state, contract, onGo }: { readonly state: SignedIn; readonly contract: WorkspaceContract; readonly onGo: (to: string) => void }): ReactElement {
+function Overview({ state, contract, deps, onGo }: {
+  readonly state: SignedIn; readonly contract: WorkspaceContract; readonly deps: WorkspaceShellDeps; readonly onGo: (to: string) => void;
+}): ReactElement {
   const { available, total } = coverage(contract);
   const personal = contract.workspace.kind === 'personal';
+  const findings = capabilityOf(contract, 'workspace.findings')?.state === 'available';
+  const link = (to: string, text: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link">{text}</PageLink>;
   return (
     <>
+      {findings ? <PostureCard deps={deps} link={link} /> : null}
       <section className="ws-card" aria-labelledby="wsWorkspaceTitle">
         <h2 className="ws-card-title" id="wsWorkspaceTitle">{personal ? 'Personal workspace' : 'Workspace'}</h2>
         <dl className="ws-facts">
@@ -212,18 +219,18 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
   if (standing.kind === 'loading') return <p className="ws-text ws-status" role="status">Reading what this workspace can do…</p>;
   if (standing.kind === 'failed') {
     return (
-      <div className="ws-card ws-card-quiet" role="alert">
+      <Callout tone="critical" alert>
         <p className="ws-text">What this workspace can do could not be read, so nothing is shown as available.</p>
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-primary" onClick={retry}>Try again</button></div>
-      </div>
+      </Callout>
     );
   }
   if (standing.kind === 'incompatible') {
     return (
-      <div className="ws-card ws-card-quiet" role="alert">
+      <Callout tone="critical" alert>
         <p className="ws-text">This page is out of date: {PRODUCT_NAME} has changed since it loaded. Reload to use the current version.</p>
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-primary" onClick={() => window.location.reload()}>Reload</button></div>
-      </div>
+      </Callout>
     );
   }
   const { contract } = standing;
@@ -240,12 +247,15 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
       </section>
     );
   }
-  if (target.capability === 'workspace.overview') return <Overview state={state} contract={contract} onGo={onGo} />;
+  if (target.capability === 'workspace.overview') return <Overview state={state} contract={contract} deps={deps} onGo={onGo} />;
   if (target.capability === 'account.session') return <AccountPage state={state} contract={contract} signOut={deps.signOut} />;
   const link = (to: string, text: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link">{text}</PageLink>;
   if (target.capability === 'management.integrations') return <IntegrationsPage deps={deps} />;
   if (target.capability === 'workspace.assets') return <AssetsPage deps={deps} link={link} />;
   if (target.capability === 'security.code') return <CodeSecurityPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.findings') return <FindingsPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.reports') return <ReportsPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.activity') return <ActivityPage deps={deps} link={link} />;
   return <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
 }
 

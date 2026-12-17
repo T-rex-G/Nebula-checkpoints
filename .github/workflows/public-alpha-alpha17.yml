@@ -65,12 +65,12 @@ jobs:
       source_commit: ${{ steps.freeze.outputs.source_commit }}
       source_parent: ${{ steps.freeze.outputs.source_parent }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
           cache: npm
@@ -115,7 +115,7 @@ jobs:
         id: browser-packages
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: browser-packages-ubuntu-24.04-chromium-webkit.
@@ -152,7 +152,7 @@ jobs:
         if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
@@ -188,7 +188,7 @@ jobs:
       - name: Retain browser failure evidence
         if: failure()
         timeout-minutes: 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-candidate-browser-failure-${{ github.run_attempt }}
           path: |
@@ -200,13 +200,13 @@ jobs:
           retention-days: 3
           compression-level: 6
       - run: node scripts/check-secrets.js
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-automated-evidence
           path: ${{ runner.temp }}/automated-evidence
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-candidate
           path: ${{ runner.temp }}/Nebulavisory-v5.3.0-alpha.17.0.zip
@@ -251,11 +251,11 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
           cache: npm
@@ -265,7 +265,7 @@ jobs:
         id: browser-packages
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: browser-packages-ubuntu-24.04-chromium.
@@ -284,7 +284,7 @@ jobs:
         if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
         timeout-minutes: 5
         continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browser-packages
           key: ${{ steps.browser-packages-kept.outputs.key }}
@@ -295,7 +295,7 @@ jobs:
       - name: Retain browser failure evidence
         if: failure()
         timeout-minutes: 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-browser-failure-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
@@ -316,12 +316,12 @@ jobs:
       github_target_sha256: ${{ steps.authorize.outputs.github_target_sha256 }}
       hosted_target_sha256: ${{ steps.authorize.outputs.hosted_target_sha256 }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.automated.outputs.source_commit }}
           fetch-depth: 2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
       # The run mints its own activation envelope, so nothing sensitive travels
@@ -330,7 +330,7 @@ jobs:
       # against a run-minted envelope it can never fire, since each run draws a
       # fresh identifier that no earlier run can have spent.
       - name: Restore spent-approval ledger
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/authorization-claims
           key: alpha17-authorization-claims-${{ github.run_id }}
@@ -436,7 +436,7 @@ jobs:
       # the cache action does not save an empty directory.
       - name: Persist spent-approval ledger
         if: always()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/authorization-claims
           key: alpha17-authorization-claims-${{ github.run_id }}
@@ -447,11 +447,11 @@ jobs:
     runs-on: ubuntu-24.04
     environment: alpha17-live-qualification
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha17-candidate
           path: ${{ runner.temp }}/candidate
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
       - name: Verify candidate before extraction
@@ -494,7 +494,7 @@ jobs:
           (cd "${subject_root}" && node ci/run-github-alpha17-validation.js > staging/evidence/github.json)
           (cd "${subject_root}" && node scripts/check-secrets.js)
           cp "${subject_root}/staging/evidence/github.json" "${RUNNER_TEMP}/github.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-github-evidence
           path: ${{ runner.temp }}/github.json
@@ -507,14 +507,14 @@ jobs:
     runs-on: ubuntu-24.04
     environment: alpha17-live-qualification
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha17-candidate
           path: ${{ runner.temp }}/candidate
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.automated.outputs.source_commit }}
@@ -653,7 +653,7 @@ jobs:
           unset NV_ALPHA17_RESTORE_ATTESTATION_KEY_BASE64
           (cd "${trusted_root}" && node scripts/check-secrets.js)
           (cd "${subject_root}" && node scripts/check-secrets.js)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha17-hosted-evidence
           path: ${{ runner.temp }}/hosted.json
@@ -679,14 +679,14 @@ jobs:
     environment: alpha17-live-qualification
     timeout-minutes: 120
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha17-candidate
           path: ${{ runner.temp }}/candidate
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.automated.outputs.source_commit }}
@@ -772,7 +772,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}

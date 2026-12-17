@@ -136,7 +136,7 @@ assert.deepStrictEqual(problems(WORKFLOW, INSTALL), [], 'the native job and its 
 
 /* Each weakening is caught. */
 /* The native job's checkout, told apart from every other job's by the step after it. */
-const NATIVE_CHECKOUT = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4\n        with:\n          node-version: '26.15.0'\n      - name: Restore the crates.io downloads";
+const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.0'\n      - name: Restore the crates.io downloads";
 const replace = (text, from, to) => {
   assert(text.includes(from), `mutation anchor missing: ${from}`);
   return text.replace(from, to);
@@ -160,7 +160,7 @@ const workflowMutations = {
   'step made conditional': text => replace(text, '      - run: cargo fmt --all --check\n', '      - run: cargo fmt --all --check\n        if: false\n'),
   'lock not enforced': text => replace(text, 'cargo build --release --locked -p nv-control-plane', 'cargo build --release -p nv-control-plane'),
   'binary built with the examples': text => replace(text, '-p nv-control-plane --bin nv-control-plane', '-p nv-control-plane'),
-  'action unpinned': text => replace(text, 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n        with:\n          path: |\n            ~/.cargo', 'actions/cache/restore@v4\n        with:\n          path: |\n            ~/.cargo'),
+  'action unpinned': text => replace(text, 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/.cargo', 'actions/cache/restore@v4\n        with:\n          path: |\n            ~/.cargo'),
   'cache falls back': text => replace(text, "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n      - run: bash", "          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}\n          restore-keys: native-cargo-downloads-\n      - run: bash"),
   'build output cached': text => replace(text, '            ~/.cargo/registry/cache\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash', '            ~/.cargo/registry/cache\n            target\n          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles(\'Cargo.lock\', \'rust-toolchain.toml\', \'ci/install-rust.sh\') }}\n      - run: bash'),
   'job given write access': text => replace(text, '  native:\n    runs-on: ubuntu-24.04\n', '  native:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: write\n'),

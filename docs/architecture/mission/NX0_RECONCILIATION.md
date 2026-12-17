@@ -599,13 +599,16 @@ Exact against this branch. Secret values go into the deployment's secret store a
    - the webhook secret, as entered in GitHub → `NV_GITHUB_WEBHOOK_SECRET_FILE` (plane);
    - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
 4. **Database** (one PostgreSQL 16 or 17, the server's):
-   - Apply migrations 038, 039 and 040 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`. 040 adds two triggers on the identity tables (they take an advisory lock; no grant changes), so the server's existing roles need nothing new.
+   - Apply migrations 038 to 042 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
+     - 040 adds two triggers on the identity tables. They take an advisory lock and change no grant, so the server's existing roles need nothing new.
+     - 041 (NX-6) adds a finding's evidence and a released file's line count. Both are checked columns on tables the writer already holds.
+     - 042 (NX-6) adds the finding-decisions table, under row security. The writer needs it, as below. The runtime role gets nothing.
    - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
    - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
    - Writer, created the same way, then:
      - `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`
      - `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO <writer>;`
-     - `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`
+     - `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions TO <writer>;`
      - `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
    - Both addresses end `?sslmode=verify-full` (add `&sslrootcert=<mounted CA file>` for a private CA). The plane refuses any other mode for a database beyond its host, and refuses a role that holds more than its grants.
 5. **Configure the three processes** (12.7): server `NV_IDENTITY_PROVIDER=clerk`, `NV_NATIVE_ASSETS_URL=http://127.0.0.1:7810`; plane `NODE_ENV=production`, `NV_NATIVE_LISTEN=127.0.0.1:7810`, `NV_NATIVE_AUTHORITY_DATABASE_URL` (reader), `NV_NATIVE_ASSETS_DATABASE_URL` (writer), `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`, `NV_GITHUB_CLIENT_ID`, `NV_PUBLIC_ORIGIN=https://<origin>`, the four file variables, `NV_SCAN_RULESET_DIGEST=5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a` (Uranus 3.0.0's, from `apps/api/src/modules/uranus/domain/uranus-ruleset.ts` at the commit you deploy); worker `NV_SCAN_BROKER_URL=http://127.0.0.1:7810`, `NV_SCAN_WORKER_SECRET_FILE`, `NV_SCAN_WORKER_NAME`. Leave `NV_GITHUB_ALLOW_LOOPBACK_HTTP`, `NV_GITHUB_API_BASE` and `NV_GITHUB_WEB_BASE` unset.
@@ -615,7 +618,7 @@ Exact against this branch. Secret values go into the deployment's secret store a
 
 ### 12.7 Development deployment
 
-One host, three processes, one database. Only the server listens beyond the host.
+One host, three processes, one database. Only the server listens beyond the host. NX-6 supervises the three from one command, `scripts/genesis-host.js`, which splits their environments as below. NX6_GENESIS.md section 5 has the image and the approval it needs.
 
 | Process | Command | Listens | Reaches |
 |---|---|---|---|

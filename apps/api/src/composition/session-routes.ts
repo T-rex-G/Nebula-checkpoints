@@ -60,8 +60,8 @@ export function registerSessionSurface(app: Application, release: Release, setti
       sessionFor: core.accountSessionFor ?? undefined,
       /* A sign-in is counted as the subject its verified token names, before the database is asked anything (ADR-105). */
       admitSignIn: (req, res, verified) => admitDeferred(req, res, rateAttribution.subjectKey(verified)),
-      /* The pages the native control plane's routes serve, offered only where the bridge to it is configured (NX-4, NX-5). */
-      offered: env.nativeAssets ? ['assets', 'integrations', 'code-security'] : []
+      /* The pages the native control plane's routes serve, offered only where the bridge to it is configured (NX-4, NX-5, NX-6). */
+      offered: env.nativeAssets ? ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports'] : []
     });
     /*
      * The connected-asset and code-security routes, bridged to the native control plane where the deployment names one

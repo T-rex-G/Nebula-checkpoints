@@ -140,4 +140,19 @@ assert.equal(codeOf('X'), '');
 const words = [...CONNECTION_STATES.map(stateSentence), ...Object.values(OUTCOMES)].join(' ');
 assert.doesNotMatch(words, /score|grade|secure|clean|soon/i, 'no score, no promise, nothing that reads as a clean result');
 
+/* How a connection's state is drawn beside its word: only a verified connection whose proof stands is good. */
+{
+  const { TONES, GLYPH_NAMES, connectionLook } = model;
+  for (const state of CONNECTION_STATES) {
+    const look = connectionLook(connection({ state }));
+    assert.ok(TONES.includes(look.tone) && GLYPH_NAMES.includes(look.glyph), `${state} is drawn in a known tone and glyph: ${JSON.stringify(look)}`);
+  }
+  assert.equal(new Set(CONNECTION_STATES.map(state => connectionLook(connection({ state })).tone)).size, CONNECTION_STATES.length, 'no two states share a tone');
+  assert.deepEqual(connectionLook(connection()), { tone: 'good', glyph: 'check' });
+  assert.notEqual(connectionLook(connection({ proofFresh: false })).tone, 'good', 'verified more than a day ago is not good');
+  assert.deepEqual(connectionLook(connection({ proofFresh: false })), connectionLook(connection({ state: 'stale', proofFresh: false })));
+  assert.equal(connectionLook(connection({ state: 'failed', verifiedAt: null, proofFresh: false })).tone, 'critical');
+  assert.equal(connectionLook(connection({ state: 'pending', verifiedAt: null, proofFresh: false })).tone, 'pending');
+}
+
 console.log(`assets model tests passed (${malformed.length} malformed overviews refused, ${Object.keys(OUTCOMES).length} outcomes said)`);

@@ -5476,7 +5476,13 @@
         "via": "an outbound lookup outside the worker, which has no network (scan-worker.ts:4-7); where it runs is undecided"
       },
       "activation": "not active",
-      "rationale": "Needs no GitHub session, but ADR-113 §7 leaves dependency advisories out of the slice, and the worker reports them as not checked (scan-worker.ts:124-125). Where the lookup runs is to confirm."
+      "rationale": "Needs no GitHub session, but ADR-113 §7 leaves dependency advisories out of the slice, and the worker reports them as not checked (scan-worker.ts:124-125). Where the lookup runs is to confirm.",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A trusted, licensed advisory source with stated freshness, handed to the worker through the broker; ADR-113 section 7 leaves advisories out of the slice.",
+        "fallback": "The worker reports advisories as not checked (scan-worker.ts).",
+        "user_state": "Coverage on Code Security says dependency advisories were not checked; no finding claims a package is safe."
+      }
     },
     {
       "id": "uranus.audit-watch",
@@ -5502,7 +5508,13 @@
         "via": "a scheduled job over workspace-keyed findings (nv_code_scan_findings, db/migrations/039_code_scans.sql)"
       },
       "activation": "not active",
-      "rationale": "The watch needs no repository access (audit-watch.ts:18-21), but its input is the identity-keyed history. ADR-113 §7 rules out scheduled scans, and no authority grants monitoring yet (connection.rs STATIC_PURPOSES)."
+      "rationale": "The watch needs no repository access (audit-watch.ts:18-21), but its input is the identity-keyed history. ADR-113 §7 rules out scheduled scans, and no authority grants monitoring yet (connection.rs STATIC_PURPOSES).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "A per-asset grant to scan on a schedule; ADR-113 section 7 rules out scheduled scans.",
+        "fallback": "Scans run when the owner starts one.",
+        "user_state": "No schedule is offered; scan history shows when each scan ran."
+      }
     },
     {
       "id": "uranus.audit-history",
@@ -5669,7 +5681,13 @@
         "via": "not built; consent and an approval besides control"
       },
       "activation": "not active",
-      "rationale": "It sends traffic, with a found credential, to a service the workspace has not proven control of. asset.rs counts that as active assessment, which needs consent and an approval (asset.rs Purpose::ActiveAssessment); ADR-112 §7 leaves both unused. Which asset kind fits a third-party issuer is to confirm."
+      "rationale": "It sends traffic, with a found credential, to a service the workspace has not proven control of. asset.rs counts that as active assessment, which needs consent and an approval (asset.rs Purpose::ActiveAssessment); ADR-112 §7 leaves both unused. Which asset kind fits a third-party issuer is to confirm.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Consent and an approval for an active assessment of the credential's service, recorded by the plane, and isolated egress for the check.",
+        "fallback": "Static detection only, with the value masked.",
+        "user_state": "A credential finding says it was found in the source and was not tested."
+      }
     },
     {
       "id": "quasar.readability-probe",
@@ -5693,7 +5711,13 @@
         "via": "not built; an HTTPS or DNS proof of the project (to confirm), consent and an approval"
       },
       "activation": "not active",
-      "rationale": "It sends traffic to an external service, so it is a probe (asset.rs Action::Probe). A discovered or typed address grants nothing (the asset.rs module comment)."
+      "rationale": "It sends traffic to an external service, so it is a probe (asset.rs Action::Probe). A discovered or typed address grants nothing (the asset.rs module comment).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Consent and an approval for a probe of the external service (asset.rs Action::Probe), and isolated egress.",
+        "fallback": "No traffic is sent; the static finding stands alone.",
+        "user_state": "Exposure findings say the address was not contacted."
+      }
     },
     {
       "id": "quasar.finding-records",
@@ -6105,7 +6129,13 @@
         "via": "none in asset.rs v2, which names no write action; it would need a contract change, Contents: write and an approval (to confirm)"
       },
       "activation": "not active",
-      "rationale": "The ledger defers these routes; restore is refactored or deferred, never retired (§2). The App holds Contents: read only (ADR-112 §2)."
+      "rationale": "The ledger defers these routes; restore is refactored or deferred, never retired (§2). The App holds Contents: read only (ADR-112 §2).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Contents: write on the GitHub App and an owner-approved restore design; ADR-112 section 2 holds Contents: read only.",
+        "fallback": "Nothing is written to a repository.",
+        "user_state": "Restore is not offered anywhere in the workspace."
+      }
     },
     {
       "id": "corona.write-containment",
@@ -6124,7 +6154,13 @@
         "via": "decided with corona.restore-writes"
       },
       "activation": "not active",
-      "rationale": "It guards repository writes only (safety-guard.ts:3-17). With the generic writes retired, its remaining subject is the deferred restore. Records held is an operator hold to keep under the workspace (to confirm)."
+      "rationale": "It guards repository writes only (safety-guard.ts:3-17). With the generic writes retired, its remaining subject is the deferred restore. Records held is an operator hold to keep under the workspace (to confirm).",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The restore writes it would guard (corona.restore-writes) must exist first.",
+        "fallback": "There are no writes to contain.",
+        "user_state": "Not shown; the workspace does not claim to protect direct GitHub operations."
+      }
     },
     {
       "id": "corona.access-surface",
@@ -6148,7 +6184,13 @@
         "via": "broker reads, only if the owner widens the App manifest"
       },
       "activation": "not active",
-      "rationale": "A useful exposure signal, but these reads need permissions beyond Contents and Metadata read (ADR-112 §2); which ones is to confirm. The risk function is pure and stays."
+      "rationale": "A useful exposure signal, but these reads need permissions beyond Contents and Metadata read (ADR-112 §2); which ones is to confirm. The risk function is pure and stays.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The GitHub App permission these reads need beyond Contents and Metadata read, named and granted by the owner.",
+        "fallback": "The risk function stays pure and unused.",
+        "user_state": "Not shown; repository access settings are not reported."
+      }
     },
     {
       "id": "parallax.site-check",
@@ -6174,7 +6216,13 @@
         "via": "not built: a DNS or HTTPS proof of the domain (asset.rs method_fits), consent and an approval"
       },
       "activation": "not active",
-      "rationale": "It sends traffic to the site, which asset.rs counts as active assessment, and a typed URL grants nothing (the asset.rs module comment). ADR-112 §7 and ADR-113 §7 leave websites and DNS or HTTPS proofs unbuilt."
+      "rationale": "It sends traffic to the site, which asset.rs counts as active assessment, and a typed URL grants nothing (the asset.rs module comment). ADR-112 §7 and ADR-113 §7 leave websites and DNS or HTTPS proofs unbuilt.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "A domain or application asset kind with a control-proof verifier, consent and an approval for active assessment, and an isolated lab egress with rate and scope enforcement.",
+        "fallback": "No traffic is sent to any site.",
+        "user_state": "Sites are not offered as assets; nothing claims a site was checked."
+      }
     },
     {
       "id": "parallax.rendered-audit",
@@ -6200,7 +6248,13 @@
         "via": "as parallax.site-check, and the deployment must enable the Chromium worker (parallax-routes.ts:86-90)"
       },
       "activation": "not active",
-      "rationale": "Same boundary as the site check."
+      "rationale": "Same boundary as the site check.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The same boundary as parallax.site-check.",
+        "fallback": "No page is rendered or fetched.",
+        "user_state": "Not offered."
+      }
     },
     {
       "id": "parallax.email-policy",
@@ -6224,7 +6278,13 @@
         "via": "public DNS only, no traffic to the host; still needs a domain asset and its proof (not built)"
       },
       "activation": "not active",
-      "rationale": "It asks a public resolver, not the site, so it fits monitoring rather than active assessment (to confirm)."
+      "rationale": "It asks a public resolver, not the site, so it fits monitoring rather than active assessment (to confirm).",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "Qualification as monitoring (a public resolver query, not traffic to the site) and a domain asset with control proof.",
+        "fallback": "No resolver is queried.",
+        "user_state": "Not offered."
+      }
     },
     {
       "id": "neural.graph",
@@ -6308,7 +6368,276 @@
         "via": "decided with Corona's snapshot and restore rows"
       },
       "activation": "not active",
-      "rationale": "It follows Corona's rows."
+      "rationale": "It follows Corona's rows.",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The Corona writes it would trigger (corona.restore-writes).",
+        "fallback": "No action is taken from the graph.",
+        "user_state": "Not offered."
+      }
+    }
+  ],
+  "parityBasis": {
+    "recordedOn": "2026-12-17",
+    "note": "Interaction and information-presentation parity between the legacy screens and the Genesis workspace. legacy and genesis cite path:line in this tree; genesis is null when nothing is delivered. A row that is not delivered names a concrete missing authority, data, qualification or resource, a safe fallback and what the user is shown. A legacy screen is a reference, not a design to copy, and nothing here is activated.",
+    "statuses": {
+      "delivered": "The Genesis workspace carries the behaviour, with the proof named.",
+      "partial": "Part is carried; the rest waits on the prerequisite named.",
+      "deferred": "Nothing is carried yet; the prerequisite, fallback and user-facing state are named."
+    }
+  },
+  "parity": [
+    {
+      "id": "presentation.semantic-palette",
+      "kind": "presentation",
+      "area": "shared",
+      "behaviour": "Severity and state shown with a shape, a word and a tint, never colour alone.",
+      "legacy": "apps/web/src/styles/tokens.css:82",
+      "genesis": "apps/web/src/styles/workspace.css:257",
+      "status": "delivered",
+      "value": "Critical and serious findings stand out without relying on colour vision.",
+      "proof": "native/slice/vertical-slice.cjs runs axe on Findings, Reports and Overview"
+    },
+    {
+      "id": "presentation.finding-detail",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "One finding opened: kind of evidence, trace steps with roles, reach, blocker and check, CWE and OWASP, subject.",
+      "legacy": "apps/web/src/features/uranus/AuditFindings.tsx:332",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:346",
+      "status": "delivered",
+      "value": "A reviewer sees why the engine reported the finding and what would confirm it.",
+      "proof": "test/standing-model.test.js; the slice opens a finding and reads its evidence"
+    },
+    {
+      "id": "presentation.posture",
+      "kind": "presentation",
+      "area": "shared",
+      "behaviour": "Open findings by severity across assets, with the number of assets scanned as the denominator; no score.",
+      "legacy": "apps/web/src/features/posture/SecurityPosture.tsx:322",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:406",
+      "status": "delivered",
+      "value": "The overview answers what needs attention and over how many assets.",
+      "proof": "test/standing-model.test.js (summarise); the slice reads the Overview posture"
+    },
+    {
+      "id": "presentation.coverage-by-class",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "Files in the tree and files released, per class, with the reason each ineligible file was left out.",
+      "legacy": "apps/web/src/features/uranus/AuditFindings.tsx:332",
+      "genesis": "apps/web/src/features/code-security/CodeSecurityPage.tsx:124",
+      "status": "delivered",
+      "value": "Zero findings is never read as safe: what was not read is listed.",
+      "proof": "test/scan-model.test.js; native tests classes-0001 and classes-0002"
+    },
+    {
+      "id": "interaction.findings-filters",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "Filter findings by severity, status, asset and category, and search by text.",
+      "legacy": "apps/web/src/features/findings/FindingsInbox.tsx:214",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:134",
+      "status": "delivered",
+      "value": "Large result sets stay usable.",
+      "proof": "test/standing-model.test.js (filters)"
+    },
+    {
+      "id": "interaction.triage",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "Accept a risk until a date, mark a false positive, or reopen, with a reason and history; append-only.",
+      "legacy": "apps/api/src/modules/uranus/domain/audit-triage.ts:195",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:208",
+      "status": "delivered",
+      "value": "Decisions survive rescans and expire; they are keyed to the workspace member, not a GitHub login.",
+      "proof": "native tests decide-0001 to decide-0007; the slice records, retries and reads a decision"
+    },
+    {
+      "id": "interaction.exports",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "SARIF 2.1.0, CSV with formula cells neutralised, and evidence JSON from the current standing.",
+      "legacy": "apps/web/src/features/uranus/audit-reports.ts:3",
+      "genesis": "apps/web/src/features/code-security/standing-model.ts:323",
+      "status": "partial",
+      "value": "Findings move into other tools without retyping.",
+      "proof": "test/standing-model.test.js (toSarif, toCsv)",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "The Markdown developer brief is not carried: its wording was written for the legacy audit shape and needs review against evidence v1 before reuse.",
+        "fallback": "SARIF, CSV and JSON carry every field the brief summarised.",
+        "user_state": "Reports offers the three formats it has, and no others."
+      }
+    },
+    {
+      "id": "interaction.sbom",
+      "kind": "interaction",
+      "area": "Uranus",
+      "behaviour": "Component inventory as CycloneDX 1.5 and SPDX 2.3.",
+      "legacy": "apps/web/src/features/uranus/audit-sbom.ts:3",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Inventory for licence and supply-chain review.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "The worker does not publish a component inventory through the broker; it needs its own evidence fields, plane validation and a size bound.",
+        "fallback": "None; inventory alone is not a vulnerability assessment.",
+        "user_state": "Reports says an SBOM is not available yet."
+      }
+    },
+    {
+      "id": "presentation.history",
+      "kind": "presentation",
+      "area": "Uranus",
+      "behaviour": "Each finding marked new, persisting or first scan against the previous scan, with first seen and occurrences; scans listed per asset.",
+      "legacy": "apps/web/src/features/uranus/AuditHistory.tsx:159",
+      "genesis": "apps/web/src/features/code-security/CodeSecurityPage.tsx:200",
+      "status": "partial",
+      "value": "What changed since the last scan is visible.",
+      "proof": "native tests trend-0001 and trend-0002",
+      "prerequisite": {
+        "kind": "data",
+        "what": "Comparing two chosen scans needs a pair read the plane does not serve; the standing keeps the latest and previous scan only.",
+        "fallback": "Latest against previous.",
+        "user_state": "Findings show the trend against the previous scan only."
+      }
+    },
+    {
+      "id": "presentation.pulse-charts",
+      "kind": "presentation",
+      "area": "Pulsar",
+      "behaviour": "Charts of activity and findings over time.",
+      "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Trends at a glance.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A retained per-asset series of scan outcomes; migration 042 keeps the latest and previous scan only.",
+        "fallback": "The trend column per finding.",
+        "user_state": "No chart is drawn, so none can mislead."
+      }
+    },
+    {
+      "id": "interaction.exposure",
+      "kind": "interaction",
+      "area": "Quasar",
+      "behaviour": "Secrets and exposure findings with masked evidence and status.",
+      "legacy": "apps/web/src/features/exposure/exposure-view.ts:80",
+      "genesis": "apps/web/src/features/code-security/FindingsPage.tsx:134",
+      "status": "partial",
+      "value": "Leaked credentials are found in the code that was read.",
+      "proof": "Juice Shop benchmark: both embedded keys confirmed at the marked line (NX6 section 6)",
+      "prerequisite": {
+        "kind": "qualification",
+        "what": "Quasar detection in the worker needs its own pinned ruleset digest bound per finding by the plane, and deduplication with the Uranus secret rules by fingerprint.",
+        "fallback": "Uranus secret rules (SCR) run in every scan; the category filter shows them.",
+        "user_state": "Secret findings name Uranus as their engine."
+      }
+    },
+    {
+      "id": "presentation.neural-graph",
+      "kind": "presentation",
+      "area": "Neural",
+      "behaviour": "Relationship graph with filtering, selection and detail.",
+      "legacy": "apps/web/src/features/neural/NeuralPanels.tsx:22",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows how assets, findings and events relate.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "A workspace-scoped relationship read model in the plane: asset, scan, finding and decision edges, each marked observed or inferred with its evidence.",
+        "fallback": "Findings grouped by asset.",
+        "user_state": "Neural is not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.governance",
+      "kind": "interaction",
+      "area": "Kepler",
+      "behaviour": "Policy simulation, baselines and approvals.",
+      "legacy": "apps/web/src/features/governance/GovernanceView.tsx:23",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows what a policy would decide before it is enforced.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "Workspace membership beyond the single owner, so an approver can be independent of the requester.",
+        "fallback": "The plane's own fixed decisions, recorded in the asset audit.",
+        "user_state": "Governance is not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.safeguards",
+      "kind": "interaction",
+      "area": "Corona",
+      "behaviour": "Protected paths, signed snapshots and their comparison.",
+      "legacy": "apps/web/src/features/safeguards/safeguards-screen.ts:76",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Shows whether protected content changed.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "data",
+        "what": "Signed snapshots keyed by asset (corona.snapshot-read is replace); none are taken on the asset path.",
+        "fallback": "Scans record the commit and tree they read.",
+        "user_state": "Not in the navigation; nothing claims protection."
+      }
+    },
+    {
+      "id": "interaction.site-assessment",
+      "kind": "interaction",
+      "area": "Parallax",
+      "behaviour": "Site and rendered-page checks.",
+      "legacy": "apps/web/src/features/parallax/RenderedAudit.tsx:59",
+      "genesis": null,
+      "status": "deferred",
+      "value": "Configuration problems on a live site.",
+      "proof": "none",
+      "prerequisite": {
+        "kind": "authority",
+        "what": "The parallax.site-check boundary: a domain asset with control proof, consent, an approval and isolated egress.",
+        "fallback": "No traffic is sent.",
+        "user_state": "Not in the navigation."
+      }
+    },
+    {
+      "id": "interaction.reduced-motion",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "Motion stops when the reader asks for reduced motion.",
+      "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
+      "genesis": "apps/web/src/styles/workspace.css:319",
+      "status": "delivered",
+      "value": "Readers sensitive to motion can use the workspace.",
+      "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block and behind the product's own motion switch"
+    },
+    {
+      "id": "interaction.narrow-screens",
+      "kind": "interaction",
+      "area": "shared",
+      "behaviour": "No horizontal overflow at 390 and 320 CSS pixels.",
+      "legacy": "apps/web/src/styles/tokens.css:82",
+      "genesis": "native/slice/vertical-slice.cjs:205",
+      "status": "delivered",
+      "value": "Phones can read findings and decide on them.",
+      "proof": "the slice measures overflow at both widths on every page it shoots"
+    },
+    {
+      "id": "interaction.activity",
+      "kind": "interaction",
+      "area": "Pulsar",
+      "behaviour": "What happened in the workspace: connections, repositories, scans and decisions, newest first, each the reader's own, another member's or the service's, with what was refused.",
+      "legacy": "apps/api/src/modules/pulsar/http/activity-routes.ts:72",
+      "genesis": "apps/web/src/features/activity/ActivityPage.tsx:60",
+      "status": "delivered",
+      "value": "Answers what changed and who decided it.",
+      "proof": "native test activity_reads_the_newest_events_up_to_its_bound and the decisions scenario; test/activity-model.test.js; the slice reads the API and the page, and checks another workspace reads none of it"
     }
   ]
 }

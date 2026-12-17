@@ -101,6 +101,11 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT_UPDATE,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_finding_decisions",
+            writes: INSERT,
+            row_security: true,
+        },
     ],
 };
 
@@ -139,6 +144,9 @@ pub enum Refused {
     KeyReused,
     /// The authority a scan was admitted under is no longer the asset's.
     AuthorityChanged,
+    /// A date outside what the decision allows: an accepted risk lapses on a
+    /// day after today and within a year.
+    OutOfRange,
 }
 
 impl Refused {
@@ -146,6 +154,7 @@ impl Refused {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotOwner => "not_owner",
+            Self::OutOfRange => "out_of_range",
             Self::Unknown => "unknown",
             Self::ClaimedElsewhere => "claimed_elsewhere",
             Self::FlowInvalid => "flow_invalid",

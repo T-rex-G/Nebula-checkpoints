@@ -42,7 +42,14 @@ assert.deepEqual(readScans({ scans: [] }), []);
 for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }
-assert.deepEqual(readScanDetail(detail()), { ...detail(), broker: null }, 'a scan published before the broker kept its record has none');
+/* As read: coverage published before it was counted by class has no classes. */
+const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null });
+assert.deepEqual(readScanDetail(detail()), { ...detail(), coverage: read(), broker: null }, 'a scan published before the broker kept its record has none');
+const classed = readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: 2, released: 1 } }, ineligible: { excluded: 3 } } })).coverage;
+assert.deepEqual([classed.classes, classed.ineligible], [[{ name: 'application_source', inTree: 2, released: 1 }], { excluded: 3 }], 'coverage by class is read');
+assert.equal(readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: -1, released: 0 } } } })), null, 'a class with a count that is not one refuses the scan');
+assert.equal(model.ineligibleLine({ excluded: 3, unsupported: 0, not_followed: 2 }), 'Not eligible: 3 vendored or generated and 2 links and submodules not followed.');
+assert.equal(model.classLabel('application_source'), 'Application source');
 assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null, broker: null }, 'a scan not yet finished has no coverage');
 /* The broker's own record: read whole or the scan is not read at all. */
 const DIGEST = 'ab'.repeat(32);
@@ -60,7 +67,7 @@ for (const bad of [
 }
 /* A scan published before the broker told reserved from released is still read, with no release record to show. */
 const before = { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST };
-assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: coverage(), broker: null });
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: read(), broker: null });
 assert.deepEqual(model.brokerLines(broker()), ['The broker released the text of 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.']);
 assert.deepEqual(model.brokerLines(broker({ filesListed: 1, filesReserved: 1, filesReleased: 0, bytesReserved: 1, bytesReleased: 0, filesUnavailable: 1 })), [
   'The broker released the text of 0 of the 1 file listed at this commit (0 bytes), and nothing else.',
@@ -180,5 +187,62 @@ for (const one of incomplete) {
   assert.doesNotMatch(said, /Every eligible file was read|^Complete/);
 }
 assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())].join(' '), /score|grade|secure|safe/i, 'no score, nothing beyond what was read');
+
+/* How a state is drawn beside its word: every state has a look of its own, and finishing is not a verdict. */
+{
+  const { scanLook, coverageLook } = model;
+  const { TONES, GLYPH_NAMES } = require('../apps/web/src/features/assets/assets-model.ts');
+  for (const state of SCAN_STATES) {
+    const look = scanLook(state);
+    assert.ok(TONES.includes(look.tone) && GLYPH_NAMES.includes(look.glyph), `${state} is drawn in a known tone and glyph: ${JSON.stringify(look)}`);
+  }
+  assert.equal(new Set(SCAN_STATES.map(state => `${scanLook(state).tone}/${scanLook(state).glyph}`)).size, SCAN_STATES.length, 'no two states look the same');
+  assert.notEqual(scanLook('succeeded').tone, 'good', 'a finished scan is not a clean result');
+  assert.equal(scanLook('succeeded').tone, 'neutral');
+  assert.equal(scanLook('failed').tone, 'critical');
+  assert.equal(scanLook('queued').tone, 'pending');
+  assert.deepEqual(coverageLook(true), { tone: 'good', glyph: 'check' });
+  assert.deepEqual(coverageLook(false), { tone: 'serious', glyph: 'alert' }, 'incomplete coverage needs a look');
+}
+
+/* Where a scan stands: one current step; a step the scan never recorded is said so, never done; a meter only over a whole; how long, only once finished. */
+{
+  const { scanSteps, STEP_STATES, meterOf, elapsedText } = model;
+  for (const state of SCAN_STATES) {
+    const steps = scanSteps(state);
+    assert.equal(steps.length, 3, `${state} is three steps`);
+    assert.ok(steps.every(one => STEP_STATES.includes(one.state) && one.label), `${state}: ${JSON.stringify(steps)}`);
+    assert.equal(steps.filter(one => one.state === 'current').length, 1, `${state} is at exactly one step: ${JSON.stringify(steps)}`);
+    if (!isActive(state)) assert.deepEqual(steps.at(-1), { label: stateLabel(state), state: 'current' }, `an ended scan is at its result, said as its state: ${state}`);
+  }
+  assert.deepEqual(scanSteps('queued').map(one => one.state), ['current', 'next', 'next']);
+  assert.deepEqual(scanSteps('running').map(one => one.state), ['done', 'current', 'next']);
+  assert.deepEqual(scanSteps('succeeded').map(one => `${one.label}:${one.state}`), ['Queued:done', 'Running:done', 'Finished:current']);
+  assert.ok(!scanSteps('succeeded').some(one => one.state === 'unrecorded'), 'a scan that finished ran');
+  for (const state of ['failed', 'cancelled', 'fenced']) {
+    assert.deepEqual(scanSteps(state)[1], { label: 'Running', state: 'unrecorded' }, `whether a ${state} scan ran is not recorded, so it is not said to have run`);
+  }
+
+  assert.equal(meterOf(0, 0), null, 'no whole, no meter');
+  assert.equal(meterOf(3, 0), null);
+  assert.equal(meterOf(3, 4), 0.75);
+  assert.equal(meterOf(5, 4), 1, 'a meter is never over full');
+  assert.equal(meterOf(0, 4), 0);
+
+  const at = '2026-12-15T09:00:00.000Z';
+  const later = ms => new Date(Date.parse(at) + ms).toISOString();
+  assert.equal(elapsedText(at, null), null, 'a scan not finished has no time to finish');
+  assert.equal(elapsedText(at, later(-1000)), null, 'a finish before the request is not a time');
+  assert.equal(elapsedText('not a time', later(1000)), null);
+  assert.equal(elapsedText(at, 'not a time'), null);
+  assert.equal(elapsedText(at, at), 'under a second');
+  assert.equal(elapsedText(at, later(999)), 'under a second');
+  assert.equal(elapsedText(at, later(45_400)), '45 s');
+  assert.equal(elapsedText(at, later(184_000)), '3 min 4 s');
+  assert.equal(elapsedText(at, later(180_000)), '3 min');
+  assert.equal(elapsedText(at, later(7_500_000)), '2 h 5 min');
+  assert.equal(elapsedText(at, later(7_200_000)), '2 h');
+  assert.equal(elapsedText(scan().requestedAt, scan().finishedAt), '1 min');
+}
 
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

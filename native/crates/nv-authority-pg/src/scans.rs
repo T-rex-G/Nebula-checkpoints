@@ -84,6 +84,173 @@ pub struct Finding {
     pub fix: String,
     pub path: Option<String>,
     pub line: Option<i32>,
+    /// How the engine came to it (version 1); none for a finding published
+    /// before evidence was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
+}
+
+/// The most steps a finding's trace keeps.
+pub const TRACE_STEPS: usize = 32;
+
+/// A finding's evidence, version 1 (041): how the engine came to it, in the
+/// engine's words and the places it names. Never a value or a line of the
+/// source. Unknown fields are refused, every text is bounded, and every
+/// place a step names is held to the attempt's released files at
+/// publication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Evidence {
+    pub v: u8,
+    pub kind: String,
+    #[serde(default)]
+    pub trace: Vec<TraceStep>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trace_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standards: Option<Standards>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
+}
+
+/// One step of a traced flow: where, its role, and the engine's note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceStep {
+    pub path: String,
+    pub line: i32,
+    pub role: String,
+    pub note: String,
+}
+
+/// The endpoint a finding is reached from, as the surface map read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reach {
+    pub method: String,
+    pub route: Option<String>,
+    pub auth: String,
+    pub framework: Option<String>,
+}
+
+/// The standards the finding's rule maps to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Standards {
+    pub cwe: String,
+    pub cwe_name: Option<String>,
+    pub owasp: Option<String>,
+    pub owasp_name: Option<String>,
+    pub top25: Option<u8>,
+}
+
+/// What a dependency, licence or credential finding is about: short words
+/// and flags, never the credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecosystem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resembles: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<bool>,
+}
+
+/// Text of one to `max` bytes with no control character.
+fn words(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn maybe(value: Option<&String>, max: usize) -> bool {
+    value.is_none_or(|value| words(value, max))
+}
+
+impl Evidence {
+    /// Well formed: version 1, a known kind, known roles and guards, bounded
+    /// words, and standards in their own notation. Where the places point is
+    /// the store's question at publication, not this one.
+    #[must_use]
+    pub fn holds(&self) -> bool {
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let cwe = |text: &str| {
+            text.strip_prefix("CWE-")
+                .is_some_and(|n| n.len() <= 5 && digits(n))
+        };
+        // OWASP Top 10 notation: "A03:2025", a category and an edition.
+        let owasp = |text: &str| {
+            text.strip_prefix('A')
+                .and_then(|rest| rest.split_once(':'))
+                .is_some_and(|(n, year)| {
+                    n.len() == 2 && digits(n) && year.len() == 4 && digits(year)
+                })
+        };
+        let steps = self.trace.len() <= TRACE_STEPS
+            && self.trace.iter().all(|step| {
+                words(&step.path, 4096)
+                    && step.line >= 1
+                    && matches!(step.role.as_str(), "entrypoint" | "propagation" | "sink")
+                    && step.note.len() <= 200
+                    && !step.note.chars().any(char::is_control)
+            });
+        let reach = self.reach.as_ref().is_none_or(|reach| {
+            words(&reach.method, 16)
+                && maybe(reach.route.as_ref(), 512)
+                && matches!(
+                    reach.auth.as_str(),
+                    "guarded" | "unknown" | "open" | "platform"
+                )
+                && maybe(reach.framework.as_ref(), 64)
+        });
+        let standards = self.standards.as_ref().is_none_or(|standards| {
+            cwe(&standards.cwe)
+                && maybe(standards.cwe_name.as_ref(), 200)
+                && standards.owasp.as_deref().is_none_or(owasp)
+                && maybe(standards.owasp_name.as_ref(), 120)
+                && standards.top25.is_none_or(|rank| (1..=25).contains(&rank))
+        });
+        let subject = self.subject.as_ref().is_none_or(|subject| {
+            maybe(subject.package.as_ref(), 214)
+                && maybe(subject.version.as_ref(), 128)
+                && maybe(subject.ecosystem.as_ref(), 32)
+                && maybe(subject.licence.as_ref(), 128)
+                && maybe(subject.credential.as_ref(), 120)
+                && maybe(subject.resembles.as_ref(), 214)
+                && maybe(subject.fixed.as_ref(), 128)
+        });
+        self.v == 1
+            && matches!(
+                self.kind.as_str(),
+                "fact" | "pattern" | "traced" | "surface"
+            )
+            && steps
+            && reach
+            && maybe(self.origin.as_ref(), 64)
+            && maybe(self.blocker.as_ref(), 600)
+            && maybe(self.check.as_ref(), 600)
+            && standards
+            && subject
+    }
 }
 
 /// A scan a worker holds: what it needs to do the work, and the lease token,
@@ -153,8 +320,10 @@ pub enum Reserve {
 /// What GitHub answered for a reserved blob, as the broker found it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivered {
-    /// Text of this many bytes, and the blob asked for (git's id over them is its sha).
-    Text(u64),
+    /// Text of this many bytes and lines, and the blob asked for (git's id
+    /// over them is its sha). A newline ends a line, and what follows the
+    /// last one is a line too: at least one.
+    Text(u64, u32),
     /// The blob, but not text.
     NotText,
     /// Larger than one read may be, whatever its listing said.
@@ -166,7 +335,7 @@ pub enum Delivered {
 impl Delivered {
     const fn outcome(self) -> &'static str {
         match self {
-            Self::Text(_) => "released",
+            Self::Text(..) => "released",
             Self::NotText => "not_text",
             Self::TooLarge => "too_large",
             Self::Unavailable => "unavailable",
@@ -249,6 +418,26 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
         requested_at: row.try_get("requested_text")?,
         finished_at: row.try_get("finished_text")?,
         finding_count: row.try_get("finding_count")?,
+    })
+}
+
+/// A finding read back: the columns of `nv_code_scan_findings`, its
+/// evidence read as text (sqlx is built without its JSON types, ADR-111 §7).
+pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
+    Ok(Finding {
+        finding_id: row.try_get("finding_id")?,
+        rule_id: row.try_get("rule_id")?,
+        category: row.try_get("category")?,
+        severity: row.try_get("severity")?,
+        verdict: row.try_get("verdict")?,
+        title: row.try_get("title")?,
+        why: row.try_get("why")?,
+        fix: row.try_get("fix")?,
+        path: row.try_get("path")?,
+        line: row.try_get("line")?,
+        evidence: row
+            .try_get::<Option<String>, _>("evidence")?
+            .and_then(|text| serde_json::from_str::<Evidence>(&text).ok()),
     })
 }
 
@@ -476,7 +665,7 @@ impl AssetStore {
                     .await?;
                 let coverage = coverage.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
                 let findings = sqlx::query(
-                    "SELECT finding_id, rule_id, category, severity, verdict, title, why, fix, path, line FROM nv_code_scan_findings
+                    "SELECT finding_id, rule_id, category, severity, verdict, title, why, fix, path, line, evidence::text AS evidence FROM nv_code_scan_findings
                       WHERE workspace_id = $1::uuid AND scan_id = $2::uuid
                       ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, path NULLS LAST, line NULLS LAST, finding_id",
                 )
@@ -485,20 +674,7 @@ impl AssetStore {
                 .fetch_all(&mut *c)
                 .await?
                 .iter()
-                .map(|row| {
-                    Ok(Finding {
-                        finding_id: row.try_get("finding_id")?,
-                        rule_id: row.try_get("rule_id")?,
-                        category: row.try_get("category")?,
-                        severity: row.try_get("severity")?,
-                        verdict: row.try_get("verdict")?,
-                        title: row.try_get("title")?,
-                        why: row.try_get("why")?,
-                        fix: row.try_get("fix")?,
-                        path: row.try_get("path")?,
-                        line: row.try_get("line")?,
-                    })
-                })
+                .map(finding_of)
                 .collect::<Result<Vec<_>, sqlx::Error>>()?;
                 Ok(Ok((scan, findings, coverage)))
             })
@@ -731,8 +907,8 @@ impl AssetStore {
                 for finding in &findings {
                     sqlx::query(
                         "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
-                                                           rule_id, category, severity, verdict, title, why, fix, path, line)
-                         VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                                                           rule_id, category, severity, verdict, title, why, fix, path, line, evidence)
+                         VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
                          ON CONFLICT (scan_id, finding_id) DO NOTHING",
                     )
                     .bind(&id)
@@ -751,6 +927,14 @@ impl AssetStore {
                     .bind(&finding.fix)
                     .bind(&finding.path)
                     .bind(finding.line)
+                    .bind(
+                        finding
+                            .evidence
+                            .as_ref()
+                            .map(serde_json::to_string)
+                            .transpose()
+                            .map_err(|error| sqlx::Error::Encode(error.into()))?,
+                    )
                     .execute(&mut *c)
                     .await?;
                 }
@@ -856,6 +1040,41 @@ async fn contradiction(
     if unreleased_lines > 0 {
         return Ok(Some("finding_line_unreleased"));
     }
+    // Every line a finding or a trace step names is held to the length of
+    // the file the broker released to this attempt: a line past it, or a
+    // step in a file it did not release, names text the worker never had.
+    let (step_paths, step_lines): (Vec<String>, Vec<i32>) = findings
+        .iter()
+        .filter_map(|finding| finding.evidence.as_ref())
+        .flat_map(|evidence| {
+            evidence
+                .trace
+                .iter()
+                .map(|step| (step.path.clone(), step.line))
+        })
+        .unzip();
+    let (beyond, astray): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM unnest($2::text[], $3::int4[]) AS named(path, line)
+                   JOIN nv_code_scan_files f ON f.scan_id = s.scan_id AND f.path = named.path
+                  WHERE named.line IS NOT NULL AND f.released_attempt = s.attempts AND (f.lines IS NULL OR named.line > f.lines)),
+                (SELECT count(*) FROM unnest($4::text[], $5::int4[]) AS step(path, line)
+                   LEFT JOIN nv_code_scan_files f ON f.scan_id = s.scan_id AND f.path = step.path AND f.kind = 'blob'
+                  WHERE f.path IS NULL OR f.released_attempt IS DISTINCT FROM s.attempts OR f.lines IS NULL OR step.line > f.lines)
+           FROM nv_code_scans s WHERE s.scan_id = $1::uuid",
+    )
+    .bind(&step.scan_id)
+    .bind(&paths)
+    .bind(&lines)
+    .bind(&step_paths)
+    .bind(&step_lines)
+    .fetch_one(&mut *c)
+    .await?;
+    if beyond > 0 {
+        return Ok(Some("finding_line_beyond_file"));
+    }
+    if astray > 0 {
+        return Ok(Some("trace_outside_release"));
+    }
     // Paths, not blob ids: two paths with the same content are two files,
     // both released by one release of their blob.
     let files: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
@@ -915,6 +1134,45 @@ async fn contradiction(
         || (blobs > 0 && released == 0);
     if whole && short {
         return Ok(Some("coverage_overstated"));
+    }
+    // The classes are the worker's count of the tree under the engine's
+    // selection: no more files than the broker listed, no more released
+    // than it released, and counted under the ruleset the scan runs.
+    if let Some(classes) = coverage
+        .get("classes")
+        .and_then(serde_json::Value::as_object)
+    {
+        let total = |key: &str| {
+            classes
+                .values()
+                .filter_map(|counts| counts.get(key).and_then(serde_json::Value::as_u64))
+                .fold(0_u64, u64::saturating_add)
+        };
+        let named = coverage
+            .get("policy")
+            .and_then(|policy| policy.get("ruleset"))
+            .and_then(serde_json::Value::as_str);
+        if named != Some(declared) {
+            return Ok(Some("coverage_policy_mismatch"));
+        }
+        let ineligible = |key: &str| {
+            coverage
+                .get("ineligible")
+                .and_then(|counts| counts.get(key))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let listed = ["excluded", "unsupported", "size_unknown"]
+            .iter()
+            .map(|key| ineligible(key))
+            .fold(total("inTree"), u64::saturating_add);
+        if total("inTree") > number(blobs)
+            || total("released") > number(released)
+            || listed > number(blobs)
+            || ineligible("not_followed") > number(others)
+        {
+            return Ok(Some("coverage_classes_exceed_broker"));
+        }
     }
     if let Some(fields) = coverage.as_object_mut() {
         fields.insert(
@@ -985,7 +1243,7 @@ async fn hold_authority(
 /// takes the same lock exclusively (migration 040), so it either committed
 /// before this read or waits for this transaction. An advisory lock, not a
 /// row lock: this role reads the identity tables and may not lock their rows.
-async fn standing(
+pub(crate) async fn standing(
     c: &mut sqlx::PgConnection,
     workspace: &str,
     principal: &str,
@@ -1392,15 +1650,20 @@ impl AssetStore {
                 let size = u64::try_from(size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
                 // Text of another size than its listing is not the blob listed.
                 let outcome = match delivered {
-                    Delivered::Text(bytes) if bytes != size => "unavailable",
+                    Delivered::Text(bytes, _) if bytes != size => "unavailable",
                     other => other.outcome(),
+                };
+                let lines = match delivered {
+                    Delivered::Text(_, lines) => Some(i32::try_from(lines.max(1)).unwrap_or(i32::MAX)),
+                    _ => None,
                 };
                 // A release of this attempt stands against a later failure in it;
                 // one of an earlier attempt does not.
                 sqlx::query(
                     "UPDATE nv_code_scan_files f
                         SET delivery = CASE WHEN $4 THEN 'released' ELSE $3 END,
-                            released_attempt = CASE WHEN $4 OR $3 = 'released' THEN s.attempts END
+                            released_attempt = CASE WHEN $4 OR $3 = 'released' THEN s.attempts END,
+                            lines = CASE WHEN $4 THEN f.lines WHEN $3 = 'released' THEN $5 END
                        FROM nv_code_scans s
                       WHERE s.scan_id = f.scan_id AND f.scan_id = $1::uuid AND f.kind = 'blob' AND f.blob_sha = $2",
                 )
@@ -1408,6 +1671,7 @@ impl AssetStore {
                 .bind(&sha)
                 .bind(outcome)
                 .bind(already)
+                .bind(lines)
                 .execute(&mut *c)
                 .await?;
                 renew(c, &id, renew_seconds).await?;
@@ -1423,7 +1687,7 @@ impl AssetStore {
                     .execute(&mut *c)
                     .await?;
                 } else {
-                    let reason = if matches!(delivered, Delivered::Text(_)) { "size_mismatch" } else { outcome };
+                    let reason = if matches!(delivered, Delivered::Text(..)) { "size_mismatch" } else { outcome };
                     audit_step(c, &step, "record", reason, &k).await?;
                 }
                 Ok(Ok((step, verdict, released)))

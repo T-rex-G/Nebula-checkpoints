@@ -1,0 +1,697 @@
+# NX-6 Genesis: integrated product delivery record
+
+This record covers milestone NX-6, which follows the merge of pull request 91
+(main `d7191f85`). It holds the measurements, decisions and deferrals the
+milestone produces, in the order the work happened. Claims carry the run,
+file or command that shows them.
+
+## 1. Starting point
+
+- Main `d7191f85` is the merge of pull request 91. Its tree is identical to
+  the qualified head `f3e67af2` (`git diff f3e67af2 d7191f85` is empty).
+- The account workspace serves three pages: Integrations, Assets and Code
+  Security (`apps/web/src/account/WorkspaceShell.tsx`). Every other contract
+  page shows "Not assessed".
+- Every legacy engine route answers 401 in account mode
+  (`apps/api/src/composition/account-route-table.ts`), and account mode
+  marks each legacy capability "Not connected". The legacy engines run only
+  in the GitHub-profile deployment.
+
+## 2. Hosting inventory (read-only, 17 Dec 2026)
+
+Nothing was created, woken, deployed or changed. The four services below
+belong to this project; the workspace's four other services do not and are
+out of scope.
+
+| Render service (role) | Branch | State | Plan |
+| --- | --- | --- | --- |
+| `srv-db6fdqfavr4c73b9io5g` (legacy staging) | `claude/failed-ci-pr-merge-399ykp` | running | free |
+| `srv-db6fe3vlot8c73a0u3s0` (staging restore) | `claude/failed-ci-pr-merge-399ykp` | suspended | free |
+| `srv-dcddjcuq1p3s73eg67e0` (G1a qualification) | `claude/failed-ci-pr-merge-399ykp` | suspended | free |
+| `srv-dabg6ufqj5pc739takeg` (public alpha) | `main` | suspended | free |
+
+All four have automatic deploys off and start with `npm start`, which runs
+the Node server alone. None of them can run the control plane or the scan
+worker, so none can host the NX-4/NX-5 asset and scan path as configured.
+
+| Neon project | Branches |
+| --- | --- |
+| `dark-lake-42832061` (staging) | `cohort` (default), `qual-g1a-20261210`, `g1a-accounts-20261209`, `rehearsal-035-20261207`, `recovery-032-20261207`, `restore` (archived) |
+| `ancient-field-09975665` (alpha.17 cohort) | `main` and three recovery branches, all archived |
+
+## 3. Continuous integration
+
+### 3.1 Measured critical path, before
+
+The measurements come from the push run of the final closure head
+(run 49921514987) and the alpha.17 qualification run of the same head
+(run 49921525345). The timings come from the job and step timestamps that
+the Actions API returns.
+
+**Developer feedback (`ci.yml`): 25 min 25 s.** The run starts at 22:31:07
+and its gate finishes at 22:56:32. The critical path is:
+
+1. `verify`: 11 min 08 s. Its longest steps are `npm test` (4 min 54 s),
+   `test:multi-instance` (1 min 36 s), `test:database-resilience` (1 min 00 s)
+   and `test:composition-postgres` (42 s).
+2. `browser`, 12 shards. It starts only after `verify` because of
+   `needs: verify`. The slowest shard is 1 at 13 min 36 s, of which
+   `test:e2e` is 12 min 53 s. The fastest shard is 10 at 6 min 53 s.
+   Shard 1 holds the two heaviest specs: `dom-contract.spec.js` (about 128 s)
+   and `command-palette.spec.js` (about 104 s).
+3. `release`: 25 s. `ci-gate`: 6 s.
+
+`native` (5 min 54 s), `native-slice` (6 min 12 s), `server-compiled`
+(5 min 12 s) and `integration` (3 min 35 s) run in parallel with `verify`.
+None of them is on the critical path.
+
+**Release qualification (`public-alpha-alpha17.yml`): 2 h 01 min.** The
+`automated` job takes 2 h 00 min 58 s. Its step "Build candidate twice and
+freeze bytes" takes 6541 s (1 h 49 min). That step builds the archive twice,
+compares the bytes, then runs the whole browser suite against the extracted
+candidate one slice after another on a single runner
+(`scripts/qualify-candidate-archive.js`, the slice loop after "Each slice is
+the command a CI shard runs"). `test:runtime:matrix` takes 533 s
+(470 programs). The workflow runs on every pull request push.
+
+### 3.2 Node 20 action runtimes
+
+Each job carried the annotation "Node.js 20 is deprecated. The following
+actions target Node.js 20 but are being forced to run on Node.js 24". Every
+pinned action was a v4 release:
+
+| Action | Pinned before | Pinned now (node24) |
+| --- | --- | --- |
+| `actions/checkout` | `11d5960a` v4.4.0 | `3d3c42e5aac5ba805825da76410c181273ba90b1` v7.0.1 |
+| `actions/setup-node` | `49933ea5` v4.4.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` v7.2.0 |
+| `actions/cache/restore`, `actions/cache/save` | `0057852b` v4.3.0 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` v6.1.0 |
+| `actions/upload-artifact` | `ea165f8d` v4.6.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` v7.0.2 |
+| `actions/download-artifact` | `d3f86a10` v4.3.0 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` v8.0.2 |
+
+Each new commit is the tag's own commit, read with `git ls-remote` and a
+shallow clone of the tag, and each `action.yml` declares `using: node24`.
+The behaviour changes between v4 and these releases, checked against our
+use:
+
+- checkout v6 keeps persisted credentials in a separate file, and v7
+  refuses fork pull request code under `pull_request_target` and
+  `workflow_run`. Every checkout here sets `persist-credentials: false`, and
+  no workflow uses either trigger.
+- setup-node v5 to v7 turn on caching automatically only when
+  `package.json` names npm in `packageManager` or `devEngines`. Ours names
+  neither, so a job without `cache: npm` still caches nothing. v7 removes the
+  dummy `NODE_AUTH_TOKEN`, which matters only with `registry-url`; no
+  workflow sets it.
+- cache v5 and v6 change only the runtime and module format.
+- download-artifact v8 fails on a digest mismatch by default
+  (`digest-mismatch: error`). This adds a check and removes none.
+
+The workflow contract tests pin these commits
+(`test/public-alpha-workflow-contract.test.js`, `test/native-ci-contract.test.js`).
+
+### 3.3 DEP0040 (`punycode`)
+
+The two runs logged 95 `[DEP0040] DeprecationWarning: The punycode module is
+deprecated` lines across 33 jobs. Each one directly follows either
+"Attempting to download 26.15.0..." (setup-node's main step) or
+"Post job cleanup." (an action's post step). None comes from a repository
+step: `npm test`, lint and the browser tests emit none.
+
+The old bundles call the built-in module: setup-node v4.4.0 twice, cache
+v4.3.0 four times, upload-artifact v4.6.2 twice and download-artifact v4.3.0
+once (`require("punycode")` in each `dist/`). The new releases call it zero
+times. Locally, `uri-js` (through `eslint` → `ajv@6`) bundles its own copy
+and does not load the built-in module.
+
+### 3.4 After
+
+The first push with the new pins was run 49954073348 (head `df18c2ad`). All
+19 jobs carried no Node 20 annotation, and their logs held no `DEP0040`
+line. The run took 26 min 31 s, so the critical path itself did not move:
+that is what §3.5 is for. The alpha.17 qualification of the same head passed
+(run 49954131873).
+
+### 3.5 Proposals that need the owner
+
+These change how checks run or when qualification runs, so they are
+proposals only. Every existing gate stays as it is until the owner decides.
+
+1. **Run browser shards beside `verify`.** Dropping `needs: verify` from
+   `browser` would bring the developer path from about 25 min to about
+   14 min. Every check stays required through `ci-gate`. The cost: when
+   `verify` fails, twelve browser runners run anyway.
+2. **Balance shards by measured duration.** Shard 1 takes twice as long as
+   the median shard. Balancing by duration would bring the slowest shard to
+   about 9 min.
+3. **Spread candidate qualification across runners.** The alpha.17 browser
+   slices could run as matrix jobs against the frozen archive, fetched by
+   digest. That would take the 1 h 49 min step to about 15 min with the same
+   bytes and the same assertions.
+4. **Separate release qualification from pull request feedback.** Run
+   alpha.17 on ready-for-review or on a label rather than on every push.
+
+## 4. Evidence model, version 1
+
+Before this milestone, the scan worker kept only nine fields of each Uranus
+finding (`findingRows` in `apps/api/src/modules/uranus/application/scan-worker.ts`).
+Every field that says how a finding was reached was dropped. Migration 041
+keeps them as `evidence` on each finding. Each layer has its own check:
+
+| Layer | What it does |
+| --- | --- |
+| Worker (`evidenceOf`) | Builds version 1 from the engine's own fields: `kind` (fact, pattern, traced or surface); `trace` (up to 32 steps, each with path, line, role and the engine's note, and `traceTruncated` when cut); `reach` (method, route, guard, framework); `origin`; `blocker` and `check` for a lead to confirm; `standards` (CWE, OWASP 2025, Top 25 rank, read from the rule's catalogue entry); `subject` (package, version, ecosystem, licence, the credential's kind). It never copies a value from the source. |
+| Control plane (`Evidence::holds`) | Refuses unknown fields at every level. Bounds every text and refuses control characters. Accepts only known kinds, roles and guards, CWE and OWASP ids in their own notation, and a Top 25 rank from 1 to 25. |
+| Store (`contradiction`) | A finding's line must lie within the released file. Every trace step must name a file the broker released to this attempt, at a line within it. The broker now records each released file's line count (`nv_code_scan_files.lines`), counted over the bytes it released. A step outside the release refuses the publication with `trace_outside_release`, and a line beyond the file with `finding_line_beyond_file`. |
+| Database | `evidence` must be an object of version 1, at most 16 KiB. `lines` must be at least 1, and is present only on a released file. |
+
+A finding's identity stays Uranus's own fingerprint (`findingId`), which
+does not change from one run to the next. The broker still does not attest
+what the worker analysed: it attests what it released, and the store holds
+the places the evidence names to that release.
+
+### 4.1 Coverage by class (§12.5)
+
+The worker counts the commit's tree against the engine's own file selection
+(`selectFiles`). That selection lies inside the ruleset digest, so the
+eligibility policy is named by the ruleset:
+`policy: { name: "uranus-selection", ruleset }`. If the selection changes,
+the digest moves, and that is a new policy.
+
+- **Eligible classes**: `manifests`, `locks_and_pipelines`,
+  `application_source`, `supporting_source` and `scripts_and_config`. For
+  each, the coverage gives the files in the tree and the files the broker
+  released.
+- **Ineligible paths**, counted by reason: `excluded` (vendored or generated
+  paths), `unsupported`, `size_unknown`, and `not_followed` (symbolic links
+  and submodules).
+
+The plane accepts the three fields together or not at all, and accepts no
+other key. The `broker` record is the store's to write. The store refuses
+classes counted under another ruleset (`coverage_policy_mismatch`) and
+classes that claim more files, or more releases, than the broker recorded
+(`coverage_classes_exceed_broker`).
+
+The broker's own counts stay beside these claims, unchanged. The difference
+is the one §12.5 draws: what the broker observed against what the engine
+claims.
+
+### 4.2 Findings across scans, and decisions (042)
+
+A finding keeps its identity from scan to scan: Uranus's fingerprint, which
+does not move with the commit. `GET /api/code-security/v1/findings` (for one
+asset with `?assetId=`) returns the findings of each asset's latest
+succeeded scan. Each one carries:
+
+- **First seen**: when the first scan that found it finished.
+- **Occurrences**: how many succeeded scans found it.
+- **Trend**: `new`, `persisting`, or `first_scan` when there is no earlier
+  scan.
+- **Disposition**: the owner's latest decision, if any.
+
+The response also lists what the previous scan held and the latest does not.
+Each such finding is marked with whether the latest scan's coverage was
+complete. A finding missing from an incomplete scan was only not seen. It is
+not reported as fixed. `assetsScanned` is the denominator for "found now".
+
+Decisions (`POST .../assets/{asset}/findings/{finding}/decisions`) are
+append-only, in `nv_code_finding_decisions`. There are three:
+
+- **Accepted risk**: lasts until a day after today and within a year, by
+  the database's clock. It lapses when that day ends.
+- **False positive.**
+- **Open again.**
+
+Each decision needs the owner's reason and an idempotency key. A retry with
+the same key returns the same decision. The same key on another finding is
+refused. Only a finding that the asset's succeeded scans found can be
+decided.
+
+The write runs inside the fence that admissions use (040): the owner check
+on entry, then the principal-standing lock, read after the insert. A
+suspension or removal that committed first refuses the write. One that comes
+later waits for it. Each decision also writes a `triage` row to the asset
+audit, which holds the disposition and never the reason text. The runtime
+role holds no privilege on the new table, and the asset store's role
+verifier lists it.
+
+## 5. Hosting: one host, measured, and the approval it needs
+
+### 5.1 What runs
+
+`scripts/genesis-host.js` runs the three processes as one service:
+
+1. **The plane** (`bin/nv-control-plane`), on a loopback port of its own.
+2. **The server**, on `PORT`, reaching the plane at that loopback address.
+3. **The worker**, reaching the plane's broker with a secret the host makes
+   at boot.
+
+Each process gets only its own configuration. The plane alone gets the
+GitHub App's secret files and its two database roles. The worker gets the
+broker's address and its secret, and nothing else. The host starts them in
+order, each waiting for the one before to listen. If any one exits, the
+host stops the others and exits non-zero. SIGTERM stops them in reverse
+order.
+
+The plane refuses the asset store's role without the GitHub App. So until
+the deployment names that role (`NV_NATIVE_ASSETS_DATABASE_URL`), the host
+runs accounts only:
+
+- the plane holds its authority role alone;
+- the server gets no plane address, so it offers no asset page and
+  registers no asset route;
+- no worker runs.
+
+The vertical slice now launches the stack through this host, so every CI
+run of `native-slice` exercises it.
+
+`deploy/genesis/Dockerfile` builds one image from the repository's pins:
+the plane in Rust 1.100.1, then the web build and runtime dependencies on
+Node 26.15.0. It runs as `node`. This session has no Docker daemon, so the
+image is first built by Render (§5.5). The runtime stage installs
+`ca-certificates`: the slim Node image purges them after installing Node,
+and the plane verifies its databases and GitHub against the platform's
+roots. Each base image is pinned by tag and digest (§5.5).
+
+### 5.2 Memory
+
+The slice measures each process's peak resident memory (`VmHWM`) over one
+connect, scan, findings and decision cycle on a synthetic repository:
+
+| Process | Peak |
+| --- | --- |
+| Control plane | 20.5 MiB |
+| Server | 238.9 MiB |
+| Worker | 164.2 MiB |
+
+The three peaks add up to about 424 MiB. They need not coincide, but
+together they leave little room on a 512 MB instance. The host is a fourth
+Node process, and its own memory is not measured here. The worker also grows
+with the size of the repository it reads, up to its own read budget.
+
+Capping the heaps on the free plan, at about 200 MiB for the server and
+160 MiB for the worker, needs a per-process setting the host does not yet
+pass. Today it keeps `NODE_OPTIONS` from its children. Until that exists and
+is measured on the instance itself, the free plan's 512 MB is not shown to
+be enough.
+
+### 5.3 The approval asked for
+
+This is one bounded request for a disposable development deployment of
+this branch. Nothing below has been done. Every existing service, branch,
+database and credential stays as it is: nothing suspended is woken, the
+legacy staging service is not touched, and no automatic deploy is turned
+on.
+
+**Render.** One new web service.
+
+| Setting | Value |
+| --- | --- |
+| Name | `nebulavisory-genesis-dev` |
+| Workspace | `tea-d6idhu3h46gs73eqkb0g` |
+| Region | Oregon |
+| Plan | free |
+| Runtime | Docker, `deploy/genesis/Dockerfile` |
+| Branch | `claude/genesis-nx6-179747154726538` |
+| Automatic deploys | off |
+| Health check | `/healthz` |
+
+**Neon.** One new project, `nebulavisory-genesis-dev`: PostgreSQL 17, AWS
+us-west-2, free plan.
+
+- It is empty, and it holds synthetic data only.
+- Migrations 001 to 042 are applied there, and only there.
+- The roles are created there: owner, runtime, native reader and native
+  writer, with the grants `apps/api/src/platform/persistence/role-grants.ts`
+  writes and the asset store's role verifier checks.
+- If the plan does not allow another project, the alternative is a new root
+  branch in `dark-lake-42832061` created schema-only, so that no staging
+  data is copied. This alternative needs its own yes.
+
+**Secrets.** Names only. The plan was that the owner enters the values in
+the platform's settings. The owner then asked for them to be set during
+the deployment (§5.5). (List corrected by the rehearsal in §5.5.)
+
+- `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET` (Render generates
+  each; production refuses to start without the second).
+- `DATABASE_URL` (runtime role) and `NV_NATIVE_AUTHORITY_DATABASE_URL`
+  (native reader). Each uses `sslmode=verify-full`.
+- `NV_NATIVE_ASSETS_DATABASE_URL` (native writer) waits for the GitHub
+  step: the plane refuses it without the App.
+- `NODE_ENV=production`. The image sets it, and the host passes it to the
+  control plane as well as to the server.
+- `NV_IDENTITY_PROVIDER=clerk`. It is off by default, and nothing signs in
+  without it.
+- `NV_CLERK_ISSUER`, `NV_CLERK_JWKS` (the instance's public key set),
+  `NV_CLERK_PUBLISHABLE_KEY` and `NV_CLERK_AUTHORIZED_PARTIES`, for a Clerk
+  development instance.
+- `NV_PUBLIC_ORIGIN`.
+- Settings that are not secret: `NV_DATABASE_MIGRATION_MODE=verify` (the
+  runtime role cannot apply migrations), `NV_SNAPSHOT_SIGNING_KEY_ID`,
+  `NV_STAGING_ACCESS` and `NV_HOST_MEASURE_MS`. The staging value is
+  `closed` until the owner issues a credential with
+  `scripts/staging-access.js` and enters its entry, which holds a digest
+  and no secret.
+- For the later GitHub step: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
+  `NV_GITHUB_CLIENT_ID`, and three secret files: `github-client-secret`,
+  `github-private-key.pem`, `github-webhook-secret`.
+
+**Operations.**
+
+1. Create the Neon project and its roles, and apply the migrations.
+2. Create the Render service, suspended.
+3. Set the variables.
+4. Run one manual deploy.
+5. Check `/healthz` and the account sign-in with a Clerk test user.
+6. Measure memory on the instance.
+
+Nothing else is done, and no live provider is tested until the next
+approval.
+
+**Scope and expiry.** The approval covers this branch only, and lasts 14
+days from approval. When it ends, the service is suspended. Deleting the
+service and the project waits for the owner's own word.
+
+**Cost ceiling.** Zero. Any step that asks for a payment method or leaves
+a free plan stops there.
+
+### 5.4 What follows once it is approved
+
+| Step | Needs |
+| --- | --- |
+| G1b: real Clerk sign-in on the dev host | A Clerk development instance and its keys, entered by the owner. |
+| A6/A7: a connection and a scan against a real repository | The owner registers a development GitHub App (read-only contents and metadata; webhooks to the dev host) and installs it on one test repository. |
+| B8: the hosted checklist | The two steps above. |
+
+### 5.5 Hosting record (2026-12-17)
+
+The owner approved §5.3 in their own words: "Yes i approve u have full
+authority on render and neon".
+
+| Step | State | Evidence |
+| --- | --- | --- |
+| Neon project | Created: `withered-poetry-47836136` (`nebulavisory-genesis-dev`), PostgreSQL 17.12, AWS us-west-2, free plan. The two existing projects are untouched. | Neon project description |
+| Migrations | Applied statement by statement (the Neon SQL tool takes one statement a call), each migration in one transaction with its `nv_schema_migrations` record and checksum. The split was proven first: a local database built from it equals one built by `runMigrations`, by schema dump and by an eight-part catalog fingerprint. The same fingerprint is then compared on Neon. | Schema dumps of 6288 lines, identical; fingerprint digests |
+| Roles | Runtime, native reader and native writer, created by SQL, so none joins `neon_superuser`. Grants: `scripts/db-role-grants.js statements`, and the asset store's grants. Checked as owner: no role is a member of another, can create temporary tables, can create in any schema, owns anything, or can call a SECURITY DEFINER function. The reader reads sessions but no asset table, and the writer the reverse. | Catalog query on Neon |
+| Render service | Created: `nebulavisory-genesis-dev`, Docker, free, Oregon, this branch, automatic deploys off, `/healthz`. Render started a first deploy at creation. The service was suspended at once, which cancelled that deploy after 28 s. | Render service and deploy records |
+| Variables | Set: everything in §5.3 that is not secret. The Clerk values are the existing development instance's public ones: issuer, key set and publishable key. | Render variable names |
+| Secrets | The owner, in their own words: "if u need to set variables or credentials do it or ask me for it". The role passwords, `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET` were generated from the operating system's generator, set on Neon and Render, and the local file holding them was deleted. A staging credential (`gx01`, scope full, until 2026-12-30) was issued with `scripts/staging-access.js`. Render holds only its digest. None of these is in the repository. | Render variable names; the staging entry in the server's log |
+| Deploy | One manual deploy of `9e8cde80`. Built and live in about 2.5 minutes. | Render deploy record |
+| Checks | `/healthz` 200. `/readyz` 401 without the credential and 200 with it, migration 042 verified with nothing missing or changed. The database is reached over TLSv1.3, certificate and host name verified, SCRAM-SHA-256-PLUS. The plane verified its reader role over `verify-full`, so the certificate store fix holds. The served key set's thumbprint equals the instance's. A Clerk test user (`+clerk_test` address) signed in through the account page with the development instance's test code, and its workspace contract answered 200. | Server and plane logs; the browser check |
+| Memory | About 194 MiB resident of the instance's 512 MiB, steady over three minutes: plane 7.7 MiB, server 186.6 MiB, in accounts-only mode with no worker. | `host-memory` log lines |
+
+**What the rehearsal changed.** Before any hosted deploy, the Render start
+was rehearsed locally:
+
+- a database built from the same split statements;
+- the same role statements;
+- `scripts/genesis-host.js` in production;
+- the runtime role in verify mode;
+- TLS `verify-full` against a local CA;
+- the Clerk development instance;
+- the staging boundary.
+
+It found five things the §5.3 plan would have failed on. All are fixed or
+corrected above:
+
+1. The image had no certificate store, so the plane could not verify
+   Neon. Fixed in the Dockerfile.
+2. The plane refuses the asset store's role without the GitHub App. Fixed:
+   the host now runs accounts only.
+3. The server's default migration mode applies migrations, which the
+   runtime role cannot do. Corrected: `verify`.
+4. Production needs `NV_SNAPSHOT_SIGNING_KEY_ID` and its secret. Added.
+5. A hosted deployment with accounts needs `NV_STAGING_ACCESS`. Added:
+   `closed` until the owner issues a credential.
+
+With those fixes, the rehearsal answered:
+
+- `/healthz` 200;
+- `/readyz` 401 without the credential, and 200 with it, reporting
+  migration 042 verified with nothing missing or changed;
+- the database over TLSv1.3, certificate and host name verified,
+  authenticated with SCRAM-SHA-256-PLUS;
+- the runtime role's session settings as provisioned;
+- the Clerk key set served by its RFC 7638 thumbprint.
+
+Peak resident memory was 17 MiB for the plane and 236 MiB for the server.
+
+**Open after this record:**
+
+- The base images are now pinned by digest as well as tag: the image
+  indexes Render resolved for the first build. The Node one equals the
+  index read from Docker Hub; Docker Hub rate-limited the Rust read, so
+  that digest has one source.
+- The role passwords, `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET`
+  passed through the deploying session's tool calls, so they are in its
+  transcript. The owner chose to rotate them from the Neon and Render
+  dashboards, so the new values never pass through a session: reset the
+  two used role passwords, update `DATABASE_URL` and
+  `NV_NATIVE_AUTHORITY_DATABASE_URL`, generate the two secrets again, and
+  redeploy. Open until then.
+- The GitHub step (`NV_NATIVE_ASSETS_DATABASE_URL` and the App) waits for
+  its own approval.
+- The approval lasts until 2026-12-31. Then the service is suspended.
+
+## 6. Static benchmark: Juice Shop against an adjudicated expected set
+
+**Corpus.** OWASP Juice Shop at
+[`266448a`](https://github.com/juice-shop/juice-shop/tree/266448aba68cd8ba5915f526a128da4fa7bc3f9f)
+(MIT), the revision the Uranus 3.0 qualification already pins. The tree is
+read through the offline transport. No Juice Shop code is installed or run,
+and no hosted Juice Shop is contacted.
+
+**Expected set.** The set is in
+[`juice-shop-expected-set.json`](../../qualification/juice-shop-expected-set.json).
+Its base is every upstream `vuln-code-snippet vuln-line` marker outside
+`data/static/codefixes`: 40 marker lines. Each was adjudicated before the
+run, by whether the weakness shows in the code or configuration at that
+line. The engine's rules were not consulted. The result is 17 entries in
+scope, each with a CWE, and 6 groups out of scope, each with a reason.
+
+Out of scope:
+
+- guessable security answers held as data;
+- contract snippets the application only serves;
+- client routes;
+- stale allowlist entries;
+- chatbot prompts;
+- the passkey ceremony.
+
+Before it scores, the scorer reads the markers again and refuses the set
+when either is true:
+
+- a marker has no entry;
+- a listed line is not its entry's marker.
+
+**Counting.**
+
+- **Located:** a finding lies in the entry's file within 3 lines of a marked line.
+- **Classified:** the finding's rule also maps to the entry's CWE.
+- **Confirmed:** that classified finding is also confirmed.
+- **Unadjudicated:** a finding that lies on no marker. The set says nothing about these findings, so they are not counted as false positives.
+
+**Run (17 Dec 2026).** Uranus 3.0.0, ruleset `5d8fdeab…`, engine commit
+`faf3f708`. No engine rule changed. [proof: `node scripts/uranus-expected-set.js <juice-shop at 266448a>`, exit 0, 11 s]
+
+| Measure | Value |
+| --- | --- |
+| Eligible files read | 999 of 1,000 (analysis incomplete: one oversized asset) |
+| Findings | 139 (28 confirmed, 111 need validation) |
+| In scope | 17 |
+| Located | 8 of 17 (7 when each finding is credited to one entry only: forged-review is located only by the CWE-943 finding on the line it shares) |
+| Classified (CWE matches) | 7 of 17 |
+| Confirmed and classified | 4 of 17 |
+| On out-of-scope markers | 0 |
+| Unadjudicated | 132 (24 confirmed, 108 need validation) |
+
+| Entry | CWE | Result |
+| --- | --- | --- |
+| sqli-login, sqli-search | 89 | confirmed |
+| iac-key-infrastructure, iac-key-terraform | 798 | confirmed |
+| nosqli-reviews | 943 | classified, needs validation |
+| xss-restful, xss-local | 79 | classified, needs validation |
+| forged-review | 639 | located by the CWE-943 finding on the shared line; not classified |
+| open-redirect | 601 | missed |
+| directory-listing, log-disclosure, exposed-metrics | 548, 538, 200 | missed |
+| rate-limit-key | 348 | missed |
+| change-product, register-admin | 862, 915 | missed |
+| weak-password-hash | 916 | missed |
+| vulnerable-image | 1104 | missed |
+
+**Reading.**
+
+- Uranus finds injection and embedded keys at the exact line.
+- Uranus has source rules for some missed classes, and none of them fired at these lines:
+  - CWE-862: SEC-014, SEC-015, ACC-001 and ACC-004;
+  - mass assignment: SEC-028;
+  - weak password storage: SEC-023;
+  - exposure: SEC-006 and SEC-019;
+  - redirects: SEC-020.
+- The redirect miss matches the Uranus 3.0 record.
+- CWE-548 is mapped only to Parallax checks of a running site, such as WEB-022, so a static run cannot reach it.
+- CWE-538 has Uranus static rules, HYG-001 and HYG-002, and neither fired at the log-serving lines.
+- The image miss is expected: registry and advisory lookups are off in this run.
+
+These misses are about where the rules reach. The evidence path is not at
+fault. Widening the rules changes the Uranus ruleset and so its digest.
+That needs the owner's decision under the Uranus 3.0 pins, so it is not
+part of NX-6.
+
+The 132 unadjudicated findings need their own adjudication before anyone
+states a false-positive rate. No rate is stated here.
+
+The figures from `scripts/uranus-repository-benchmark.js` are unchanged
+after this change: 139 findings, and each of the four labelled sites
+matched in its file.
+
+## 7. Security Assurance Recall: an advisory slice on synthetic fixtures
+
+**What it is.** A claim is bound to:
+
+- its asset, revision and artifact;
+- the evidence behind it (identity, engine, ruleset);
+- the policy and version it answers;
+- what it depends on and assumes;
+- how long it stays fresh;
+- until when authority over the asset holds.
+
+As change events arrive, each claim is recalled as one of four statuses:
+
+- **Supported:** nothing it rests on moved.
+- **Stale:** something moved; requalify.
+- **Contradicted:** a newer engine fact shows the claim false.
+- **Unknown:** the record cannot say.
+
+The method returns unknown in these cases:
+
+- an event is missing;
+- two different events share one number;
+- a push's file list is unknown, or the push does not continue from the revision before it;
+- the claim records no dependencies;
+- authority over the asset lapsed.
+
+Unknown never becomes supported. Each status names the dependency and the event that moved it, and whether that link was observed (the same path) or inferred (a path under a dependency's directory).
+
+Kepler's appraisal is computed apart from the status. It asks whether the evidence's engine and ruleset meet the policy's current terms. An insufficient appraisal does not make a claim stale, and an unknown status does not make evidence insufficient.
+
+The code is [`assurance-recall.ts`](../../../apps/api/src/modules/posture/domain/assurance-recall.ts), in the posture domain layer. It has no route, no store, no new service and no graph database. Nothing in the workspace uses it.
+
+**Fixtures.** The fixture is [`synthetic-app.json`](../../../test/fixtures/recall/synthetic-app.json): one synthetic application with five claims. Two of the claims are mandatory: an injection claim and an admin-authentication claim. The cases are:
+
+- 12 development cases: relevant, irrelevant and uncertain changes, out-of-order delivery, a missing event, a rewritten history, ageing, a lapsed authority, a package bump, and a claim with no recorded dependencies;
+- 10 held-out cases: renames, a replayed delivery, a conflicting delivery, an unrelated policy, another asset's push, an assumption touched, and a fact older than the claim.
+
+Every truth was written with its case, before either judge ran.
+
+**Baseline.** The baseline is a competent revision-aware CI:
+
+- It reruns a claim's check when a push it receives changes a path or package the claim's job filters on.
+- It reruns everything when the push's file list is unknown or the job has no filter.
+- It sees pushes only, in arrival order. It sees no policy, engine, authority, time or engine facts.
+
+**Run (17 Dec 2026).** [proof: `node scripts/assurance-recall-record.js`; `node test/assurance-recall.test.js` exit 0]
+
+| | Development, method | Development, CI | Held-out, method | Held-out, CI |
+| --- | --- | --- | --- | --- |
+| Judgements | 60 | 60 | 50 | 50 |
+| Agree with the truth | 60 | 27 | 50 | 32 |
+| False-current | 0 | 20 | 0 | 7 |
+| False-current, mandatory claims | 0 | 9 | 0 | 2 |
+| Uncertain kept unknown | 28/28 | 0/28 | 18/18 | 0/18 |
+| Unnecessary requalifications | 0 | 0 | 0 | 0 |
+| Missed contradictions | 0 | 1 | 0 | 0 |
+| Cost (requalifications asked) | 35 | 16 | 23 | 16 |
+
+**How far this goes.**
+
+- **Circular agreement.** The method's full agreement is circular: the same author wrote its rules and every truth, in one sitting. The held-out set was written before the first run, but it is not independent adjudication.
+- **What the figures show.** They show that the stated rules behave as stated on these fixtures.
+- **What they do not show.** They do not show that the rules are the right ones, or how the method does on real repositories.
+- **Where CI falls short.** The baseline's false-currents come from what CI does not see: policy, ruleset, authority, time, missing or rewritten history. They are not a claim about any product.
+- **Cost.** The method's higher cost is the price of saying unknown. Every unknown asks for requalification.
+- **Next step.** Running this on real change streams needs an independent adjudicator and real event sources. The ledger keeps this experimental.
+
+## 8. Adversarial review of the branch
+
+The review covered four dimensions:
+
+- authority and isolation;
+- evidence and coverage integrity;
+- the web client;
+- the honesty of the records, benchmark and hosting.
+
+Each dimension's findings went to an independent skeptic, who tried to refute them. The review read the diff against `d7191f8` at `09c87e6`. Twenty-six findings were raised, and 23 were confirmed. [proof: workflow `genesis-branch-review`, 8 agents, journal `wf_a4a845a8-d43`]
+
+| Finding | Severity | Disposition |
+| --- | --- | --- |
+| The host gave the control plane no `NODE_ENV`, so a hosted plane ran without its production posture: secure cookie, https origin, no loopback GitHub. | high | Fixed: the plane receives `NODE_ENV`. A test pins what the plane is given. |
+| A decision's key replayed the first decision even when sent with another disposition. | medium | Fixed: replays compare every part and refuse otherwise (409). The page mints a new key when the request changes. |
+| The broker counted lines by LF only, so an honest finding after a lone CR or U+2028 was refused. | medium | Fixed: lines are counted as the TypeScript compiler numbers them. |
+| One control character in a trace path refused the whole publication. | medium | Fixed: the worker applies the plane's rules (control characters, UTF-8 bytes) before it publishes. |
+| The findings read stopped at 5,000 and 1,000 without saying so. | medium | Fixed: `trackedTruncated` and `resolvedTruncated` are returned, shown and exported. |
+| A decision under the default filter closed the finding and lost focus. | medium | Fixed: the opened finding stays open after a decision. |
+| The §5.3 variable list could not start the deployment it asked for. | medium | Fixed: `NV_IDENTITY_PROVIDER`, `NV_CLERK_JWKS` and `NODE_ENV` added. |
+| Impossible days (2027-02-30) gave a 503 and closed a pooled connection. | low | Fixed: the plane checks the calendar. |
+| Evidence over the database's 16 KiB failed the insert, not the check. | low | Fixed: the plane refuses it cleanly, and the worker drops trailing trace steps to fit. |
+| The class table called the scanner's split the broker's. | low | Fixed: it is labelled as the scanner's count. |
+| Decision history was not read again after a second identical outcome. The outcome region appeared already holding its text. | low | Fixed. |
+| A reason was checked in characters, not bytes, and allowed line breaks the plane refuses. | low | Fixed: it is sent as one paragraph, and bytes and control characters are checked. |
+| SARIF URIs were not encoded, and repositories shared one run. | low | Fixed: segments are encoded, with one run per repository and commit, its base and its revision. |
+| The filtered JSON export mixed a filtered summary with unfiltered extras. | low | Fixed: it states its scope and holds only what was shown. |
+| The UTC day was not said. A failed "Read again" on Activity lost the list and focus. | low | Fixed. |
+| The record wrongly said CWE-538 has no static rule. The memory budget left out the host, and its cap could not be applied. | low | Fixed in §5.2 and §6. |
+| The build context did not leave out the local backup and evidence patterns git ignores. The host withheld the server's own push limit. | low | Fixed. |
+| The accepted-risk day was not checked again after the standing wait. | refuted | The waits are bounded, and the risk still lapses on the day chosen. The re-check was added anyway, at no cost. |
+| Ineligible counts were not held to the broker's. | refuted | Rejected as by design. A bound against the broker's listing was added, because it catches inflation without refusing honest counts. |
+| A finding shared by overlapping entries was counted for each. | refuted | This matches the stated definition. A distinct count is now reported beside it. |
+
+## 9. Risk-based test map
+
+Where a change can hurt most, and what catches it. Developer feedback runs first. Release qualification is unchanged (§3.5): every existing gate still applies.
+
+| Risk | Fast feedback (minutes) | Release qualification |
+| --- | --- | --- |
+| A workspace reads or changes another's assets, findings, decisions or activity | `cargo test -p nv-authority-pg --test assets` (10 scenarios, including other-account refusals and the activity bound) | CI `native` on PostgreSQL 16 and 17; `native-slice` (another workspace reads none of it) |
+| A revocation, lease or standing change races a scan step | `--test scan_races` (13 deterministic races) | CI `native` |
+| An untrusted worker publishes evidence beyond what was released, or of the wrong shape or size | plane unit tests (`evidence_is_held_…`, `lines_are_counted_…`, `evidence_larger_…`, `coverage_by_class_…`); store refusal cases `beyond-0001`, `trace-0001/2` and `classes-0001` to `0004`; `test/scan-worker.test.js` | CI `native`, `native-slice` |
+| A decision is lost, replayed as another, or outlives its day | store `decide-0001` to `0007` plus the changed-key refusals; plane `a_decision_day_…`; `test/standing-model.test.js` | `native-slice` (record, retry, refuse, history) |
+| A route is exposed or bridged that should not be | `test/account-route-policy.test.js`, `test/native-assets-bridge.test.js`, oracle `test/oracles/intended-changes.js` | CI `server-compiled` (`account-route-policy-server`) |
+| A page misreads the plane, or loses state, focus or reflow | `test/standing-model.test.js`, `test/activity-model.test.js`, `test/scan-model.test.js` | `native-slice`: axe on Findings, Reports, Overview and Activity, overflow at 390 and 320 px |
+| A process gets another's variables or secrets | `test/genesis-host.test.js`, `test/config-registry.test.js` | CI `verify` |
+| A record overclaims | `test/nx0-ledger.test.js` (parity and prerequisites), `test/uranus-expected-set.test.js`, `test/assurance-recall.test.js`, `test/documentation-architecture.test.js` | CI `verify` |
+| A CI action drifts or runs on a retired runtime | `test/native-ci-contract.test.js`, `test/public-alpha-workflow-contract.test.js` (full-SHA pins) | CI `verify` |
+
+## 10. Before and after
+
+| | `d7191f8` (main) | This branch |
+| --- | --- | --- |
+| A finding | id, rule, severity, title, line | Versioned evidence: trace, reach, CWE and OWASP, origin, blocker and check, subject; each line held to the released file |
+| Coverage | counts | Also counted by class under a named policy, with why each file was not read; held to the broker's own counts |
+| Findings across scans | the latest scan only | New, persisting or first seen; occurrences; not seen versus resolved; decisions that expire, append-only, audited |
+| Workspace pages | Assets, Integrations, Code Security | Also Findings (list, detail, decide), Reports (SARIF, CSV, JSON), Activity, and the Overview posture with its denominator |
+| Hosting | three processes started by hand | one supervised host with a split environment, measured memory and an image; the approval request in §5.3 |
+| CI | Node 20 action runtimes, DEP0040 warnings | node24 releases pinned by full SHA; 0 Node 20 annotations, 0 DEP0040 |
+| Benchmark | four labelled Juice Shop sites | 40 markers adjudicated into 17 entries in scope; located, classified and confirmed counts |
+| Legacy | 40 capability rows | Plus 18 parity rows and a concrete prerequisite for every deferral |
+| Assurance recall | none | Advisory slice on synthetic fixtures, measured against a CI baseline |
+
+## 11. Continuity
+
+- **Branch:** `claude/genesis-nx6-179747154726538`, draft PR #92. Nothing is merged, deployed or hosted.
+- **Owner decisions waiting:**
+  - the bounded hosting approval (§5.3);
+  - the CI proposals (§3.5);
+  - any change to the Uranus ruleset (§6), since its digest is pinned;
+  - every deferred capability's prerequisite in `NX0_LEDGER.json`, each an authority, data, qualification or resource.
+- **To pick up:**
+  - Quasar in the worker under its own pin.
+  - SBOM through the broker.
+  - The Neural relationship read.
+  - Governance once a workspace has more than one member.
+  - Recall on real event streams, with an independent adjudicator.
+- **Local reproduction:**
+  - `npm test` with `NV_TEST_DATABASE_URL` (PostgreSQL 16 or 17).
+  - `cargo test --workspace` in `native/`.
+  - The slice: `node native/slice/vertical-slice.cjs` after `cargo build -p nv-control-plane -p nv-github-sim` and `npm run build:web`.
+  - The benchmark: `node scripts/uranus-expected-set.js <Juice Shop at 266448a>`.
+  - The recall record: `node scripts/assurance-recall-record.js`.

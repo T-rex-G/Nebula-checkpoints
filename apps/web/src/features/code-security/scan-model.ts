@@ -10,6 +10,7 @@
  * clean result. A finding's words are the rule's own and are only ever text.
  */
 import { isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
+import type { Look } from '../assets/assets-model.ts';
 
 export const SCANS_PATH = '/api/code-security/v1/scans';
 
@@ -54,6 +55,16 @@ export interface Coverage {
   readonly treeTruncated: boolean;
   readonly complete: boolean;
   readonly limits: readonly string[];
+  /* Coverage by class (NX-6): null for a scan published before it was counted. */
+  readonly classes: readonly CoverageClass[] | null;
+  readonly ineligible: Readonly<Record<string, number>> | null;
+}
+
+/* One class of the engine's selection, as the scanner counts it: how many of its files the tree holds, and how many it was given. The store holds the totals, not each class, to the broker's record. */
+export interface CoverageClass {
+  readonly name: string;
+  readonly inTree: number;
+  readonly released: number;
 }
 
 /*
@@ -124,7 +135,17 @@ function readCoverage(one: unknown): Coverage | null {
   if (!isCount(filesInTree) || !isCount(eligible) || !isCount(read) || !isCount(unreadable)) return null;
   if (!isRecord(skipped) || !Object.values(skipped).every(isCount)) return null;
   if (typeof treeTruncated !== 'boolean' || typeof complete !== 'boolean' || !Array.isArray(limits) || !limits.every(isText)) return null;
-  return { filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[] };
+  const { classes, ineligible } = one;
+  const counted = isRecord(classes)
+    ? Object.entries(classes).flatMap(([name, counts]) => (isRecord(counts) && isCount(counts.inTree) && isCount(counts.released)
+      ? [{ name, inTree: counts.inTree, released: counts.released }] : []))
+    : null;
+  if (classes !== undefined && (counted === null || counted.length !== Object.keys(classes as object).length)) return null;
+  const reasons = isRecord(ineligible) && Object.values(ineligible).every(isCount) ? { ...ineligible } as Record<string, number> : null;
+  return {
+    filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[],
+    classes: counted, ineligible: reasons
+  };
 }
 
 function readBroker(one: unknown): BrokerRecord | null {
@@ -212,6 +233,74 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
 
+/*
+ * A scan's state as it is drawn beside its word. A finished scan is neutral,
+ * not good: finishing says nothing about what it found or how much it read,
+ * which its coverage says.
+ */
+const SCAN_LOOKS: Readonly<Record<ScanState, Look>> = Object.freeze({
+  queued: { tone: 'pending', glyph: 'ring' },
+  running: { tone: 'info', glyph: 'dot' },
+  succeeded: { tone: 'neutral', glyph: 'check' },
+  failed: { tone: 'critical', glyph: 'cross' },
+  cancelled: { tone: 'neutral', glyph: 'dash' },
+  fenced: { tone: 'serious', glyph: 'stop' }
+});
+export const scanLook = (state: ScanState): Look => SCAN_LOOKS[state];
+
+/* ---- Where a scan stands ------------------------------------------------------ */
+
+/*
+ * A scan's way through queued, running and its result, as three steps. A scan
+ * records when it was requested and when it finished, never when it started
+ * running, so a scan that failed, was cancelled or was stopped may never have
+ * run: that step is unrecorded, not done.
+ */
+export const STEP_STATES = Object.freeze(['done', 'current', 'next', 'unrecorded'] as const);
+export type StepState = (typeof STEP_STATES)[number];
+export interface ScanStep {
+  readonly label: string;
+  readonly state: StepState;
+}
+const step = (label: string, state: StepState): ScanStep => Object.freeze({ label, state });
+const RESULT = 'Result';
+export function scanSteps(state: ScanState): readonly ScanStep[] {
+  if (state === 'queued') return [step('Queued', 'current'), step('Running', 'next'), step(RESULT, 'next')];
+  if (state === 'running') return [step('Queued', 'done'), step('Running', 'current'), step(RESULT, 'next')];
+  if (state === 'succeeded') return [step('Queued', 'done'), step('Running', 'done'), step(stateLabel(state), 'current')];
+  return [step('Queued', 'done'), step('Running', 'unrecorded'), step(stateLabel(state), 'current')];
+}
+
+/* How much of a whole a part is, from 0 to 1, for a meter drawn beside its numbers; null when there is no whole to draw. */
+export const meterOf = (part: number, whole: number): number | null => (whole > 0 ? Math.min(Math.max(part, 0) / whole, 1) : null);
+
+const MS_PER_SECOND = 1_000;
+const SECONDS_PER_MINUTE = 60;
+const MINUTES_PER_HOUR = 60;
+const SECONDS_PER_HOUR = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
+/* "3 min" rather than "3 min 0 s". */
+const andThen = (whole: string, part: number, unit: string): string => (part > 0 ? `${whole} ${part} ${unit}` : whole);
+
+/*
+ * How long from one instant to another, in words: null while there is no second instant, or when either cannot be read
+ * or the second is before the first.
+ */
+export function elapsedText(from: string, to: string | null): string | null {
+  if (to === null) return null;
+  const ms = Date.parse(to) - Date.parse(from);
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  const seconds = Math.floor(ms / MS_PER_SECOND);
+  if (seconds < 1) return 'under a second';
+  if (seconds < SECONDS_PER_MINUTE) return `${seconds} s`;
+  if (seconds < SECONDS_PER_HOUR) return andThen(`${Math.floor(seconds / SECONDS_PER_MINUTE)} min`, seconds % SECONDS_PER_MINUTE, 's');
+  return andThen(`${Math.floor(seconds / SECONDS_PER_HOUR)} h`, Math.floor((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE), 'min');
+}
+
+const COMPLETE_LOOK: Look = Object.freeze({ tone: 'good', glyph: 'check' });
+const INCOMPLETE_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
+/* Coverage is good only when every eligible file was read; anything less needs a look. */
+export const coverageLook = (complete: boolean): Look => (complete ? COMPLETE_LOOK : INCOMPLETE_LOOK);
+
 /* Reasons that only repeat the state say nothing more; the rest in words, and one with no words here as recorded. */
 const ECHOES = new Set(['requested', 'queued', 'running', 'published', 'cancelled']);
 const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
@@ -233,10 +322,11 @@ export function scanReasonText(reason: string | null): string | null {
 /* A commit as it is shown, git's own short length; the full one stays available beside it. */
 const SHORT_COMMIT = 7;
 /* A size in the units a person reads: bytes, then KiB and MiB to one decimal. */
+const KIB = 1024;
 export function sizeText(bytes: number): string {
-  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
-  const kib = bytes / 1024;
-  return kib < 1024 ? `${kib.toFixed(1)} KiB` : `${(kib / 1024).toFixed(1)} MiB`;
+  if (bytes < KIB) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const kib = bytes / KIB;
+  return kib < KIB ? `${kib.toFixed(1)} KiB` : `${(kib / KIB).toFixed(1)} MiB`;
 }
 
 /* What the broker recorded, from its own numbers: what it released, what it was asked for and kept, and the findings it gave no text for. */
@@ -253,7 +343,9 @@ export function brokerLines(broker: BrokerRecord): readonly string[] {
   return lines;
 }
 
-export const shortDigest = (digest: string): string => digest.slice(0, 12);
+/* A digest as it is shown: enough of it to tell two apart; the full one stays available beside it. */
+const SHORT_DIGEST = 12;
+export const shortDigest = (digest: string): string => digest.slice(0, SHORT_DIGEST);
 
 export const shortCommit = (commit: string): string => commit.slice(0, SHORT_COMMIT);
 
@@ -313,13 +405,33 @@ const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object
   unsupported_entry: count => `${count} ${count === 1 ? 'entry' : 'entries'} of a kind the scanner does not read`
 });
 
-/* The limits the numbers do not already say, in words; one with no words here is shown as recorded. */
+/*
+ * The limits the numbers do not already say, in words; one with no words here is shown as recorded.
+ * SAID_BY_NUMBERS: "tree_truncated" and "skipped_budget" match; "findings_truncated" does not.
+ * https://regex101.com/?flavor=javascript&regex=%5E(tree_truncated%7Cunreadable_files%7Cskipped_.%2B)%24&testString=skipped_budget%0Afindings_truncated
+ */
 const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
 const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
   findings_truncated: 'Not every finding could be published: the least severe were held back.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+
+/* The engine's selection classes, by what they hold; a class with no label here is shown as named. */
+const CLASS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  manifests: 'Manifests and build files', locks_and_pipelines: 'Lockfiles, migrations and pipelines', application_source: 'Application source',
+  supporting_source: 'Tests, examples and tooling', scripts_and_config: 'Scripts and configuration'
+});
+export const classLabel = (name: string): string => CLASS_LABELS[name] ?? name;
+const INELIGIBLE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  excluded: 'vendored or generated', unsupported: 'of a kind the scanner does not read', size_unknown: 'with no size listed',
+  not_followed: 'links and submodules not followed'
+});
+/* Why the rest of the tree is not eligible, in words, leaving out reasons with none. */
+export function ineligibleLine(ineligible: Readonly<Record<string, number>>): string | null {
+  const parts = Object.entries(ineligible).filter(([, count]) => count > 0).map(([reason, count]) => `${count} ${INELIGIBLE_LABELS[reason] ?? reason}`);
+  return parts.length ? `Not eligible: ${joined(parts)}.` : null;
+}
 
 /* Complete only when the coverage says so and its own numbers agree: every eligible file read, the listing whole. */
 export function isComplete(coverage: Coverage): boolean {
@@ -350,6 +462,10 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const reasons = coverage.unreadable > 0 ? [...unread, `${coverage.unreadable} could not be read`] : unread;
   const truncated = 'GitHub cut the file listing short, so files that were never listed were not analysed.';
   const held = coverage.limits.includes('findings_truncated');
+  /* Where each headline stands below, so a fact said as the headline is not said again under it. */
+  const NOT_FOLLOWED_AT = 1;
+  const TRUNCATED_AT = NOT_FOLLOWED_AT + 1;
+  const HELD_AT = TRUNCATED_AT + 1;
   const headlines: readonly (readonly [boolean, string])[] = [
     [missed > 0, `Incomplete: ${files(missed)} ${was(missed)} not analysed${reasons.length ? ` because ${joined(reasons)}` : ''}.`],
     [notFollowed !== null, `Incomplete: ${notFollowed ?? ''}`],
@@ -360,9 +476,9 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const at = headlines.findIndex(([applies]) => applies);
   const headline = headlines[at]?.[1] ?? '';
   const more = [
-    ...(notFollowed && at !== 1 ? [notFollowed] : []),
-    ...(coverage.treeTruncated && at !== 2 ? [truncated] : []),
-    ...limits.filter(line => !(held && at === 3 && line === limitText('findings_truncated')))
+    ...(notFollowed && at !== NOT_FOLLOWED_AT ? [notFollowed] : []),
+    ...(coverage.treeTruncated && at !== TRUNCATED_AT ? [truncated] : []),
+    ...limits.filter(line => !(held && at === HELD_AT && line === limitText('findings_truncated')))
   ];
   return { complete: false, headline, details: [counted, ...outside, ...more] };
 }

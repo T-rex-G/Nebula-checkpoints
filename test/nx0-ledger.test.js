@@ -111,5 +111,41 @@ for (const row of ledger.capabilities) {
 }
 assert.deepStrictEqual(engines, ENGINES, 'every engine is classified');
 
+/*
+ * A deferral names a concrete missing authority, data, qualification or resource, a safe fallback, and what the
+ * user is shown; so does every parity row that is not delivered.
+ */
+const NEEDS = new Set(['authority', 'data', 'qualification', 'resource']);
+const holdsPrerequisite = (id, need) => {
+  assert.ok(need && NEEDS.has(need.kind), `${id} names the kind of prerequisite it lacks`);
+  for (const field of ['what', 'fallback', 'user_state']) assert.ok(typeof need[field] === 'string' && need[field].length > 0, `${id} names its ${field}`);
+};
+for (const row of ledger.capabilities) if (row.disposition === 'defer') holdsPrerequisite(row.id, row.prerequisite);
+
+/* Parity rows: interaction and presentation, each citing a line that exists, and honest about what is carried. */
+const citesLine = (id, cited) => {
+  const at = /^([^:\s]+):(\d+)$/.exec(cited);
+  assert.ok(at, `${id} cites one path:line (${cited})`);
+  const file = path.join(ROOT, at[1]);
+  assert.ok(fs.existsSync(file), `${id} cites an existing file (${at[1]})`);
+  assert.ok(Number(at[2]) >= 1 && Number(at[2]) <= fs.readFileSync(file, 'utf8').split('\n').length, `${id} cites a line of ${at[1]}`);
+};
+const PARITY_STATUSES = new Set(Object.keys(ledger.parityBasis.statuses));
+assert.deepStrictEqual(PARITY_STATUSES, new Set(['delivered', 'partial', 'deferred']));
+assert.ok(Array.isArray(ledger.parity) && ledger.parity.length > 0, 'the ledger holds parity rows');
+const parityIds = new Set();
+for (const row of ledger.parity) {
+  assert.ok(typeof row.id === 'string' && !parityIds.has(row.id) && !capabilityIds.has(row.id), `${row.id} is named once`);
+  parityIds.add(row.id);
+  assert.ok(['interaction', 'presentation'].includes(row.kind), `${row.id} is an interaction or a presentation`);
+  assert.ok(PARITY_STATUSES.has(row.status), `${row.id} has status ${row.status}`);
+  for (const field of ['area', 'behaviour', 'value', 'proof']) assert.ok(typeof row[field] === 'string' && row[field].length > 0, `${row.id} has ${field}`);
+  citesLine(row.id, row.legacy);
+  if (row.status === 'deferred') assert.strictEqual(row.genesis, null, `${row.id} is deferred and cites nothing delivered`);
+  else citesLine(row.id, row.genesis);
+  if (row.status === 'delivered') assert.strictEqual(row.prerequisite, undefined, `${row.id} is delivered and waits on nothing`);
+  else holdsPrerequisite(row.id, row.prerequisite);
+}
+
 console.log(`nx0 ledger tests passed (${ledger.obligations.length} obligations, ${ledger.surfaces.length} surfaces: ${
-  Object.entries(tally).map(([name, value]) => `${value} ${name}`).join(', ')}; ${ledger.capabilities.length} capabilities)`);
+  Object.entries(tally).map(([name, value]) => `${value} ${name}`).join(', ')}; ${ledger.capabilities.length} capabilities; ${ledger.parity.length} parity rows)`);

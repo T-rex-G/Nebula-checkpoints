@@ -25,4 +25,6 @@ export type { InboxInput, InboxItem } from './domain/findings-inbox.ts';
 export { MAX_LABELS, MAX_LABEL_LENGTH, pullListItem } from './domain/pull-list.ts';
 export type { PullListItem } from './domain/pull-list.ts';
 export { CONTROLS as BRANCH_CONTROLS } from './domain/branch-rules.ts';
+export { appraise as appraiseClaim, ciBaseline as recallCiBaseline, recallClaim } from './domain/assurance-recall.ts';
+export type { ChangeEvent, Claim, Dependency, Fact, PolicyTerms, RecallStatus, Recalled } from './domain/assurance-recall.ts';
 export type { ControlId, ControlReading } from './domain/branch-rules.ts';

@@ -443,3 +443,70 @@ states a false-positive rate. No rate is stated here.
 The figures from `scripts/uranus-repository-benchmark.js` are unchanged
 after this change: 139 findings, and each of the four labelled sites
 matched in its file.
+
+## 7. Security Assurance Recall: an advisory slice on synthetic fixtures
+
+**What it is.** A claim is bound to:
+
+- its asset, revision and artifact;
+- the evidence behind it (identity, engine, ruleset);
+- the policy and version it answers;
+- what it depends on and assumes;
+- how long it stays fresh;
+- until when authority over the asset holds.
+
+As change events arrive, each claim is recalled as one of four statuses:
+
+- **Supported:** nothing it rests on moved.
+- **Stale:** something moved; requalify.
+- **Contradicted:** a newer engine fact shows the claim false.
+- **Unknown:** the record cannot say.
+
+The method returns unknown in these cases:
+
+- an event is missing;
+- two different events share one number;
+- a push's file list is unknown, or the push does not continue from the revision before it;
+- the claim records no dependencies;
+- authority over the asset lapsed.
+
+Unknown never becomes supported. Each status names the dependency and the event that moved it, and whether that link was observed (the same path) or inferred (a path under a dependency's directory).
+
+Kepler's appraisal is computed apart from the status. It asks whether the evidence's engine and ruleset meet the policy's current terms. An insufficient appraisal does not make a claim stale, and an unknown status does not make evidence insufficient.
+
+The code is [`assurance-recall.ts`](../../../apps/api/src/modules/posture/domain/assurance-recall.ts), in the posture domain layer. It has no route, no store, no new service and no graph database. Nothing in the workspace uses it.
+
+**Fixtures.** The fixture is [`synthetic-app.json`](../../../test/fixtures/recall/synthetic-app.json): one synthetic application with five claims. Two of the claims are mandatory: an injection claim and an admin-authentication claim. The cases are:
+
+- 12 development cases: relevant, irrelevant and uncertain changes, out-of-order delivery, a missing event, a rewritten history, ageing, a lapsed authority, a package bump, and a claim with no recorded dependencies;
+- 10 held-out cases: renames, a replayed delivery, a conflicting delivery, an unrelated policy, another asset's push, an assumption touched, and a fact older than the claim.
+
+Every truth was written with its case, before either judge ran.
+
+**Baseline.** The baseline is a competent revision-aware CI:
+
+- It reruns a claim's check when a push it receives changes a path or package the claim's job filters on.
+- It reruns everything when the push's file list is unknown or the job has no filter.
+- It sees pushes only, in arrival order. It sees no policy, engine, authority, time or engine facts.
+
+**Run (17 Dec 2026).** [proof: `node scripts/assurance-recall-record.js`; `node test/assurance-recall.test.js` exit 0]
+
+| | Development, method | Development, CI | Held-out, method | Held-out, CI |
+| --- | --- | --- | --- | --- |
+| Judgements | 60 | 60 | 50 | 50 |
+| Agree with the truth | 60 | 27 | 50 | 32 |
+| False-current | 0 | 20 | 0 | 7 |
+| False-current, mandatory claims | 0 | 9 | 0 | 2 |
+| Uncertain kept unknown | 28/28 | 0/28 | 18/18 | 0/18 |
+| Unnecessary requalifications | 0 | 0 | 0 | 0 |
+| Missed contradictions | 0 | 1 | 0 | 0 |
+| Cost (requalifications asked) | 35 | 16 | 23 | 16 |
+
+**How far this goes.**
+
+- **Circular agreement.** The method's full agreement is circular: the same author wrote its rules and every truth, in one sitting. The held-out set was written before the first run, but it is not independent adjudication.
+- **What the figures show.** They show that the stated rules behave as stated on these fixtures.
+- **What they do not show.** They do not show that the rules are the right ones, or how the method does on real repositories.
+- **Where CI falls short.** The baseline's false-currents come from what CI does not see: policy, ruleset, authority, time, missing or rewritten history. They are not a claim about any product.
+- **Cost.** The method's higher cost is the price of saying unknown. Every unknown asks for requalification.
+- **Next step.** Running this on real change streams needs an independent adjudicator and real event sources. The ledger keeps this experimental.

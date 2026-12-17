@@ -441,6 +441,13 @@ Peak resident memory was 17 MiB for the plane and 236 MiB for the server.
   indexes Render resolved for the first build. The Node one equals the
   index read from Docker Hub; Docker Hub rate-limited the Rust read, so
   that digest has one source.
+- The role passwords, `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET`
+  passed through the deploying session's tool calls, so they are in its
+  transcript. The owner chose to rotate them from the Neon and Render
+  dashboards, so the new values never pass through a session: reset the
+  two used role passwords, update `DATABASE_URL` and
+  `NV_NATIVE_AUTHORITY_DATABASE_URL`, generate the two secrets again, and
+  redeploy. Open until then.
 - The GitHub step (`NV_NATIVE_ASSETS_DATABASE_URL` and the App) waits for
   its own approval.
 - The approval lasts until 2026-12-31. Then the service is suspended.

@@ -6,7 +6,7 @@
  * slice (native/slice/vertical-slice.cjs) runs the whole stack through it.
  */
 const assert = require('node:assert/strict');
-const { main, PLANE_ONLY } = require('../scripts/genesis-host.js');
+const { main, PLANE_ONLY, planeEnvironment } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -14,8 +14,13 @@ for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABA
   assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
 }
 /* The server's, kept from the plane. (NV_NATIVE_ASSETS_URL is the host's to set for the server, to the plane's loopback address.) */
-for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA']) {
+for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA', 'NV_NATIVE_PUSH_MAX_MB']) {
   assert(!PLANE_ONLY.test(name), `${name} is not the plane's`);
+}
+/* The plane runs in production when the host does: NODE_ENV reaches it, and nothing of the server's does. */
+{
+  const given = planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://a', SESSION_SECRET: 's', DATABASE_URL: 'postgresql://b' });
+  assert.deepEqual(Object.keys(given).sort(), ['NODE_ENV', 'NV_NATIVE_ASSETS_DATABASE_URL', 'PATH']);
 }
 
 (async () => {

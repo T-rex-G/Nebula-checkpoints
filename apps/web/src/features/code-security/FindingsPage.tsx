@@ -82,7 +82,7 @@ function Exports({ standing, findings, label }: { readonly standing: Standing; r
       </button>
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
         onClick={() => download(`nebulavisory-findings-${stamp()}.json`, 'application/json',
-          `${JSON.stringify(toEvidenceJson({ ...standing, tracked: findings }, new Date()), null, 2)}\n`)}>
+          `${JSON.stringify(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings), null, 2)}\n`)}>
         JSON evidence
       </button>
     </div>
@@ -213,13 +213,14 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [history, setHistory] = useState<readonly Decision[] | null>(null);
+  const [decided, setDecided] = useState(0);
   const ids = { kind: useId(), reason: useId(), until: useId() };
   const path = decisionsPath(finding.assetId, finding.findingId);
   useEffect(() => {
     let live = true;
     void send('GET', path).then(answer => { if (live && answer && succeeded(answer)) setHistory(readDecisions(answer.body)); });
     return () => { live = false; };
-  }, [send, path, said]);
+  }, [send, path, decided]);
   const problem = decisionProblem(request, today);
   const submit = async (): Promise<void> => {
     if (problem || busy) return;
@@ -231,6 +232,7 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
     const decided = readDecided(answer.body);
     setSaid(decided ? `Recorded: ${statusLabel(decided.disposition)}.` : 'Recorded.');
     setKey(mintKey());
+    setDecided(n => n + 1);
     setRequest(now => ({ ...now, reason: '' }));
     onDecided();
   };
@@ -246,7 +248,7 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
         </div>
         {request.disposition === 'accepted_risk' ? (
           <div className="ws-field">
-            <label className="ws-field-label" htmlFor={ids.until}>Accepted until (last day)</label>
+            <label className="ws-field-label" htmlFor={ids.until} title="The risk lapses when this day ends, at midnight UTC.">Accepted until (last day, UTC)</label>
             <input id={ids.until} className="ws-input" type="date" value={request.expiresOn} min={dayAfter(today, 1)} max={dayAfter(today, ACCEPT_MAX_DAYS)}
               onChange={event => change({ ...request, expiresOn: event.target.value })} />
           </div>
@@ -261,7 +263,7 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
           <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" disabled={Boolean(problem) || busy}>{busy ? 'Recording…' : 'Record decision'}</button>
         </div>
       </form>
-      {said ? <Outcome said={said} /> : null}
+      <Outcome said={said ?? ''} />
       {history && history.length ? (
         <div className="ws-history">
           <p className="ws-field-label">Decisions, newest first</p>
@@ -349,18 +351,22 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
     );
   }
   const shown = filterFindings(value.tracked, filters);
-  const current = shown.find(one => `${one.assetId}/${one.findingId}` === selected) ?? null;
+  /* The finding opened stays open after a decision moves it out of the filters, so its outcome and focus are kept. */
+  const current = value.tracked.find(one => `${one.assetId}/${one.findingId}` === selected) ?? null;
   return (
     <>
       <section className="ws-card" aria-labelledby="wsPostureTitle">
         <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
         <Posture standing={value} />
         <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>
+        {value.trackedTruncated || value.resolvedTruncated ? (
+          <p className="ws-notice">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</p>
+        ) : null}
       </section>
       <section className="ws-block" aria-labelledby="wsFindingsListTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
-          <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}</p>
+          <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
         </div>
         <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
         <Exports standing={value} findings={shown} label="Export the findings shown" />

@@ -18,3 +18,13 @@ receipts
 review-receipts
 **/receipts
 **/review-receipts
+.impeccable
+.ruff_cache
+coverage
+backups
+staging/evidence
+*.nvxenc
+*.nvxbackup.json
+*.dump
+*.zip
+*.tar.gz

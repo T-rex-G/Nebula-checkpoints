@@ -80,6 +80,9 @@ export interface Standing {
   readonly tracked: readonly Tracked[];
   readonly resolved: readonly Resolved[];
   readonly assetsScanned: number;
+  /* The service returns at most its first 5,000 findings (most severe first) and 1,000 resolved: these say it stopped there. */
+  readonly trackedTruncated: boolean;
+  readonly resolvedTruncated: boolean;
 }
 
 export interface Decision {
@@ -158,7 +161,8 @@ export function readStanding(body: unknown): Standing | null {
   const tracked = body.tracked.map(readTracked);
   const resolved = body.resolved.map(readResolved);
   if (!tracked.every((one): one is Tracked => one !== null) || !resolved.every((one): one is Resolved => one !== null)) return null;
-  return { tracked, resolved, assetsScanned: body.assetsScanned };
+  if (typeof body.trackedTruncated !== 'boolean' || typeof body.resolvedTruncated !== 'boolean') return null;
+  return { tracked, resolved, assetsScanned: body.assetsScanned, trackedTruncated: body.trackedTruncated, resolvedTruncated: body.resolvedTruncated };
 }
 
 function readDecision(one: unknown): Decision | null {
@@ -295,11 +299,18 @@ export interface DecisionRequest {
   readonly expiresOn: string;
 }
 
-/* What is wrong with a decision before it is sent, or null. The plane checks the same and has the last word. */
+/* A reason as it is sent: one paragraph, every run of white space (line breaks included) a single space. */
+export const reasonOf = (request: DecisionRequest): string => request.reason.replace(/\s+/gu, ' ').trim();
+/* Control characters (Unicode category Cc), which the plane refuses in a reason: "a\u0007b" holds one; "a b" holds none. */
+const CONTROL = /\p{Cc}/u;
+const REASON_BYTES = new TextEncoder();
+
+/* What is wrong with a decision before it is sent, or null. The plane checks the same rules (UTF-8 bytes, no control characters) and has the last word. */
 export function decisionProblem(request: DecisionRequest, today: Date): string | null {
-  const reason = request.reason.trim();
+  const reason = reasonOf(request);
   if (!reason) return 'Give a reason for the decision.';
-  if (reason.length > REASON_MAX) return `Keep the reason to ${REASON_MAX} characters.`;
+  if (CONTROL.test(reason)) return 'Remove the control characters from the reason.';
+  if (REASON_BYTES.encode(reason).length > REASON_MAX) return `Keep the reason under ${REASON_MAX} bytes: shorter, or with fewer accented letters and symbols.`;
   if (request.disposition !== 'accepted_risk') return null;
   if (!DAY.test(request.expiresOn)) return 'Choose the last day the risk is accepted.';
   if (request.expiresOn <= dayAfter(today, 0)) return 'The last day must be after today.';
@@ -310,7 +321,7 @@ export function decisionProblem(request: DecisionRequest, today: Date): string |
 /* The body a decision is sent with: the day only for an accepted risk, and the key that makes a retry the same decision. */
 export function decisionBody(request: DecisionRequest, key: string): Record<string, string> {
   return {
-    disposition: request.disposition, reason: request.reason.trim(), idempotencyKey: key,
+    disposition: request.disposition, reason: reasonOf(request), idempotencyKey: key,
     ...(request.disposition === 'accepted_risk' ? { expiresOn: request.expiresOn } : {})
   };
 }
@@ -319,11 +330,19 @@ export function decisionBody(request: DecisionRequest, key: string): Record<stri
 
 const SARIF_LEVELS: Readonly<Record<Severity, string>> = Object.freeze({ critical: 'error', serious: 'error', warning: 'warning' });
 
-/* SARIF 2.1.0: one run per engine and ruleset, each result with its place, its trace as a code flow, and a decision as a suppression. */
+/* A repository path as a SARIF URI reference: each segment percent-encoded, the slashes kept. */
+export const uriOf = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
+const SARIF_BASE = 'REPOROOT';
+
+/*
+ * SARIF 2.1.0: one run per repository, engine and ruleset, each with the repository as its URI base and the
+ * scanned commit as its revision; each result with its place, its trace as a code flow, and a decision as a
+ * suppression.
+ */
 export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
   const runs = new Map<string, Tracked[]>();
   findings.forEach(one => {
-    const key = `${one.engineVersion} ${one.ruleset}`;
+    const key = `${one.assetId} ${one.commit} ${one.engineVersion} ${one.ruleset}`;
     runs.set(key, [...(runs.get(key) ?? []), one]);
   });
   return {
@@ -343,6 +362,8 @@ export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
       }));
       return {
         tool: { driver: { name: 'Uranus', version: first.engineVersion, rules, properties: { ruleset: first.ruleset } } },
+        originalUriBaseIds: { [SARIF_BASE]: { uri: `https://github.com/${first.fullName}/`, description: { text: first.fullName } } },
+        versionControlProvenance: [{ repositoryUri: `https://github.com/${first.fullName}`, revisionId: first.commit }],
         results: group.map(one => ({
           ruleId: one.ruleId,
           level: SARIF_LEVELS[one.severity],
@@ -350,7 +371,7 @@ export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
           ...(one.path ? {
             locations: [{
               physicalLocation: {
-                artifactLocation: { uri: one.path, uriBaseId: one.fullName },
+                artifactLocation: { uri: uriOf(one.path), uriBaseId: SARIF_BASE },
                 ...(one.line ? { region: { startLine: one.line } } : {})
               }
             }]
@@ -360,7 +381,7 @@ export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
               threadFlows: [{
                 locations: one.evidence.trace.map(step => ({
                   location: {
-                    physicalLocation: { artifactLocation: { uri: step.path, uriBaseId: one.fullName }, region: { startLine: step.line } },
+                    physicalLocation: { artifactLocation: { uri: uriOf(step.path), uriBaseId: SARIF_BASE }, region: { startLine: step.line } },
                     message: { text: `${roleLabel(step.role)}: ${step.note}` }
                   }
                 }))
@@ -405,14 +426,20 @@ export function toCsv(findings: readonly Tracked[]): string {
   return `${[CSV_COLUMNS.map(cell).join(','), ...rows].join('\r\n')}\r\n`;
 }
 
-/* The evidence as JSON: the standing as read, with what it is and when it was taken. */
-export function toEvidenceJson(standing: Standing, generatedAt: Date): Record<string, unknown> {
+/*
+ * The evidence as JSON: the standing as read, with what it is and when it was taken. Given the findings shown
+ * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see.
+ */
+export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: readonly Tracked[] | null = null): Record<string, unknown> {
+  const held = shown ? { ...standing, tracked: shown, resolved: [] } : standing;
   return {
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
+    scope: shown ? 'findings shown under the page\'s filters' : 'every finding the service returned',
     assetsScanned: standing.assetsScanned,
-    summary: summarise(standing),
-    findings: standing.tracked,
-    notSeenInLatestScan: standing.resolved
+    truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
+    summary: summarise(held),
+    findings: held.tracked,
+    ...(shown ? {} : { notSeenInLatestScan: standing.resolved })
   };
 }

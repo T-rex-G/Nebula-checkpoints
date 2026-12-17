@@ -39,8 +39,11 @@ const READY_MS = 60_000;
 const POLL_MS = 200;
 const SECRET_BYTES = 48;
 
-/* The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset. */
-const PLANE_ONLY = /^NV_(NATIVE_|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$)/;
+/*
+ * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset. The push limit
+ * shares the NV_NATIVE_ prefix but is the server's (server-settings.ts), so it stays with the server.
+ */
+const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$)/;
 /* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
 const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
 
@@ -48,6 +51,11 @@ const log = (event, detail = {}) => process.stdout.write(`${JSON.stringify({ com
 
 function pick(env, keep) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => COMMON.test(name) || keep(name)));
+}
+
+/* What the plane is given from the host's environment: its own variables and NODE_ENV, which decides its production posture (secure cookie, https origin, no loopback GitHub). */
+function planeEnvironment(env) {
+  return pick(env, name => PLANE_ONLY.test(name) || name === 'NODE_ENV');
 }
 
 async function freePort() {
@@ -152,7 +160,7 @@ async function main(env = process.env) {
   process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
 
   const planeProcess = start('plane', planeBinary, [], {
-    ...pick(env, name => PLANE_ONLY.test(name)), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, NV_SCAN_WORKER_SECRET_FILE: workerSecret
+    ...planeEnvironment(env), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, NV_SCAN_WORKER_SECRET_FILE: workerSecret
   });
   watch('plane', planeProcess);
   await listening(planePort, planeProcess, 'the control plane');
@@ -190,4 +198,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY };
+module.exports = { main, PLANE_ONLY, planeEnvironment };

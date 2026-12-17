@@ -89,6 +89,10 @@ pub struct Standing {
     pub resolved: Vec<Resolved>,
     /// How many assets have a succeeded scan: the denominator of "found now".
     pub assets_scanned: i64,
+    /// More findings stand than the first [`MAX_TRACKED`], most severe first, returned here.
+    pub tracked_truncated: bool,
+    /// More were resolved than the first [`MAX_RESOLVED`] returned here.
+    pub resolved_truncated: bool,
 }
 
 /// One decision, as recorded.
@@ -245,6 +249,14 @@ async fn audit_triage(
     .map(|_| ())
 }
 
+/// Cuts rows read one past a cap back to the cap, and says whether any were cut.
+fn past<T>(rows: &mut Vec<T>, cap: i64) -> bool {
+    let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+    let over = rows.len() > cap;
+    rows.truncate(cap);
+    over
+}
+
 /// How the end of an accepted risk's last day reads back from the store.
 async fn expiry_text(c: &mut sqlx::PgConnection, day: &str) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -285,7 +297,8 @@ impl AssetStore {
         let (w, a) = (workspace.to_owned(), asset_id.map(str::to_owned));
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                let tracked = sqlx::query(sqlx::AssertSqlSafe(format!(
+                let (over_tracked, over_resolved) = (MAX_TRACKED.saturating_add(1), MAX_RESOLVED.saturating_add(1));
+                let mut tracked = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "{SCOPES}
                      SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
                             f.evidence::text AS evidence, f.engine_version, f.ruleset, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
@@ -310,7 +323,7 @@ impl AssetStore {
                        ) seen
                       ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
                                f.path NULLS LAST, f.line NULLS LAST, f.finding_id
-                      LIMIT {MAX_TRACKED}"
+                      LIMIT {over_tracked}"
                 )))
                 .bind(&w)
                 .bind(&a)
@@ -319,7 +332,8 @@ impl AssetStore {
                 .iter()
                 .map(tracked_of)
                 .collect::<Result<Vec<_>, _>>()?;
-                let resolved = sqlx::query(sqlx::AssertSqlSafe(format!(
+                let tracked_truncated = past(&mut tracked, MAX_TRACKED);
+                let mut resolved = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "{SCOPES}
                      SELECT pf.finding_id, pf.rule_id, pf.severity, pf.title, pf.path, l.asset_id::text AS asset_id, r.full_name,
                             to_char(p.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen, l.complete
@@ -329,7 +343,7 @@ impl AssetStore {
                        JOIN nv_asset_repositories r ON r.asset_id = l.asset_id AND r.workspace_id = $1::uuid
                       WHERE NOT EXISTS (SELECT 1 FROM nv_code_scan_findings lf WHERE lf.scan_id = l.scan_id AND lf.finding_id = pf.finding_id)
                       ORDER BY r.full_name, pf.path NULLS LAST, pf.finding_id
-                      LIMIT {MAX_RESOLVED}"
+                      LIMIT {over_resolved}"
                 )))
                 .bind(&w)
                 .bind(&a)
@@ -338,6 +352,7 @@ impl AssetStore {
                 .iter()
                 .map(resolved_of)
                 .collect::<Result<Vec<_>, _>>()?;
+                let resolved_truncated = past(&mut resolved, MAX_RESOLVED);
                 let assets_scanned: i64 = sqlx::query_scalar(
                     "SELECT count(DISTINCT asset_id) FROM nv_code_scans
                       WHERE workspace_id = $1::uuid AND state = 'succeeded' AND ($2::uuid IS NULL OR asset_id = $2::uuid)",
@@ -350,6 +365,8 @@ impl AssetStore {
                     tracked,
                     resolved,
                     assets_scanned,
+                    tracked_truncated,
+                    resolved_truncated,
                 }))
             })
         })

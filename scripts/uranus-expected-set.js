@@ -65,9 +65,11 @@ function adjudicate(set, findings, cweOf) {
   const claimed = new Set();
   const near = (entry, finding) => entry.locations.some(at => within(at, finding.path) &&
     (!at.lines.length || at.lines.some(line => Math.abs(finding.line - line) <= set.window)));
+  const hitsOf = new Map();
   const rows = set.entries.map(entry => {
     const hits = findings.filter(finding => near(entry, finding));
     hits.forEach(finding => claimed.add(finding));
+    hitsOf.set(entry.id, hits);
     const shown = hits.map(({ path: file, line, rule, verdict }) => ({ path: file, line, rule, verdict, cwe: cweOf(rule) }));
     return {
       id: entry.id, inScope: entry.inScope, cwe: entry.cwe, hits: shown,
@@ -78,11 +80,22 @@ function adjudicate(set, findings, cweOf) {
   });
   const scored = rows.filter(row => row.inScope);
   const count = predicate => scored.filter(predicate).length;
+  /*
+   * Entries whose windows overlap can be located by one finding. Credited once each -- an entry it classifies
+   * first, then the set's order -- the findings locate this many entries.
+   */
+  const used = new Set();
+  const free = (row, matching) => hitsOf.get(row.id).find(finding => !used.has(finding) && (!matching || cweOf(finding.rule) === row.cwe));
+  const locatedDistinct = [...scored.filter(row => row.classified), ...scored.filter(row => !row.classified)].filter(row => {
+    const finding = free(row, row.classified) ?? free(row, false);
+    if (finding) used.add(finding);
+    return Boolean(finding);
+  }).length;
   const rest = findings.filter(finding => !claimed.has(finding));
   const byVerdict = {};
   for (const finding of rest) byVerdict[finding.verdict] = (byVerdict[finding.verdict] || 0) + 1;
   return {
-    inScope: scored.length, located: count(row => row.located), classified: count(row => row.classified),
+    inScope: scored.length, located: count(row => row.located), locatedDistinct, classified: count(row => row.classified),
     confirmed: count(row => row.confirmed), missed: scored.filter(row => !row.located).map(row => row.id),
     onOutOfScopeMarkers: rows.filter(row => !row.inScope).reduce((sum, row) => sum + row.hits.length, 0),
     unadjudicated: { findings: rest.length, byVerdict }, rows

@@ -273,12 +273,15 @@ connect, scan, findings and decision cycle on a synthetic repository:
 | Worker | 164.2 MiB |
 
 The three peaks add up to about 424 MiB. They need not coincide, but
-together they leave little room on a 512 MB instance. The worker also grows
+together they leave little room on a 512 MB instance. The host is a fourth
+Node process, and its own memory is not measured here. The worker also grows
 with the size of the repository it reads, up to its own read budget.
 
-On the free plan, the host should therefore cap the heaps:
-`NODE_OPTIONS=--max-old-space-size=200` for the server and `=160` for the
-worker. That has to be measured again on the instance itself.
+Capping the heaps on the free plan, at about 200 MiB for the server and
+160 MiB for the worker, needs a per-process setting the host does not yet
+pass. Today it keeps `NODE_OPTIONS` from its children. Until that exists and
+is measured on the instance itself, the free plan's 512 MB is not shown to
+be enough.
 
 ### 5.3 The approval asked for
 
@@ -319,8 +322,13 @@ platform's settings.
 - `SESSION_SECRET` (Render generates it).
 - `DATABASE_URL` (runtime role), `NV_NATIVE_AUTHORITY_DATABASE_URL`,
   `NV_NATIVE_ASSETS_DATABASE_URL`. Each uses `sslmode=verify-full`.
-- `NV_CLERK_ISSUER`, `NV_CLERK_PUBLISHABLE_KEY` and
-  `NV_CLERK_AUTHORIZED_PARTIES`, for a Clerk development instance.
+- `NODE_ENV=production`. The image sets it, and the host passes it to the
+  control plane as well as to the server.
+- `NV_IDENTITY_PROVIDER=clerk`. It is off by default, and nothing signs in
+  without it.
+- `NV_CLERK_ISSUER`, `NV_CLERK_JWKS` (the instance's public key set),
+  `NV_CLERK_PUBLISHABLE_KEY` and `NV_CLERK_AUTHORIZED_PARTIES`, for a Clerk
+  development instance.
 - `NV_PUBLIC_ORIGIN`.
 - For the later GitHub step: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
   `NV_GITHUB_CLIENT_ID`, and three secret files: `github-client-secret`,
@@ -399,7 +407,7 @@ when either is true:
 | Eligible files read | 999 of 1,000 (analysis incomplete: one oversized asset) |
 | Findings | 139 (28 confirmed, 111 need validation) |
 | In scope | 17 |
-| Located | 8 of 17 |
+| Located | 8 of 17 (7 when each finding is credited to one entry only: forged-review is located only by the CWE-943 finding on the line it shares) |
 | Classified (CWE matches) | 7 of 17 |
 | Confirmed and classified | 4 of 17 |
 | On out-of-scope markers | 0 |
@@ -429,7 +437,8 @@ when either is true:
   - exposure: SEC-006 and SEC-019;
   - redirects: SEC-020.
 - The redirect miss matches the Uranus 3.0 record.
-- CWE-548 and CWE-538 are mapped only to Parallax checks of a running site, such as WEB-022. A static run cannot reach them.
+- CWE-548 is mapped only to Parallax checks of a running site, such as WEB-022, so a static run cannot reach it.
+- CWE-538 has Uranus static rules, HYG-001 and HYG-002, and neither fired at the log-serving lines.
 - The image miss is expected: registry and advisory lookups are off in this run.
 
 These misses are about where the rules reach. The evidence path is not at
@@ -510,3 +519,37 @@ Every truth was written with its case, before either judge ran.
 - **Where CI falls short.** The baseline's false-currents come from what CI does not see: policy, ruleset, authority, time, missing or rewritten history. They are not a claim about any product.
 - **Cost.** The method's higher cost is the price of saying unknown. Every unknown asks for requalification.
 - **Next step.** Running this on real change streams needs an independent adjudicator and real event sources. The ledger keeps this experimental.
+
+## 8. Adversarial review of the branch
+
+The review covered four dimensions:
+
+- authority and isolation;
+- evidence and coverage integrity;
+- the web client;
+- the honesty of the records, benchmark and hosting.
+
+Each dimension's findings went to an independent skeptic, who tried to refute them. The review read the diff against `d7191f8` at `09c87e6`. Twenty-six findings were raised, and 23 were confirmed. [proof: workflow `genesis-branch-review`, 8 agents, journal `wf_a4a845a8-d43`]
+
+| Finding | Severity | Disposition |
+| --- | --- | --- |
+| The host gave the control plane no `NODE_ENV`, so a hosted plane ran without its production posture: secure cookie, https origin, no loopback GitHub. | high | Fixed: the plane receives `NODE_ENV`. A test pins what the plane is given. |
+| A decision's key replayed the first decision even when sent with another disposition. | medium | Fixed: replays compare every part and refuse otherwise (409). The page mints a new key when the request changes. |
+| The broker counted lines by LF only, so an honest finding after a lone CR or U+2028 was refused. | medium | Fixed: lines are counted as the TypeScript compiler numbers them. |
+| One control character in a trace path refused the whole publication. | medium | Fixed: the worker applies the plane's rules (control characters, UTF-8 bytes) before it publishes. |
+| The findings read stopped at 5,000 and 1,000 without saying so. | medium | Fixed: `trackedTruncated` and `resolvedTruncated` are returned, shown and exported. |
+| A decision under the default filter closed the finding and lost focus. | medium | Fixed: the opened finding stays open after a decision. |
+| The §5.3 variable list could not start the deployment it asked for. | medium | Fixed: `NV_IDENTITY_PROVIDER`, `NV_CLERK_JWKS` and `NODE_ENV` added. |
+| Impossible days (2027-02-30) gave a 503 and closed a pooled connection. | low | Fixed: the plane checks the calendar. |
+| Evidence over the database's 16 KiB failed the insert, not the check. | low | Fixed: the plane refuses it cleanly, and the worker drops trailing trace steps to fit. |
+| The class table called the scanner's split the broker's. | low | Fixed: it is labelled as the scanner's count. |
+| Decision history was not read again after a second identical outcome. The outcome region appeared already holding its text. | low | Fixed. |
+| A reason was checked in characters, not bytes, and allowed line breaks the plane refuses. | low | Fixed: it is sent as one paragraph, and bytes and control characters are checked. |
+| SARIF URIs were not encoded, and repositories shared one run. | low | Fixed: segments are encoded, with one run per repository and commit, its base and its revision. |
+| The filtered JSON export mixed a filtered summary with unfiltered extras. | low | Fixed: it states its scope and holds only what was shown. |
+| The UTC day was not said. A failed "Read again" on Activity lost the list and focus. | low | Fixed. |
+| The record wrongly said CWE-538 has no static rule. The memory budget left out the host, and its cap could not be applied. | low | Fixed in §5.2 and §6. |
+| The build context did not leave out the local backup and evidence patterns git ignores. The host withheld the server's own push limit. | low | Fixed. |
+| The accepted-risk day was not checked again after the standing wait. | refuted | The waits are bounded, and the risk still lapses on the day chosen. The re-check was added anyway, at no cost. |
+| Ineligible counts were not held to the broker's. | refuted | Rejected as by design. A bound against the broker's listing was added, because it catches inflation without refusing honest counts. |
+| A finding shared by overlapping entries was counted for each. | refuted | This matches the stated definition. A distinct count is now reported beside it. |

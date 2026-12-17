@@ -33,20 +33,28 @@ function DecisionMark({ decision }: { readonly decision: Decision }): ReactEleme
   );
 }
 
-function useActivity(deps: PageDeps): { readonly activity: Loaded<Activity>; readonly reload: () => void } {
+/*
+ * The activity, read once and again on request. A read again that fails keeps the list already shown and says
+ * so beside it, so the reader's place and focus are not lost to an error page.
+ */
+function useActivity(deps: PageDeps): { readonly activity: Loaded<Activity>; readonly againFailed: string | null; readonly reload: () => void } {
   const send = useSend(deps);
   const [activity, setActivity] = useState<Loaded<Activity>>({ kind: 'loading' });
+  const [againFailed, setAgainFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     const read = async (): Promise<void> => {
       const answer = await send('GET', ACTIVITY_PATH);
-      if (live) setActivity(loaded(answer, readActivity, UNREADABLE));
+      if (!live) return;
+      const next = loaded(answer, readActivity, UNREADABLE);
+      setAgainFailed(next.kind === 'failed' && attempt > 0 ? next.said : null);
+      setActivity(now => (next.kind === 'failed' && now.kind === 'ready' ? now : next));
     };
     void read();
     return () => { live = false; };
   }, [send, attempt]);
-  return { activity, reload: useCallback(() => setAttempt(n => n + 1), []) };
+  return { activity, againFailed, reload: useCallback(() => setAttempt(n => n + 1), []) };
 }
 
 const FILTERS: readonly { readonly value: Decision | 'all'; readonly label: string }[] = Object.freeze([
@@ -58,7 +66,7 @@ const FILTERS: readonly { readonly value: Decision | 'all'; readonly label: stri
 const isFilter = (value: string): value is Decision | 'all' => FILTERS.some(filter => filter.value === value);
 
 export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
-  const { activity, reload } = useActivity(deps);
+  const { activity, againFailed, reload } = useActivity(deps);
   const [shown, setShown] = useState<Decision | 'all'>('all');
   const filterId = useId();
   const events = useMemo(() => activity.kind === 'ready' ? onlyDecision(activity.value.events, shown) : [], [activity, shown]);
@@ -81,6 +89,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
         {value.truncated ? `The newest ${MAX_EVENTS} records; older ones are kept but not shown.` : `${value.events.length} records, newest first.`}{' '}
         Read when this page was opened.
       </p>
+      {againFailed ? <p className="ws-notice" role="alert">{againFailed} The records below are from the earlier read.</p> : null}
       <div className="ws-filters">
         <div className="ws-field">
           <label className="ws-field-label" htmlFor={filterId}>Show</label>

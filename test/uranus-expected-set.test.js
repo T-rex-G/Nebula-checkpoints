@@ -68,6 +68,16 @@ assert.strictEqual(result.onOutOfScopeMarkers, 1, 'a finding anywhere under an o
 assert.deepStrictEqual(result.unadjudicated, { findings: 2, byVerdict: { confirmed: 1, 'needs-validation': 1 } },
   'findings on no marker are left unadjudicated, not counted as false');
 
+/* One finding in two entries' windows locates both, but counts once when each finding is credited to one entry. */
+{
+  const overlapping = { window: 3, entries: [
+    { id: 'injection', keys: ['a'], locations: [{ path: 'r.ts', lines: [18] }], cwe: 'CWE-943', inScope: true },
+    { id: 'ownership', keys: ['b'], locations: [{ path: 'r.ts', lines: [16] }], cwe: 'CWE-639', inScope: true }
+  ] };
+  const shared = adjudicate(overlapping, [{ path: 'r.ts', line: 17, rule: 'SEC-029', verdict: 'needs-validation' }], rule => (rule === 'SEC-029' ? 'CWE-943' : null));
+  assert.deepEqual([shared.located, shared.locatedDistinct, shared.classified], [2, 1, 1], 'the classified entry takes the finding');
+}
+
 /* A located finding of another CWE is not classified; one that needs validation is not confirmed. */
 const other = adjudicate(set, [{ path: 'routes/login.ts', line: 34, rule: 'SEC-002', verdict: 'confirmed' }], cweOf);
 assert.deepStrictEqual([other.located, other.classified, other.confirmed], [1, 0, 0]);

@@ -270,7 +270,7 @@ Node 26.15.0. It runs as `node`. This session has no Docker daemon, so the
 image is first built by Render (§5.5). The runtime stage installs
 `ca-certificates`: the slim Node image purges them after installing Node,
 and the plane verifies its databases and GitHub against the platform's
-roots. The base images are still pinned by tag only (§5.5).
+roots. Each base image is pinned by tag and digest (§5.5).
 
 ### 5.2 Memory
 
@@ -437,9 +437,10 @@ Peak resident memory was 17 MiB for the plane and 236 MiB for the server.
 
 **Open after this record:**
 
-- The base images are still pinned by tag only: the registries
-  rate-limited this session's address before the rust digest could be
-  read.
+- The base images are now pinned by digest as well as tag: the image
+  indexes Render resolved for the first build. The Node one equals the
+  index read from Docker Hub; Docker Hub rate-limited the Rust read, so
+  that digest has one source.
 - The GitHub step (`NV_NATIVE_ASSETS_DATABASE_URL` and the App) waits for
   its own approval.
 - The approval lasts until 2026-12-31. Then the service is suspended.

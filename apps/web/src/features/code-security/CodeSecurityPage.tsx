@@ -16,7 +16,7 @@ import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../as
 import { Badge, Failed, Outcome, Reading, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import {
-  SCANS_PATH, cancelPath, categoryLabel, coverageStatement, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
+  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageStatement, ineligibleLine, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans, readStarted, requestKey,
   brokerLines, resultSummary, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
@@ -119,6 +119,21 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
           <ul className="ws-list">
             {statement.details.map(line => <li key={line}>{line}</li>)}
           </ul>
+          {coverage && coverage.classes ? (
+            <>
+              <h3 className="ws-subtitle">By class of file</h3>
+              <table className="ws-table">
+                <caption className="ws-sr">Files of each class in the tree, and how many the broker released to the scanner</caption>
+                <thead><tr><th scope="col">Class</th><th scope="col">In the tree</th><th scope="col">Released</th></tr></thead>
+                <tbody>
+                  {coverage.classes.map(one => (
+                    <tr key={one.name}><th scope="row">{classLabel(one.name)}</th><td>{one.inTree}</td><td>{one.released}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+              {coverage.ineligible && ineligibleLine(coverage.ineligible) ? <p className="ws-text ws-muted">{ineligibleLine(coverage.ineligible)}</p> : null}
+            </>
+          ) : null}
           {broker ? (
             <>
               <h3 className="ws-subtitle">As the broker recorded</h3>

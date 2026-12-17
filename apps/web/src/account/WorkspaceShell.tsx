@@ -32,6 +32,7 @@ import {
 import type { WorkspacePage } from './workspace-routes.ts';
 import { AssetsPage, IntegrationsPage } from '../features/assets/AssetPages.tsx';
 import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
+import { FindingsPage, PostureCard, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
@@ -125,11 +126,16 @@ function sayState(capability: WorkspaceCapability | null): string | null {
   return capability ? stateLabel(capability) : 'Unconfirmed';
 }
 
-function Overview({ state, contract, onGo }: { readonly state: SignedIn; readonly contract: WorkspaceContract; readonly onGo: (to: string) => void }): ReactElement {
+function Overview({ state, contract, deps, onGo }: {
+  readonly state: SignedIn; readonly contract: WorkspaceContract; readonly deps: WorkspaceShellDeps; readonly onGo: (to: string) => void;
+}): ReactElement {
   const { available, total } = coverage(contract);
   const personal = contract.workspace.kind === 'personal';
+  const findings = capabilityOf(contract, 'workspace.findings')?.state === 'available';
+  const link = (to: string, text: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link">{text}</PageLink>;
   return (
     <>
+      {findings ? <PostureCard deps={deps} link={link} /> : null}
       <section className="ws-card" aria-labelledby="wsWorkspaceTitle">
         <h2 className="ws-card-title" id="wsWorkspaceTitle">{personal ? 'Personal workspace' : 'Workspace'}</h2>
         <dl className="ws-facts">
@@ -240,12 +246,14 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
       </section>
     );
   }
-  if (target.capability === 'workspace.overview') return <Overview state={state} contract={contract} onGo={onGo} />;
+  if (target.capability === 'workspace.overview') return <Overview state={state} contract={contract} deps={deps} onGo={onGo} />;
   if (target.capability === 'account.session') return <AccountPage state={state} contract={contract} signOut={deps.signOut} />;
   const link = (to: string, text: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link">{text}</PageLink>;
   if (target.capability === 'management.integrations') return <IntegrationsPage deps={deps} />;
   if (target.capability === 'workspace.assets') return <AssetsPage deps={deps} link={link} />;
   if (target.capability === 'security.code') return <CodeSecurityPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.findings') return <FindingsPage deps={deps} link={link} />;
+  if (target.capability === 'workspace.reports') return <ReportsPage deps={deps} link={link} />;
   return <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
 }
 

@@ -200,11 +200,14 @@ async function shoot(page, name) {
     fs.mkdirSync(SHOTS, { recursive: true });
     await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
   }
-  await page.setViewportSize({ width: 390, height: 844 });
   try {
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert(overflow <= 0, `${name}: at 390 px the page is ${overflow} px wider than the screen`);
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+    /* A phone, then the narrowest screen the design holds: nothing wider than either. */
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      if (SHOTS && width === 390) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+    }
   } finally {
     if (wide) await page.setViewportSize(wide);
   }
@@ -386,6 +389,27 @@ async function main() {
     assert.equal(scan.body.coverage.policy.name, 'uranus-selection', `coverage is counted under a named policy: ${JSON.stringify(scan.body.coverage)}`);
     const classed = Object.values(scan.body.coverage.classes).reduce((sum, counts) => sum + counts.released, 0);
     assert(classed >= 1 && classed <= filesReleased, `the classes' releases are within the broker's: ${JSON.stringify(scan.body.coverage)}`);
+    /* The Findings page: where things stand, each count out of what it counts; a finding opened shows how it was found. */
+    await first.page.goto('/workspace/findings');
+    await first.page.getByRole('heading', { level: 2, name: 'Where things stand' }).waitFor();
+    const listed = await first.page.locator('#wsMain').innerText();
+    assert(/in 1 repository scanned/.test(listed), `the open count says what it is out of:\n${listed}`);
+    assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
+    await first.page.locator('.ws-finding-row').first().click();
+    await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
+    const opened = await first.page.locator('#wsMain').innerText();
+    assert(/A traced flow|A pattern|A fact the file states|An endpoint/.test(opened), `the evidence is said:\n${opened}`);
+    await accessible(first.page, 'Findings');
+    await shoot(first.page, 'findings');
+    await first.page.goto('/workspace/reports');
+    await first.page.getByRole('heading', { level: 2, name: 'Findings report' }).waitFor();
+    await accessible(first.page, 'Reports');
+    await shoot(first.page, 'reports');
+    await first.page.goto('/workspace');
+    await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
+    await first.page.getByText('in 1 repository scanned').waitFor();
+    await shoot(first.page, 'overview');
+
     /* Findings as they stand (042): the first scan's, each one a first sighting; an owner's decision, kept and read back. */
     const standing = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
     assert.equal(standing.status, 200, JSON.stringify(standing.body));

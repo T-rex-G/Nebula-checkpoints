@@ -42,7 +42,14 @@ assert.deepEqual(readScans({ scans: [] }), []);
 for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
   assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
 }
-assert.deepEqual(readScanDetail(detail()), { ...detail(), broker: null }, 'a scan published before the broker kept its record has none');
+/* As read: coverage published before it was counted by class has no classes. */
+const read = (over = {}) => ({ ...coverage(over), classes: null, ineligible: null });
+assert.deepEqual(readScanDetail(detail()), { ...detail(), coverage: read(), broker: null }, 'a scan published before the broker kept its record has none');
+const classed = readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: 2, released: 1 } }, ineligible: { excluded: 3 } } })).coverage;
+assert.deepEqual([classed.classes, classed.ineligible], [[{ name: 'application_source', inTree: 2, released: 1 }], { excluded: 3 }], 'coverage by class is read');
+assert.equal(readScanDetail(detail({ coverage: { ...coverage(), classes: { application_source: { inTree: -1, released: 0 } } } })), null, 'a class with a count that is not one refuses the scan');
+assert.equal(model.ineligibleLine({ excluded: 3, unsupported: 0, not_followed: 2 }), 'Not eligible: 3 vendored or generated and 2 links and submodules not followed.');
+assert.equal(model.classLabel('application_source'), 'Application source');
 assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null, broker: null }, 'a scan not yet finished has no coverage');
 /* The broker's own record: read whole or the scan is not read at all. */
 const DIGEST = 'ab'.repeat(32);
@@ -60,7 +67,7 @@ for (const bad of [
 }
 /* A scan published before the broker told reserved from released is still read, with no release record to show. */
 const before = { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST };
-assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: coverage(), broker: null });
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: read(), broker: null });
 assert.deepEqual(model.brokerLines(broker()), ['The broker released the text of 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.']);
 assert.deepEqual(model.brokerLines(broker({ filesListed: 1, filesReserved: 1, filesReleased: 0, bytesReserved: 1, bytesReleased: 0, filesUnavailable: 1 })), [
   'The broker released the text of 0 of the 1 file listed at this commit (0 bytes), and nothing else.',

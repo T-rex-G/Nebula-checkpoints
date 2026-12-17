@@ -186,8 +186,52 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-dialog::backdrop{background:var(--surface-scrim)}
 .ws-dialog-body{display:grid;gap:var(--space-3)}
 
+/* -- Findings (NX-6) -------------------------------------------------------------- */
+/* A severity is a word and a shape; its tint only adds to them. The tints are the design system's status tokens, which hold contrast in both themes. */
+.ws-sev{display:inline-flex;align-items:center;gap:6px;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);white-space:nowrap}
+.ws-sev-icon{width:12px;height:12px;flex:0 0 12px;fill:currentColor}
+.ws-sev-critical{color:var(--status-critical)}
+.ws-sev-serious{color:var(--status-serious)}
+.ws-sev-warning{color:var(--status-warning)}
+.ws-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
+.ws-filters .ws-field{flex:1 1 10rem;min-width:0}
+.ws-field-grow{flex:2 1 16rem}
+.ws-field-label{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary)}
+.ws-input{min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
+  background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
+.ws-textarea{min-height:5rem;padding:var(--space-2) var(--space-3);resize:vertical}
+.ws-select{width:100%}
+.ws-finding-list{gap:2px}
+.ws-finding-row{border-left:3px solid transparent}
+.ws-finding-row.ws-finding-critical{border-left-color:var(--status-critical)}
+.ws-finding-row.ws-finding-serious{border-left-color:var(--status-serious)}
+.ws-finding-row.ws-finding-warning{border-left-color:var(--status-warning)}
+.ws-finding-row[aria-pressed="true"]{background:var(--surface-selected);border-color:var(--border-strong)}
+.ws-finding-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}
+.ws-detail{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);min-width:0}
+.ws-evidence{display:grid;gap:var(--space-3);min-width:0}
+.ws-trace{margin:0;padding:0;list-style:none;display:grid;gap:0;counter-reset:step}
+.ws-trace-step{position:relative;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-2) 0 var(--space-2) var(--space-6);
+  font-size:var(--font-size-sm);border-left:1px solid var(--border-strong);margin-left:var(--space-2);overflow-wrap:anywhere}
+.ws-trace-step::before{counter-increment:step;content:counter(step);position:absolute;left:calc(-1 * var(--space-3));top:var(--space-2);width:var(--space-6);
+  height:var(--space-6);display:grid;place-items:center;font-size:var(--font-size-2xs);color:var(--text-secondary);background:var(--surface-raised);
+  border:1px solid var(--border-strong);border-radius:50%}
+.ws-trace-role{font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);text-transform:uppercase;letter-spacing:.06em;color:var(--text-tertiary)}
+.ws-trace-sink .ws-trace-role{color:var(--text-primary)}
+.ws-table{width:100%;max-width:36rem;border-collapse:collapse;font-size:var(--font-size-sm)}
+.ws-table th,.ws-table td{padding:var(--space-2) var(--space-3) var(--space-2) 0;text-align:left;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}
+.ws-table thead th{font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary);border-top:0;overflow-wrap:normal;white-space:nowrap}
+.ws-table tbody th{font-weight:var(--font-weight-regular)}
+.ws-table td{font-variant-numeric:tabular-nums}
+.ws-decide{display:grid;gap:var(--space-4)}
+.ws-form{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
+.ws-form .ws-field{flex:1 1 12rem}
+.ws-form .ws-field-grow{flex:1 1 100%;max-width:none}
+.ws-history{display:grid;gap:var(--space-2)}
+.ws-history-row{display:grid;gap:2px;padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
+
 .ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible,
-.ws-row-button:focus-visible,.ws-select:focus-visible,.ws-commit summary:focus-visible{
+.ws-row-button:focus-visible,.ws-select:focus-visible,.ws-input:focus-visible,.ws-commit summary:focus-visible{
   outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
 @media (prefers-reduced-motion:reduce){.ws-btn{transition:none}}

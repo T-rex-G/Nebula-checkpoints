@@ -54,6 +54,16 @@ export interface Coverage {
   readonly treeTruncated: boolean;
   readonly complete: boolean;
   readonly limits: readonly string[];
+  /* Coverage by class (NX-6): null for a scan published before it was counted. */
+  readonly classes: readonly CoverageClass[] | null;
+  readonly ineligible: Readonly<Record<string, number>> | null;
+}
+
+/* One class of the engine's selection: how many of its files the tree holds, and how many the broker released. */
+export interface CoverageClass {
+  readonly name: string;
+  readonly inTree: number;
+  readonly released: number;
 }
 
 /*
@@ -124,7 +134,17 @@ function readCoverage(one: unknown): Coverage | null {
   if (!isCount(filesInTree) || !isCount(eligible) || !isCount(read) || !isCount(unreadable)) return null;
   if (!isRecord(skipped) || !Object.values(skipped).every(isCount)) return null;
   if (typeof treeTruncated !== 'boolean' || typeof complete !== 'boolean' || !Array.isArray(limits) || !limits.every(isText)) return null;
-  return { filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[] };
+  const { classes, ineligible } = one;
+  const counted = isRecord(classes)
+    ? Object.entries(classes).flatMap(([name, counts]) => (isRecord(counts) && isCount(counts.inTree) && isCount(counts.released)
+      ? [{ name, inTree: counts.inTree, released: counts.released }] : []))
+    : null;
+  if (classes !== undefined && (counted === null || counted.length !== Object.keys(classes as object).length)) return null;
+  const reasons = isRecord(ineligible) && Object.values(ineligible).every(isCount) ? { ...ineligible } as Record<string, number> : null;
+  return {
+    filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[],
+    classes: counted, ineligible: reasons
+  };
 }
 
 function readBroker(one: unknown): BrokerRecord | null {
@@ -320,6 +340,22 @@ const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   findings_truncated: 'Not every finding could be published: the least severe were held back.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+
+/* The engine's selection classes, by what they hold; a class with no label here is shown as named. */
+const CLASS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  manifests: 'Manifests and build files', locks_and_pipelines: 'Lockfiles, migrations and pipelines', application_source: 'Application source',
+  supporting_source: 'Tests, examples and tooling', scripts_and_config: 'Scripts and configuration'
+});
+export const classLabel = (name: string): string => CLASS_LABELS[name] ?? name;
+const INELIGIBLE_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  excluded: 'vendored or generated', unsupported: 'of a kind the scanner does not read', size_unknown: 'with no size listed',
+  not_followed: 'links and submodules not followed'
+});
+/* Why the rest of the tree is not eligible, in words, leaving out reasons with none. */
+export function ineligibleLine(ineligible: Readonly<Record<string, number>>): string | null {
+  const parts = Object.entries(ineligible).filter(([, count]) => count > 0).map(([reason, count]) => `${count} ${INELIGIBLE_LABELS[reason] ?? reason}`);
+  return parts.length ? `Not eligible: ${joined(parts)}.` : null;
+}
 
 /* Complete only when the coverage says so and its own numbers agree: every eligible file read, the listing whole. */
 export function isComplete(coverage: Coverage): boolean {

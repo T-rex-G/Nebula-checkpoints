@@ -205,4 +205,44 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.deepEqual(coverageLook(false), { tone: 'serious', glyph: 'alert' }, 'incomplete coverage needs a look');
 }
 
+/* Where a scan stands: one current step; a step the scan never recorded is said so, never done; a meter only over a whole; how long, only once finished. */
+{
+  const { scanSteps, STEP_STATES, meterOf, elapsedText } = model;
+  for (const state of SCAN_STATES) {
+    const steps = scanSteps(state);
+    assert.equal(steps.length, 3, `${state} is three steps`);
+    assert.ok(steps.every(one => STEP_STATES.includes(one.state) && one.label), `${state}: ${JSON.stringify(steps)}`);
+    assert.equal(steps.filter(one => one.state === 'current').length, 1, `${state} is at exactly one step: ${JSON.stringify(steps)}`);
+    if (!isActive(state)) assert.deepEqual(steps.at(-1), { label: stateLabel(state), state: 'current' }, `an ended scan is at its result, said as its state: ${state}`);
+  }
+  assert.deepEqual(scanSteps('queued').map(one => one.state), ['current', 'next', 'next']);
+  assert.deepEqual(scanSteps('running').map(one => one.state), ['done', 'current', 'next']);
+  assert.deepEqual(scanSteps('succeeded').map(one => `${one.label}:${one.state}`), ['Queued:done', 'Running:done', 'Finished:current']);
+  assert.ok(!scanSteps('succeeded').some(one => one.state === 'unrecorded'), 'a scan that finished ran');
+  for (const state of ['failed', 'cancelled', 'fenced']) {
+    assert.deepEqual(scanSteps(state)[1], { label: 'Running', state: 'unrecorded' }, `whether a ${state} scan ran is not recorded, so it is not said to have run`);
+  }
+
+  assert.equal(meterOf(0, 0), null, 'no whole, no meter');
+  assert.equal(meterOf(3, 0), null);
+  assert.equal(meterOf(3, 4), 0.75);
+  assert.equal(meterOf(5, 4), 1, 'a meter is never over full');
+  assert.equal(meterOf(0, 4), 0);
+
+  const at = '2026-12-15T09:00:00.000Z';
+  const later = ms => new Date(Date.parse(at) + ms).toISOString();
+  assert.equal(elapsedText(at, null), null, 'a scan not finished has no time to finish');
+  assert.equal(elapsedText(at, later(-1000)), null, 'a finish before the request is not a time');
+  assert.equal(elapsedText('not a time', later(1000)), null);
+  assert.equal(elapsedText(at, 'not a time'), null);
+  assert.equal(elapsedText(at, at), 'under a second');
+  assert.equal(elapsedText(at, later(999)), 'under a second');
+  assert.equal(elapsedText(at, later(45_400)), '45 s');
+  assert.equal(elapsedText(at, later(184_000)), '3 min 4 s');
+  assert.equal(elapsedText(at, later(180_000)), '3 min');
+  assert.equal(elapsedText(at, later(7_500_000)), '2 h 5 min');
+  assert.equal(elapsedText(at, later(7_200_000)), '2 h');
+  assert.equal(elapsedText(scan().requestedAt, scan().finishedAt), '1 min');
+}
+
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

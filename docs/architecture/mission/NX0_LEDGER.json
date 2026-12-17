@@ -6393,7 +6393,7 @@
       "area": "shared",
       "behaviour": "Severity and state shown with a shape, a word and a tint, never colour alone.",
       "legacy": "apps/web/src/styles/tokens.css:82",
-      "genesis": "apps/web/src/styles/workspace.css:236",
+      "genesis": "apps/web/src/styles/workspace.css:257",
       "status": "delivered",
       "value": "Critical and serious findings stand out without relying on colour vision.",
       "proof": "native/slice/vertical-slice.cjs runs axe on Findings, Reports and Overview"
@@ -6612,10 +6612,10 @@
       "area": "shared",
       "behaviour": "Motion stops when the reader asks for reduced motion.",
       "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
-      "genesis": "apps/web/src/styles/workspace.css:295",
+      "genesis": "apps/web/src/styles/workspace.css:319",
       "status": "delivered",
       "value": "Readers sensitive to motion can use the workspace.",
-      "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block"
+      "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block and behind the product's own motion switch"
     },
     {
       "id": "interaction.narrow-screens",

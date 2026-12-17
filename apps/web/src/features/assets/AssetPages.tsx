@@ -150,6 +150,15 @@ export function StatusMark({ look, children }: { readonly look: Look; readonly c
   return <span className="ws-sev" data-tone={look.tone}><ToneIcon glyph={look.glyph} />{children}</span>;
 }
 
+/*
+ * How much of a whole a part is, drawn under its numbers and hidden from a screen reader: the numbers beside it say the
+ * same. Not drawn when there is no whole (ratio null).
+ */
+export function Meter({ ratio }: { readonly ratio: number | null }): ReactElement | null {
+  if (ratio === null) return null;
+  return <span className="ws-meter" aria-hidden="true"><span className="ws-meter-fill" style={{ transform: `scaleX(${ratio})` }} /></span>;
+}
+
 const CALLOUT_GLYPHS: Readonly<Record<Tone, Glyph>> = Object.freeze({
   critical: 'cross', serious: 'alert', warning: 'alert', good: 'check', info: 'dot', pending: 'ring', neutral: 'dash'
 });

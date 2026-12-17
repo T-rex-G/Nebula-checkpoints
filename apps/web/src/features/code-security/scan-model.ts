@@ -248,6 +248,54 @@ const SCAN_LOOKS: Readonly<Record<ScanState, Look>> = Object.freeze({
 });
 export const scanLook = (state: ScanState): Look => SCAN_LOOKS[state];
 
+/* ---- Where a scan stands ------------------------------------------------------ */
+
+/*
+ * A scan's way through queued, running and its result, as three steps. A scan
+ * records when it was requested and when it finished, never when it started
+ * running, so a scan that failed, was cancelled or was stopped may never have
+ * run: that step is unrecorded, not done.
+ */
+export const STEP_STATES = Object.freeze(['done', 'current', 'next', 'unrecorded'] as const);
+export type StepState = (typeof STEP_STATES)[number];
+export interface ScanStep {
+  readonly label: string;
+  readonly state: StepState;
+}
+const step = (label: string, state: StepState): ScanStep => Object.freeze({ label, state });
+const RESULT = 'Result';
+export function scanSteps(state: ScanState): readonly ScanStep[] {
+  if (state === 'queued') return [step('Queued', 'current'), step('Running', 'next'), step(RESULT, 'next')];
+  if (state === 'running') return [step('Queued', 'done'), step('Running', 'current'), step(RESULT, 'next')];
+  if (state === 'succeeded') return [step('Queued', 'done'), step('Running', 'done'), step(stateLabel(state), 'current')];
+  return [step('Queued', 'done'), step('Running', 'unrecorded'), step(stateLabel(state), 'current')];
+}
+
+/* How much of a whole a part is, from 0 to 1, for a meter drawn beside its numbers; null when there is no whole to draw. */
+export const meterOf = (part: number, whole: number): number | null => (whole > 0 ? Math.min(Math.max(part, 0) / whole, 1) : null);
+
+const MS_PER_SECOND = 1_000;
+const SECONDS_PER_MINUTE = 60;
+const MINUTES_PER_HOUR = 60;
+const SECONDS_PER_HOUR = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
+/* "3 min" rather than "3 min 0 s". */
+const andThen = (whole: string, part: number, unit: string): string => (part > 0 ? `${whole} ${part} ${unit}` : whole);
+
+/*
+ * How long from one instant to another, in words: null while there is no second instant, or when either cannot be read
+ * or the second is before the first.
+ */
+export function elapsedText(from: string, to: string | null): string | null {
+  if (to === null) return null;
+  const ms = Date.parse(to) - Date.parse(from);
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  const seconds = Math.floor(ms / MS_PER_SECOND);
+  if (seconds < 1) return 'under a second';
+  if (seconds < SECONDS_PER_MINUTE) return `${seconds} s`;
+  if (seconds < SECONDS_PER_HOUR) return andThen(`${Math.floor(seconds / SECONDS_PER_MINUTE)} min`, seconds % SECONDS_PER_MINUTE, 's');
+  return andThen(`${Math.floor(seconds / SECONDS_PER_HOUR)} h`, Math.floor((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE), 'min');
+}
+
 const COMPLETE_LOOK: Look = Object.freeze({ tone: 'good', glyph: 'check' });
 const INCOMPLETE_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 /* Coverage is good only when every eligible file was read; anything less needs a look. */
@@ -415,7 +463,9 @@ export function coverageStatement(coverage: Coverage): CoverageStatement {
   const truncated = 'GitHub cut the file listing short, so files that were never listed were not analysed.';
   const held = coverage.limits.includes('findings_truncated');
   /* Where each headline stands below, so a fact said as the headline is not said again under it. */
-  const [NOT_FOLLOWED_AT, TRUNCATED_AT, HELD_AT] = [1, 2, 3] as const;
+  const NOT_FOLLOWED_AT = 1;
+  const TRUNCATED_AT = NOT_FOLLOWED_AT + 1;
+  const HELD_AT = TRUNCATED_AT + 1;
   const headlines: readonly (readonly [boolean, string])[] = [
     [missed > 0, `Incomplete: ${files(missed)} ${was(missed)} not analysed${reasons.length ? ` because ${joined(reasons)}` : ''}.`],
     [notFollowed !== null, `Incomplete: ${notFollowed ?? ''}`],

@@ -10,6 +10,9 @@
  *   - motion is opt-in: every transition and animation stands inside the one
  *     (prefers-reduced-motion:no-preference) block at the end of the file,
  *     none repeats forever, and each animation names keyframes the file holds;
+ *   - every rule in that block also waits for the product's own motion switch
+ *     not to be off (data-motion="off" on the root), so turning motion off in
+ *     the product stills the workspace as the system's preference does;
  *   - every duration and easing is one of the design system's, never a time or
  *     a curve written into the rule;
  *   - hue is the tokens': every colour the file writes out is a grey;
@@ -79,6 +82,8 @@ check('the readers are right before anything is read with them', () => {
   assert.ok(CURVE.test('ease-in-out') && CURVE.test('cubic-bezier(0,0,1,1)') && !CURVE.test(withoutVars('box-shadow var(--duration-fast) var(--ease)')));
   assert.equal(squash(withoutVars('calc(var(--duration-slow) * 4)')), 'calc(*4)');
   assert.ok(optedIn({ within: ['media (prefers-reduced-motion: no-preference)'] }) && !optedIn({ within: ['media (prefers-reduced-motion:reduce)'] }));
+  assert.ok(inKeyframes({ within: ['keyframes ws-rise', 'media (prefers-reduced-motion:no-preference)'] }) && !inKeyframes({ within: ['media (prefers-reduced-motion:no-preference)'] }));
+  assert.ok(`${MOTION_ON}.ws-btn`.startsWith(MOTION_ON) && !'.ws-btn'.startsWith(MOTION_ON) && !':root .ws-btn'.startsWith(MOTION_ON));
 });
 
 check('everything that moves waits for a reader who has not asked for less motion', () => {
@@ -88,6 +93,18 @@ check('everything that moves waits for a reader who has not asked for less motio
   assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
   /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
   assert.ok(WORKSPACE.nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+});
+
+/* A rule that waits for the product's motion switch not to be off. Example: ':root:not([data-motion="off"]) .ws-btn'; not '.ws-btn'. */
+const MOTION_ON = ':root:not([data-motion="off"]) ';
+const inKeyframes = rule => rule.within.some(at => /^keyframes\s/i.test(at));
+check('nothing moves once the product\'s own motion switch is off', () => {
+  const unswitched = moving.flatMap(one => one.decl.parent.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)).map(selector => `${selector} { ${one.prop}: ${one.value} }`));
+  assert.deepEqual(unswitched, [], 'a transition or an animation plays when the product\'s own motion switch is off');
+  const block = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE) && !inKeyframes(rule));
+  assert.ok(block.length > 0, 'the no-preference block holds no rule, so this check holds nothing');
+  const loose = block.flatMap(rule => rule.selectors.map(tidy).filter(selector => !selector.startsWith(MOTION_ON)));
+  assert.deepEqual(loose, [], 'a rule in the no-preference block applies whatever the product\'s motion switch says');
 });
 
 check('nothing moves forever, and every animation names keyframes the file holds', () => {

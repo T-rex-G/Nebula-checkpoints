@@ -357,6 +357,9 @@ async function main() {
     await first.page.goto('/workspace/security/code');
     await first.page.getByRole('button', { name: 'Start a scan' }).click();
     await first.page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/alpha' }).waitFor();
+    /* While the scan is still going its chip may pulse: three times at most, never forever. */
+    const pulses = await first.page.evaluate(() => document.getAnimations().filter(one => one.animationName === 'ws-live').map(one => one.effect.getComputedTiming().iterations));
+    assert(pulses.every(count => count === 3), `the live chip pulses three times and stops: ${JSON.stringify(pulses)}`);
     await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
     await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
     const shown = await first.page.locator('#wsMain').innerText();
@@ -371,6 +374,17 @@ async function main() {
     const coverageChip = first.page.locator('section[aria-labelledby="wsCoverageTitle"] .ws-chip[data-tone]');
     assert(/^(Complete|Incomplete)$/.test((await coverageChip.innerText()).trim()), `the coverage chip says whether coverage is complete: ${await coverageChip.innerText()}`);
     assert.equal(await coverageChip.locator('svg').count(), 1, 'the coverage chip has its glyph');
+    /* Where the scan stands, in steps: at its result, said as Finished; how long from request to finish; how much was read, its numbers beside a meter. */
+    const steps = await first.page.evaluate(() => ({
+      current: [...document.querySelectorAll('.ws-steps [aria-current="step"]')].map(one => one.textContent.trim()),
+      states: [...document.querySelectorAll('.ws-steps .ws-step')].map(one => one.dataset.state),
+      meters: document.querySelectorAll('.ws-meter').length,
+      hidden: [...document.querySelectorAll('.ws-meter')].every(one => one.getAttribute('aria-hidden') === 'true')
+    }));
+    assert.deepEqual(steps.current, ['Finished'], `the scan is at its result, said as Finished: ${JSON.stringify(steps)}`);
+    assert.deepEqual(steps.states, ['done', 'done', 'current'], `a finished scan was queued and ran: ${JSON.stringify(steps)}`);
+    assert(steps.meters >= 1 && steps.hidden, `coverage has a meter, hidden beside its numbers: ${JSON.stringify(steps)}`);
+    assert(/Request to finish/i.test(shown) && /Eligible files read\s*\d+ of \d+/i.test(shown), `the scan's time and what it read are said in numbers:\n${shown}`);
     await accessible(first.page, 'Code Security');
     await shoot(first.page, 'code-security');
     const overview = await ask('/api/assets/v1/overview', { cookie: owner.cookie });

@@ -13,12 +13,15 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import {
+  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, loaded, succeeded, useOverview, useSend
+} from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
-  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, ineligibleLine, groupFindings, isActive, locationOf, nextPoll, readScanDetail, readScans,
-  readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scansPath, settles, shortCommit, shortDigest, stateLabel, stateSentence, verdictLabel
+  SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
+  readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
+  stateLabel, stateSentence, verdictLabel
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -36,7 +39,7 @@ function Commit({ commit }: { readonly commit: string | null }): ReactElement {
   if (!commit) return <>Not fixed yet</>;
   return (
     <details className="ws-commit">
-      <summary><span className="ws-mono">{shortCommit(commit)}</span><span className="ws-sr">, show the full commit</span></summary>
+      <summary><span className="ws-mono ws-id">{shortCommit(commit)}</span><span className="ws-sr">, show the full commit</span></summary>
       <code className="ws-mono">{commit}</code>
     </details>
   );
@@ -58,6 +61,30 @@ function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   );
 }
 
+/*
+ * Where a scan stands, as three steps: done, the one it is at, what is still to come, and what was never recorded. The
+ * steps keep their places as the state moves, so a step's change of state eases in place.
+ */
+function ScanSteps({ state }: { readonly state: ScanState }): ReactElement {
+  const steps = scanSteps(state);
+  const look = scanLook(state);
+  const ended = !isActive(state);
+  return (
+    <ol className="ws-steps" aria-label="Scan progress">
+      {steps.map((one, at) => {
+        const result = ended && at === steps.length - 1;
+        /* Keyed by its place in the three, so the same step stays as its state changes. */
+        return (
+          <li key={at} className="ws-step" data-state={one.state} data-tone={result ? look.tone : undefined} aria-current={one.state === 'current' ? 'step' : undefined}>
+            {result ? <ToneIcon glyph={look.glyph} /> : <span className="ws-step-dot" aria-hidden="true" />}
+            <span className="ws-step-label">{one.label}{one.state === 'unrecorded' ? <span className="ws-sr">, not recorded</span> : null}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function ScanView({ detail, cancelling, cancelError, onCancel }: {
   readonly detail: ScanDetail; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
 }): ReactElement {
@@ -66,29 +93,37 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
   const why = scanReasonText(scan.reason);
   const statement = coverage ? coverageStatement(coverage) : null;
   const groups = groupFindings(findings);
+  const took = elapsedText(scan.requestedAt, scan.finishedAt);
+  const unrecorded = scanSteps(scan.state).some(one => one.state === 'unrecorded');
   return (
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
-          <StatusChip look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusChip>
+          {/* Keyed by the scan and its state, so the live chip's few pulses play again only when either changes. */}
+          <StatusChip key={`${scan.scanId}/${scan.state}`} look={scanLook(scan.state)} live={isActive(scan.state)}>{stateLabel(scan.state)}</StatusChip>
         </div>
+        <ScanSteps state={scan.state} />
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
           <Stat label="Requested"><When at={scan.requestedAt} /></Stat>
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
+          {/* From the request, not from the start: the time in the queue is in it, and when the scan started is not recorded. */}
+          {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
           {broker ? (
             <Stat label="Ruleset">
               <details className="ws-commit">
-                <summary><span className="ws-mono">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
+                <summary><span className="ws-mono ws-id">{shortDigest(broker.rulesetDigest)}</span><span className="ws-sr">, show the full ruleset digest</span></summary>
                 <code className="ws-mono">{broker.rulesetDigest}</code>
               </details>
             </Stat>
           ) : null}
         </dl>
-        {scan.state !== 'succeeded' || why ? <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}</p> : null}
+        {scan.state !== 'succeeded' || why ? (
+          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{unrecorded ? ' Whether it started running is not recorded.' : ''}</p>
+        ) : null}
         {isActive(scan.state) ? (
           <>
             <p className="ws-text ws-muted">This page asks about the scan again every two seconds while it is open.</p>
@@ -107,6 +142,13 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
             <StatusChip look={coverageLook(statement.complete)}>{statement.complete ? 'Complete' : 'Incomplete'}</StatusChip>
           </div>
           <p className="ws-text">{statement.headline}</p>
+          {coverage ? (
+            <dl className="ws-stats">
+              <Stat label="Eligible files read">{coverage.read} of {coverage.eligible}<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></Stat>
+              <Stat label="Files in the tree">{coverage.filesInTree}</Stat>
+              <Stat label="Could not be read">{coverage.unreadable}</Stat>
+            </dl>
+          ) : null}
           <h3 className="ws-subtitle">As the scanner reports</h3>
           <ul className="ws-list">
             {statement.details.map(line => <li key={line}>{line}</li>)}
@@ -117,10 +159,13 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
               <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record above, not each class.</p>
               <table className="ws-table ws-table-narrow">
                 <caption className="ws-sr">Files of each class in the tree and how many the scanner says it was given, as the scanner counts them</caption>
-                <thead><tr><th scope="col">Class</th><th scope="col">In the tree</th><th scope="col">Released</th></tr></thead>
+                <thead><tr><th scope="col">Class</th><th scope="col" className="ws-num">In the tree</th><th scope="col" className="ws-num">Released</th></tr></thead>
                 <tbody>
                   {coverage.classes.map(one => (
-                    <tr key={one.name}><th scope="row">{classLabel(one.name)}</th><td>{one.inTree}</td><td>{one.released}</td></tr>
+                    <tr key={one.name}>
+                      <th scope="row">{classLabel(one.name)}</th><td className="ws-num">{one.inTree}</td>
+                      <td className="ws-num">{one.released}<Meter ratio={meterOf(one.released, one.inTree)} /></td>
+                    </tr>
                   ))}
                 </tbody>
               </table>

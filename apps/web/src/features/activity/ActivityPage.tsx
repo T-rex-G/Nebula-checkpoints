@@ -24,9 +24,12 @@ const DECISION_SHAPES: Readonly<Record<Decision, string>> = Object.freeze({
   record: 'M4 8h8'
 });
 
+/* The status tone each decision's shape is drawn in; its word stays in ink. */
+const DECISION_TONES: Readonly<Record<Decision, 'good' | 'critical' | 'info'>> = Object.freeze({ allow: 'good', deny: 'critical', record: 'info' });
+
 function DecisionMark({ decision }: { readonly decision: Decision }): ReactElement {
   return (
-    <span className={`ws-sev ws-act-${decision}`}>
+    <span className="ws-sev" data-tone={DECISION_TONES[decision]}>
       <svg className="ws-sev-icon ws-act-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={DECISION_SHAPES[decision]} /></svg>
       {decisionLabel(decision)}
     </span>

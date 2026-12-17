@@ -1,0 +1,144 @@
+'use strict';
+
+/*
+ * The workspace's stylesheet, asked directly (apps/web/src/styles/workspace.css).
+ *
+ * The signed-in workspace is monochrome and still unless something real
+ * happens. The page's own stylesheet has a backstop for motion; this one has
+ * its rules written so it needs none, and what is held here keeps them so:
+ *
+ *   - motion is opt-in: every transition and animation stands inside the one
+ *     (prefers-reduced-motion:no-preference) block at the end of the file,
+ *     none repeats forever, and each animation names keyframes the file holds;
+ *   - every duration and easing is one of the design system's, never a time or
+ *     a curve written into the rule;
+ *   - hue is the tokens': every colour the file writes out is a grey;
+ *   - every custom property it reads is declared, in the tokens or in the file;
+ *   - no selector is written twice at the top level, so a later rule cannot
+ *     quietly undo an earlier one;
+ *   - the keyboard's ring reaches everything in the workspace, and a selected
+ *     or current row is ringed in the control edge, which holds 3:1.
+ */
+
+const assert = require('node:assert/strict');
+const { sheet, rules, declarations, keyframes, varCalls, literals } = require('./helpers/stylesheet');
+
+const checks = [];
+const check = (name, run) => checks.push([name, run]);
+/* Media conditions compared as written, whatever their spacing. */
+const squash = text => text.replace(/\s+/g, '');
+/* Selectors compared with their spacing collapsed, not removed: a space is a combinator. */
+const tidy = text => text.replace(/\s+/g, ' ').trim();
+const isGrey = colour => colour[0] === colour[1] && colour[1] === colour[2];
+const said = one => `${tidy(one.selector)} { ${one.prop}: ${one.value} }`;
+
+const WORKSPACE = sheet('workspace.css');
+const every = declarations(WORKSPACE);
+const topRules = rules(WORKSPACE).filter(rule => !rule.within.length);
+
+/* A declaration that moves something, by shorthand or longhand. Example: transition, animation-name, transition-duration. */
+const MOVES = /^(transition|animation)(-|$)/i;
+const moving = every.filter(one => MOVES.test(one.prop) && one.value.trim().toLowerCase() !== 'none');
+const NO_PREFERENCE = 'media(prefers-reduced-motion:no-preference)';
+const optedIn = one => one.within.some(at => squash(at).toLowerCase() === NO_PREFERENCE);
+
+/* A value with each call to a function taken out, innermost first. Example: "calc(var(--duration-slow) * 4) ease" reads "  ease". */
+const CALL = /[a-z-]*\([^()]*\)/gi;
+const withoutCalls = value => { const next = value.replace(CALL, ' '); return next === value ? value : withoutCalls(next); };
+/* The same, for var() alone. Example: "calc(var(--a,var(--b)) * 2)" reads "calc(  * 2)". */
+const VAR_CALL = /var\([^()]*\)/gi;
+const withoutVars = value => { const next = value.replace(VAR_CALL, ' '); return next === value ? value : withoutVars(next); };
+/* Layers of a value, split at the commas that are not inside a call. Example: "a var(--x, y), b" reads ["a var(--x, y)", " b"]. */
+const layers = value => value.split(/,(?![^()]*\))/);
+
+/* What the animation shorthand may say beside its name. */
+const ANIMATION_WORDS = new Set(['none', 'normal', 'reverse', 'alternate', 'alternate-reverse', 'forwards', 'backwards', 'both', 'running', 'paused',
+  'infinite', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear', 'step-start', 'step-end', 'initial', 'inherit', 'unset']);
+/* A count or a time. Example: "3", ".2s", "120ms". */
+const FIGURE = /^\d*\.?\d+(m?s)?$/i;
+/* The keyframes each animation declaration names. */
+const animationNames = (prop, value) => {
+  if (prop === 'animation-name') return layers(value).map(name => name.trim()).filter(name => name && name !== 'none');
+  if (prop !== 'animation') return [];
+  return layers(value).flatMap(layer => withoutCalls(layer).split(/\s+/).filter(word => word && !ANIMATION_WORDS.has(word.toLowerCase()) && !FIGURE.test(word)));
+};
+
+/* A time written out. Example: ".2s", "120ms", "0s"; not the 3 of an iteration count. */
+const TIME = /(?<![\w-])\d*\.?\d+m?s\b/i;
+/* A curve written out. Example: "ease-in-out", "linear", "cubic-bezier(", "steps(". */
+const CURVE = /(?<![\w-])(ease(-in|-out|-in-out)?|linear|step-start|step-end)(?![\w-])|(cubic-bezier|steps|linear)\(/i;
+/* A timing token. Example: --duration-fast, --ease, --ease-settle. */
+const TIMING_TOKEN = /^--(duration-|ease(-|$))/;
+
+check('the readers are right before anything is read with them', () => {
+  assert.deepEqual(animationNames('animation', 'ws-live calc(var(--duration-slow) * 4) ease-in-out 3'), ['ws-live']);
+  assert.deepEqual(animationNames('animation', 'ws-rise var(--duration-base) var(--ease) both, ws-fade .2s'), ['ws-rise', 'ws-fade']);
+  assert.deepEqual(animationNames('animation-name', 'ws-a, none'), ['ws-a']);
+  assert.deepEqual(animationNames('transition', 'color var(--duration-fast) var(--ease)'), []);
+  assert.ok(TIME.test('opacity .2s') && TIME.test('opacity 120ms') && !TIME.test('ws-live  3') && !TIME.test('flex-grow'));
+  assert.ok(CURVE.test('ease-in-out') && CURVE.test('cubic-bezier(0,0,1,1)') && !CURVE.test(withoutVars('box-shadow var(--duration-fast) var(--ease)')));
+  assert.equal(squash(withoutVars('calc(var(--duration-slow) * 4)')), 'calc(*4)');
+  assert.ok(optedIn({ within: ['media (prefers-reduced-motion: no-preference)'] }) && !optedIn({ within: ['media (prefers-reduced-motion:reduce)'] }));
+});
+
+check('everything that moves waits for a reader who has not asked for less motion', () => {
+  assert.ok(moving.length > 0, 'the workspace moves nothing at all, so this check holds nothing');
+  assert.deepEqual(moving.filter(one => !optedIn(one)).map(said), [], 'a transition or an animation plays for a reader who asked for reduced motion');
+  const blocks = WORKSPACE.nodes.filter(node => node.type === 'atrule' && squash(`${node.name}${node.params}`).toLowerCase() === NO_PREFERENCE);
+  assert.equal(blocks.length, 1, 'the motion is not in one no-preference block');
+  /* Compared as a yes or no: a failed comparison of two nodes would print the whole tree. */
+  assert.ok(WORKSPACE.nodes.filter(node => node.type !== 'comment').at(-1) === blocks[0], 'the no-preference block is not the end of the file');
+});
+
+check('nothing moves forever, and every animation names keyframes the file holds', () => {
+  /* Example: "animation: ws-live 1s infinite". */
+  assert.deepEqual(every.filter(one => /\binfinite\b/i.test(one.value)).map(said), [], 'something repeats for as long as the page is open');
+  const unnamed = every.flatMap(one => animationNames(one.prop.toLowerCase(), one.value).filter(name => !keyframes(name, WORKSPACE)).map(name => `${said(one)} names ${name}`));
+  assert.deepEqual(unnamed, [], 'an animation names keyframes the file does not hold');
+});
+
+check('every duration and easing is the design system\'s', () => {
+  const written = moving.filter(one => TIME.test(withoutVars(one.value)) || CURVE.test(withoutVars(one.value))).map(said);
+  assert.deepEqual(written, [], 'a time or a curve is written into a rule rather than read from the tokens');
+  const other = moving.flatMap(one => varCalls(one.value).filter(call => !TIMING_TOKEN.test(call.name)).map(call => `${said(one)} reads ${call.name}`));
+  assert.deepEqual(other, [], 'a transition or an animation reads a custom property that is not a duration or an easing');
+});
+
+check('every colour the file writes out is a grey: a hue is a token, kept for a meaning', () => {
+  const tinted = every.flatMap(one => literals(one.value).filter(found => !isGrey(found.colour)).map(found => `${said(one)}: ${found.text}`));
+  assert.deepEqual(tinted, []);
+});
+
+check('every custom property the file reads is declared, in the tokens or in the file', () => {
+  const declared = new Set([...declarations(sheet('tokens.css')), ...every].map(one => one.prop).filter(prop => prop.startsWith('--')));
+  assert.ok(declared.has('--tone') && declared.has('--ws-ground'), 'the file declares neither its tone nor its ground');
+  const unknown = every.flatMap(one => varCalls(one.value).filter(call => !declared.has(call.name)).map(call => `${said(one)} reads ${call.name}`));
+  assert.deepEqual(unknown, []);
+});
+
+check('no selector is written twice at the top level', () => {
+  const seen = new Map();
+  topRules.forEach(rule => {
+    const key = rule.selectors.map(tidy).sort().join(', ');
+    seen.set(key, (seen.get(key) || 0) + 1);
+  });
+  assert.deepEqual([...seen].filter(([, count]) => count > 1).map(([key]) => key), [], 'a later rule for the same selector can quietly undo an earlier one');
+});
+
+check('the keyboard\'s ring reaches the whole workspace, and a selected or current row is ringed in the control edge', () => {
+  const ring = topRules.find(rule => rule.selectors.map(tidy).includes('.ws :focus-visible'));
+  assert.ok(ring && /var\(--focus-ring\)/.test(ring.decl.outline || ''), 'no ring is drawn for whatever takes focus in the workspace');
+  const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-nav-link[aria-current="page"]'];
+  SELECTED.forEach(selector => {
+    const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));
+    assert.ok(own.some(rule => /var\(--border-control\)/.test(rule.decl['box-shadow'] || '')), `${selector} is not ringed in the control edge`);
+    assert.ok(own.every(rule => !Object.values(rule.decl).some(value => /--border-strong/.test(value))), `${selector} is edged in --border-strong, which is too faint to mark a state`);
+  });
+});
+
+process.exitCode = 1;
+checks.forEach(([name, run]) => {
+  try { run(); } catch (error) { console.error(`FAIL ${name}`); throw error; }
+});
+console.log(`workspace style tests passed (${checks.length} checks)`);
+process.exitCode = 0;

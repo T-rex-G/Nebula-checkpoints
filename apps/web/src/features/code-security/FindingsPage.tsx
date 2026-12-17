@@ -48,7 +48,7 @@ const SEVERITY_SHAPES: Readonly<Record<Severity, string>> = Object.freeze({
 /* The shape and tint with the severity's word, or with what is beside it when the word is already said (a count under its label). */
 export function SeverityMark({ severity, children }: { readonly severity: Severity; readonly children?: ReactNode }): ReactElement {
   return (
-    <span className={`ws-sev ws-sev-${severity}`}>
+    <span className="ws-sev" data-tone={severity}>
       <svg className="ws-sev-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SEVERITY_SHAPES[severity]} /></svg>
       {children ?? severityLabel(severity)}
     </span>
@@ -317,7 +317,7 @@ function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked
   const status = statusOf(finding);
   return (
     <li>
-      <button type="button" className={`ws-row-button ws-finding-row ws-finding-${finding.severity}`} aria-pressed={selected} onClick={onSelect}>
+      <button type="button" className="ws-row-button ws-finding-row" data-tone={finding.severity} aria-pressed={selected} onClick={onSelect}>
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />
           <span className="ws-row-title">{finding.title}</span>

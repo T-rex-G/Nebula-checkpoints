@@ -32,7 +32,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
-const { sheet, rules, declarations, varCalls } = require('./helpers/stylesheet');
+const { sheet, rules, declarations, varCalls, literals } = require('./helpers/stylesheet');
 
 const checks = [];
 const check = (name, run) => checks.push([name, run]);
@@ -255,19 +255,6 @@ check('where glass cannot be drawn or is not wanted, it is the solid overlay', (
 });
 
 /* ---- Hue is the tokens' -------------------------------------------------------------------------- */
-
-/* Every colour written out in a text: #rgb, #rrggbb(aa), rgb() and rgba(). */
-function literals(text) {
-  const found = [];
-  /* An image written into a rule as a data URI spells its # as %23. */
-  for (const match of String(text).replace(/%23/g, '#').matchAll(/#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![0-9a-z_-])|rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/gi)) {
-    if (match[1]) {
-      const hex = match[1].length <= 4 ? match[1].slice(0, 3).split('').map(c => c + c).join('') : match[1].slice(0, 6);
-      found.push({ text: match[0], colour: [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16)) });
-    } else found.push({ text: `${match[0]})`, colour: [Number(match[2]), Number(match[3]), Number(match[4])] });
-  }
-  return found;
-}
 
 check('the reading of a written colour is right before anything is read with it', () => {
   assert.deepEqual(literals('a #FFF b #0a0B0c c rgba(1, 2,3,.5) d rgb(9,9,9) e #12345678').map(found => found.colour), [[255, 255, 255], [10, 11, 12], [1, 2, 3], [9, 9, 9], [18, 52, 86]]);

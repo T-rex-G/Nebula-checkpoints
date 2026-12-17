@@ -48,7 +48,7 @@ function ScanBadge({ state }: { readonly state: ScanState }): ReactElement {
 
 function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
   return (
-    <li className={`ws-finding ws-finding-${finding.severity}`}>
+    <li className="ws-finding" data-tone={finding.severity}>
       <p className="ws-row-title">{finding.title}</p>
       <p className="ws-row-meta">
         <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
@@ -123,7 +123,7 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
             <>
               <h3 className="ws-subtitle">By class of file, as the scanner counts</h3>
               <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record above, not each class.</p>
-              <table className="ws-table">
+              <table className="ws-table ws-table-narrow">
                 <caption className="ws-sr">Files of each class in the tree and how many the scanner says it was given, as the scanner counts them</caption>
                 <thead><tr><th scope="col">Class</th><th scope="col">In the tree</th><th scope="col">Released</th></tr></thead>
                 <tbody>

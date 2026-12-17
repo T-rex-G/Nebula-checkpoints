@@ -100,7 +100,94 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-btn-secondary{background:transparent;color:var(--text-primary);border:1px solid var(--border-control)}
 .ws-btn-secondary:hover,.ws-menu:hover{background:var(--surface-hover);border-color:var(--border-strong)}
 
-.ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible{
+/* -- Assets, Integrations and Code Security ---------------------------------------- */
+/* Read, not shown: the live region an outcome is said in; the same words are shown beside it. */
+.ws-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ws-notice{margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--border-default);border-left:2px solid var(--ink);
+  border-radius:var(--radius-sm);background:var(--surface-wash);font-size:var(--font-size-sm);max-width:44rem}
+
+/* Settings-style sections: what a section is for beside what it holds, a hairline between sections, no card. */
+.ws-sections{display:grid}
+.ws-section{display:grid;gap:var(--space-3) var(--space-8);padding:var(--space-6) 0;border-top:1px solid var(--border-default)}
+.ws-sections>.ws-section:first-child{padding-top:var(--space-2);border-top:0}
+@media (min-width:880px){.ws-section{grid-template-columns:13rem minmax(0,1fr)}}
+.ws-section-head{display:grid;gap:var(--space-1);align-content:start}
+.ws-section-title{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
+.ws-section-text{margin:0;font-size:var(--font-size-sm);color:var(--text-secondary);max-width:36rem}
+.ws-section-body{display:grid;gap:var(--space-4);min-width:0;align-content:start}
+/* A full-width block: its heading above what it holds, ruled off from the one before. */
+.ws-block{display:grid;gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
+.ws-block-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
+.ws-block-head .ws-row-meta{flex-basis:100%}
+.ws-toolbar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3) var(--space-4)}
+.ws-toolbar .ws-text{flex:1 1 20rem}
+.ws-toolbar .ws-field{flex:1 1 16rem}
+
+/* State in one word, by weight rather than colour: quiet when all is well, stronger when it needs a look, ink when it is grave. */
+.ws-badge{display:inline-flex;align-items:center;gap:6px;padding:0 var(--space-2);min-height:22px;border:1px solid var(--border-default);
+  border-radius:var(--radius-full);font-size:var(--font-size-xs);line-height:1;color:var(--text-secondary);white-space:nowrap}
+.ws-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.45}
+.ws-badge-strong{color:var(--text-primary);border-color:var(--border-strong);font-weight:var(--font-weight-medium)}
+.ws-badge-strong::before{opacity:1}
+.ws-badge-ink{color:var(--ink-contrast);background:var(--ink);border-color:var(--ink);font-weight:var(--font-weight-medium)}
+.ws-badge-ink::before{background:var(--ink-contrast);opacity:1}
+
+/* A compact table: hairline rows, the action at the row's end. Two columns, so it fits a phone without scrolling. */
+.ws-table{width:100%;border-collapse:collapse;font-size:var(--font-size-sm)}
+.ws-table th{padding:var(--space-2) 0;text-align:left;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary);
+  border-bottom:1px solid var(--border-default)}
+.ws-table td{padding:var(--space-3) 0;border-top:1px solid var(--border-subtle);vertical-align:middle}
+.ws-table tbody tr:first-child td{border-top:0}
+.ws-table td+td,.ws-table th+th{padding-left:var(--space-4)}
+.ws-table .ws-cell-end{text-align:right;white-space:nowrap}
+.ws-cell-stack{display:grid;gap:2px;min-width:0}
+.ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
+
+/* Facts in one strip, ruled apart rather than boxed. */
+.ws-stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:var(--space-3) 0;
+  border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);padding:var(--space-3) 0}
+.ws-stat{display:grid;gap:2px;padding:0 var(--space-4);border-left:1px solid var(--border-subtle);min-width:0}
+.ws-stat:first-child{padding-left:0;border-left:0}
+.ws-stat dt{font-size:var(--font-size-xs);color:var(--text-tertiary)}
+.ws-stat dd{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+@media (max-width:639.98px){.ws-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}.ws-stat{padding:0;border-left:0}}
+
+/* A finding: a rule at its edge by severity, its words beside it. */
+.ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle);
+  box-shadow:inset 2px 0 0 var(--border-control)}
+.ws-finding-critical{box-shadow:inset 3px 0 0 var(--ink)}
+.ws-finding-serious{box-shadow:inset 2px 0 0 var(--border-strong)}
+.ws-scan-row{display:grid;gap:2px var(--space-4)}
+@media (min-width:640px){.ws-scan-row{grid-template-columns:8rem minmax(0,1fr) 6rem 6rem;align-items:center}}
+.ws-error{font-weight:var(--font-weight-medium)}
+.ws-summary{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-medium)}
+.ws-subtitle{margin:0;font-size:var(--font-size-md);font-weight:var(--font-weight-semibold);overflow-wrap:anywhere}
+.ws-group{display:grid;gap:var(--space-2)}
+.ws-rows{margin:0;padding:0;list-style:none;display:grid}
+.ws-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);
+  padding:var(--space-3) 0;border-top:1px solid var(--border-subtle)}
+.ws-row-main{display:grid;gap:2px;min-width:0;flex:1 1 16rem}
+.ws-row-title{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+.ws-row-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-secondary);overflow-wrap:anywhere}
+.ws-row-button{appearance:none;display:grid;gap:2px;width:100%;margin:var(--space-1) 0;padding:var(--space-2) var(--space-3);text-align:left;
+  background:transparent;color:var(--text-primary);font:inherit;border:1px solid transparent;border-radius:var(--radius-md);cursor:pointer}
+.ws-row-button:hover{background:var(--surface-hover)}
+.ws-row-button[aria-current="true"]{background:var(--surface-selected);border-color:var(--border-strong)}
+.ws-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-1);font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem}
+.ws-field{display:grid;gap:var(--space-1);max-width:28rem}
+.ws-select{appearance:auto;min-height:40px;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
+  background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
+.ws-commit summary{cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs)}
+.ws-commit code{display:block;margin-top:var(--space-1);overflow-wrap:anywhere;font-size:var(--font-size-xs)}
+.ws-btn:disabled{cursor:default;opacity:.6}
+.ws-dialog{width:min(30rem,calc(100% - 2 * var(--space-4)));padding:var(--space-5);color:var(--text-primary);background:var(--surface-overlay);
+  border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-overlay)}
+.ws-dialog[open]{display:grid;gap:var(--space-4)}
+.ws-dialog::backdrop{background:var(--surface-scrim)}
+.ws-dialog-body{display:grid;gap:var(--space-3)}
+
+.ws-btn:focus-visible,.ws-menu:focus-visible,.ws-brand:focus-visible,.ws-nav-link:focus-visible,.ws-link:focus-visible,.ws-skip:focus-visible,
+.ws-row-button:focus-visible,.ws-select:focus-visible,.ws-commit summary:focus-visible{
   outline:2px solid var(--focus-ring);outline-offset:2px;box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
 @media (prefers-reduced-motion:reduce){.ws-btn{transition:none}}

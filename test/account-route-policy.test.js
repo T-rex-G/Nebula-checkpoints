@@ -54,14 +54,21 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
   assert.deepEqual(totality(inventory, repeated).twice, [key(ACCOUNT_ROUTE_TABLE[0])], 'a route decided twice is caught');
 }
 
-/* What the table allows is the account's own surface and what any page reads; nothing behind a GitHub session. */
+/*
+ * What the table allows is the account's own surface, what any page reads, and the routes bridged to the native control
+ * plane, which decides them itself (NX-4, NX-5); nothing behind a GitHub session.
+ */
 {
   const allowed = ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'allow').map(key).sort();
   assert.deepEqual(allowed, [
-    'DELETE /api/account/session', 'GET /api/account', 'GET /api/account/keys', 'GET /api/alpha/status', 'GET /api/capabilities', 'GET /api/config',
+    'DELETE /api/account/session', 'GET /api/account', 'GET /api/account/keys', 'GET /api/alpha/status',
+    'GET /api/assets/v1/connections/github/callback', 'GET /api/assets/v1/connections/github/setup', 'GET /api/assets/v1/overview',
+    'GET /api/capabilities', 'GET /api/code-security/v1/scans', 'GET /api/code-security/v1/scans/:scanId', 'GET /api/config',
     'GET /api/oauth/callback', 'GET /api/version', 'GET /api/workspaces/:workspaceId', 'GET /api/workspaces/current',
     'GET /api/workspaces/current/contract', 'POST /api/account/session',
-    'POST /api/alpha/end'
+    'POST /api/alpha/end', 'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/connections/:connectionId/verify',
+    'POST /api/assets/v1/connections/github/start', 'POST /api/assets/v1/repositories/:assetId/deselect',
+    'POST /api/assets/v1/repositories/:assetId/select', 'POST /api/code-security/v1/scans', 'POST /api/code-security/v1/scans/:scanId/cancel'
   ]);
   const guarded = new Map(inventory.map(route => [key(route), route.guards]));
   for (const rule of ACCOUNT_ROUTE_TABLE.filter(one => one.decision === 'allow')) {

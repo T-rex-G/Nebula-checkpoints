@@ -1,0 +1,24 @@
+[package]
+name = "nv-github"
+version = "0.1.0"
+description = "The native GitHub App adapter (Genesis NX-4, ADR-112): the app's own token, scoped installation tokens, the user check, repository reads and webhook signatures, over rustls."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+form_urlencoded.workspace = true
+hmac.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

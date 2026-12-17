@@ -11,6 +11,10 @@
  *                     OAuth callback (it returns to the page saying sign-in is
  *                     unavailable and exchanges nothing) and alpha end (it only
  *                     clears a cookie). An allowed route still runs its guards.
+ *                     Also the connected-asset and code-security routes
+ *                     bridged to the native control plane (NX-4, NX-5),
+ *                     registered only where one is configured: the plane
+ *                     authenticates the session and makes its own refusals.
  *   provider-session  every route behind a GitHub session: 401 AUTH_REQUIRED,
  *                     as its guard answers; no GitHub session can exist here.
  *   github-sign-in    token sign-in: 403 LEGACY_SIGN_IN_CLOSED.
@@ -51,6 +55,18 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/workspaces/current', 'allow'],
   ['GET', '/api/workspaces/current/contract', 'allow'],
   ['GET', '/api/workspaces/:workspaceId', 'allow'],
+  ['GET', '/api/assets/v1/overview', 'allow'],
+  ['POST', '/api/assets/v1/connections/github/start', 'allow'],
+  ['GET', '/api/assets/v1/connections/github/setup', 'allow'],
+  ['GET', '/api/assets/v1/connections/github/callback', 'allow'],
+  ['POST', '/api/assets/v1/connections/:connectionId/verify', 'allow'],
+  ['POST', '/api/assets/v1/connections/:connectionId/disconnect', 'allow'],
+  ['POST', '/api/assets/v1/repositories/:assetId/select', 'allow'],
+  ['POST', '/api/assets/v1/repositories/:assetId/deselect', 'allow'],
+  ['GET', '/api/code-security/v1/scans', 'allow'],
+  ['POST', '/api/code-security/v1/scans', 'allow'],
+  ['GET', '/api/code-security/v1/scans/:scanId', 'allow'],
+  ['POST', '/api/code-security/v1/scans/:scanId/cancel', 'allow'],
   ['GET', '/api/config', 'allow'],
   ['GET', '/api/capabilities', 'allow'],
   ['GET', '/api/account/capabilities', 'provider-session'],

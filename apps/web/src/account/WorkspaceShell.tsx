@@ -16,7 +16,8 @@
  * in again or closes it; it is asked once, and a second refusal in a row is
  * reported rather than asked again. A contract of another version says the
  * page is out of date. Until a contract is read, no capability is shown as
- * available or not.
+ * available or not. Assets, Integrations and Code Security, once available,
+ * draw their own content (features/assets, features/code-security).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
@@ -29,11 +30,13 @@ import {
   NAVIGATION, NOT_ASSESSED, WORKSPACE_HOME, addressWhenOpen, capabilityOf, coverage, documentTitle, explanation, readContract, resolvePage, stateLabel
 } from './workspace-routes.ts';
 import type { WorkspacePage } from './workspace-routes.ts';
+import { AssetsPage, IntegrationsPage } from '../features/assets/AssetPages.tsx';
+import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx';
 
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
 export interface WorkspaceShellDeps {
-  readonly api: (method: 'GET', path: string) => Promise<ApiAnswer>;
+  readonly api: (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<ApiAnswer>;
   readonly signOut: () => void;
   /* The server refused the session: the account flow looks again, and signs the page in again or closes it. */
   readonly reauthenticate: () => void;
@@ -239,6 +242,10 @@ function PageBody({ target, standing, state, deps, onGo, retry }: {
   }
   if (target.capability === 'workspace.overview') return <Overview state={state} contract={contract} onGo={onGo} />;
   if (target.capability === 'account.session') return <AccountPage state={state} contract={contract} signOut={deps.signOut} />;
+  const link = (to: string, text: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link">{text}</PageLink>;
+  if (target.capability === 'management.integrations') return <IntegrationsPage deps={deps} />;
+  if (target.capability === 'workspace.assets') return <AssetsPage deps={deps} link={link} />;
+  if (target.capability === 'security.code') return <CodeSecurityPage deps={deps} link={link} />;
   return <p className="ws-text">{target.label} is available in this workspace, and this page cannot show it.</p>;
 }
 

@@ -1,0 +1,18 @@
+[package]
+name = "nv-github-sim"
+version = "0.1.0"
+description = "A deterministic, loopback-only GitHub simulator for NX-4/NX-5 local tests (Genesis, ADR-112). Development tool: never deployed, never talks to GitHub."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+nv-github.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

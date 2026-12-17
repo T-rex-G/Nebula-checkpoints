@@ -491,3 +491,198 @@ The owner's review of PR #90 added three items, all closed on the branch:
    - A4-L2: migrations still need the direct database host.
    - A6 and A7: TLS is still logged only.
    - G1b: not started.
+
+## 12. NX-4 and NX-5 checkpoint
+
+- **Base:** main `326276b6` (the PR #90 merge). **Branch:** `claude/laughing-galileo-a53zqr`, offered as one draft PR. Recorded 2026-12-16.
+- **Scope:** mission v1.1 §3–§7: a local, development-only vertical slice. No app is registered, no live GitHub or identity provider is called, nothing is deployed, and the TypeScript server stays the deployed authority. Live G2, G1b and production are owner gates (12.6).
+- **Not authority:** the ledger (`NX0_LEDGER.json`) is unchanged.
+
+### 12.1 What runs
+
+| Piece | Where | Decision |
+|---|---|---|
+| Connected-asset data (038) and scan jobs (039) | `db/migrations/038_asset_connections.sql`, `039_code_scans.sql` | ADR-112 §4, ADR-113 §2 |
+| GitHub adapter, simulator | `native/crates/nv-github`, `native/apps/nv-github-sim` | ADR-112 §2–3 |
+| Connection decisions and the scan judge | `native/crates/nv-authority/src/connection.rs` | ADR-112 §5, ADR-113 §4 |
+| Asset store (the tables' only writer) and scan store | `native/crates/nv-authority-pg/src/assets.rs`, `scans.rs` | ADR-112 §4, ADR-113 §2 |
+| Asset, webhook, scan and broker routes | `native/apps/nv-control-plane/src/assets.rs`, `scans.rs` | ADR-112 §1, §6; ADR-113 §1, §3 |
+| Scan worker (Uranus 3.0.0) | `apps/api/src/modules/uranus/application/scan-worker.ts` | ADR-113 §3, §5 |
+| Bridge from the server | `apps/api/src/http/routes/native-assets.ts` (`NV_NATIVE_ASSETS_URL`, loopback only) | The plane decides; the bridge forwards the cookie and a correlation id |
+| Pages | `apps/web/src/features/assets/`, `apps/web/src/features/code-security/` | Offered in the workspace contract only where the bridge is configured |
+
+The one-path flow (start, GitHub's install, setup, authorize, callback) was found to lose the `SameSite=Strict` session cookie on GitHub's cross-site redirects in Chromium. The plane now resumes those two requests on its own origin (ADR-112 §2), and the browser slice shows both the loss and the resume.
+
+### 12.2 Final review of the changed trust boundaries
+
+One independent read-only review covered the plane's asset and scan routes, the stores, the adapter, the bridge, the worker and migrations 038/039. Each fix below has a test that fails without it.
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A user with read access to one repository of an installation (a collaborator) could connect the whole installation to their own workspace, or hold it against its account: GitHub lists an installation to any user with explicit access to one of its repositories | high | Closed. A connect binds only an installation on the connecting user's own account; any other, an organization's included, is refused and nothing is recorded (`connection.rs`, `assets_flow.rs`) |
+| A refused verification wrote the new account into the connection, so the next verification expected it | low | Closed. Facts change only when a verification passes; a second bind is held to the bound account (`tests/assets.rs`) |
+| `resumed=0` or a repeated `resumed` made the resume page reload itself | low | Closed. Any `resumed` without the cookie lands refused |
+| A signed body resent under another event header took that event's effect | low | Closed. A body takes effect only in its event's shape; a replay under a new delivery id only narrows again (recorded in ADR-112 §6) |
+
+### 12.3 §3 activation gaps
+
+| Gap | Outcome | Commit |
+|---|---|---|
+| A. Trusted facts for `asset.rs` v2 | Facts come only from GitHub's answers, through the adapter, bound to app, installation, account, repository and workspace; proofs are stored with version, issuer and time and stand a day; a refresh re-issues live authorities on the new proof, a change moves the epoch; every decision is audited with stage, reason, correlation and authority, never a credential or source | `c7098b6b`, `27a42a99` |
+| B. Delegation, approvals, active assessment | Not activated. Repository static reading is the only kind | — |
+| C. Role verifier | TEMP, PG17 `MAINTAIN`, large objects, `PUBLIC` grants, the pinned `search_path` and a check on every new connection (5-minute lifetime), on PostgreSQL 16 and 17. The native listener stays loopback; asset routes exist only when configured | `8808201f` |
+| D. Browser `databases()` | Bounded with the count, by the same 3 s bound | `8808201f` |
+
+A1-V1..V4, A4-L1, A4-L2, A6/A7 and G1b are as 11.7 states them: not changed here. The legacy write refusals, the Corona fix and the retirement ledger are unchanged.
+
+### 12.4 Evidence (local, this branch)
+
+- **Native:** workspace fmt and Clippy (`-D warnings`) clean; `cargo deny` advisories, bans, licences and sources ok; the dependency policy holds for 7 crates.
+- **PostgreSQL 16 and 17:** the store's role tests (13), asset store tests (5), the control plane's HTTP flow tests (3: connect, tamper, replay, claims, unreachable installations, wider permissions, all-repositories, provider 404/429/503/timeout, webhooks once, the cookie-less resume, a scan admitted, read through the broker, published, cancelled and fenced), the authority differential (23 cases).
+- **Browser:** `native/slice/vertical-slice.cjs` in Chromium on PostgreSQL 16 and 17, leaving no database or role behind; CI job `native-slice`.
+- **TypeScript:** the bridge, the pages' models, the worker (Uranus finds the synthetic injection; no source text is published), route policy, codes, configuration registry, contracts, role grants and the runtime role.
+
+### 12.4a Second review (this round)
+
+An independent read-only review of the hardened boundaries found two medium and three low findings, four reproduced; each is closed with a test that fails without its fix (mutation-checked):
+
+| Finding | Severity | Outcome |
+|---|---|---|
+| A removal event that only revokes did not move the connection's revision, so a verification read before it could restore the removed repository; the connect callback's `bind` had no revision check, so an answer read before a suspension could undo it | medium | Closed. Every applied event moves the revision; the callback reads it before asking GitHub and `bind` records only over it (`ASSET_CHANGED`) |
+| The broker counted served blobs by content, the worker by path: a repository with two identical files failed every scan as `publication_invalid` | medium | Closed. Coverage is held to the paths served |
+| `hostaddr` (address or `PGHOSTADDR`) could send a "local" address elsewhere without TLS | low | Closed. A non-loopback `hostaddr` needs `verify-full` |
+| `complete` was accepted over a file withheld as too large | low | Closed. Withheld files are recorded; `complete` over one is refused |
+| Anyone's repository webhook pointed at the route shared the app's delivery bucket, and a comment claimed GitHub redelivers | low | Closed. Counted per GitHub hook id; the claim is corrected (a refused delivery is caught by the day-long proof or redelivered by the owner) |
+
+Also from that review: admission's authority re-read now holds the grant and connection rows (`FOR SHARE`), so a concurrent revocation is ordered with it.
+
+### 12.4b Final security closure
+
+The reviewed candidate `359af2b0` (base `326276b6`) passed CI on push and pull request and alpha.17's automated qualification; that evidence is of that head, not of this closure. An independent source review raised two findings. Both were reproduced first, against `359af2b0`'s code, by tests that force the interleaving and ask PostgreSQL who waits (`native/crates/nv-authority-pg/tests/scan_races.rs`), then closed; each guard is mutation-checked (fifteen removed one at a time, each failing its test).
+
+| Finding | Reproduced | Outcome |
+|---|---|---|
+| `held()` locked the scan row but read the requester's membership and status, and the authority, without the protection admission had: a revocation committing between a step's read and its commit was not ordered with it | A deselection landed while a publication was between its read and its commit, and the publication then succeeded; a publication did not wait for a revocation written before it; a step accepted a lease that lapsed while it waited | Closed. ADR-113 §9: scan row, then connection and live grants `FOR SHARE` in the order every change takes them, then the requester's standing (an advisory lock that 040's triggers take on every status change and membership removal); reads after the locks; the clock read after the waits. Admission likewise. A change that committed first fences the step; a step that read first stands |
+| `reserve_blob()` marked a blob served and counted it before GitHub was asked: a failed, oversized, binary, mis-sized or revoked read became evidence of a read | Yes: coverage was held to reserved files | Closed. ADR-113 §7: reservation (the budget's charge, never refunded) and release are separate; the answer is checked by git's blob id and listed size, and released only in a transaction that judges the step again, after which the text is sent. Coverage is held to released files, a finding citing a line needs released text, and complete needs the worker's own counts and the broker's records to agree |
+
+A second, independent read-only review of this closure confirmed that no change commits between a step's read and its commit, found no deadlock among the steps and changes, and raised four points that are fixed (each with a test that fails without it): steps shared the connection row, and PostgreSQL lets share lockers overtake a waiting change, so steps of an installation's other scans could hold a revocation off past its 2 s bound (shown on PostgreSQL itself; steps now take it exclusively, and exclusive lockers queue in turn); releases were the scan's across attempts, so a second worker could claim what a first was given (now per attempt); admission did not hold the requester's standing (now it does, after recording the scan); and the page refused to show a scan published under the earlier record shape (now shown, without release figures). What it found inherent is listed in 12.5.
+
+Schema: migration 040 (additive: one function, two triggers on the identity tables, new delivery columns and counts with their checks; no grant, policy or row change, and no role needs more than it holds). Evidence: the native workspace on PostgreSQL 16 and 17, the browser slice with the real worker on both, the role and migration tests; listed with the CI runs of the final head in the pull request.
+
+### 12.5 Limitations
+
+- GitHub's live behaviour, a hosted worker and throughput are not shown.
+- Maintenance mode does not close the webhook route: deliveries only narrow an authority, and refusing them would keep a revoked one alive until its proof expires.
+- In a workspace with more members, only the selecting owner holds the repository's authority (`GranteeMismatch` for others) until membership roles exist.
+- Organization installations are refused until a proof of the user's organization role exists; only installations on the user's own account connect.
+- A large repository can end `failed` on its budget rather than be partly published.
+- A worker stopped mid-scan publishes nothing; the scan returns to the queue when its 60 s lease lapses, until its three attempts are spent.
+- The broker knows what it released and to which lease (its release point is a commit), not what the worker received over HTTP or analysed: there is no attestation of analysis. The worker's coverage is a claim, held to the broker's records and shown apart from them.
+- `complete` and `eligible` are the worker's word. The broker refuses them only where its own records contradict them; a worker that calls one file eligible and reads it can claim complete. A finding's line is held to its file's release, not to the line existing.
+- The steps of one installation's scans follow one another (each holds the connection for milliseconds); the reservation charge is never refunded, so a byte budget much smaller than the default can fail an honest retry.
+- The standing lock is an advisory key any connected database role can take; a compromised role could make a suspension or a removal fail at its bound. An owner transaction that removes a membership and then its workspace can deadlock with a scan step; PostgreSQL ends one of them.
+- A `TRUNCATE` of the workspace membership (the owner's alone) takes no per-principal lock and is not ordered with scan steps; removing a member row is.
+
+### 12.6 Owner checklist
+
+Exact against this branch. Secret values go into the deployment's secret store as mounted files only: never chat, Git, a PR, logs, artifacts, command lines or documentation. No PAT or owner token is needed.
+
+1. **Review** the draft PR. Merging, deployment and cutover are yours.
+2. **Register a development GitHub App** on your personal account (nothing here registers one):
+   - Repository permissions **Contents: Read-only** and **Metadata: Read-only**; nothing else; no organization or account permissions.
+   - Installable on **Only select repositories** (an all-repositories installation is held, never used).
+   - Setup URL `<origin>/api/assets/v1/connections/github/setup`, "Redirect on update" on. Callback URL `<origin>/api/assets/v1/connections/github/callback`. "Request user authorization (OAuth) during installation" **off**.
+   - Webhook active, URL `<origin>/integrations/github/webhook`, a secret set; subscribe to **Repository**.
+3. **Mount four secret files** (generate the two random ones on your own machine, e.g. `openssl rand -base64 48`):
+   - the app's private key → `NV_GITHUB_PRIVATE_KEY_FILE` (plane);
+   - the app's client secret → `NV_GITHUB_CLIENT_SECRET_FILE` (plane);
+   - the webhook secret, as entered in GitHub → `NV_GITHUB_WEBHOOK_SECRET_FILE` (plane);
+   - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
+4. **Database** (one PostgreSQL 16 or 17, the server's):
+   - Apply migrations 038, 039 and 040 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`. 040 adds two triggers on the identity tables (they take an advisory lock; no grant changes), so the server's existing roles need nothing new.
+   - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
+   - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
+   - Writer, created the same way, then:
+     - `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <writer>;`
+     - `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files TO <writer>;`
+     - `GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO <writer>;`
+     - `GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states TO <writer>;`
+   - Both addresses end `?sslmode=verify-full` (add `&sslrootcert=<mounted CA file>` for a private CA). The plane refuses any other mode for a database beyond its host, and refuses a role that holds more than its grants.
+5. **Configure the three processes** (12.7): server `NV_IDENTITY_PROVIDER=clerk`, `NV_NATIVE_ASSETS_URL=http://127.0.0.1:7810`; plane `NODE_ENV=production`, `NV_NATIVE_LISTEN=127.0.0.1:7810`, `NV_NATIVE_AUTHORITY_DATABASE_URL` (reader), `NV_NATIVE_ASSETS_DATABASE_URL` (writer), `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`, `NV_GITHUB_CLIENT_ID`, `NV_PUBLIC_ORIGIN=https://<origin>`, the four file variables, `NV_SCAN_RULESET_DIGEST=5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a` (Uranus 3.0.0's, from `apps/api/src/modules/uranus/domain/uranus-ruleset.ts` at the commit you deploy); worker `NV_SCAN_BROKER_URL=http://127.0.0.1:7810`, `NV_SCAN_WORKER_SECRET_FILE`, `NV_SCAN_WORKER_NAME`. Leave `NV_GITHUB_ALLOW_LOOPBACK_HTTP`, `NV_GITHUB_API_BASE` and `NV_GITHUB_WEB_BASE` unset.
+6. **Gates before hosted use**, none met here: A6/A7 on the hosted database; G1b (real Clerk sign-in) and the real-device checks; B8.
+7. **Live G2**: one bounded verification on an owner-approved synthetic repository of your personal account, only after items 2–5 and your confirmation.
+8. When the GitHub profile retires, remove the GitHub-side webhooks made before retirement (11.7 item 8).
+
+### 12.7 Development deployment
+
+One host, three processes, one database. Only the server listens beyond the host.
+
+| Process | Command | Listens | Reaches |
+|---|---|---|---|
+| Server | `node apps/api/src/main.ts` | the platform's port | the database (`DATABASE_URL`, normalised to `verify-full`); the plane on loopback |
+| Control plane | `target/release/nv-control-plane` (`cargo build --release --locked -p nv-control-plane`) | `127.0.0.1:7810` only; any other address refused | the database twice (reader, writer), `api.github.com` and `github.com` over rustls |
+| Scan worker | `node apps/api/src/modules/uranus/application/scan-worker.ts` | nothing | the broker on loopback only; never GitHub, a registry or the database |
+
+- **Database.** TLS `verify-full` on every connection beyond the host, in both runtimes. Four roles: the owner (migrations only), the server's runtime role (nothing on the native tables), the plane's reader and its writer (exactly 12.6 item 4, verified on every new connection, replaced every five minutes). Row security keys every native table on the request's workspace or the system scope.
+- **Ingress.** The browser reaches the plane only through the server's bridge (`/api/assets/v1/*`, `/api/code-security/v1/*`), which forwards the cookie, a correlation id and a scan request's `Idempotency-Key`. GitHub reaches `POST /integrations/github/webhook`: held to a per-sender rate, then relayed whole (1 MiB at most) for the plane's signature check. Where `NV_STAGING_ACCESS` is on, that POST alone passes the staging boundary (ADR-112 §6); everything else still needs a staging credential.
+- **Lifecycle.** Start the plane, then the server, then the worker. The plane refuses to start, with the reason and never a secret, on any misconfiguration: an unreadable address, a database without `verify-full`, a role with more than its grants, a missing file or variable, a ruleset pin that is not 64 hex. Health: `GET /healthz` on the plane (loopback) and on the server. Stop with SIGTERM: the plane and the server shut down gracefully, the worker finishes or abandons its current scan (12.5) and exits. A worker the broker will not run (another engine or ruleset) exits 1 and says so; a supervisor that restarts it will see the same refusal until the pin or the build matches.
+- **Credentials.** GitHub App key, client secret, webhook secret and worker secret are files the secret store mounts, read once at start; none is logged, passed on a command line, stored in the database or sent to the browser or the worker. Installation tokens are minted per repository with exactly `contents: read` and `metadata: read` and live in the plane's memory only.
+
+## 13. Capabilities against the asset-centric architecture
+
+- **Recorded:** 2026-12-16, at `cf263249`. The ledger's `capabilities` array holds 40 rows, one per capability of the seven engines. Each row gives the location, the current behaviour, whether it needs the GitHub session, the disposition, the target boundary and the rationale. `test/nx0-ledger.test.js` holds them.
+- **New disposition:** `replace`. The capability is kept but re-implemented on the native asset path: the asset authority, the broker and workspace-keyed rows. Surface rows keep the four dispositions of §2.
+- **Counts:** 8 retain, 8 refactor, 9 replace, 4 retire, 11 defer. 25 rows need the GitHub session today; none of them is retained as it is.
+- **Not authority:** nothing is activated. Every row reads `not active`. The TypeScript server stays the deployed authority (§12).
+
+Target boundaries use `asset.rs` v2 terms: kind · purpose · actions · stages. "All stages" means admission, pre-action and pre-publication.
+
+| Engine | Capability | Disposition | Target boundary (next milestone) |
+|---|---|---|---|
+| Uranus | Analysis engine, Uranus 3.0.0 | retain | repository · static-analysis · run-analysis · pre-action, in the scan worker |
+| Uranus | Audit read with the session's token | replace | repository · static-analysis · read-metadata, read-content, run-analysis, publish · all stages: scan job and broker (ADR-113) |
+| Uranus | Dependency advisories, licences, exploit intelligence | defer | repository · static-analysis · run-analysis · pre-action; lookup outside the worker |
+| Uranus | Audit watch | defer | repository · monitoring · run-analysis, publish · all stages |
+| Uranus | Kept history, clocks, metrics | replace | repository · static-analysis · publish · pre-publication (039 rows) |
+| Uranus | Triage decisions | refactor | repository · static-analysis · publish · pre-publication; keyed by workspace and asset |
+| Uranus | Merge gate | retire | none: the governed merge retires |
+| Quasar | Secret detection and fingerprints | retain | repository · static-analysis · run-analysis · pre-action, inside Uranus |
+| Quasar | Tree, blob and archive scan with the session's token | replace | repository · static-analysis · read-metadata, read-content, run-analysis, publish · all stages |
+| Quasar | History scan | replace | repository · static-analysis · read-content, run-analysis, publish · all stages; broker history read not built |
+| Quasar | Credential liveness check | defer | cloud-account (to confirm) · active-assessment · probe · admission, pre-action; consent and approval |
+| Quasar | Supabase readability probe | defer | host · active-assessment · probe · admission, pre-action; consent and approval |
+| Quasar | Findings, verifications, accepted risk | refactor | repository · static-analysis · publish · pre-publication |
+| Pulsar | Per-repository hook creation | retire | none |
+| Pulsar | Per-repository webhook intake | retire | none: the App-level webhook replaces it (ADR-112 §6) |
+| Pulsar | Event normalization and risk | refactor | repository · monitoring · read-metadata, publish · admission, pre-publication |
+| Pulsar | Live stream hub | retain | repository · monitoring · publish · pre-publication |
+| Pulsar | Activity feed | replace | repository · inventory · read-metadata · admission, pre-action; pull requests and issues need a wider manifest |
+| Kepler | Evaluation, simulation, control mapping | retain | unchanged; acts on no asset |
+| Kepler | Policy lifecycle, exceptions, audit chain | refactor | repository; rows keyed by workspace and asset |
+| Kepler | Role from the GitHub collaborator permission | replace | repository · the authority's grantee and role · all stages |
+| Kepler | Enforcement engine | refactor | repository · all stages; actions on rows this server owns |
+| Kepler | Templates and repository baseline | replace | repository · inventory · read-metadata · admission, pre-action |
+| Kepler | Signed outbound governance webhooks | retain | unchanged |
+| Kepler | Signed evidence exports | refactor | repository · publish · pre-publication |
+| Kepler | Repository audit policy file | retain | repository · static-analysis · read-content · pre-action |
+| Corona | Evidence ledger | retain | unchanged |
+| Corona | Evidence chain key (repository and identity) | refactor | repository · publish · pre-publication; workspace and asset key |
+| Corona | Snapshot and emergency manifest read | replace | repository · inventory · read-metadata, read-content · all stages |
+| Corona | Snapshot signatures and comparison | retain | unchanged |
+| Corona | Restore, reset, reference restore | defer | none in `asset.rs` v2, which has no write action; consent and approval |
+| Corona | Write containment | defer | decided with restore |
+| Corona | Access surface | defer | repository · inventory · read-metadata · admission, pre-action; needs a wider manifest |
+| Parallax | Deployed-site check | defer | domain · active-assessment · probe, publish · all stages; consent and approval |
+| Parallax | Rendered audit | defer | domain · active-assessment · probe, publish · all stages; consent and approval |
+| Parallax | Email policy (SPF, DMARC) | defer | domain · monitoring · read-metadata · admission, pre-action |
+| Neural | Correlation graph and paths | refactor | repository · inventory · read-metadata · admission (`workspace.neural`) |
+| Neural | Readings through session routes | replace | repository · inventory · read-metadata · admission: the plane's asset and scan reads |
+| Neural | Live events connect | retire | none |
+| Neural | Containment actions | defer | decided with Corona's rows |
+
+**Before any of these activates, the next milestone must build:**
+
+1. Grants beyond a repository's static reading. Only inventory and static analysis are granted (`connection.rs` `STATIC_PURPOSES`). Domain, host and cloud-account assets need DNS or HTTPS proof verifiers and trusted issuers.
+2. Stored consent and approval records, with an approver who is neither the grantee nor the delegator. `asset.rs` already checks them, but nothing stores them. Active assessment (site checks, probes, credential checks) stays inactive until the owner approves it.
+3. Broker reads beyond the tree and blobs: commit history, archives and repository metadata. Also expand-only, workspace-keyed rows for triage, exposure records, evidence and governance.
+4. Workspace membership roles in place of GitHub collaborator permission, and the owner's decisions on any wider App manifest and on cutover.

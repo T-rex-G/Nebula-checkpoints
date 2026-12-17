@@ -110,7 +110,7 @@ process.exitCode = 1;
   const database = await disposableDatabase('readiness');
   const partial = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-readiness-'));
   try {
-    for (const file of fs.readdirSync(MIGRATIONS)) if (!file.startsWith('037_')) fs.copyFileSync(path.join(MIGRATIONS, file), path.join(partial, file));
+    for (const file of fs.readdirSync(MIGRATIONS)) if (file < '037_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(partial, file));
     const admin = await database.client();
     try {
       await runMigrations(admin, { directory: partial });

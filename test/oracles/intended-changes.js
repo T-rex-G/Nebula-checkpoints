@@ -84,6 +84,21 @@ const INTENDED_CHANGES = Object.freeze({
         'The page is served again at the workspace\'s own addresses, /workspace and the paths under it, for the signed-in shell (NX-2). ' +
         'Registered only with NV_IDENTITY_PROVIDER=clerk.'
     })])),
+    /* The routes the native control plane serves, bridged by apps/api/src/http/routes/native-assets.ts. */
+    ...Object.fromEntries([
+      'GET /api/assets/v1/overview', 'POST /api/assets/v1/connections/github/start', 'GET /api/assets/v1/connections/github/setup',
+      'GET /api/assets/v1/connections/github/callback', 'POST /api/assets/v1/connections/:connectionId/verify',
+      'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/repositories/:assetId/select',
+      'POST /api/assets/v1/repositories/:assetId/deselect', 'GET /api/code-security/v1/scans', 'POST /api/code-security/v1/scans',
+      'GET /api/code-security/v1/scans/:scanId', 'POST /api/code-security/v1/scans/:scanId/cancel', 'POST /integrations/github/webhook'
+    ].map(route => [route, Object.freeze({
+      guards: Object.freeze([]), publicByPosition: route.endsWith('/webhook'), heldBy: 'test/native-assets-bridge.test.js',
+      reason: 'A workspace owner connects GitHub, selects repositories and scans them; GitHub\'s signed deliveries narrow a connection ' +
+        '(NX-4, NX-5, ADR-112). The native control plane serves these and decides each one: it authenticates the account\'s session ' +
+        'from the database and checks every delivery\'s signature. This server forwards the request, bounded, with only the cookie ' +
+        'and a fixed allow-list of headers, behind its own same-origin, rate and route-policy steps; the delivery stands outside /api ' +
+        'and /hooks and before the JSON parser, read raw. Registered only with NV_IDENTITY_PROVIDER=clerk and NV_NATIVE_ASSETS_URL.'
+    })])),
     'GET /api/workspaces/current/contract': Object.freeze({
       guards: Object.freeze(['workspaceContext']), publicByPosition: false, heldBy: 'test/account-route-policy-server.test.js',
       reason: 'The workspace contract (NX-2 N2.2): what the signed-in workspace may show, built from the session\'s own row and the ' +

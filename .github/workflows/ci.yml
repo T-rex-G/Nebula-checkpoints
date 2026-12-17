@@ -416,6 +416,82 @@ jobs:
             ~/.cargo/registry/cache
           key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}
 
+  # The NX-4/NX-5 local vertical slice (native/slice/vertical-slice.cjs,
+  # ADR-112, ADR-113) in Chromium: the control plane and the GitHub simulator
+  # built for release, the server in account mode and the scan worker, on a
+  # database of its own on this service. Nothing reaches GitHub or an
+  # identity provider. It is a job of its own because the native job runs no
+  # package's install script before it saves the crate cache; this one runs
+  # npm ci and installs a browser, and only restores that cache.
+  native-slice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      NV_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26.15.0'
+          cache: npm
+      - name: Restore the crates.io downloads
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: native-cargo-downloads-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/install-rust.sh') }}
+      - run: bash ci/install-rust.sh
+        timeout-minutes: 15
+      - run: cargo build --release --locked -p nv-control-plane --bin nv-control-plane
+      - run: cargo build --release --locked -p nv-github-sim --bin nv-github-sim
+      - run: npm ci
+      - name: Restore the browsers' system packages
+        id: browser-packages
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: browser-packages-ubuntu-24.04-chromium.
+          restore-keys: browser-packages-ubuntu-24.04-chromium.
+      - name: Return them to apt's archive
+        continue-on-error: true
+        run: bash ci/browser-packages.sh restore "${RUNNER_TEMP}/browser-packages"
+      - run: bash ci/install-browser.sh chromium
+        timeout-minutes: 15
+      - name: Collect the browsers' system packages
+        id: browser-packages-kept
+        if: always()
+        continue-on-error: true
+        run: bash ci/browser-packages.sh collect "${RUNNER_TEMP}/browser-packages" browser-packages-ubuntu-24.04-chromium.
+      - name: Keep them for the next run
+        if: always() && steps.browser-packages-kept.outputs.key != '' && steps.browser-packages-kept.outputs.key != steps.browser-packages.outputs.cache-matched-key
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/browser-packages
+          key: ${{ steps.browser-packages-kept.outputs.key }}
+      - run: npm run build:web
+      - run: node native/slice/vertical-slice.cjs
+
   # One verdict for the run (ci/aggregate-gate.js): every job above must have
   # succeeded. It runs last and whatever happened before it, so a job that
   # failed, was cancelled or was skipped because the job before it failed
@@ -430,7 +506,7 @@ jobs:
   ci-gate:
     name: ci-gate${{ github.event_name != 'pull_request' && format(' ({0})', github.event_name) || '' }}
     if: always()
-    needs: [verify, browser, release, integration, server-compiled, native]
+    needs: [verify, browser, release, integration, server-compiled, native, native-slice]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

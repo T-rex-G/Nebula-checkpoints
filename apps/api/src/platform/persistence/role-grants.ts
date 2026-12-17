@@ -49,7 +49,20 @@ export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[
   nv_identity_scope_claims: Object.freeze(['SELECT', 'INSERT', 'UPDATE']),
   /* A workspace and its membership are made by a sign-in and changed or ended by nobody but the owner's role (036). */
   nv_account_workspaces: Object.freeze(['SELECT', 'INSERT']),
-  nv_account_workspace_members: Object.freeze(['SELECT', 'INSERT'])
+  nv_account_workspace_members: Object.freeze(['SELECT', 'INSERT']),
+  /* The connected assets (038) have one writer, the native asset store under a role of its own (ADR-112): the runtime role holds nothing on them. */
+  nv_asset_issuers: Object.freeze([]),
+  nv_asset_connections: Object.freeze([]),
+  nv_asset_proofs: Object.freeze([]),
+  nv_asset_repositories: Object.freeze([]),
+  nv_asset_grants: Object.freeze([]),
+  nv_asset_connect_states: Object.freeze([]),
+  nv_asset_webhook_deliveries: Object.freeze([]),
+  nv_asset_audit: Object.freeze([]),
+  /* The code security scans (039, ADR-113): the asset store's too. */
+  nv_code_scans: Object.freeze([]),
+  nv_code_scan_findings: Object.freeze([]),
+  nv_code_scan_files: Object.freeze([])
 });
 
 export interface RuntimeRoleNames {

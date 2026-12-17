@@ -36,6 +36,17 @@ const path = require('node:path');
     'REVOKE DELETE ON "public"."nv_identity_scope_claims" FROM "nv_runtime"',
     'REVOKE UPDATE, DELETE ON "public"."nv_account_workspaces" FROM "nv_runtime"',
     'REVOKE UPDATE, DELETE ON "public"."nv_account_workspace_members" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_issuers" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_connections" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_proofs" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_repositories" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_grants" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_connect_states" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_webhook_deliveries" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_audit" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scans" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_findings" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_files" FROM "nv_runtime"',
     'REVOKE ALL ON FUNCTION "public".nv_identity_scope_purge(text) FROM PUBLIC, "nv_runtime"',
     'REVOKE ALL ON ALL SEQUENCES IN SCHEMA "public" FROM "nv_runtime"',
     'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "public" TO "nv_runtime"',
@@ -72,8 +83,13 @@ const path = require('node:path');
   assert.deepEqual(RUNTIME_REFUSED_PRIVILEGES, ['TRUNCATE', 'REFERENCES', 'TRIGGER']);
   assert.deepEqual(runtimePrivilegesOf('nv_sessions'), RUNTIME_TABLE_PRIVILEGES);
   assert.deepEqual(runtimePrivilegesOf('nv_schema_migrations'), ['SELECT']);
-  assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims', 'nv_account_workspaces', 'nv_account_workspace_members']);
-  for (const kept of Object.values(RUNTIME_RESTRICTED_TABLES)) assert(kept.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)) && kept.includes('SELECT'));
+  /* The connected assets (038, ADR-112) are the native asset store's alone: the runtime role holds nothing on them. */
+  const nativeOnly = ['nv_asset_issuers', 'nv_asset_connections', 'nv_asset_proofs', 'nv_asset_repositories', 'nv_asset_grants', 'nv_asset_connect_states', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scans', 'nv_code_scan_findings', 'nv_code_scan_files'];
+  assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims', 'nv_account_workspaces', 'nv_account_workspace_members', ...nativeOnly]);
+  for (const [table, kept] of Object.entries(RUNTIME_RESTRICTED_TABLES)) {
+    assert(kept.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)), table);
+    assert(nativeOnly.includes(table) ? kept.length === 0 : kept.includes('SELECT'), table);
+  }
 
   /* What is read back, and the account given of it. */
   const row = {

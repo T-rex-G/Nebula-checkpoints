@@ -37,7 +37,7 @@ const store = keys => ({
  * `opening` is how the open ends: in success, blocked by another tab, refused, upgrading (a version this code
  * does not know, or a database removed between the listing and the open), or not at all until `held` is run.
  */
-function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = false, countFails = false, openThrows = false, transactionThrows = false, opening = 'success', transactionAborts = false } = {}) {
+function factory({ listed = [], listing = 'now', storeNames = ['queue'], count = 0, listFails = false, countFails = false, openThrows = false, transactionThrows = false, opening = 'success', transactionAborts = false } = {}) {
   const opened = [];
   const closed = [];
   const aborted = [];
@@ -50,7 +50,11 @@ function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = f
     held,
     counted,
     deleteDatabase: refuse('no database is deleted'),
-    databases: async () => { if (listFails) throw new Error('blocked'); return listed.map(name => ({ name, version: 1 })); },
+    databases: () => {
+      if (listFails) return Promise.reject(new Error('blocked'));
+      const answer = listed.map(name => ({ name, version: 1 }));
+      return listing === 'never' ? new Promise(resolve => { held.push(() => resolve(answer)); }) : Promise.resolve(answer);
+    },
     open(name, version) {
       if (openThrows) throw new Error('SecurityError');
       opened.push([name, version]);
@@ -149,6 +153,17 @@ function factory({ listed = [], storeNames = ['queue'], count = 0, listFails = f
   assert.equal(silent.held.length, 1, 'the open was still on its way');
   silent.held[0]();
   assert.deepEqual([silent.closed, silent.counted], [[LEGACY_QUEUE_DATABASE], []], 'opened late, it is closed at once and never read');
+  /* The listing itself never answers: given up at the same bound, and a listing that comes after it opens nothing. */
+  const unlisted = clock();
+  const mute = factory({ listed: [LEGACY_QUEUE_DATABASE], count: 3, listing: 'never' });
+  const pending = queuedCommits(mute, unlisted.bound);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(unlisted.timers.length, 1, 'the listing waits on the one bound of the count');
+  unlisted.timers[0].run();
+  assert.equal(await pending, null, 'a listing that never answers is given up as unknown at the bound');
+  mute.held[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([mute.opened, mute.counted], [[], []], 'a listing that answers late opens and reads nothing');
   const quick = clock();
   assert.equal(await queuedCommits(factory({ listed: [LEGACY_QUEUE_DATABASE], count: 2 }), quick.bound), 2, 'a count within the bound is the count');
   assert.deepEqual(quick.timers.map(timer => timer.cancelled), [true], 'and its bound is let go');

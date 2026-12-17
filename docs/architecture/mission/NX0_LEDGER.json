@@ -11,7 +11,8 @@
     "retain": "Kept as it is; its behaviour is already what the target needs.",
     "refactor": "The capability is kept, rebound to the workspace context or moved, with a named test proving parity.",
     "retire": "Removed only after its replacement or verification is in place and proven; nothing is deleted by this ledger.",
-    "defer": "Kept unchanged until the named NX increment decides; not retired by default."
+    "defer": "Kept unchanged until the named NX increment decides; not retired by default.",
+    "replace": "The capability is kept but re-implemented on the asset-centric native path (the asset authority, the broker, workspace-keyed rows); the old path is removed only after the new one is proven."
   },
   "obligationStatuses": [
     "completed",
@@ -5395,6 +5396,919 @@
       "disposition": "retain",
       "replacement_or_verification": "Measure: count requests that carry x-nv-offline-* headers (old clients still running), and denials on the retired write routes (old replay attempts). Declare the migration done when both stay at zero for an agreed window.",
       "notes": "Inference. Residual risk: a device that never returns online keeps its caches, IDB queue and drafts indefinitely. There is no server-side reach to it. Document this in the data disposition record."
+    }
+  ],
+  "capabilityBasis": {
+    "recordedOn": "2026-12-16",
+    "atCommit": "cf2632497f50044b732ba6d231adb03e8cc381e3",
+    "note": "Capability rows cite path:line at atCommit, not at the baseline; native and database files are cited by symbol. target_boundary names asset.rs v2 terms (native/crates/nv-authority/src/asset.rs: AssetKind, Purpose, Action, Stage) for the next milestone. depends_on_github_session is true when the capability itself uses the GitHub provider session: its token, a role from it, or rows keyed by its identity. Nothing here is activated."
+  },
+  "capabilities": [
+    {
+      "id": "uranus.engine",
+      "engine": "Uranus",
+      "capability": "Uranus 3.0.0 analysis: rules, cross-language taint tracer, endpoint surface, reach, secret rules and scoring",
+      "location": "apps/api/src/modules/uranus/domain/code-audit.ts:412",
+      "current_behavior": "analyse() grades the files it is handed under the pinned ruleset (ENGINE, audit-catalog.ts:26). It reads text only and holds no credential.",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "run-analysis"
+        ],
+        "stages": [
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "the scan worker over the broker (apps/api/src/modules/uranus/application/scan-worker.ts:1-17)"
+      },
+      "activation": "not active",
+      "rationale": "The NX-5 worker already runs this engine unchanged on one admitted commit (scan-worker.ts:22-24, ADR-113 §3). RULESET_DIGEST pins its rules (uranus-ruleset.ts:2)."
+    },
+    {
+      "id": "uranus.session-audit",
+      "engine": "Uranus",
+      "capability": "Repository audit read with the session's GitHub token",
+      "location": "apps/api/src/modules/uranus/http/code-audit-routes.ts:119",
+      "current_behavior": "GET /api/repo/:owner/:repo/code-audit takes the token from the provider session (code-audit-routes.ts:119). runAudit reads the tree, blobs and GraphQL batches with it through Quasar's reader (code-audit-service.ts:310-327).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "read-metadata",
+          "read-content",
+          "run-analysis",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "POST /api/code-security/v1/scans and the broker /internal/scans/v1 (native/apps/nv-control-plane/src/scans.rs PREFIX and WORKER_PREFIX), judged by judge_scan (native/crates/nv-authority/src/connection.rs)"
+      },
+      "activation": "not active",
+      "rationale": "Same engine, new custody: the broker mints a token for one repository and judges every read, and the worker never sees a token (ADR-113 §3-4). The native path runs in local development only and is not deployed. The legacy route goes only at the owner's cutover."
+    },
+    {
+      "id": "uranus.dependency-intelligence",
+      "engine": "Uranus",
+      "capability": "Dependency advisories (OSV), registry checks, licences (deps.dev) and exploit intelligence (EPSS, CISA KEV)",
+      "location": "apps/api/src/modules/uranus/client/advisory-lookup.ts:124",
+      "current_behavior": "During a session audit, package names and versions leave anonymously through the guarded transport's advisory, registry, licence and intel profiles (code-audit-service.ts:322-326; exploit-intel.ts:28-29).",
+      "depends_on_github_session": false,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "run-analysis"
+        ],
+        "stages": [
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "an outbound lookup outside the worker, which has no network (scan-worker.ts:4-7); where it runs is undecided"
+      },
+      "activation": "not active",
+      "rationale": "Needs no GitHub session, but ADR-113 §7 leaves dependency advisories out of the slice, and the worker reports them as not checked (scan-worker.ts:124-125). Where the lookup runs is to confirm."
+    },
+    {
+      "id": "uranus.audit-watch",
+      "engine": "Uranus",
+      "capability": "Audit watch: new advisories and newly exploited CVEs for stored components",
+      "location": "apps/api/src/modules/uranus/application/audit-watch.ts:125",
+      "current_behavior": "watchComponents asks OSV and KEV again about the components an identity's kept audit holds, and reports only the difference (audit-watch.ts:1-25).",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "monitoring",
+        "actions": [
+          "run-analysis",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "a scheduled job over workspace-keyed findings (nv_code_scan_findings, db/migrations/039_code_scans.sql)"
+      },
+      "activation": "not active",
+      "rationale": "The watch needs no repository access (audit-watch.ts:18-21), but its input is the identity-keyed history. ADR-113 §7 rules out scheduled scans, and no authority grants monitoring yet (connection.rs STATIC_PURPOSES)."
+    },
+    {
+      "id": "uranus.audit-history",
+      "engine": "Uranus",
+      "capability": "Kept audit history, fix clocks and metrics",
+      "location": "apps/api/src/modules/uranus/persistence/audit-history-store.ts:130",
+      "current_behavior": "Each audit and its findings are stored by provider, owner, repository and the GitHub-derived identity_key (audit-history-store.ts:214, 264).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "nv_code_scans and nv_code_scan_findings (db/migrations/039_code_scans.sql), written by the asset store only"
+      },
+      "activation": "not active",
+      "rationale": "Findings already land per workspace, asset and commit, with engine and ruleset, in one transaction with the scan's success (ADR-113 §4, §6). Clocks and metrics over them are not built; whether the next milestone needs them is to confirm."
+    },
+    {
+      "id": "uranus.triage",
+      "engine": "Uranus",
+      "capability": "Finding triage: false-positive and accepted-risk decisions with expiry, applied to the grade",
+      "location": "apps/api/src/modules/uranus/domain/audit-triage.ts:195",
+      "current_behavior": "applyTriage lays the team's decisions over an audit, and rescore regrades it (audit-triage.ts:195, 232). Decisions are keyed by repository scope and authorized by the GitHub collaborator role (code-audit-service.ts:284-289).",
+      "depends_on_github_session": true,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "decisions keyed by workspace_id, asset_id and finding, with the role from workspace membership"
+      },
+      "activation": "not active",
+      "rationale": "The decision rules are provider-neutral and stay. Only the key and the role source change. The native path has no triage route yet."
+    },
+    {
+      "id": "uranus.merge-gate",
+      "engine": "Uranus",
+      "capability": "Merge gate for a pull request",
+      "location": "apps/api/src/modules/uranus/application/code-audit-service.ts:348",
+      "current_behavior": "Reads the pull request with the session token (code-audit-service.ts:348) and answers the attributes a pull.merge policy names (merge-gate.ts:96).",
+      "depends_on_github_session": true,
+      "disposition": "retire",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "none: its consumer, the governed merge, retires"
+      },
+      "activation": "not active",
+      "rationale": "Its only consumer is the governed merge, a provider write the ledger retires (github/hosted-alpha/pulls.write), and asset.rs v2 names no merge action. Verification: that row's retirement. evaluateMergeGate itself calls nothing; reuse for a later commit gate is to confirm."
+    },
+    {
+      "id": "quasar.detection",
+      "engine": "Quasar",
+      "capability": "Secret detection rules, keyed fingerprints and narration",
+      "location": "apps/api/src/modules/quasar/domain/exposure-detection.ts:461",
+      "current_behavior": "detectInText, detectInHunks and detectInPath find credentials by rule, and buildFindings keys them without the secret (exposure-findings.ts:252). Uranus calls the same detectors (audit-engine.ts:14-17).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "run-analysis"
+        ],
+        "stages": [
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "inside the Uranus scan worker, through AUDIT_PORTS (audit-engine.ts:14-18)"
+      },
+      "activation": "not active",
+      "rationale": "Pure and provider-neutral. It already runs on the native path through Uranus, and ADR-113 §7 keeps secret values out of findings."
+    },
+    {
+      "id": "quasar.session-scan",
+      "engine": "Quasar",
+      "capability": "Exposure scan of a commit's tree, blobs and archives with the requester's GitHub token",
+      "location": "apps/api/src/modules/quasar/application/exposure-worker.ts:110",
+      "current_behavior": "The worker resolves the requester's sealed provider session at run time and ends 'authorization-revoked' without a token (exposure-worker.ts:110-121). Reads go to api.github.com (provider-reads.ts:199-210).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "read-metadata",
+          "read-content",
+          "run-analysis",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "the scan job and broker of ADR-113, with these detectors run in the worker"
+      },
+      "activation": "not active",
+      "rationale": "Detection stays; custody moves to the broker's token for one repository (ADR-112 §3). The broker serves the tree and blobs only, so archives need a broker read of their own (to confirm)."
+    },
+    {
+      "id": "quasar.history-scan",
+      "engine": "Quasar",
+      "capability": "History scan: credentials in past commits' changes",
+      "location": "apps/api/src/modules/quasar/client/exposure-reader.ts:525",
+      "current_behavior": "listCommits and readCommitChanges walk commits and their patches with the session token (exposure-reader.ts:525, 647; exposure-worker.ts:438-443).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "read-content",
+          "run-analysis",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "a broker history read (not built)"
+      },
+      "activation": "not active",
+      "rationale": "A credential removed from the tree still leaks from history, so the capability stays. Contents: read covers commits, but the broker has no history read (ADR-113 §3). To confirm in the next milestone."
+    },
+    {
+      "id": "quasar.credential-verification",
+      "engine": "Quasar",
+      "capability": "Credential liveness check with the issuing provider",
+      "location": "apps/api/src/modules/quasar/client/credential-verification.ts:430",
+      "current_behavior": "On an administrator's request (exposure-routes.ts:328), the server reads the file again with the session token (exposure-routes.ts:366) and uses the found credential once against its issuer.",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "cloud-account",
+        "purpose": "active-assessment",
+        "actions": [
+          "probe"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": true,
+        "via": "not built; consent and an approval besides control"
+      },
+      "activation": "not active",
+      "rationale": "It sends traffic, with a found credential, to a service the workspace has not proven control of. asset.rs counts that as active assessment, which needs consent and an approval (asset.rs Purpose::ActiveAssessment); ADR-112 §7 leaves both unused. Which asset kind fits a third-party issuer is to confirm."
+    },
+    {
+      "id": "quasar.readability-probe",
+      "engine": "Quasar",
+      "capability": "Anonymous readability probe of a discovered Supabase project",
+      "location": "apps/api/src/modules/quasar/client/anonymous-readability-probe.ts:396",
+      "current_behavior": "On an administrator's request (exposure-routes.ts:470), asks the project, as an anonymous stranger would, whether a relation returns rows.",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "host",
+        "purpose": "active-assessment",
+        "actions": [
+          "probe"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": true,
+        "via": "not built; an HTTPS or DNS proof of the project (to confirm), consent and an approval"
+      },
+      "activation": "not active",
+      "rationale": "It sends traffic to an external service, so it is a probe (asset.rs Action::Probe). A discovered or typed address grants nothing (the asset.rs module comment)."
+    },
+    {
+      "id": "quasar.finding-records",
+      "engine": "Quasar",
+      "capability": "Kept exposure findings, verification and probe records, and accepted risk",
+      "location": "apps/api/src/modules/quasar/http/exposure-routes.ts:639",
+      "current_behavior": "Findings, verification and probe records and risk acceptance are kept per repository scope and identity, behind the provider-session guard (exposure-routes.ts:246, 639).",
+      "depends_on_github_session": true,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "rows keyed by workspace_id and asset_id, as 039 keys scan findings"
+      },
+      "activation": "not active",
+      "rationale": "The records and dispositions keep their value. Only the owner key and the role source change."
+    },
+    {
+      "id": "pulsar.hook-creation",
+      "engine": "Pulsar",
+      "capability": "Per-repository webhook creation (live events connect)",
+      "location": "apps/api/src/modules/pulsar/http/live-event-routes.ts:115",
+      "current_behavior": "Creates a GitHub repository hook with the user's token, which needs Webhooks: write and administration (live-event-routes.ts:163-164, 203), and keeps its sealed secret in nv_webhooks.",
+      "depends_on_github_session": true,
+      "disposition": "retire",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "none: superseded by the App-level webhook (pulsar.hook-intake)"
+      },
+      "activation": "not active",
+      "rationale": "A provider write the ledger already retires (surface 'Per-repo hook creation'). No hook can be created in any profile (§11.2 C2). Verification: that row and ROUTE_RETIRED (apps/api/src/http/pipeline/account-route-policy.ts:60)."
+    },
+    {
+      "id": "pulsar.hook-intake",
+      "engine": "Pulsar",
+      "capability": "Per-repository webhook intake",
+      "location": "apps/api/src/http/routes/webhook-intake.ts:16",
+      "current_behavior": "POST /hooks/github/:hookId checks the hook's own signature (webhook-signature.ts:9), the sender's rate and the repository, stores an intelligence event, appends evidence and broadcasts (pulsar/application/webhook-intake.ts:1-13).",
+      "depends_on_github_session": true,
+      "disposition": "retire",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "none: the App-level webhook /integrations/github/webhook on the native plane replaces it"
+      },
+      "activation": "not active",
+      "rationale": "Its hooks were made with user tokens under the retired profile, and account mode answers ROUTE_RETIRED (§11.2). The App-level webhook checks X-Hub-Signature-256 in constant time and only narrows authority (ADR-112 §6). Retire after the owner removes the old GitHub-side hooks (§11.7 item 8)."
+    },
+    {
+      "id": "pulsar.event-model",
+      "engine": "Pulsar",
+      "capability": "Event normalization and risk scoring",
+      "location": "apps/api/src/modules/pulsar/domain/webhook-events.ts:206",
+      "current_behavior": "normalizeGithubWebhook reads a delivery into one event shape (webhook-events.ts:38), and riskForEvent scores it against the protected paths (webhook-events.ts:206).",
+      "depends_on_github_session": false,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "monitoring",
+        "actions": [
+          "read-metadata",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "App-delivered events for a connected repository, kept per workspace and asset"
+      },
+      "activation": "not active",
+      "rationale": "Provider-neutral logic and a useful signal. No authority grants monitoring yet (connection.rs STATIC_PURPOSES), and the App subscribes to Repository events only (§12.6 item 2). Push and pull request events need a wider subscription (to confirm)."
+    },
+    {
+      "id": "pulsar.live-stream",
+      "engine": "Pulsar",
+      "capability": "Live event stream hub with backpressure",
+      "location": "apps/api/src/modules/pulsar/application/live-hub.ts:50",
+      "current_behavior": "Fans events out to server-sent-event readers per key, and drops a reader that falls too far behind (live-stream.ts; live-event-routes.ts:372).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "monitoring",
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "a workspace-scoped stream route (not built); the route in front of it is its own surface row"
+      },
+      "activation": "not active",
+      "rationale": "Transport only; it holds no provider credential."
+    },
+    {
+      "id": "pulsar.activity-feed",
+      "engine": "Pulsar",
+      "capability": "Repository activity feed: commits, pull requests, issues and releases",
+      "location": "apps/api/src/modules/pulsar/http/activity-routes.ts:72",
+      "current_behavior": "Reads each source from GitHub with the session (activity-routes.ts:94, 169) and merges them (activity-feed.ts:212).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "broker reads with the repository token"
+      },
+      "activation": "not active",
+      "rationale": "Commits fit Contents: read. Pull requests, issues and releases need permissions the App does not ask for (ADR-112 §2: contents and metadata only), so that part waits for an owner decision on the manifest (to confirm)."
+    },
+    {
+      "id": "kepler.evaluation",
+      "engine": "Kepler",
+      "capability": "Policy evaluation, simulation and control mapping",
+      "location": "apps/api/src/modules/kepler/domain/governance-simulation.ts:254",
+      "current_behavior": "evaluatePolicyDocument and simulatePolicyImpact decide a policy over scenarios (governance-simulation.ts:254, 386). Controls map through the catalogue (control-catalog.ts:200).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "unchanged; policies apply to the workspace and its assets, and act on no asset themselves"
+      },
+      "activation": "not active",
+      "rationale": "Deterministic, pure and provider-neutral, with no model in the decision, as §11.5 asks of the authority's issuer."
+    },
+    {
+      "id": "kepler.policy-lifecycle",
+      "engine": "Kepler",
+      "capability": "Policy lifecycle: drafts, two-person review, activation, rollback, exceptions and the audit chain",
+      "location": "apps/api/src/modules/kepler/domain/governance-model.ts:271",
+      "current_behavior": "Review state, exceptions and a keyed audit chain (governance-model.ts:271, 356, 381; governance-exceptions.ts:119), kept per provider:authority:owner/repo scope (packages/contracts/src/scope.ts:18-25).",
+      "depends_on_github_session": true,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "rows keyed by workspace_id and asset_id, with reviewer roles from workspace membership"
+      },
+      "activation": "not active",
+      "rationale": "The rules stay; the tenant moves from the repository to the workspace (§4 P6). A reviewer other than the author has the shape of asset.rs's approval by someone other than the grantee (asset.rs Approval). Whether Kepler records those approvals is to confirm."
+    },
+    {
+      "id": "kepler.github-role",
+      "engine": "Kepler",
+      "capability": "Governance role from the GitHub collaborator permission",
+      "location": "apps/api/src/platform/authorization/authorization-resolver.ts:372",
+      "current_behavior": "Asks GitHub for the actor's collaborator permission on the repository and maps it to a governance role (authorization-resolver.ts:364-375). Governance's guard uses it (kepler/http/governance-context.ts:57).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "the workspace membership role (db/migrations/036_account_workspaces.sql) and the authority's grantee and role (asset.rs Grantee)"
+      },
+      "activation": "not active",
+      "rationale": "Access on GitHub is not authority in a workspace. asset.rs checks the grantee and role at every stage. Until membership roles exist, only the selecting owner holds a repository's authority (§12.5)."
+    },
+    {
+      "id": "kepler.enforcement",
+      "engine": "Kepler",
+      "capability": "Enforcement engine the mutation gateway consults",
+      "location": "apps/api/src/modules/kepler/domain/governance-enforcement.ts:262",
+      "current_behavior": "evaluateActivePolicySet decides allow, require-approval or deny for a mutation descriptor and chains the decision (governance-enforcement.ts:29, 262). Most governed actions are provider writes (packages/contracts/src/mutation.ts:57-58).",
+      "depends_on_github_session": false,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "decisions on actions over rows this server owns; asset decisions are already audited in nv_asset_audit (db/migrations/038_asset_connections.sql)"
+      },
+      "activation": "not active",
+      "rationale": "The provider-write actions retire with their routes. The engine stays for actions on rows this server owns, such as risk acceptance and policy activation. §11.5 names Kepler as the deterministic issuer of asset authorities; that binding is to confirm."
+    },
+    {
+      "id": "kepler.baseline",
+      "engine": "Kepler",
+      "capability": "Policy templates and the repository baseline",
+      "location": "apps/api/src/modules/kepler/http/governance-routes.ts:74",
+      "current_behavior": "Reads the repository and its branches with the session (governance-routes.ts:74-77) and generates a baseline from them (governance-templates.ts:424).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "repository facts read by the plane with the installation token"
+      },
+      "activation": "not active",
+      "rationale": "The templates are pure; only the source of the facts changes. Whether branch facts need more than Metadata: read is to confirm."
+    },
+    {
+      "id": "kepler.delivery",
+      "engine": "Kepler",
+      "capability": "Governance event delivery: signed outbound webhooks and notifications",
+      "location": "apps/api/src/modules/kepler/delivery/governance-webhook-worker.ts:139",
+      "current_behavior": "Signs each governance event (governance-delivery.ts:185) and posts it over pinned HTTPS to a destination an administrator registered (governance-routes.ts:189; governance-webhook-worker.ts:139, 307).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "unchanged; destinations move to the workspace with their route rows"
+      },
+      "activation": "not active",
+      "rationale": "Sends governance's own events to the workspace's own endpoint and calls no GitHub API. The ledger already retains the worker and its derived secrets."
+    },
+    {
+      "id": "kepler.evidence-export",
+      "engine": "Kepler",
+      "capability": "Signed evidence exports",
+      "location": "apps/api/src/modules/kepler/delivery/governance-delivery.ts:347",
+      "current_behavior": "Builds a signed, verifiable export of governance events per repository scope (governance-delivery.ts:347; governance-routes.ts:248-267).",
+      "depends_on_github_session": true,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "exports per workspace; an asset finding inside one passes the publication check"
+      },
+      "activation": "not active",
+      "rationale": "Evidence is preserved (§2). The scope moves to the workspace."
+    },
+    {
+      "id": "kepler.audit-policy",
+      "engine": "Kepler",
+      "capability": "A repository's own audit policy file",
+      "location": "apps/api/src/modules/kepler/domain/code-audit-policy.ts:55",
+      "current_behavior": "readAuditPolicy reads .nebulaverse/audit.json from the audited files (code-audit-policy.ts:25, 55), and selectFiles reads that file first (audit-engine.ts:20-23).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "static-analysis",
+        "actions": [
+          "read-content"
+        ],
+        "stages": [
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "read in the scan worker from the broker's files"
+      },
+      "activation": "not active",
+      "rationale": "A file in the repository, read like any other through the broker. Nothing changes."
+    },
+    {
+      "id": "corona.evidence-ledger",
+      "engine": "Corona",
+      "capability": "Evidence ledger: keyed hash chain and keyrings",
+      "location": "apps/api/src/modules/corona/domain/evidence-ledger.ts:14",
+      "current_behavior": "Each record's hash covers the previous one under a keyring that keeps old records verifiable (evidence-ledger.ts:14, 131, 157).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "the same primitive under the key corona.evidence-key names"
+      },
+      "activation": "not active",
+      "rationale": "A provider-neutral primitive."
+    },
+    {
+      "id": "corona.evidence-key",
+      "engine": "Corona",
+      "capability": "Evidence chain keyed by repository and identity",
+      "location": "apps/api/src/modules/corona/domain/evidence-keys.ts:12",
+      "current_behavior": "Records append under scopedEvidenceKey(provider, owner, repo, identity) (evidence-keys.ts:12; evidence-chain.ts:50-73).",
+      "depends_on_github_session": true,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [
+          "publish"
+        ],
+        "stages": [
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "a key of workspace_id and asset_id; the plane audits asset decisions in nv_asset_audit (db/migrations/038_asset_connections.sql)"
+      },
+      "activation": "not active",
+      "rationale": "The chain stays; its key moves off the GitHub-derived identity (§4 P6)."
+    },
+    {
+      "id": "corona.snapshot-read",
+      "engine": "Corona",
+      "capability": "Repository snapshot and emergency manifest",
+      "location": "apps/api/src/modules/corona/application/recovery.ts:132",
+      "current_behavior": "Pages branches and tags and reads the default branch's tree with the session (recovery.ts:132, 143, 159).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata",
+          "read-content"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": false,
+        "via": "broker reads with the repository token"
+      },
+      "activation": "not active",
+      "rationale": "A snapshot holds names, commit ids and file metadata only (recovery.ts:6-9), which Contents and Metadata read cover."
+    },
+    {
+      "id": "corona.snapshot-compare",
+      "engine": "Corona",
+      "capability": "Snapshot signatures and comparison",
+      "location": "apps/api/src/modules/corona/domain/snapshots.ts:34",
+      "current_behavior": "compareSnapshots diffs two snapshots, and snapshots are signed under a keyring that keeps old signatures verifiable (snapshot-signatures.ts:147, 161).",
+      "depends_on_github_session": false,
+      "disposition": "retain",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "unchanged, over snapshots corona.snapshot-read supplies"
+      },
+      "activation": "not active",
+      "rationale": "Pure; reads nothing from GitHub."
+    },
+    {
+      "id": "corona.restore-writes",
+      "engine": "Corona",
+      "capability": "Restore, reset and reference restore",
+      "location": "apps/api/src/modules/corona/http/recovery-routes.ts:130",
+      "current_behavior": "Creates a commit and moves a branch with the session token (recovery-routes.ts:138-151), after a single-use preview grant (recovery.ts:121).",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": true,
+        "via": "none in asset.rs v2, which names no write action; it would need a contract change, Contents: write and an approval (to confirm)"
+      },
+      "activation": "not active",
+      "rationale": "The ledger defers these routes; restore is refactored or deferred, never retired (§2). The App holds Contents: read only (ADR-112 §2)."
+    },
+    {
+      "id": "corona.write-containment",
+      "engine": "Corona",
+      "capability": "Write containment: read-only mode, sync freeze, protected paths, records held",
+      "location": "apps/api/src/modules/corona/domain/safety-guard.ts:128",
+      "current_behavior": "guardSafety refuses repository writes by the identity's controls, kept in nv_security_state (safety-state.ts:84).",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "decided with corona.restore-writes"
+      },
+      "activation": "not active",
+      "rationale": "It guards repository writes only (safety-guard.ts:3-17). With the generic writes retired, its remaining subject is the deferred restore. Records held is an operator hold to keep under the workspace (to confirm)."
+    },
+    {
+      "id": "corona.access-surface",
+      "engine": "Corona",
+      "capability": "Access surface: collaborators, deploy keys and hooks, and their risk",
+      "location": "apps/api/src/modules/corona/http/access-surface-routes.ts:73",
+      "current_behavior": "Pages collaborators, deploy keys and hooks with the session (access-surface-routes.ts:79-83) and scores them (access-surface.ts:22).",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "broker reads, only if the owner widens the App manifest"
+      },
+      "activation": "not active",
+      "rationale": "A useful exposure signal, but these reads need permissions beyond Contents and Metadata read (ADR-112 §2); which ones is to confirm. The risk function is pure and stays."
+    },
+    {
+      "id": "parallax.site-check",
+      "engine": "Parallax",
+      "capability": "Deployed-site check: headers, TLS, exposed files, scripts and their library advisories",
+      "location": "apps/api/src/modules/parallax/application/site-check.ts:228",
+      "current_behavior": "Up to sixty anonymous GET requests to a typed URL, among them probes for /.env and /.git (site-rules.ts:154-160). Reached behind the provider-session guard (parallax-routes.ts:196).",
+      "depends_on_github_session": false,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "domain",
+        "purpose": "active-assessment",
+        "actions": [
+          "probe",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": true,
+        "via": "not built: a DNS or HTTPS proof of the domain (asset.rs method_fits), consent and an approval"
+      },
+      "activation": "not active",
+      "rationale": "It sends traffic to the site, which asset.rs counts as active assessment, and a typed URL grants nothing (the asset.rs module comment). ADR-112 §7 and ADR-113 §7 leave websites and DNS or HTTPS proofs unbuilt."
+    },
+    {
+      "id": "parallax.rendered-audit",
+      "engine": "Parallax",
+      "capability": "Rendered audit of one page in isolated Chromium",
+      "location": "apps/api/src/modules/parallax/application/rendered-audit.ts:96",
+      "current_behavior": "Renders a typed URL at two viewports, runs axe and a timing sample, and screenshots it. All browser traffic goes through the pinned transport (rendered-audit.ts:1-11; rendered-runner.ts:47).",
+      "depends_on_github_session": false,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "domain",
+        "purpose": "active-assessment",
+        "actions": [
+          "probe",
+          "publish"
+        ],
+        "stages": [
+          "admission",
+          "pre-action",
+          "pre-publication"
+        ],
+        "consent_and_approval": true,
+        "via": "as parallax.site-check, and the deployment must enable the Chromium worker (parallax-routes.ts:86-90)"
+      },
+      "activation": "not active",
+      "rationale": "Same boundary as the site check."
+    },
+    {
+      "id": "parallax.email-policy",
+      "engine": "Parallax",
+      "capability": "Domain email policy (SPF, DMARC) from public DNS",
+      "location": "apps/api/src/modules/parallax/domain/site-email.ts:9",
+      "current_behavior": "Reads the domain's TXT records through public DNS and grades SPF and DMARC (site-email.ts:9; site-check.ts:42, 93).",
+      "depends_on_github_session": false,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": "domain",
+        "purpose": "monitoring",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission",
+          "pre-action"
+        ],
+        "consent_and_approval": false,
+        "via": "public DNS only, no traffic to the host; still needs a domain asset and its proof (not built)"
+      },
+      "activation": "not active",
+      "rationale": "It asks a public resolver, not the site, so it fits monitoring rather than active assessment (to confirm)."
+    },
+    {
+      "id": "neural.graph",
+      "engine": "Neural",
+      "capability": "Correlation graph and its shortest paths over assets, changes, protection, access and findings",
+      "location": "apps/web/src/features/neural/graph-model.ts:198",
+      "current_behavior": "buildGraph turns the readings into nodes, edges and events around one open repository (graph-model.ts:198), and shortestPath finds paths between nodes (graph-path.ts:29). The workspace page is named (apps/web/src/account/workspace-routes.ts:46) but no deployment offers it (apps/api/src/composition/session-routes.ts:64).",
+      "depends_on_github_session": false,
+      "disposition": "refactor",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission"
+        ],
+        "consent_and_approval": false,
+        "via": "the contract's workspace.neural, over workspace-keyed assets, findings and evidence"
+      },
+      "activation": "not active",
+      "rationale": "A client-side model that relates assets and findings. Its input moves from one repository's readings to the workspace's."
+    },
+    {
+      "id": "neural.readings",
+      "engine": "Neural",
+      "capability": "Readings fan-out through provider-session routes",
+      "location": "apps/web/src/features/neural/neural-reading.ts:205",
+      "current_behavior": "Twelve parallel reads of /api/repo/:owner/:repo/* and /api/security/*, all behind the provider session (neural-reading.ts:205-219).",
+      "depends_on_github_session": true,
+      "disposition": "replace",
+      "target_boundary": {
+        "asset_kind": "repository",
+        "purpose": "inventory",
+        "actions": [
+          "read-metadata"
+        ],
+        "stages": [
+          "admission"
+        ],
+        "consent_and_approval": false,
+        "via": "/api/assets/v1/overview and the /api/code-security/v1 scans (native/apps/nv-control-plane/src/assets.rs and scans.rs)"
+      },
+      "activation": "not active",
+      "rationale": "The plane already serves the asset and scan reads it needs. Readings with no native source yet (access, activity, live events) wait on their engines' rows."
+    },
+    {
+      "id": "neural.live-connect",
+      "engine": "Neural",
+      "capability": "Live events connect from the map",
+      "location": "apps/web/src/features/neural/neural-actions.ts:281",
+      "current_behavior": "Asks the server to create a repository webhook with the user's token, telling them it needs Webhooks: write (neural-actions.ts:277-281), then subscribes to the stream (neural-reading.ts:371).",
+      "depends_on_github_session": true,
+      "disposition": "retire",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "none: follows pulsar.hook-creation"
+      },
+      "activation": "not active",
+      "rationale": "It calls the retired connect route. Verification: ROUTE_RETIRED on that route."
+    },
+    {
+      "id": "neural.containment-actions",
+      "engine": "Neural",
+      "capability": "Containment actions from the map: restore preview, emergency manifest, revoke other sessions",
+      "location": "apps/web/src/features/neural/neural-actions.ts:130",
+      "current_behavior": "Calls restore-preview, signed-snapshot and emergency-manifest (neural-actions.ts:130, 147, 202) and the step-up revocation of other sessions (neural-actions.ts:163).",
+      "depends_on_github_session": true,
+      "disposition": "defer",
+      "target_boundary": {
+        "asset_kind": null,
+        "purpose": null,
+        "actions": [],
+        "stages": [],
+        "consent_and_approval": false,
+        "via": "decided with Corona's snapshot and restore rows"
+      },
+      "activation": "not active",
+      "rationale": "It follows Corona's rows."
     }
   ]
 }

@@ -1,0 +1,184 @@
+'use strict';
+
+/*
+ * Code Security's scans as the workspace shows them (apps/web/src/features/code-security/scan-model.ts):
+ *
+ *   - scans, a scan's findings and its coverage are read only as the service
+ *     writes them; a severity Uranus 3.0.0 does not have is not a finding;
+ *   - a scan is asked about again only while it is queued or running, only
+ *     while the page is visible, and never while the last question is out;
+ *   - findings are grouped critical, serious, warning, each in the service's
+ *     order, with path:line where the rule names one;
+ *   - coverage is said from its own numbers, and coverage whose numbers
+ *     disagree with its "complete" is incomplete;
+ *   - no findings over complete coverage says exactly that; no findings over
+ *     anything less never reads as a clean result.
+ */
+const assert = require('node:assert/strict');
+const model = require('../apps/web/src/features/code-security/scan-model.ts');
+
+const {
+  SCAN_STATES, SEVERITIES, POLL_MS, readScans, readScanDetail, readStarted, nextPoll, isActive, groupFindings, locationOf, coverageStatement, isComplete,
+  resultSummary, shortCommit, stateLabel, stateSentence, verdictLabel, categoryLabel, severityLabel, scansPath, scanPath, cancelPath
+} = model;
+
+const COMMIT = '3f786850e387550fdab836ed7e6dc881de23001b';
+const scan = (over = {}) => ({
+  scanId: 's1', assetId: 'a1', fullName: 'acme/api', commit: COMMIT, state: 'succeeded', reason: null,
+  requestedAt: '2026-12-15T09:00:00.000Z', finishedAt: '2026-12-15T09:01:00.000Z', findingCount: 0, ...over
+});
+const finding = (over = {}) => ({
+  findingId: 'f1', ruleId: 'sql-injection', category: 'code', severity: 'serious', verdict: 'confirmed', title: 'Query built from request input',
+  why: 'Input reaches a query.', fix: 'Use parameters.', path: 'src/db.js', line: 12, ...over
+});
+const coverage = (over = {}) => ({
+  filesInTree: 120, eligible: 80, read: 80, unreadable: 0, skipped: { excluded: 40, oversize: 0, budget: 0 }, treeTruncated: false, complete: true, limits: [], ...over
+});
+const detail = (over = {}) => ({ scan: scan(), findings: [], coverage: coverage(), ...over });
+
+/* Read as written. */
+assert.deepEqual(readScans({ scans: [scan(), scan({ scanId: 's2', state: 'queued', commit: null, finishedAt: null, findingCount: null })] }).map(one => one.scanId), ['s1', 's2']);
+assert.deepEqual(readScans({ scans: [] }), []);
+for (const bad of [null, {}, { scans: {} }, { scans: [scan({ state: 'done' })] }, { scans: [scan({ scanId: '' })] }, { scans: [scan({ findingCount: -1 })] }, { scans: [scan({ commit: 7 })] }]) {
+  assert.equal(readScans(bad), null, `${JSON.stringify(bad)} is not a list of scans`);
+}
+assert.deepEqual(readScanDetail(detail()), { ...detail(), broker: null }, 'a scan published before the broker kept its record has none');
+assert.deepEqual(readScanDetail({ scan: scan({ state: 'queued' }) }), { scan: scan({ state: 'queued' }), findings: [], coverage: null, broker: null }, 'a scan not yet finished has no coverage');
+/* The broker's own record: read whole or the scan is not read at all. */
+const DIGEST = 'ab'.repeat(32);
+const broker = (over = {}) => ({
+  filesListed: 3, entriesNotFollowed: 1, filesReserved: 2, filesReleased: 2, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
+  filesUnanswered: 0, bytesReserved: 2048, bytesReleased: 2048, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: DIGEST, ...over
+});
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: broker() } })).broker, broker());
+for (const bad of [
+  broker({ filesReleased: -1 }), broker({ filesUnanswered: undefined }), broker({ filesReleased: 3 }), broker({ bytesReleased: 4096 }),
+  broker({ rulesetDigest: 'AB'.repeat(32) }), broker({ rulesetDigest: 'ab' }), broker({ treeTruncated: 'no' }),
+  broker({ filesReleased: undefined }), 'served', null
+]) {
+  assert.equal(readScanDetail(detail({ coverage: { ...coverage(), broker: bad } })), null, `a broker record ${JSON.stringify(bad)} is not read`);
+}
+/* A scan published before the broker told reserved from released is still read, with no release record to show. */
+const before = { filesListed: 3, entriesNotFollowed: 1, filesServed: 2, bytesServed: 2048, treeTruncated: false, rulesetDigest: DIGEST };
+assert.deepEqual(readScanDetail(detail({ coverage: { ...coverage(), broker: before } })), { ...detail({ coverage: { ...coverage(), broker: before } }), coverage: coverage(), broker: null });
+assert.deepEqual(model.brokerLines(broker()), ['The broker released the text of 2 of the 3 files listed at this commit (2.0 KiB), and nothing else.']);
+assert.deepEqual(model.brokerLines(broker({ filesListed: 1, filesReserved: 1, filesReleased: 0, bytesReserved: 1, bytesReleased: 0, filesUnavailable: 1 })), [
+  'The broker released the text of 0 of the 1 file listed at this commit (0 bytes), and nothing else.',
+  'Not released: 1 not available from GitHub.'
+], 'a read that failed is not a read');
+assert.deepEqual(model.brokerLines(broker({ filesReserved: 3, filesWithheld: 1, filesNotText: 1, filesUnanswered: 1, findingsWithoutReleasedText: 2 })).slice(1), [
+  'Not released: 1 too large, 1 not text and 1 asked for and never answered.',
+  '2 findings name files whose text was not released: found from the file listing alone.'
+]);
+assert.equal(model.sizeText(3 * 1024 * 1024), '3.0 MiB');
+assert.equal(model.shortDigest(DIGEST), 'abababababab');
+assert.equal(readScanDetail(detail({ findings: [finding({ path: null, line: null })] })).findings[0].path, null);
+const malformedDetails = [
+  detail({ scan: null }), detail({ findings: [finding({ severity: 'high' })] }), detail({ findings: [finding({ severity: 'info' })] }),
+  detail({ findings: [finding({ line: 0 })] }), detail({ findings: [finding({ title: '' })] }), detail({ findings: [finding({ why: null })] }),
+  detail({ coverage: coverage({ read: '80' }) }), detail({ coverage: coverage({ skipped: { budget: -1 } }) }), detail({ coverage: coverage({ limits: [''] }) }),
+  detail({ coverage: coverage({ complete: 'yes' }) }), detail({ coverage: 'complete' })
+];
+for (const [at, one] of malformedDetails.entries()) assert.equal(readScanDetail(one), null, `malformed scan ${at} is not a scan`);
+assert.deepEqual(readStarted({ scanId: 's9', state: 'queued' }), { scanId: 's9', state: 'queued' });
+assert.equal(readStarted({ scanId: 's9' }), null);
+
+/* A scan request's key: held for the same repository until an answer settles it, so asking again is the same scan. */
+{
+  const { requestKey, settles } = model;
+  let minted = 0;
+  const mint = () => `key-${++minted}-00000000`;
+  const first = requestKey(null, 'asset-a', mint);
+  assert.deepEqual(first, { assetId: 'asset-a', key: 'key-1-00000000' });
+  assert.equal(requestKey(first, 'asset-a', mint), first, 'the same repository, the same key');
+  assert.deepEqual(requestKey(first, 'asset-b', mint), { assetId: 'asset-b', key: 'key-2-00000000' }, 'another repository, a new key');
+  assert.equal(settles(null), false, 'no answer: ask again with the same key');
+  assert.equal(settles(502), false, "the service's own failure: the same key");
+  for (const status of [200, 202, 400, 409, 401]) assert.equal(settles(status), true, `${status} settles it`);
+}
+assert.equal(scansPath('a b'), '/api/code-security/v1/scans?assetId=a%20b');
+assert.equal(scanPath('s/1'), '/api/code-security/v1/scans/s%2F1');
+assert.equal(cancelPath('s1'), '/api/code-security/v1/scans/s1/cancel');
+
+/* Asked again only while it is going, visible, and not already being asked. */
+assert.equal(POLL_MS, 2000);
+for (const state of SCAN_STATES) {
+  const going = state === 'queued' || state === 'running';
+  assert.equal(isActive(state), going);
+  assert.equal(nextPoll({ state, visible: true, asking: false }), going ? POLL_MS : null, `${state}, visible`);
+  assert.equal(nextPoll({ state, visible: false, asking: false }), null, `${state}, hidden`);
+  assert.equal(nextPoll({ state, visible: true, asking: true }), null, `${state}, still asking`);
+  assert(stateLabel(state) && stateSentence(state));
+}
+for (const state of ['failed', 'cancelled', 'fenced']) assert.match(stateSentence(state), /has no result/);
+for (const echo of [null, '', 'running', 'published', 'cancelled']) assert.equal(model.scanReasonText(echo), null, `${echo} adds nothing to the state`);
+assert.equal(model.scanReasonText('source_unavailable'), 'The repository\'s files could not be read from GitHub.');
+assert.equal(model.scanReasonText('new_reason'), 'The service recorded the reason as "new_reason".');
+
+/* Findings by severity, most severe first, each in the service's order. */
+const findings = [
+  finding({ findingId: 'w1', severity: 'warning' }), finding({ findingId: 's1' }), finding({ findingId: 'c1', severity: 'critical' }),
+  finding({ findingId: 's2', path: 'b.js', line: null }), finding({ findingId: 'c2', severity: 'critical', path: null, line: null })
+];
+assert.deepEqual(SEVERITIES, ['critical', 'serious', 'warning']);
+assert.deepEqual(groupFindings(findings).map(group => [group.label, group.findings.map(one => one.findingId)]),
+  [['Critical', ['c1', 'c2']], ['Serious', ['s1', 's2']], ['Warning', ['w1']]]);
+assert.deepEqual(groupFindings([finding({ severity: 'warning' })]).map(group => group.severity), ['warning'], 'a severity with none is left out');
+assert.deepEqual(groupFindings([]), []);
+assert.equal(locationOf(findings[1]), 'src/db.js:12');
+assert.equal(locationOf(findings[3]), 'b.js');
+assert.equal(locationOf(findings[4]), null);
+assert.equal(severityLabel('serious'), 'Serious');
+assert.equal(verdictLabel('needs-validation'), 'To confirm');
+assert.equal(verdictLabel('confirmed'), 'Confirmed');
+assert.equal(categoryLabel('supply-chain'), 'Supply chain');
+assert.equal(categoryLabel('new-category'), 'new-category');
+assert.equal(shortCommit(COMMIT), '3f78685');
+
+/* Coverage from its own numbers, with the worker's limits said in words (apps/api/src/modules/uranus/application/scan-worker.ts). */
+const ADVISORIES = 'Dependencies were listed but not checked against any advisory database.';
+assert.deepEqual(coverageStatement(coverage({ limits: ['skipped_excluded', 'dependency_advisories_not_checked'] })), {
+  complete: true, headline: 'Complete: every eligible file was read.',
+  details: ['80 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
+});
+const partial = coverage({
+  read: 65, unreadable: 1, skipped: { excluded: 40, oversize: 2, budget: 12 }, complete: false,
+  limits: ['skipped_budget', 'skipped_excluded', 'skipped_oversize', 'unreadable_files', 'dependency_advisories_not_checked']
+});
+assert.deepEqual(coverageStatement(partial), {
+  complete: false,
+  headline: 'Incomplete: 15 files were not analysed because 2 were too large to read, 12 were past the scan\'s file budget and 1 could not be read.',
+  details: ['65 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
+});
+const unfollowed = coverage({ skipped: { symlink: 2, submodule: 1 }, complete: false, limits: ['skipped_submodule', 'skipped_symlink'] });
+assert.equal(coverageStatement(unfollowed).headline, 'Incomplete: 2 symbolic links and 1 submodule in the tree were not followed.', 'entries not followed make it incomplete');
+assert.equal(coverageStatement(coverage({ skipped: { unsupported_entry: 1 }, complete: true })).complete, false, 'whatever its flag says');
+assert.equal(coverageStatement(coverage({ read: 79, eligible: 80, skipped: { budget: 1 }, complete: true })).complete, false, 'complete, but its numbers say otherwise');
+assert.equal(isComplete(coverage({ unreadable: 1 })), false);
+assert.match(coverageStatement(coverage({ treeTruncated: true, limits: ['tree_truncated'] })).headline, /^Incomplete: GitHub cut the file listing short/);
+assert.match(coverageStatement(coverage({ read: 70, skipped: { budget: 10 }, treeTruncated: true, complete: false })).details[1], /cut the file listing short/);
+assert.equal(coverageStatement(coverage({ complete: false, limits: ['findings_truncated'] })).headline,
+  'Incomplete: Not every finding could be published: the least severe were held back.');
+assert.deepEqual(coverageStatement(coverage({ read: 79, skipped: { sampling: 1 }, complete: false, limits: ['skipped_sampling', 'new_limit'] })), {
+  complete: false, headline: 'Incomplete: 1 file was not analysed.',
+  details: ['79 of 80 eligible files were read, from 120 files in the repository\'s tree.', '1 skipped as sampling in the tree was not followed.', 'Limit recorded: new_limit']
+});
+assert.equal(coverageStatement(coverage({ complete: false })).headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.');
+for (const one of [partial, unfollowed]) assert.doesNotMatch(coverageStatement(one).details.join(' '), /skipped_|unreadable_files|tree_truncated/, 'no code is shown as words');
+
+/* The result in one sentence; never clean over less than complete coverage. */
+assert.equal(resultSummary(detail()), 'No findings. Every eligible file was read.', 'no findings over complete coverage says exactly that');
+assert.equal(resultSummary(detail({ coverage: partial })), 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.');
+assert.match(resultSummary(detail({ coverage: null })), /not a clean result/);
+assert.equal(resultSummary(detail({ findings })), '5 findings: 2 critical, 2 serious, 1 warning.');
+assert.equal(resultSummary(detail({ findings: [finding()], coverage: partial })), '1 finding: 1 serious. Coverage was incomplete, so there may be more.');
+for (const state of SCAN_STATES.filter(one => one !== 'succeeded')) assert.equal(resultSummary(detail({ scan: scan({ state }) })), null, `${state} has no result to sum up`);
+const incomplete = [partial, unfollowed, coverage({ treeTruncated: true }), coverage({ read: 0 }), coverage({ unreadable: 2 }), coverage({ complete: false })];
+for (const one of incomplete) {
+  const said = [resultSummary(detail({ coverage: one })), coverageStatement(one).headline].join(' ');
+  assert.match(said, /not a clean result/);
+  assert.doesNotMatch(said, /Every eligible file was read|^Complete/);
+}
+assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())].join(' '), /score|grade|secure|safe/i, 'no score, nothing beyond what was read');
+
+console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

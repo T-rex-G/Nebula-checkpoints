@@ -1,0 +1,184 @@
+/*
+ * The connected-asset and code-security routes (NX-4, NX-5, ADR-112), bridged
+ * to the native control plane, which serves them on a loopback address.
+ *
+ * The browser talks only to this server. It keeps one origin and one session
+ * cookie, and the pipeline's protections -- same-origin and the app header,
+ * rate admission, the account route policy -- stand in front of every route
+ * here as they stand in front of the rest. The bridge decides nothing: the
+ * native plane authenticates the session from the database and makes each
+ * decision itself. What crosses is fixed. In: the method, the path and query
+ * as received, the cookie, a correlation id and a JSON body's type -- never
+ * authorization. Out: the status, a fixed few headers and the body -- never a
+ * cookie. Both bodies are bounded, and so is the time the plane may take.
+ *
+ * Each route is registered by its own literal call, so the route policy reads
+ * it where it stands (test/oracles/route-policy.js).
+ */
+import express from 'express';
+import type { Application, Request, Response } from 'express';
+import { CORRELATION_HEADER } from '../../../../../packages/contracts/src/api-envelope.ts';
+import { member } from '../../platform/values/fields.ts';
+import { createCorrelationId, sendFailure } from '../errors.ts';
+
+export interface NativeAssetRouteDeps {
+  /* The native control plane's loopback origin (NV_NATIVE_ASSETS_URL). */
+  readonly target: URL;
+  /* How the plane is reached: the platform's fetch, unless a test hands in another. */
+  readonly fetch?: typeof fetch;
+  /* How long the plane may take to answer, its body included: 15 seconds, unless a test shortens it. */
+  readonly timeoutMs?: number;
+}
+
+/* 4 KiB: a scan request names one asset, and nothing the page sends comes near this. */
+const JSON_BODY_LIMIT = 4096;
+/* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
+const WEBHOOK_LIMIT = 1_048_576;
+/* 4 MiB: the most of the plane's answer the bridge holds in memory to relay. */
+const ANSWER_LIMIT = 4_194_304;
+const TIMEOUT_MS = 15000;
+const PAYLOAD_TOO_LARGE = 413;
+const SERVICE_UNAVAILABLE = 503;
+const TOO_MANY = 429;
+/* What the plane reads from a delivery: the event, its id, the signature over its bytes, and their type. */
+const WEBHOOK_HEADERS = Object.freeze(['x-github-event', 'x-github-delivery', 'x-hub-signature-256', 'content-type']);
+/* What the browser is handed back besides the status and the body. */
+const ANSWER_HEADERS = Object.freeze(['location', 'content-type', 'cache-control', CORRELATION_HEADER]);
+
+const refusal = (status: number, code: string, message: string) => Object.assign(new Error(message), { status, code });
+const UNAVAILABLE = () => refusal(SERVICE_UNAVAILABLE, 'ASSETS_UNAVAILABLE', 'Connected assets are unavailable right now.');
+const TOO_LARGE = () => refusal(PAYLOAD_TOO_LARGE, 'ASSETS_BODY_TOO_LARGE', 'The request is larger than connected assets accept.');
+const RATE_LIMITED = () => refusal(TOO_MANY, 'ASSETS_WEBHOOK_RATE_LIMITED', 'Webhook deliveries from this sender are arriving faster than they are accepted.');
+
+/* Where GitHub delivers the plane's events, outside /api and /hooks: the route below names it literally, for the route policy's reader. */
+export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
+
+/*
+ * The bucket a delivery is counted in, beside its sender's address: the hook
+ * GitHub says sent it, so deliveries of anyone's repository webhook pointed
+ * here are not counted with the app's own. A value that is not a hook id is
+ * counted as unidentified.
+ */
+export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>): string {
+  const hook = headers['x-github-hook-id'];
+  return `native-assets:${typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified'}`;
+}
+
+/* The webhook route's own admission: the sender's delivery rate, decided before the body is read. */
+export interface NativeAssetWebhookDeps extends NativeAssetRouteDeps {
+  readonly allow?: (req: Request) => Promise<boolean>;
+}
+
+interface Outgoing {
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: Buffer | string;
+}
+
+/* The plane's answer, read up to the limit; a longer one is not relayed at all. */
+async function bounded(answer: globalThis.Response): Promise<Buffer> {
+  const reader = answer.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  const read = async (size: number): Promise<Buffer> => {
+    const next = await reader?.read();
+    if (!next || next.done) return Buffer.concat(chunks);
+    if (size + next.value.byteLength > ANSWER_LIMIT) {
+      await reader?.cancel();
+      throw new Error('The native plane answered more than the bridge relays');
+    }
+    chunks.push(next.value);
+    return read(size + next.value.byteLength);
+  };
+  return read(0);
+}
+
+/* Sends one request on and relays its answer; a plane that cannot be reached, or does not answer in time, is unavailable. */
+function bridge(deps: NativeAssetRouteDeps) {
+  const send = deps.fetch ?? fetch;
+  const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
+  return async (req: Request, res: Response, outgoing: Outgoing): Promise<void> => {
+    let answer: globalThis.Response;
+    let body: Buffer;
+    try {
+      /* Joined, not resolved: whatever the path holds, it stays on the plane's origin. Redirects are the browser's to follow. */
+      answer = await send(`${deps.target.origin}${outgoing.path}`, {
+        method: req.method, headers: outgoing.headers, body: outgoing.body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs)
+      });
+      body = await bounded(answer);
+    } catch {
+      sendFailure(res, UNAVAILABLE());
+      return;
+    }
+    ANSWER_HEADERS.forEach(name => {
+      const value = answer.headers.get(name);
+      if (value !== null) res.setHeader(name, value);
+    });
+    res.status(answer.status).end(body);
+  };
+}
+
+/* The browser's routes, registered after the account's own where the deployment names a plane. */
+export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRouteDeps): void {
+  const forward = bridge(deps);
+  const headers = (req: Request, res: Response): Record<string, string> => {
+    const sent: Record<string, string> = { [CORRELATION_HEADER]: String(res.locals.correlationId || createCorrelationId()) };
+    if (req.headers.cookie) sent.cookie = req.headers.cookie;
+    return sent;
+  };
+  const relay = (req: Request, res: Response): void => {
+    void forward(req, res, { path: req.originalUrl, headers: headers(req, res) });
+  };
+  /* The pipeline's JSON parser has read the body already: it goes on as JSON, within its own bound. */
+  const relayJson = (req: Request, res: Response): void => {
+    const body = JSON.stringify(req.body ?? {});
+    if (Buffer.byteLength(body) > JSON_BODY_LIMIT) {
+      sendFailure(res, TOO_LARGE());
+      return;
+    }
+    /* A client's retry key goes on as it came, so a retry is the same scan; the plane refuses one not well formed rather than start another. */
+    const key = req.headers['idempotency-key'];
+    const retry: Record<string, string> = typeof key === 'string' ? { 'idempotency-key': key } : {};
+    void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), ...retry, 'content-type': 'application/json' }, body });
+  };
+
+  app.get('/api/assets/v1/overview', relay);
+  app.post('/api/assets/v1/connections/github/start', relay);
+  app.get('/api/assets/v1/connections/github/setup', relay);
+  app.get('/api/assets/v1/connections/github/callback', relay);
+  app.post('/api/assets/v1/connections/:connectionId/verify', relay);
+  app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
+  app.post('/api/assets/v1/repositories/:assetId/select', relay);
+  app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
+  app.get('/api/code-security/v1/scans', relay);
+  app.post('/api/code-security/v1/scans', relayJson);
+  app.get('/api/code-security/v1/scans/:scanId', relay);
+  app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
+}
+
+/*
+ * GitHub's deliveries for the plane's connections. Outside /api, whose unsafe
+ * methods need the app header GitHub cannot send, and outside /hooks, which
+ * account mode retires; registered before the JSON parser, and read raw and
+ * whole, because the signature the plane checks is over these exact bytes.
+ */
+export function registerNativeAssetWebhook(app: Application, deps: NativeAssetWebhookDeps): void {
+  const forward = bridge(deps);
+  const readDelivery = express.raw({ type: () => true, limit: WEBHOOK_LIMIT, inflate: false });
+  const allow = deps.allow ?? (async () => true);
+  app.post('/integrations/github/webhook', async (req: Request, res: Response) => {
+    /* Unanswerable is not permission: refused, and not applied. What it carried is caught by the day-long proof, or redelivered from the app's settings. */
+    if (!(await allow(req).catch(() => false))) {
+      sendFailure(res, RATE_LIMITED());
+      return;
+    }
+    readDelivery(req, res, (error?: unknown) => {
+      if (error) {
+        sendFailure(res, member(error, 'status') === PAYLOAD_TOO_LARGE ? TOO_LARGE() : error);
+        return;
+      }
+      const headers = Object.fromEntries(WEBHOOK_HEADERS.map(name => [name, req.headers[name]])
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+      void forward(req, res, { path: '/api/assets/v1/webhooks/github', headers, body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0) });
+    });
+  });
+}

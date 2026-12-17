@@ -7,13 +7,37 @@
 //! workspace contract route reads (NX-3, ADR-111). The service refuses to
 //! start when the address is unreadable or the role it names may do more than
 //! read the authority's tables. The address is never logged: it may carry a
-//! credential.
+//! credential. A database beyond this host is reached only with
+//! `sslmode=verify-full` (the platform's roots, or the `sslrootcert` the
+//! address names for a private CA); any other mode is refused at start. A
+//! loopback address or a local socket may go without, for local work.
+//!
+//! `NV_NATIVE_ASSETS_DATABASE_URL`, when set, turns on the connected-asset
+//! routes (NX-4, ADR-112), and then every one of these is required, or the
+//! service refuses to start: the authority's database above; a role that holds
+//! exactly the asset store's grants; `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
+//! `NV_GITHUB_CLIENT_ID`; the files `NV_GITHUB_CLIENT_SECRET_FILE`,
+//! `NV_GITHUB_PRIVATE_KEY_FILE` and `NV_GITHUB_WEBHOOK_SECRET_FILE` (secrets
+//! are read from files the operator's secret store mounts, never from the
+//! environment or a command line); and `NV_PUBLIC_ORIGIN`, the origin GitHub
+//! returns the browser to. `NV_GITHUB_API_BASE` and `NV_GITHUB_WEB_BASE`
+//! default to GitHub's; plain HTTP to a loopback address (the local
+//! simulator) needs `NV_GITHUB_ALLOW_LOOPBACK_HTTP=1` outside production.
+//! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
+//! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
+//! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
+//! that declares that Uranus ruleset.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
-use nv_control_plane::authority::Authority;
+use std::time::Duration;
+
+use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
+use nv_control_plane::assets::Assets;
+use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
+use nv_github::{AppConfig, Base, Github};
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7810";
@@ -39,23 +63,139 @@ fn listen_address() -> Result<SocketAddr, String> {
     }
 }
 
-/// The authority store, when the deployment names a database; verified before it serves.
-async fn authority() -> Result<Option<Authority>, String> {
-    let address = match std::env::var("NV_NATIVE_AUTHORITY_DATABASE_URL") {
-        Ok(address) => address,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err("NV_NATIVE_AUTHORITY_DATABASE_URL is not valid UTF-8".to_owned());
+fn production() -> bool {
+    std::env::var("NODE_ENV").is_ok_and(|value| value == "production")
+}
+
+/// A variable that is absent (`None`), or present and valid UTF-8.
+fn variable(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid UTF-8")),
+    }
+}
+
+fn required(name: &str) -> Result<String, String> {
+    variable(name)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{name} is required with NV_NATIVE_ASSETS_DATABASE_URL"))
+}
+
+/// A secret, from the file a variable names; its content is never logged.
+fn secret_file(name: &str) -> Result<String, String> {
+    let path = required(name)?;
+    std::fs::read_to_string(&path)
+        .map(|text| text.trim_end_matches(['\n', '\r']).to_owned())
+        .map_err(|_| format!("the file {name} names cannot be read"))
+}
+
+/// Why a database address is refused, without repeating the address.
+fn address_refused(name: &str, error: &StoreError) -> String {
+    match error {
+        StoreError::Transport => {
+            format!("{name} names a database beyond this host without sslmode=verify-full")
         }
+        _ => format!("{name} is not a PostgreSQL address"),
+    }
+}
+
+/// The authority store, when the deployment names a database; verified before it serves.
+async fn authority() -> Result<Option<AuthorityStore>, String> {
+    let Some(address) = variable("NV_NATIVE_AUTHORITY_DATABASE_URL")? else {
+        return Ok(None);
     };
     let store = AuthorityStore::connect_lazy(&address, StoreLimits::DEFAULT)
-        .map_err(|_| "NV_NATIVE_AUTHORITY_DATABASE_URL is not a PostgreSQL address".to_owned())?;
+        .map_err(|error| address_refused("NV_NATIVE_AUTHORITY_DATABASE_URL", &error))?;
     store
         .verify_role()
         .await
         .map_err(|error| format!("the authority store's role is refused: {error:?}"))?;
-    let production = std::env::var("NODE_ENV").is_ok_and(|value| value == "production");
-    Ok(Some(Authority::new(store, production)))
+    Ok(Some(store))
+}
+
+/// The connected-asset routes, when the deployment configured them all.
+async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, String> {
+    let Some(address) = variable("NV_NATIVE_ASSETS_DATABASE_URL")? else {
+        return Ok(None);
+    };
+    let sessions =
+        sessions.ok_or("NV_NATIVE_ASSETS_DATABASE_URL needs NV_NATIVE_AUTHORITY_DATABASE_URL")?;
+    let store = AssetStore::connect_lazy_in(&address, "public", StoreLimits::DEFAULT)
+        .map_err(|error| address_refused("NV_NATIVE_ASSETS_DATABASE_URL", &error))?;
+    store
+        .verify_role()
+        .await
+        .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
+    let loopback = variable("NV_GITHUB_ALLOW_LOOPBACK_HTTP")?.as_deref() == Some("1");
+    if loopback && production() {
+        return Err("NV_GITHUB_ALLOW_LOOPBACK_HTTP is refused in production".to_owned());
+    }
+    let base = |name: &str, default: &str| -> Result<Base, String> {
+        let text = variable(name)?.unwrap_or_else(|| default.to_owned());
+        Base::parse(&text, loopback)
+            .ok_or_else(|| format!("{name} must be https (or loopback http when allowed)"))
+    };
+    let app_id = required("NV_GITHUB_APP_ID")?
+        .parse::<u64>()
+        .map_err(|_| "NV_GITHUB_APP_ID is not a number".to_owned())?;
+    let config = AppConfig::new(
+        app_id,
+        &required("NV_GITHUB_APP_SLUG")?,
+        &required("NV_GITHUB_CLIENT_ID")?,
+        &secret_file("NV_GITHUB_CLIENT_SECRET_FILE")?,
+        &secret_file("NV_GITHUB_PRIVATE_KEY_FILE")?,
+        &secret_file("NV_GITHUB_WEBHOOK_SECRET_FILE")?,
+        base("NV_GITHUB_API_BASE", "https://api.github.com")?,
+        base("NV_GITHUB_WEB_BASE", "https://github.com")?,
+    )
+    .ok_or("the GitHub App's configuration is malformed (slug, client id, secrets of 16+ characters, an RSA key)")?;
+    let origin = required("NV_PUBLIC_ORIGIN")?;
+    if Base::parse(&origin, !production())
+        .is_none_or(|_| origin.ends_with('/') || origin.matches('/').count() != 2)
+    {
+        return Err("NV_PUBLIC_ORIGIN must be an origin: https://host[:port], or http to loopback outside production".to_owned());
+    }
+    store
+        .register_issuer(app_id, &config.app_slug)
+        .await
+        .map_err(|error| format!("the app could not be registered as an issuer: {error:?}"))?;
+    let github = Github::new(config, Duration::from_secs(10))
+        .map_err(|error| format!("the GitHub adapter could not start: {error:?}"))?;
+    let cookie = if production() {
+        ACCOUNT_COOKIE_SECURE
+    } else {
+        ACCOUNT_COOKIE
+    };
+    let assets = Assets::new(sessions.clone(), cookie, store, github, origin);
+    // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
+    Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
+        Some(_) => {
+            let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
+            if secret.len() < 32 {
+                return Err("the scan worker's secret must be at least 32 characters".to_owned());
+            }
+            let assets = assets.with_worker_secret(&secret);
+            match variable("NV_SCAN_RULESET_DIGEST")? {
+                Some(pin)
+                    if pin.len() == 64
+                        && pin
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+                {
+                    assets.with_ruleset_pin(&pin)
+                }
+                Some(_) => {
+                    return Err(
+                        "NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters"
+                            .to_owned(),
+                    );
+                }
+                None => assets,
+            }
+        }
+        None => assets,
+    }))
 }
 
 async fn shutdown_signal() {
@@ -90,14 +230,21 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let authority = match authority().await {
-        Ok(authority) => authority,
+    let configured = async {
+        let sessions = authority().await?;
+        let assets = assets(sessions.as_ref()).await?;
+        Ok::<_, String>((sessions, assets))
+    };
+    let (sessions, assets) = match configured.await {
+        Ok(configured) => configured,
         Err(problem) => {
             tracing::error!(%problem, "refusing to start");
             return ExitCode::FAILURE;
         }
     };
-    let reads_database = authority.is_some();
+    let reads_database = sessions.is_some();
+    let connects_assets = assets.is_some();
+    let authority = sessions.map(|store| Authority::new(store, production()));
     let listener = match nv_control_plane::listen(address, &nv_control_plane::Limits::DEFAULT) {
         Ok(listener) => listener,
         Err(error) => {
@@ -105,10 +252,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(%address, reads_database, "nv-control-plane listening");
+    tracing::info!(%address, reads_database, connects_assets, "nv-control-plane listening");
     nv_control_plane::serve(
         listener,
-        nv_control_plane::router_with(authority),
+        nv_control_plane::router_for(authority, assets),
         &nv_control_plane::Limits::DEFAULT,
         shutdown_signal(),
     )

@@ -1,0 +1,389 @@
+/*
+ * Code Security's scans as the workspace shows them: the scan service's
+ * answers read as it writes them, a scan's findings grouped by Uranus's
+ * severities, what was and was not read said from the coverage's own numbers,
+ * and when the page asks again about a scan that is still going. No DOM here.
+ *
+ * A result is never read as cleaner than its coverage allows. Coverage that
+ * says it is complete while its own numbers say otherwise is incomplete, and
+ * a scan with no findings over incomplete coverage says that it is not a
+ * clean result. A finding's words are the rule's own and are only ever text.
+ */
+import { isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
+
+export const SCANS_PATH = '/api/code-security/v1/scans';
+
+export const SCAN_STATES = Object.freeze(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'fenced'] as const);
+export type ScanState = (typeof SCAN_STATES)[number];
+/* Uranus 3.0.0's severities, most severe first (apps/api/src/modules/uranus/domain/audit-catalog.ts). */
+export const SEVERITIES = Object.freeze(['critical', 'serious', 'warning'] as const);
+export type Severity = (typeof SEVERITIES)[number];
+
+export interface Scan {
+  readonly scanId: string;
+  readonly assetId: string;
+  readonly fullName: string;
+  /* The commit the scan reads; null until the scan has fixed one. */
+  readonly commit: string | null;
+  readonly state: ScanState;
+  readonly reason: string | null;
+  readonly requestedAt: string;
+  readonly finishedAt: string | null;
+  readonly findingCount: number | null;
+}
+
+export interface Finding {
+  readonly findingId: string;
+  readonly ruleId: string;
+  readonly category: string;
+  readonly severity: Severity;
+  readonly verdict: string;
+  readonly title: string;
+  readonly why: string;
+  readonly fix: string;
+  readonly path: string | null;
+  readonly line: number | null;
+}
+
+export interface Coverage {
+  readonly filesInTree: number;
+  readonly eligible: number;
+  readonly read: number;
+  readonly unreadable: number;
+  readonly skipped: Readonly<Record<string, number>>;
+  readonly treeTruncated: boolean;
+  readonly complete: boolean;
+  readonly limits: readonly string[];
+}
+
+/*
+ * What the control plane's broker itself recorded of a scan's source, and the ruleset the worker declared: its numbers,
+ * not the worker's. Reserved is what the budget was charged for; released is text the broker let the worker have, after
+ * checking the bytes were the blob asked for and that the scan still had its authority. It cannot say what the worker
+ * analysed, only what it was given.
+ */
+export interface BrokerRecord {
+  readonly filesListed: number;
+  readonly entriesNotFollowed: number;
+  readonly filesReserved: number;
+  readonly filesReleased: number;
+  readonly filesWithheld: number;
+  readonly filesNotText: number;
+  readonly filesUnavailable: number;
+  readonly filesUnanswered: number;
+  readonly bytesReserved: number;
+  readonly bytesReleased: number;
+  readonly findingsWithoutReleasedText: number;
+  readonly treeTruncated: boolean;
+  readonly rulesetDigest: string;
+}
+
+const BROKER_COUNTS = Object.freeze([
+  'filesListed', 'entriesNotFollowed', 'filesReserved', 'filesReleased', 'filesWithheld', 'filesNotText', 'filesUnavailable',
+  'filesUnanswered', 'bytesReserved', 'bytesReleased', 'findingsWithoutReleasedText'
+] as const);
+
+export interface ScanDetail {
+  readonly scan: Scan;
+  readonly findings: readonly Finding[];
+  /* Null when the service reported none: a scan that has not finished has read nothing to report on. */
+  readonly coverage: Coverage | null;
+  /* Null for a scan published before the broker kept its release record, or not yet published. */
+  readonly broker: BrokerRecord | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
+const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
+
+function readScan(one: unknown): Scan | null {
+  if (!isRecord(one)) return null;
+  const { scanId, assetId, fullName, commit, state, reason, requestedAt, finishedAt, findingCount } = one;
+  if (!isText(scanId) || !isText(assetId) || !isText(fullName) || !oneOf(SCAN_STATES, state) || !isText(requestedAt)) return null;
+  const said = reason === undefined || reason === '' ? null : reason;
+  const commitOrNull = commit === undefined || commit === '' ? null : commit;
+  if (!textOrNull(commitOrNull) || !textOrNull(said) || !(finishedAt === null || finishedAt === undefined || isText(finishedAt))) return null;
+  if (!(findingCount === null || findingCount === undefined || isCount(findingCount))) return null;
+  return { scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null };
+}
+
+function readFinding(one: unknown): Finding | null {
+  if (!isRecord(one)) return null;
+  const { findingId, ruleId, category, severity, verdict, title, why, fix, path, line } = one;
+  if (!isText(findingId) || !isText(ruleId) || typeof category !== 'string' || !oneOf(SEVERITIES, severity) || typeof verdict !== 'string') return null;
+  if (!isText(title) || typeof why !== 'string' || typeof fix !== 'string') return null;
+  if (!textOrNull(path) || !(line === null || (isCount(line) && line > 0))) return null;
+  return { findingId, ruleId, category, severity, verdict, title, why, fix, path, line };
+}
+
+function readCoverage(one: unknown): Coverage | null {
+  if (!isRecord(one)) return null;
+  const { filesInTree, eligible, read, unreadable, skipped, treeTruncated, complete, limits } = one;
+  if (!isCount(filesInTree) || !isCount(eligible) || !isCount(read) || !isCount(unreadable)) return null;
+  if (!isRecord(skipped) || !Object.values(skipped).every(isCount)) return null;
+  if (typeof treeTruncated !== 'boolean' || typeof complete !== 'boolean' || !Array.isArray(limits) || !limits.every(isText)) return null;
+  return { filesInTree, eligible, read, unreadable, skipped: { ...skipped } as Record<string, number>, treeTruncated, complete, limits: [...limits] as string[] };
+}
+
+function readBroker(one: unknown): BrokerRecord | null {
+  if (!isRecord(one) || !BROKER_COUNTS.every(key => isCount(one[key]))) return null;
+  const { treeTruncated, rulesetDigest } = one;
+  if (typeof treeTruncated !== 'boolean' || typeof rulesetDigest !== 'string' || !isSha256Hex(rulesetDigest)) return null;
+  const counts = Object.fromEntries(BROKER_COUNTS.map(key => [key, one[key]])) as Record<(typeof BROKER_COUNTS)[number], number>;
+  if (counts.filesReleased > counts.filesReserved || counts.bytesReleased > counts.bytesReserved) return null;
+  return { ...counts, treeTruncated, rulesetDigest };
+}
+
+/* A repository's scans, newest first as the service lists them, or null when the answer is not a list of scans. */
+export function readScans(body: unknown): readonly Scan[] | null {
+  if (!isRecord(body) || !Array.isArray(body.scans)) return null;
+  const scans = body.scans.map(readScan);
+  return scans.every((one): one is Scan => one !== null) ? scans : null;
+}
+
+/* One scan with its findings and coverage, or null when any part is not what the service writes. */
+export function readScanDetail(body: unknown): ScanDetail | null {
+  if (!isRecord(body) || !Array.isArray(body.findings ?? [])) return null;
+  const scan = readScan(body.scan);
+  const findings = ((body.findings ?? []) as unknown[]).map(readFinding);
+  const coverage = body.coverage === undefined || body.coverage === null ? null : readCoverage(body.coverage);
+  if (!scan || !findings.every((one): one is Finding => one !== null)) return null;
+  if (coverage === null && body.coverage !== undefined && body.coverage !== null) return null;
+  const kept = isRecord(body.coverage) ? body.coverage.broker : undefined;
+  /* A scan published before the broker told reserved from released kept `filesServed`: it has no release record to show. */
+  const before = isRecord(kept) && 'filesServed' in kept && !('filesReleased' in kept);
+  const broker = kept === undefined || before ? null : readBroker(kept);
+  if (kept !== undefined && !before && broker === null) return null;
+  return { scan, findings, coverage, broker };
+}
+
+/* The scan a request started, or null. */
+export function readStarted(body: unknown): { readonly scanId: string; readonly state: ScanState } | null {
+  return isRecord(body) && isText(body.scanId) && oneOf(SCAN_STATES, body.state) ? { scanId: body.scanId, state: body.state } : null;
+}
+
+/*
+ * The key a scan request carries, so asking again is the same scan: the key
+ * still held for this repository, or a new one. It is held until an answer
+ * settles the request -- any answer but none or the service's own failure.
+ */
+export type HeldRequest = { readonly assetId: string; readonly key: string };
+export const requestKey = (held: HeldRequest | null, assetId: string, mint: () => string): HeldRequest =>
+  held && held.assetId === assetId ? held : { assetId, key: mint() };
+const SERVICE_FAILED_FROM = 500;
+export const settles = (status: number | null): boolean => status !== null && status < SERVICE_FAILED_FROM;
+
+export const scansPath = (assetId: string): string => `${SCANS_PATH}?assetId=${encodeURIComponent(assetId)}`;
+export const scanPath = (scanId: string): string => `${SCANS_PATH}/${encodeURIComponent(scanId)}`;
+export const cancelPath = (scanId: string): string => `${scanPath(scanId)}/cancel`;
+
+/* ---- Asking again ------------------------------------------------------------- */
+
+export const POLL_MS = 2_000;
+
+export const isActive = (state: ScanState): boolean => state === 'queued' || state === 'running';
+
+/*
+ * How long until the page asks about a scan again, or null for not at all:
+ * only a scan still queued or running, only while the page is visible, and
+ * never while the last question is still out -- one request at a time.
+ */
+export function nextPoll(at: { readonly state: ScanState; readonly visible: boolean; readonly asking: boolean }): number | null {
+  return isActive(at.state) && at.visible && !at.asking ? POLL_MS : null;
+}
+
+/* ---- Words ---------------------------------------------------------------------- */
+
+const STATE_LABELS: Readonly<Record<ScanState, string>> = Object.freeze({
+  queued: 'Queued', running: 'Running', succeeded: 'Finished', failed: 'Failed', cancelled: 'Cancelled', fenced: 'Stopped'
+});
+
+const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
+  queued: 'Waiting to start.',
+  running: 'Reading the repository at this commit.',
+  succeeded: 'The scan finished.',
+  failed: 'The scan failed, so it has no result.',
+  cancelled: 'The scan was cancelled, so it has no result.',
+  fenced: 'The scan was stopped because access to the repository changed while it ran, so it has no result.'
+});
+
+export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
+export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
+
+/* Reasons that only repeat the state say nothing more; the rest in words, and one with no words here as recorded. */
+const ECHOES = new Set(['requested', 'queued', 'running', 'published', 'cancelled']);
+const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
+  attempts_spent: 'It was tried as many times as a scan may be, and did not finish.',
+  budget_exceeded: 'It went past the budget a scan is given.',
+  time_budget: 'It ran out of the time a scan is given.',
+  out_of_time: 'It ran out of the time a scan is given.',
+  engine_error: 'The scanner stopped on an error.',
+  source_unavailable: 'The repository\'s files could not be read from GitHub.',
+  worker_failed: 'The worker running it failed.',
+  cancel_requested: 'Cancelling it was asked for.',
+  proof_stale: 'Its connection was last verified more than a day ago.'
+});
+export function scanReasonText(reason: string | null): string | null {
+  if (!reason || ECHOES.has(reason)) return null;
+  return SCAN_REASONS[reason] ?? `The service recorded the reason as "${reason}".`;
+}
+
+/* A commit as it is shown, git's own short length; the full one stays available beside it. */
+const SHORT_COMMIT = 7;
+/* A size in the units a person reads: bytes, then KiB and MiB to one decimal. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  const kib = bytes / 1024;
+  return kib < 1024 ? `${kib.toFixed(1)} KiB` : `${(kib / 1024).toFixed(1)} MiB`;
+}
+
+/* What the broker recorded, from its own numbers: what it released, what it was asked for and kept, and the findings it gave no text for. */
+export function brokerLines(broker: BrokerRecord): readonly string[] {
+  const listed = `${broker.filesListed} ${broker.filesListed === 1 ? 'file' : 'files'}`;
+  const lines = [`The broker released the text of ${broker.filesReleased} of the ${listed} listed at this commit (${sizeText(broker.bytesReleased)}), and nothing else.`];
+  const kept = ([
+    [broker.filesWithheld, 'too large'], [broker.filesNotText, 'not text'], [broker.filesUnavailable, 'not available from GitHub'],
+    [broker.filesUnanswered, 'asked for and never answered']
+  ] as const).filter(([count]) => count > 0).map(([count, why]) => `${count} ${why}`);
+  if (kept.length) lines.push(`Not released: ${joined(kept)}.`);
+  const named = broker.findingsWithoutReleasedText;
+  if (named > 0) lines.push(`${named === 1 ? '1 finding names a file' : `${named} findings name files`} whose text was not released: found from the file listing alone.`);
+  return lines;
+}
+
+export const shortDigest = (digest: string): string => digest.slice(0, 12);
+
+export const shortCommit = (commit: string): string => commit.slice(0, SHORT_COMMIT);
+
+const SEVERITY_LABELS: Readonly<Record<Severity, string>> = Object.freeze({ critical: 'Critical', serious: 'Serious', warning: 'Warning' });
+export const severityLabel = (severity: Severity): string => SEVERITY_LABELS[severity];
+
+/* Uranus's categories by their labels; a category with no label here is shown as named. */
+const CATEGORY_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  'supply-chain': 'Supply chain', code: 'Code security', access: 'Access control', secrets: 'Secrets',
+  dependencies: 'Dependencies', infrastructure: 'Infrastructure', hygiene: 'Project hygiene', licences: 'Licences'
+});
+export const categoryLabel = (category: string): string => CATEGORY_LABELS[category] ?? (category || 'Uncategorised');
+
+export function verdictLabel(verdict: string): string {
+  if (verdict === 'confirmed') return 'Confirmed';
+  if (verdict === 'needs-validation') return 'To confirm';
+  return verdict || 'Not stated';
+}
+
+/* Where a finding is: path:line, the path alone, or null when the rule names no file. */
+export function locationOf(finding: Finding): string | null {
+  if (!finding.path) return null;
+  return finding.line === null ? finding.path : `${finding.path}:${finding.line}`;
+}
+
+export interface SeverityGroup {
+  readonly severity: Severity;
+  readonly label: string;
+  readonly findings: readonly Finding[];
+}
+
+/* Findings by severity, most severe first, each group in the service's order; a severity with none is left out. */
+export function groupFindings(findings: readonly Finding[]): readonly SeverityGroup[] {
+  return SEVERITIES
+    .map(severity => ({ severity, label: SEVERITY_LABELS[severity], findings: findings.filter(one => one.severity === severity) }))
+    .filter(group => group.findings.length > 0);
+}
+
+const files = (count: number): string => `${count} ${count === 1 ? 'file' : 'files'}`;
+const was = (count: number): string => (count === 1 ? 'was' : 'were');
+const joined = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? '');
+
+/*
+ * Skipped files by the key the service counts them under. Budget and size
+ * are eligible files left unread; files left out by the scanner's own rules
+ * are not eligible; the rest are tree entries the scan did not follow
+ * (apps/api/src/modules/uranus/application/scan-worker.ts).
+ */
+const UNREAD: Readonly<Record<string, (count: number) => string>> = Object.freeze({
+  budget: count => `${count} ${was(count)} past the scan's file budget`,
+  oversize: count => `${count} ${was(count)} too large to read`
+});
+const NOT_ELIGIBLE = 'excluded';
+const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object.freeze({
+  symlink: count => `${count} symbolic ${count === 1 ? 'link' : 'links'}`,
+  submodule: count => `${count} ${count === 1 ? 'submodule' : 'submodules'}`,
+  unsupported_entry: count => `${count} ${count === 1 ? 'entry' : 'entries'} of a kind the scanner does not read`
+});
+
+/* The limits the numbers do not already say, in words; one with no words here is shown as recorded. */
+const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
+const LIMITS: Readonly<Record<string, string>> = Object.freeze({
+  dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
+  findings_truncated: 'Not every finding could be published: the least severe were held back.'
+});
+const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+
+/* Complete only when the coverage says so and its own numbers agree: every eligible file read, the listing whole. */
+export function isComplete(coverage: Coverage): boolean {
+  return coverage.complete && !coverage.treeTruncated && coverage.read >= coverage.eligible && coverage.unreadable === 0;
+}
+
+export interface CoverageStatement {
+  readonly complete: boolean;
+  readonly headline: string;
+  readonly details: readonly string[];
+}
+
+/* What was and was not read, from the coverage's own numbers: one headline, and the facts under it. */
+export function coverageStatement(coverage: Coverage): CoverageStatement {
+  const skipped = Object.entries(coverage.skipped).filter(([, count]) => count > 0);
+  const counted = `${coverage.read} of ${coverage.eligible} eligible ${coverage.eligible === 1 ? 'file' : 'files'} ${was(coverage.read)} read, from ${files(coverage.filesInTree)} in the repository's tree.`;
+  const excluded = coverage.skipped[NOT_ELIGIBLE] ?? 0;
+  const outside = excluded > 0 ? [`${files(excluded)} ${was(excluded)} outside what the scanner reads, by its own file rules.`] : [];
+  const others = skipped.filter(([key]) => key !== NOT_ELIGIBLE && !UNREAD[key]);
+  const unfollowed = others.map(([key, count]) => NOT_FOLLOWED[key]?.(count) ?? `${count} skipped as ${key}`);
+  const notFollowed = others.length ? `${joined(unfollowed)} in the tree ${was(others.reduce((sum, [, count]) => sum + count, 0))} not followed.` : null;
+  const limits = coverage.limits.filter(limit => !SAID_BY_NUMBERS.test(limit)).map(limitText);
+  if (isComplete(coverage) && !notFollowed) {
+    return { complete: true, headline: 'Complete: every eligible file was read.', details: [counted, ...outside, ...limits] };
+  }
+  const missed = Math.max(coverage.eligible - coverage.read, 0);
+  const unread = skipped.filter(([key]) => UNREAD[key]).map(([key, count]) => UNREAD[key]?.(count) ?? '');
+  const reasons = coverage.unreadable > 0 ? [...unread, `${coverage.unreadable} could not be read`] : unread;
+  const truncated = 'GitHub cut the file listing short, so files that were never listed were not analysed.';
+  const held = coverage.limits.includes('findings_truncated');
+  const headlines: readonly (readonly [boolean, string])[] = [
+    [missed > 0, `Incomplete: ${files(missed)} ${was(missed)} not analysed${reasons.length ? ` because ${joined(reasons)}` : ''}.`],
+    [notFollowed !== null, `Incomplete: ${notFollowed ?? ''}`],
+    [coverage.treeTruncated, `Incomplete: ${truncated}`],
+    [held, `Incomplete: ${limitText('findings_truncated')}`],
+    [true, 'Incomplete: the scanner reported that it did not analyse the whole repository.']
+  ];
+  const at = headlines.findIndex(([applies]) => applies);
+  const headline = headlines[at]?.[1] ?? '';
+  const more = [
+    ...(notFollowed && at !== 1 ? [notFollowed] : []),
+    ...(coverage.treeTruncated && at !== 2 ? [truncated] : []),
+    ...limits.filter(line => !(held && at === 3 && line === limitText('findings_truncated')))
+  ];
+  return { complete: false, headline, details: [counted, ...outside, ...more] };
+}
+
+/*
+ * The one sentence a finished scan's result is summed up in; null for a scan
+ * that has not finished, whose state says it all. No findings over complete
+ * coverage says exactly that; over anything less it says it is not a clean
+ * result.
+ */
+export function resultSummary(detail: ScanDetail): string | null {
+  if (detail.scan.state !== 'succeeded') return null;
+  const count = detail.findings.length;
+  const complete = detail.coverage !== null && coverageStatement(detail.coverage).complete;
+  if (count === 0) {
+    if (complete) return 'No findings. Every eligible file was read.';
+    return detail.coverage === null
+      ? 'No findings were reported, but coverage was not, so this is not a clean result.'
+      : 'No findings in the files that were read. Coverage was incomplete, so this is not a clean result.';
+  }
+  const parts = groupFindings(detail.findings).map(group => `${group.findings.length} ${group.severity}`);
+  const said = `${count} ${count === 1 ? 'finding' : 'findings'}: ${parts.join(', ')}.`;
+  return complete ? said : `${said} Coverage was incomplete, so there may be more.`;
+}

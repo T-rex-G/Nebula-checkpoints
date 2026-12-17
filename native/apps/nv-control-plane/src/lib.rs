@@ -21,8 +21,10 @@
 //! request, and they have an empty body: hyper answers a head it cannot
 //! parse with 400, and a head larger than `max_head_bytes` with 431.
 
+pub mod assets;
 pub mod authority;
 pub mod codeowners;
+pub mod scans;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -304,11 +306,25 @@ pub fn router() -> Router {
 /// Without it the route is no route at all: nothing answers for a database
 /// the service was not given.
 pub fn router_with(authority: Option<authority::Authority>) -> Router {
-    let routes = routes(codeowners::Slots::default());
-    let routes = match authority {
-        Some(authority) => routes.merge(authority::routes(authority)),
-        None => routes,
-    };
+    router_for(authority, None)
+}
+
+/// [`router_with`], with the connected-asset routes when `assets` is given
+/// (ADR-112): they exist only where a database role, a GitHub App and an
+/// origin were all configured.
+pub fn router_for(
+    authority: Option<authority::Authority>,
+    assets: Option<assets::Assets>,
+) -> Router {
+    let mut routes = routes(codeowners::Slots::default());
+    if let Some(authority) = authority {
+        routes = routes.merge(authority::routes(authority));
+    }
+    if let Some(assets) = assets {
+        routes = routes
+            .merge(scans::routes(assets.clone()))
+            .merge(assets::routes(assets));
+    }
     bounded(routes, &Limits::DEFAULT)
 }
 

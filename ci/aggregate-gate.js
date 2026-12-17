@@ -40,7 +40,8 @@ const GATES = Object.freeze({
       release: always,
       integration: always,
       'server-compiled': always,
-      native: always
+      native: always,
+      'native-slice': always
     })
   }),
   alpha17: Object.freeze({

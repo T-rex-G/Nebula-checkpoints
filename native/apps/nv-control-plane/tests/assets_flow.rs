@@ -1,0 +1,1458 @@
+//! The local gate for NX-4 (ADR-112): the control plane's asset routes, on a
+//! real PostgreSQL (the scratch database of the store's tests) and the
+//! loopback GitHub simulator, driven over HTTP as a browser and GitHub would.
+//! Positive and negative paths: two tenants, a replayed, tampered or
+//! borrowed flow state, an installation the user cannot reach, an
+//! installation another workspace holds, wider permissions, an
+//! all-repositories installation, unsigned and repeated webhooks, provider
+//! failures, and refusals that come before any provider read.
+//!
+//! The app's key is made at test time with `openssl genrsa`; every row and
+//! every account is synthetic; the database and roles are dropped at the end.
+
+// Each test is one scenario, read top to bottom.
+#![allow(clippy::too_many_lines)]
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
+use nv_control_plane::assets::Assets;
+use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
+use nv_github::{AppConfig, AppKey, Base, Github, codec};
+use nv_github_sim::{Fault, Sim, router as sim_router};
+use serde_json::{Value, json};
+use sqlx::Connection;
+
+#[path = "../../../crates/nv-authority-pg/tests/common/mod.rs"]
+mod common;
+
+use common::{
+    ASSET_WRITES, Account, Failure, Outcome, Scratch, account, new_lineage, session, value_of,
+};
+
+const CLIENT_SECRET: &str = "sim-client-secret-0123456789";
+const WEBHOOK_SECRET: &str = "sim-webhook-secret-0123456789";
+const WORKER_SECRET: &str = "sim-worker-secret-0123456789-0123456789";
+/// The ruleset digest the test worker declares, as Uranus's ENGINE.ruleset would be.
+const RULESET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A worker's claim, declaring Uranus 3.0.0 and the test ruleset.
+fn claim_body() -> String {
+    json!({ "worker": "test-worker", "engine": { "version": "3.0.0", "ruleset": RULESET } })
+        .to_string()
+}
+
+fn app_key() -> Result<String, Failure> {
+    let made = Command::new("openssl")
+        .args(["genrsa", "-traditional", "2048"])
+        .stderr(Stdio::null())
+        .output()?;
+    if !made.status.success() {
+        return Err("openssl genrsa failed".into());
+    }
+    Ok(String::from_utf8(made.stdout)?)
+}
+
+/// One HTTP/1.1 exchange on a fresh connection, no redirect followed.
+struct Answer {
+    status: u16,
+    location: String,
+    body: Value,
+    text: String,
+}
+
+async fn http(
+    address: SocketAddr,
+    method: &'static str,
+    target: &str,
+    cookie: Option<&str>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<Answer, Failure> {
+    use std::fmt::Write as _;
+    let mut request = format!(
+        "{method} {target} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(value) = cookie {
+        let _ = write!(request, "Cookie: {ACCOUNT_COOKIE}={value}\r\n");
+    }
+    for (name, value) in headers {
+        let _ = write!(request, "{name}: {value}\r\n");
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    let raw = tokio::task::spawn_blocking(move || -> Result<String, std::io::Error> {
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        stream.write_all(request.as_bytes())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    })
+    .await??;
+    let (head, payload) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or("an HTTP status")?;
+    let location = head
+        .lines()
+        .find_map(|line| {
+            line.split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("location"))
+                .map(|(_, value)| value.trim().to_owned())
+        })
+        .unwrap_or_default();
+    let body = serde_json::from_str(payload.trim()).unwrap_or(Value::Null);
+    Ok(Answer {
+        status,
+        location,
+        body,
+        text: payload.to_owned(),
+    })
+}
+
+/// The path and query of a URL on `base`, or the URL itself.
+fn local(url: &str, base: &str) -> String {
+    url.strip_prefix(base).unwrap_or(url).to_owned()
+}
+
+struct Gate {
+    scratch: Scratch,
+    sim: Sim,
+    sim_address: SocketAddr,
+    sim_base: String,
+    plane: SocketAddr,
+    plane_base: String,
+}
+
+fn scenario(plane_base: &str) -> Value {
+    let files = |name: &str| json!([{ "path": "README.md", "content": format!("# {name}\n") }, { "path": "src/app.js", "content": "export const answer = 42;\n" }]);
+    json!({
+        "app_id": 42,
+        "app_slug": "nebulavisory-dev",
+        "client_id": "Iv1simclient",
+        "client_secret": CLIENT_SECRET,
+        "setup_url": format!("{plane_base}/api/assets/v1/connections/github/setup"),
+        "users": [
+            { "id": 900, "login": "octo-owner", "installations": [7, 9, 10] },
+            { "id": 901, "login": "someone-else", "installations": [8] }
+        ],
+        "install_as": { "user": 900, "installation": 7 },
+        "installations": [
+            { "id": 7, "account": { "id": 900, "login": "octo-owner", "type": "User" }, "repository_selection": "selected",
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [101, 102] },
+            { "id": 8, "account": { "id": 901, "login": "someone-else", "type": "User" }, "repository_selection": "selected",
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [201] },
+            { "id": 9, "account": { "id": 900, "login": "octo-owner", "type": "User" }, "repository_selection": "all",
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [101, 102] },
+            // An organization's, which octo-owner reaches as a collaborator on one repository and does not administer.
+            { "id": 10, "account": { "id": 950, "login": "octo-org", "type": "Organization" }, "repository_selection": "selected",
+              "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [301] }
+        ],
+        "repositories": [
+            { "id": 101, "full_name": "octo-owner/alpha", "default_branch": "main", "private": true, "files": files("alpha") },
+            { "id": 102, "full_name": "octo-owner/beta", "default_branch": "main", "private": false, "files": files("beta") },
+            { "id": 201, "full_name": "someone-else/gamma", "default_branch": "main", "private": true, "files": files("gamma") },
+            { "id": 301, "full_name": "octo-org/delta", "default_branch": "main", "private": true, "files": files("delta") }
+        ],
+        "token_overreach": false
+    })
+}
+
+async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
+    let mut scratch = Scratch::new().await?;
+    let reader = scratch.reader().await?;
+    let writer = scratch.role(&ASSET_WRITES).await?;
+    let mut owner = scratch.owner().await?;
+    let (alice, bob) = (account(&mut owner).await?, account(&mut owner).await?);
+    let (alice_value, bob_value) = (value_of(None), value_of(None));
+    session(
+        &mut owner,
+        &alice,
+        &alice_value,
+        &new_lineage(),
+        Some("10 minutes"),
+        "12 hours",
+    )
+    .await?;
+    session(
+        &mut owner,
+        &bob,
+        &bob_value,
+        &new_lineage(),
+        Some("10 minutes"),
+        "12 hours",
+    )
+    .await?;
+    owner.close().await?;
+
+    let key_pem = app_key()?;
+    let key = AppKey::from_pem(&key_pem).ok_or("the app key")?;
+    let sim_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let sim_address = sim_listener.local_addr()?;
+    let sim_base = format!("http://{sim_address}");
+    let plane_listener =
+        nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
+    let plane = plane_listener.local_addr()?;
+    let plane_base = format!("http://{plane}");
+    let sim = Sim::new(scenario(&plane_base), key.public_der())?;
+    let app = sim_router(sim.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(sim_listener, app).await;
+    });
+
+    let sessions = AuthorityStore::connect_lazy(&reader, StoreLimits::DEFAULT)
+        .map_err(|e| format!("{e:?}"))?;
+    let store = AssetStore::connect_lazy_in(&writer, "public", StoreLimits::DEFAULT)
+        .map_err(|e| format!("{e:?}"))?;
+    store.verify_role().await.map_err(|e| format!("{e:?}"))?;
+    store
+        .register_issuer(42, "nebulavisory-dev")
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let base = || Base::parse(&sim_base, true).ok_or("the simulator's base");
+    let config = AppConfig::new(
+        42,
+        "nebulavisory-dev",
+        "Iv1simclient",
+        CLIENT_SECRET,
+        &key_pem,
+        WEBHOOK_SECRET,
+        base()?,
+        base()?,
+    )
+    .ok_or("the app's configuration")?;
+    let github = Github::new(config, Duration::from_secs(2)).map_err(|e| format!("{e:?}"))?;
+    let assets = Assets::new(
+        sessions.clone(),
+        ACCOUNT_COOKIE,
+        store,
+        github,
+        plane_base.clone(),
+    )
+    .with_worker_secret(WORKER_SECRET)
+    .with_ruleset_pin(RULESET);
+    let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
+    tokio::spawn(async move {
+        nv_control_plane::serve(
+            plane_listener,
+            routes,
+            &nv_control_plane::Limits::DEFAULT,
+            std::future::pending(),
+        )
+        .await;
+    });
+    Ok((
+        Gate {
+            scratch,
+            sim,
+            sim_address,
+            sim_base,
+            plane,
+            plane_base,
+        },
+        alice,
+        alice_value,
+        bob,
+        bob_value,
+    ))
+}
+
+impl Gate {
+    async fn plane(
+        &self,
+        method: &'static str,
+        target: &str,
+        cookie: Option<&str>,
+    ) -> Result<Answer, Failure> {
+        http(
+            self.plane,
+            method,
+            &local(target, &self.plane_base),
+            cookie,
+            &[],
+            "",
+        )
+        .await
+    }
+
+    async fn sim_get(&self, url: &str) -> Result<Answer, Failure> {
+        http(
+            self.sim_address,
+            "GET",
+            &local(url, &self.sim_base),
+            None,
+            &[],
+            "",
+        )
+        .await
+    }
+
+    /// A connect flow up to GitHub's redirect to the setup URL: the setup URL.
+    async fn to_setup(&self, cookie: &str) -> Result<String, Failure> {
+        let started = self
+            .plane(
+                "POST",
+                "/api/assets/v1/connections/github/start",
+                Some(cookie),
+            )
+            .await?;
+        assert_eq!(started.status, 200, "{:?}", started.body);
+        let install = started
+            .body
+            .get("location")
+            .and_then(Value::as_str)
+            .ok_or("an install URL")?
+            .to_owned();
+        assert!(
+            install.starts_with(&format!(
+                "{}/apps/nebulavisory-dev/installations/new?state=",
+                self.sim_base
+            )),
+            "{install}"
+        );
+        let installed = self.sim_get(&install).await?;
+        assert_eq!(installed.status, 302);
+        Ok(installed.location)
+    }
+
+    /// From the setup URL on, as the browser follows it: the callback URL.
+    async fn to_callback(&self, setup: &str, cookie: &str) -> Result<String, Failure> {
+        let authorize = self.plane("GET", setup, Some(cookie)).await?;
+        assert_eq!(authorize.status, 303, "{}", authorize.location);
+        assert!(
+            authorize.location.contains("code_challenge_method=S256"),
+            "{}",
+            authorize.location
+        );
+        let back = self.sim_get(&authorize.location).await?;
+        assert_eq!(back.status, 302);
+        Ok(back.location)
+    }
+
+    async fn overview(&self, cookie: &str) -> Result<Value, Failure> {
+        let answer = self
+            .plane("GET", "/api/assets/v1/overview", Some(cookie))
+            .await?;
+        assert_eq!(answer.status, 200, "{:?}", answer.body);
+        Ok(answer.body)
+    }
+
+    async fn worker(
+        &self,
+        method: &'static str,
+        target: &str,
+        lease: Option<&str>,
+        body: &str,
+    ) -> Result<Answer, Failure> {
+        let mut headers = vec![
+            ("X-NV-Worker", WORKER_SECRET),
+            ("Content-Type", "application/json"),
+        ];
+        if let Some(lease) = lease {
+            headers.push(("X-NV-Lease", lease));
+        }
+        http(self.plane, method, target, None, &headers, body).await
+    }
+
+    async fn webhook(
+        &self,
+        event: &str,
+        delivery: &str,
+        payload: &Value,
+        signed: bool,
+    ) -> Result<Answer, Failure> {
+        let body = payload.to_string();
+        let signature = if signed {
+            codec::webhook_signature(WEBHOOK_SECRET.as_bytes(), body.as_bytes())
+        } else {
+            "sha256=00".to_owned()
+        };
+        http(
+            self.plane,
+            "POST",
+            "/api/assets/v1/webhooks/github",
+            None,
+            &[
+                ("X-GitHub-Event", event),
+                ("X-GitHub-Delivery", delivery),
+                ("X-Hub-Signature-256", &signature),
+                ("Content-Type", "application/json"),
+            ],
+            &body,
+        )
+        .await
+    }
+}
+
+fn landing(outcome: &str) -> String {
+    format!("{}?connection={outcome}", nv_control_plane::assets::LANDING)
+}
+
+fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter()
+        .fold(value, |value, key| value.get(*key).unwrap_or(&Value::Null))
+}
+
+fn first_connection(overview: &Value) -> Value {
+    at(overview, &["connections"])
+        .as_array()
+        .and_then(|all| all.first())
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused() -> Outcome {
+    let (gate, alice, alice_cookie, bob, bob_cookie) = start().await?;
+    // Signed out: refused, and GitHub is never asked.
+    let before = gate.sim.requests().len();
+    assert_eq!(
+        gate.plane("GET", "/api/assets/v1/overview", None)
+            .await?
+            .status,
+        401
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            "/api/assets/v1/connections/github/start",
+            Some("not-a-session")
+        )
+        .await?
+        .status,
+        401
+    );
+
+    let setup = gate.to_setup(&alice_cookie).await?;
+    assert!(setup.contains("installation_id=7"), "{setup}");
+    // Another session cannot use alice's state, nor a state that was changed.
+    let borrowed = gate.plane("GET", &setup, Some(&bob_cookie)).await?;
+    assert_eq!(borrowed.location, landing("refused"));
+    let tampered = setup.replace("state=", "state=x");
+    assert_eq!(
+        gate.plane("GET", &tampered, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused")
+    );
+    // GitHub's redirect comes from GitHub's site, so the browser leaves the
+    // Strict cookie out: the plane answers a page of its own origin that
+    // loads the same address again, resumed, and consumes nothing.
+    let bare = gate.plane("GET", &setup, None).await?;
+    assert_eq!(bare.status, 200, "{}", bare.text);
+    let again = format!(
+        "{}&amp;resumed=1",
+        local(&setup, &gate.plane_base).replace('&', "&amp;")
+    );
+    assert!(
+        bare.text
+            .contains(&format!("http-equiv=\"refresh\" content=\"0;url={again}\"")),
+        "{}",
+        bare.text
+    );
+    assert!(bare.location.is_empty(), "the page, not a redirect");
+    let hostile = gate.plane("GET", &format!("{setup}&x='%22"), None).await?;
+    assert!(
+        hostile.text.contains("x=&#39;%22&amp;resumed=1\"") && !hostile.text.contains("x='"),
+        "what the page repeats is escaped: {}",
+        hostile.text
+    );
+    let resumed = gate
+        .plane("GET", &format!("{setup}&resumed=1"), None)
+        .await?;
+    assert_eq!(
+        resumed.location,
+        landing("refused"),
+        "a resumed request without the cookie is refused, never bounced again"
+    );
+    for spelled in ["resumed=0", "resumed=1&resumed=1", "resumed"] {
+        assert_eq!(
+            gate.plane("GET", &format!("{setup}&{spelled}"), None)
+                .await?
+                .location,
+            landing("refused"),
+            "however `resumed` is spelled, it is not bounced again: {spelled}"
+        );
+    }
+    let bare_callback = gate
+        .plane(
+            "GET",
+            "/api/assets/v1/connections/github/callback?code=c&state=s",
+            None,
+        )
+        .await?;
+    assert!(
+        bare_callback
+            .text
+            .contains("callback?code=c&amp;state=s&amp;resumed=1"),
+        "{}",
+        bare_callback.text
+    );
+    assert_eq!(
+        gate.sim.requests().len(),
+        before + 1,
+        "only the browser's own install page reached GitHub"
+    );
+    // Bob's attempt consumed nothing of alice's: her state still works, once.
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &setup, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "a used install state"
+    );
+    let connected = gate.plane("GET", &callback, Some(&alice_cookie)).await?;
+    assert_eq!(connected.location, landing("connected"));
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "a replayed callback"
+    );
+
+    let overview = gate.overview(&alice_cookie).await?;
+    let connection = first_connection(&overview);
+    assert_eq!(
+        (
+            at(&connection, &["state"]),
+            at(&connection, &["installationId"])
+        ),
+        (&json!("verified"), &json!(7))
+    );
+    let repositories = at(&overview, &["repositories"])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        repositories
+            .iter()
+            .map(|one| at(one, &["fullName"]).clone())
+            .collect::<Vec<_>>(),
+        [json!("octo-owner/alpha"), json!("octo-owner/beta")]
+    );
+    assert!(
+        gate.overview(&bob_cookie)
+            .await?
+            .get("repositories")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        "another tenant sees nothing"
+    );
+    let connection_id = at(&connection, &["connectionId"])
+        .as_str()
+        .ok_or("a connection id")?
+        .to_owned();
+    let alpha = at(repositories.first().ok_or("alpha")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+
+    // The same GitHub user binding installation 7 to bob's workspace: held by alice's.
+    let setup = gate.to_setup(&bob_cookie).await?;
+    let callback = gate.to_callback(&setup, &bob_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&bob_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "claimed elsewhere"
+    );
+
+    // A redirect that claims an installation the user cannot reach.
+    let setup = gate
+        .to_setup(&alice_cookie)
+        .await?
+        .replace("installation_id=7", "installation_id=8");
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "not the user's installation"
+    );
+    // An installation the user reaches but does not administer -- an organization's,
+    // seen through a collaborator's access -- is refused, and nothing holds it.
+    let setup = gate
+        .to_setup(&alice_cookie)
+        .await?
+        .replace("installation_id=7", "installation_id=10");
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("refused"),
+        "an account the user does not administer"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nv_asset_connections WHERE installation_id = 10")
+            .fetch_one(&mut owner)
+            .await?;
+    owner.close().await?;
+    assert_eq!(
+        held, 0,
+        "no workspace holds the organization's installation"
+    );
+
+    // Selecting: the owner may; another tenant's principal may not, and GitHub is not asked.
+    let before = gate.sim.requests().len();
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{alpha}/select"),
+            Some(&bob_cookie)
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&bob_cookie)
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/disconnect"),
+            Some(&bob_cookie)
+        )
+        .await?
+        .status,
+        404
+    );
+    assert_eq!(
+        gate.sim.requests().len(),
+        before,
+        "denial precedes any provider read"
+    );
+    let selected = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{alpha}/select"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(selected.status, 200, "{:?}", selected.body);
+
+    // Wider permissions: verifying again fails the connection; selection is refused.
+    gate.sim.update_installation(
+        7,
+        &json!({ "permissions": { "contents": "write", "metadata": "read" } }),
+    )?;
+    let wider = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        (wider.status, at(&wider.body, &["reason"])),
+        (200, &json!("permissions_exceed"))
+    );
+    let beta = at(repositories.get(1).ok_or("beta")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{beta}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        409
+    );
+    gate.sim.update_installation(
+        7,
+        &json!({ "permissions": { "contents": "read", "metadata": "read" } }),
+    )?;
+    let restored = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(at(&restored.body, &["state"]), &json!("verified"));
+
+    // Another account behind the installation fails the connection, and the
+    // refused answer does not become the next verification's expectation.
+    gate.sim.update_installation(
+        7,
+        &json!({ "account": { "id": 950, "login": "octo-org", "type": "Organization" } }),
+    )?;
+    for attempt in ["first", "second"] {
+        let changed = gate
+            .plane(
+                "POST",
+                &format!("/api/assets/v1/connections/{connection_id}/verify"),
+                Some(&alice_cookie),
+            )
+            .await?;
+        assert_eq!(
+            (
+                at(&changed.body, &["state"]),
+                at(&changed.body, &["reason"])
+            ),
+            (&json!("failed"), &json!("account_changed")),
+            "{attempt} verification"
+        );
+    }
+    gate.sim.update_installation(
+        7,
+        &json!({ "account": { "id": 900, "login": "octo-owner", "type": "User" } }),
+    )?;
+    let back = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&back.body, &["state"]),
+        &json!("verified"),
+        "the account it was bound for"
+    );
+
+    // Provider failures: a server error, a spent rate limit or a timeout asks
+    // again later; an installation the app can no longer see fences the connection.
+    for fault in [
+        Fault::Status(503),
+        Fault::Status(429),
+        Fault::Delay(Duration::from_secs(3)),
+    ] {
+        gate.sim.set_fault("/app/installations", fault, 1);
+        assert_eq!(
+            gate.plane(
+                "POST",
+                &format!("/api/assets/v1/connections/{connection_id}/verify"),
+                Some(&alice_cookie)
+            )
+            .await?
+            .status,
+            502,
+            "{fault:?}"
+        );
+    }
+    gate.sim
+        .set_fault("/app/installations", Fault::Status(404), 1);
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        409
+    );
+    assert_eq!(
+        at(
+            &first_connection(&gate.overview(&alice_cookie).await?),
+            &["state"]
+        ),
+        &json!("stale")
+    );
+    let back = gate
+        .plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/verify"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(at(&back.body, &["state"]), &json!("verified"));
+
+    // Disconnected: revoked, authorities ended; the installation is free again.
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/disconnect"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    let ended = gate.overview(&alice_cookie).await?;
+    assert_eq!(at(&first_connection(&ended), &["state"]), &json!("revoked"));
+    assert!(
+        at(&ended, &["repositories"])
+            .as_array()
+            .is_some_and(|all| all
+                .iter()
+                .all(|one| at(one, &["selected"]) == &json!(false)))
+    );
+    let setup = gate.to_setup(&bob_cookie).await?;
+    let callback = gate.to_callback(&setup, &bob_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&bob_cookie))
+            .await?
+            .location,
+        landing("connected"),
+        "free after a disconnect"
+    );
+
+    // No consumed state keeps its verifier.
+    let mut owner = gate.scratch.owner().await?;
+    let verifiers: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_asset_connect_states WHERE consumed_at IS NOT NULL AND verifier IS NOT NULL").fetch_one(&mut owner).await?;
+    owner.close().await?;
+    assert_eq!(verifiers, 0);
+    drop((alice, bob));
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_held() -> Outcome {
+    let (gate, alice, alice_cookie, _bob, _bob_cookie) = start().await?;
+    let setup = gate.to_setup(&alice_cookie).await?;
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("connected")
+    );
+    let overview = gate.overview(&alice_cookie).await?;
+    let alpha = at(
+        at(&overview, &["repositories"])
+            .as_array()
+            .and_then(|all| all.first())
+            .ok_or("alpha")?,
+        &["assetId"],
+    )
+    .as_str()
+    .ok_or("an asset id")?
+    .to_owned();
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{alpha}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+
+    let removed = json!({ "action": "removed", "installation": { "id": 7 }, "repositories_removed": [{ "id": 101 }] });
+    assert_eq!(
+        gate.webhook("installation_repositories", "delivery-1", &removed, false)
+            .await?
+            .status,
+        401,
+        "unsigned"
+    );
+    assert_eq!(
+        gate.webhook("installation_repositories", "delivery-1", &removed, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        gate.webhook("installation_repositories", "delivery-1", &removed, true)
+            .await?
+            .status,
+        202,
+        "a redelivery"
+    );
+    let after = gate.overview(&alice_cookie).await?;
+    let alpha_now = at(&after, &["repositories"])
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|one| at(one, &["assetId"]) == &json!(alpha))
+        })
+        .cloned()
+        .ok_or("alpha")?;
+    assert_eq!(
+        (at(&alpha_now, &["presence"]), at(&alpha_now, &["selected"])),
+        (&json!("removed"), &json!(false))
+    );
+    // A signed body sent again under another event's name takes no effect.
+    let relabelled =
+        json!({ "action": "deleted", "installation": { "id": 7 }, "repository": { "id": 102 } });
+    assert_eq!(
+        gate.webhook("installation", "delivery-relabelled", &relabelled, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        at(
+            &first_connection(&gate.overview(&alice_cookie).await?),
+            &["state"]
+        ),
+        &json!("verified"),
+        "a repository's body is not an installation's deletion"
+    );
+    let suspended = json!({ "action": "suspend", "installation": { "id": 7 } });
+    assert_eq!(
+        gate.webhook("installation", "delivery-2", &suspended, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        at(
+            &first_connection(&gate.overview(&alice_cookie).await?),
+            &["state"]
+        ),
+        &json!("stale")
+    );
+    let malformed = gate
+        .webhook("installation", "bad delivery", &suspended, true)
+        .await?;
+    assert_eq!(malformed.status, 400);
+    let mut owner = gate.scratch.owner().await?;
+    let deliveries: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_asset_webhook_deliveries")
+        .fetch_one(&mut owner)
+        .await?;
+    owner.close().await?;
+    assert_eq!(
+        deliveries, 3,
+        "one row per delivery id, none for an unsigned or malformed one"
+    );
+
+    // A second flow for an installation of every repository: held, never verified.
+    gate.sim
+        .update_installation(7, &json!({ "deleted": true }))?;
+    let deleted = json!({ "action": "deleted", "installation": { "id": 7 } });
+    assert_eq!(
+        gate.webhook("installation", "delivery-3", &deleted, true)
+            .await?
+            .status,
+        202
+    );
+    let setup = gate
+        .to_setup(&alice_cookie)
+        .await?
+        .replace("installation_id=7", "installation_id=9");
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("held")
+    );
+    let held = gate.overview(&alice_cookie).await?;
+    let nine = at(&held, &["connections"])
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|one| at(one, &["installationId"]) == &json!(9))
+        })
+        .cloned()
+        .ok_or("installation 9")?;
+    assert_eq!(
+        (at(&nine, &["state"]), at(&nine, &["reason"])),
+        (&json!("failed"), &json!("all_repositories"))
+    );
+    drop(alice);
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its_authority()
+-> Outcome {
+    let (gate, _alice, alice_cookie, _bob, bob_cookie) = start().await?;
+    let setup = gate.to_setup(&alice_cookie).await?;
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("connected")
+    );
+    let overview = gate.overview(&alice_cookie).await?;
+    let repositories = at(&overview, &["repositories"])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let alpha = at(repositories.first().ok_or("alpha")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+    let beta = at(repositories.get(1).ok_or("beta")?, &["assetId"])
+        .as_str()
+        .ok_or("an asset id")?
+        .to_owned();
+    let connection_id = at(&first_connection(&overview), &["connectionId"])
+        .as_str()
+        .ok_or("a connection")?
+        .to_owned();
+    let request = |asset: &str| json!({ "assetId": asset }).to_string();
+    let scans = "/api/code-security/v1/scans";
+    let json_type = ("Content-Type", "application/json");
+
+    // Not selected: no admission, and GitHub is not asked.
+    let before = gate.sim.requests().len();
+    let refused = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(
+        (refused.status, at(&refused.body, &["code"])),
+        (409, &json!("SCAN_NOT_SELECTED"))
+    );
+    assert_eq!(gate.sim.requests().len(), before);
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{alpha}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/repositories/{beta}/select"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    // Another tenant cannot ask for it.
+    assert_eq!(
+        http(
+            gate.plane,
+            "POST",
+            scans,
+            Some(&bob_cookie),
+            &[json_type],
+            &request(&alpha)
+        )
+        .await?
+        .status,
+        409
+    );
+
+    let admitted = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type, ("Idempotency-Key", "first-request-0001")],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(admitted.status, 202, "{:?}", admitted.body);
+    let scan_id = at(&admitted.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let commit = at(&admitted.body, &["scan", "commit"])
+        .as_str()
+        .ok_or("a commit")?
+        .to_owned();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "an immutable commit: {commit}"
+    );
+    let again = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    assert_eq!(
+        at(&again.body, &["scanId"]),
+        &json!(scan_id),
+        "one live scan per repository"
+    );
+    // A retry is the same scan, its key in the header or the body; that key
+    // on another repository, or a key not well formed, is refused and starts
+    // nothing.
+    let retried = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &json!({ "assetId": alpha, "idempotencyKey": "first-request-0001" }).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        (retried.status / 100, at(&retried.body, &["scanId"])),
+        (2, &json!(scan_id)),
+        "a retry is the same scan"
+    );
+    for (key, status, code) in [
+        ("first-request-0001", 409, "SCAN_KEY_REUSED"),
+        ("not a key", 400, "SCAN_REQUEST_INVALID"),
+    ] {
+        let refused = http(
+            gate.plane,
+            "POST",
+            scans,
+            Some(&alice_cookie),
+            &[json_type, ("Idempotency-Key", key)],
+            &request(&beta),
+        )
+        .await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (status, &json!(code)),
+            "{key}"
+        );
+    }
+    let listed = gate
+        .plane(
+            "GET",
+            &format!("{scans}?assetId={beta}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&listed.body, &["scans"]),
+        &json!([]),
+        "nothing was started for the refused keys"
+    );
+    assert_eq!(
+        gate.plane("GET", &format!("{scans}/{scan_id}"), Some(&bob_cookie))
+            .await?
+            .status,
+        404,
+        "another tenant cannot read it"
+    );
+
+    // The worker: no secret, no work; a wrong lease, no source.
+    assert_eq!(
+        http(
+            gate.plane,
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            &[],
+            "{}"
+        )
+        .await?
+        .status,
+        401
+    );
+    // A worker declaring another engine or ruleset than this broker runs.
+    for engine in [
+        json!({ "version": "3.0.0", "ruleset": "f".repeat(64) }),
+        json!({ "version": "2.9.0", "ruleset": RULESET }),
+        json!({ "version": "3.0.0" }),
+    ] {
+        let refused = gate
+            .worker(
+                "POST",
+                "/internal/scans/v1/claim",
+                None,
+                &json!({ "worker": "test-worker", "engine": engine }).to_string(),
+            )
+            .await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (409, &json!("SCAN_ENGINE_REFUSED")),
+            "{engine}"
+        );
+    }
+    let claimed = gate
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+        .await?;
+    assert_eq!(claimed.status, 200, "{:?}", claimed.body);
+    assert_eq!(
+        (
+            at(&claimed.body, &["scanId"]),
+            at(&claimed.body, &["commit"])
+        ),
+        (&json!(scan_id), &json!(commit))
+    );
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    assert!(
+        !claimed.body.to_string().contains("siminst_"),
+        "no provider token reaches the worker"
+    );
+    let wrong_lease = "x".repeat(43);
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&wrong_lease),
+            ""
+        )
+        .await?
+        .status,
+        409
+    );
+    let tree = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(tree.status, 200, "{:?}", tree.body);
+    assert!(!tree.body.to_string().contains("siminst_"));
+    let entries = at(&tree.body, &["entries"])
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| at(entry, &["path"]).clone())
+            .collect::<Vec<_>>(),
+        [json!("README.md"), json!("src/app.js")]
+    );
+    let blob = at(entries.get(1).ok_or("app.js")?, &["sha"])
+        .as_str()
+        .ok_or("a blob")?
+        .to_owned();
+    let read = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{blob}"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(
+        at(&read.body, &["text"]),
+        &json!("export const answer = 42;\n")
+    );
+    let readme = at(entries.first().ok_or("README.md")?, &["sha"])
+        .as_str()
+        .ok_or("a blob")?
+        .to_owned();
+    let read = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{readme}"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(at(&read.body, &["text"]), &json!("# alpha\n"));
+
+    // A publication from another engine is refused; Uranus 3.0.0's lands.
+    let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
+        "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
+    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+        "limits": ["dependency_advisories_not_checked"] });
+    let wrong =
+        json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
+            .to_string();
+    assert_eq!(
+        gate.worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &wrong
+        )
+        .await?
+        .status,
+        400
+    );
+    let publication =
+        json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
+            .to_string();
+    let done = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &publication,
+        )
+        .await?;
+    assert_eq!(done.status, 200, "{:?}", done.body);
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&lease),
+            ""
+        )
+        .await?
+        .status,
+        409,
+        "a finished scan's lease reads nothing"
+    );
+    let shown = gate
+        .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            at(&shown.body, &["scan", "state"]),
+            at(&shown.body, &["scan", "findingCount"])
+        ),
+        (&json!("succeeded"), &json!(1))
+    );
+    assert_eq!(
+        at(&shown.body, &["findings"]).as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(at(&shown.body, &["coverage", "complete"]), &json!(true));
+    // The broker's own count beside the worker's claim: both files released,
+    // their bytes, nothing withheld or unanswered.
+    assert_eq!(
+        at(&shown.body, &["coverage", "broker"]),
+        &json!({
+            "filesListed": 2, "entriesNotFollowed": 0, "filesReserved": 2, "filesReleased": 2, "filesWithheld": 0,
+            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 34, "bytesReleased": 34,
+            "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
+        })
+    );
+    let listed = gate
+        .plane(
+            "GET",
+            &format!("{scans}?assetId={alpha}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(
+        at(&listed.body, &["scans"]).as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // Cancelled while queued: it ends without a worker.
+    let queued = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&beta),
+    )
+    .await?;
+    let queued_id = at(&queued.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let cancelled = gate
+        .plane(
+            "POST",
+            &format!("{scans}/{queued_id}/cancel"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(at(&cancelled.body, &["state"]), &json!("cancelled"));
+    assert_eq!(
+        gate.worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+            .await?
+            .status,
+        204,
+        "nothing left to claim"
+    );
+
+    // A scan whose connection ends mid-way is fenced: no more source, no publication.
+    let second = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &request(&alpha),
+    )
+    .await?;
+    let second_id = at(&second.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let claimed = gate
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+        .await?;
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{second_id}/tree"),
+            Some(&lease),
+            ""
+        )
+        .await?
+        .status,
+        200
+    );
+    assert_eq!(
+        gate.plane(
+            "POST",
+            &format!("/api/assets/v1/connections/{connection_id}/disconnect"),
+            Some(&alice_cookie)
+        )
+        .await?
+        .status,
+        200
+    );
+    let stopped = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{second_id}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(
+        (stopped.status, at(&stopped.body, &["code"])),
+        (409, &json!("SCAN_STOPPED"))
+    );
+    assert_eq!(
+        gate.worker(
+            "POST",
+            &format!("/internal/scans/v1/{second_id}/publish"),
+            Some(&lease),
+            &publication
+        )
+        .await?
+        .status,
+        409
+    );
+    let fenced = gate
+        .plane("GET", &format!("{scans}/{second_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            at(&fenced.body, &["scan", "state"]),
+            at(&fenced.body, &["scan", "reason"])
+        ),
+        (&json!("fenced"), &json!("revoked"))
+    );
+    assert_eq!(
+        at(&fenced.body, &["findings"]).as_array().map(Vec::len),
+        Some(0),
+        "nothing published under a revoked authority"
+    );
+    gate.scratch.drop().await
+}

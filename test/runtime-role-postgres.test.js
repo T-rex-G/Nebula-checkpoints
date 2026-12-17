@@ -304,7 +304,8 @@ async function main() {
     const third = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject='4303'`)).rows[0].principal_id;
     await asOperator.revokeSessions({ principalId: third, ...decided });
     assert.equal((await ask('/api/me', { cookie })).status, 401, 'the owner\'s decision signs the person out of the service that could not have made it');
-    assert.equal(Object.keys(RUNTIME_RESTRICTED_TABLES).length, 9);
+    assert.equal(Object.keys(RUNTIME_RESTRICTED_TABLES).length, 20);
+    await assert.rejects(runtime.query('SELECT 1 FROM nv_asset_connections LIMIT 1'), /permission denied/, 'the runtime role reads no connected asset');
 
     console.log('runtime role PostgreSQL regressions passed');
   } finally {

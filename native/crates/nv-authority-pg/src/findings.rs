@@ -51,6 +51,9 @@ pub struct Tracked {
     pub full_name: String,
     pub scan_id: String,
     pub commit: String,
+    /// The engine version and ruleset digest the latest scan ran under.
+    pub engine_version: String,
+    pub ruleset: String,
     /// When the first succeeded scan that found it finished.
     pub first_seen: String,
     /// How many succeeded scans of the asset found it.
@@ -180,6 +183,8 @@ fn tracked_of(row: &PgRow) -> Result<Tracked, sqlx::Error> {
         full_name: row.try_get("full_name")?,
         scan_id: row.try_get("scan_id")?,
         commit: row.try_get("commit_sha")?,
+        engine_version: row.try_get("engine_version")?,
+        ruleset: row.try_get("ruleset")?,
         first_seen: row.try_get("first_seen")?,
         occurrences: row.try_get("occurrences")?,
         trend: row.try_get("trend")?,
@@ -253,7 +258,7 @@ impl AssetStore {
                 let tracked = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "{SCOPES}
                      SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
-                            f.evidence::text AS evidence, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
+                            f.evidence::text AS evidence, f.engine_version, f.ruleset, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
                             to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
                             CASE WHEN p.scan_id IS NULL THEN 'first_scan'
                                  WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'

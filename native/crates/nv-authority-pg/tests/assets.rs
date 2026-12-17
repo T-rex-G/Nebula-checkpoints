@@ -1640,7 +1640,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         day(0).fetch_one(&mut owner).await?,
         day(400).fetch_one(&mut owner).await?,
     );
-    let bob = account(&mut owner).await?;
+    let stranger = account(&mut owner).await?;
     owner.close().await?;
     let decide = |finding: &'static str,
                   disposition: &'static str,
@@ -1746,7 +1746,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     // Another account, naming this workspace, decides and reads nothing.
     let foreign = store
         .decide_finding(
-            &bob.principal,
+            &stranger.principal,
             &alice.workspace,
             Decide {
                 asset_id: &alpha,
@@ -1763,7 +1763,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(foreign, Err(Refused::NotOwner));
     assert_eq!(
         store
-            .findings(&bob.principal, &alice.workspace, None)
+            .findings(&stranger.principal, &alice.workspace, None)
             .await
             .map_err(fail)?
             .err(),

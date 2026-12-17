@@ -553,3 +553,54 @@ Each dimension's findings went to an independent skeptic, who tried to refute th
 | The accepted-risk day was not checked again after the standing wait. | refuted | The waits are bounded, and the risk still lapses on the day chosen. The re-check was added anyway, at no cost. |
 | Ineligible counts were not held to the broker's. | refuted | Rejected as by design. A bound against the broker's listing was added, because it catches inflation without refusing honest counts. |
 | A finding shared by overlapping entries was counted for each. | refuted | This matches the stated definition. A distinct count is now reported beside it. |
+
+## 9. Risk-based test map
+
+Where a change can hurt most, and what catches it. Developer feedback runs first. Release qualification is unchanged (§3.5): every existing gate still applies.
+
+| Risk | Fast feedback (minutes) | Release qualification |
+| --- | --- | --- |
+| A workspace reads or changes another's assets, findings, decisions or activity | `cargo test -p nv-authority-pg --test assets` (10 scenarios, including other-account refusals and the activity bound) | CI `native` on PostgreSQL 16 and 17; `native-slice` (another workspace reads none of it) |
+| A revocation, lease or standing change races a scan step | `--test scan_races` (13 deterministic races) | CI `native` |
+| An untrusted worker publishes evidence beyond what was released, or of the wrong shape or size | plane unit tests (`evidence_is_held_…`, `lines_are_counted_…`, `evidence_larger_…`, `coverage_by_class_…`); store refusal cases `beyond-0001`, `trace-0001/2` and `classes-0001` to `0004`; `test/scan-worker.test.js` | CI `native`, `native-slice` |
+| A decision is lost, replayed as another, or outlives its day | store `decide-0001` to `0007` plus the changed-key refusals; plane `a_decision_day_…`; `test/standing-model.test.js` | `native-slice` (record, retry, refuse, history) |
+| A route is exposed or bridged that should not be | `test/account-route-policy.test.js`, `test/native-assets-bridge.test.js`, oracle `test/oracles/intended-changes.js` | CI `server-compiled` (`account-route-policy-server`) |
+| A page misreads the plane, or loses state, focus or reflow | `test/standing-model.test.js`, `test/activity-model.test.js`, `test/scan-model.test.js` | `native-slice`: axe on Findings, Reports, Overview and Activity, overflow at 390 and 320 px |
+| A process gets another's variables or secrets | `test/genesis-host.test.js`, `test/config-registry.test.js` | CI `verify` |
+| A record overclaims | `test/nx0-ledger.test.js` (parity and prerequisites), `test/uranus-expected-set.test.js`, `test/assurance-recall.test.js`, `test/documentation-architecture.test.js` | CI `verify` |
+| A CI action drifts or runs on a retired runtime | `test/native-ci-contract.test.js`, `test/public-alpha-workflow-contract.test.js` (full-SHA pins) | CI `verify` |
+
+## 10. Before and after
+
+| | `d7191f8` (main) | This branch |
+| --- | --- | --- |
+| A finding | id, rule, severity, title, line | Versioned evidence: trace, reach, CWE and OWASP, origin, blocker and check, subject; each line held to the released file |
+| Coverage | counts | Also counted by class under a named policy, with why each file was not read; held to the broker's own counts |
+| Findings across scans | the latest scan only | New, persisting or first seen; occurrences; not seen versus resolved; decisions that expire, append-only, audited |
+| Workspace pages | Assets, Integrations, Code Security | Also Findings (list, detail, decide), Reports (SARIF, CSV, JSON), Activity, and the Overview posture with its denominator |
+| Hosting | three processes started by hand | one supervised host with a split environment, measured memory and an image; the approval request in §5.3 |
+| CI | Node 20 action runtimes, DEP0040 warnings | node24 releases pinned by full SHA; 0 Node 20 annotations, 0 DEP0040 |
+| Benchmark | four labelled Juice Shop sites | 40 markers adjudicated into 17 entries in scope; located, classified and confirmed counts |
+| Legacy | 40 capability rows | Plus 18 parity rows and a concrete prerequisite for every deferral |
+| Assurance recall | none | Advisory slice on synthetic fixtures, measured against a CI baseline |
+
+## 11. Continuity
+
+- **Branch:** `claude/genesis-nx6-179747154726538`, draft PR #92. Nothing is merged, deployed or hosted.
+- **Owner decisions waiting:**
+  - the bounded hosting approval (§5.3);
+  - the CI proposals (§3.5);
+  - any change to the Uranus ruleset (§6), since its digest is pinned;
+  - every deferred capability's prerequisite in `NX0_LEDGER.json`, each an authority, data, qualification or resource.
+- **To pick up:**
+  - Quasar in the worker under its own pin.
+  - SBOM through the broker.
+  - The Neural relationship read.
+  - Governance once a workspace has more than one member.
+  - Recall on real event streams, with an independent adjudicator.
+- **Local reproduction:**
+  - `npm test` with `NV_TEST_DATABASE_URL` (PostgreSQL 16 or 17).
+  - `cargo test --workspace` in `native/`.
+  - The slice: `node native/slice/vertical-slice.cjs` after `cargo build -p nv-control-plane -p nv-github-sim` and `npm run build:web`.
+  - The benchmark: `node scripts/uranus-expected-set.js <Juice Shop at 266448a>`.
+  - The recall record: `node scripts/assurance-recall-record.js`.

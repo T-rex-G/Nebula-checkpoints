@@ -11,7 +11,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { recallClaim, recallCiBaseline } = require('../apps/api/src/modules/posture/domain.ts');
+const { recallClaim, ciBaseline: recallCiBaseline } = require('../apps/api/src/modules/posture/domain/assurance-recall.ts');
 
 const FIXTURE = path.join(__dirname, '..', 'test', 'fixtures', 'recall', 'synthetic-app.json');
 const SETS = Object.freeze(['development', 'held-out']);

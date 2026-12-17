@@ -11,7 +11,7 @@
  */
 
 const assert = require('node:assert/strict');
-const { recallClaim, recallCiBaseline, appraiseClaim } = require('../apps/api/src/modules/posture/domain.ts');
+const { recallClaim, ciBaseline: recallCiBaseline, appraise: appraiseClaim } = require('../apps/api/src/modules/posture/domain/assurance-recall.ts');
 const { SETS, judge, readFixture, score } = require('../scripts/assurance-recall-record.js');
 
 const fixture = readFixture();

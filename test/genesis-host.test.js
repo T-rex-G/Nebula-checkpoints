@@ -1,0 +1,28 @@
+'use strict';
+
+/*
+ * The Genesis development host (scripts/genesis-host.js). Here: what each
+ * process is given and what the host refuses to start without. The vertical
+ * slice (native/slice/vertical-slice.cjs) runs the whole stack through it.
+ */
+const assert = require('node:assert/strict');
+const { main, PLANE_ONLY } = require('../scripts/genesis-host.js');
+
+/* The plane's own variables, kept from the server and the worker. */
+for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
+  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST']) {
+  assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
+}
+/* The server's, kept from the plane. (NV_NATIVE_ASSETS_URL is the host's to set for the server, to the plane's loopback address.) */
+for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDENTITY_PROVIDER', 'NV_PUBLIC_ORIGIN_EXTRA']) {
+  assert(!PLANE_ONLY.test(name), `${name} is not the plane's`);
+}
+
+(async () => {
+  await assert.rejects(main({}), /PORT/, 'no port, no host');
+  for (const port of ['', 'ten', '0', '65536', '99999', '-1', '10000 ']) {
+    await assert.rejects(main({ PORT: port }), /PORT/, `PORT ${JSON.stringify(port)} is refused`);
+  }
+  await assert.rejects(main({ PORT: '10000' }), /database roles/, 'the plane needs both its roles');
+  console.log('genesis host tests passed');
+})().catch(error => { console.error(error); process.exit(1); });

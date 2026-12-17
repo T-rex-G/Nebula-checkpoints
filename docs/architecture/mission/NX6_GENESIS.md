@@ -123,7 +123,15 @@ once (`require("punycode")` in each `dist/`). The new releases call it zero
 times. Locally, `uri-js` (through `eslint` → `ajv@6`) bundles its own copy
 and does not load the built-in module.
 
-### 3.4 Proposals that need the owner
+### 3.4 After
+
+The first push with the new pins was run 49954073348 (head `df18c2ad`). All
+19 jobs carried no Node 20 annotation, and their logs held no `DEP0040`
+line. The run took 26 min 31 s, so the critical path itself did not move:
+that is what §3.5 is for. The alpha.17 qualification of the same head passed
+(run 49954131873).
+
+### 3.5 Proposals that need the owner
 
 These change how checks run or when qualification runs, so they are
 proposals only. Every existing gate stays as it is until the owner decides.
@@ -225,3 +233,122 @@ later waits for it. Each decision also writes a `triage` row to the asset
 audit, which holds the disposition and never the reason text. The runtime
 role holds no privilege on the new table, and the asset store's role
 verifier lists it.
+
+## 5. Hosting: one host, measured, and the approval it needs
+
+### 5.1 What runs
+
+`scripts/genesis-host.js` runs the three processes as one service:
+
+1. **The plane** (`bin/nv-control-plane`), on a loopback port of its own.
+2. **The server**, on `PORT`, reaching the plane at that loopback address.
+3. **The worker**, reaching the plane's broker with a secret the host makes
+   at boot.
+
+Each process gets only its own configuration. The plane alone gets the
+GitHub App's secret files and its two database roles. The worker gets the
+broker's address and its secret, and nothing else. The host starts them in
+order, each waiting for the one before to listen. If any one exits, the
+host stops the others and exits non-zero. SIGTERM stops them in reverse
+order.
+
+The vertical slice now launches the stack through this host, so every CI
+run of `native-slice` exercises it.
+
+`deploy/genesis/Dockerfile` builds one image from the repository's pins:
+the plane in Rust 1.100.1, then the web build and runtime dependencies on
+Node 26.15.0. It runs as `node`. **It has not been built.** This session has
+no Docker daemon, and the base images are pinned by tag only. Before any
+hosted use, each must be pinned by digest as well.
+
+### 5.2 Memory
+
+The slice measures each process's peak resident memory (`VmHWM`) over one
+connect, scan, findings and decision cycle on a synthetic repository:
+
+| Process | Peak |
+| --- | --- |
+| Control plane | 20.5 MiB |
+| Server | 238.9 MiB |
+| Worker | 164.2 MiB |
+
+The three peaks add up to about 424 MiB. They need not coincide, but
+together they leave little room on a 512 MB instance. The worker also grows
+with the size of the repository it reads, up to its own read budget.
+
+On the free plan, the host should therefore cap the heaps:
+`NODE_OPTIONS=--max-old-space-size=200` for the server and `=160` for the
+worker. That has to be measured again on the instance itself.
+
+### 5.3 The approval asked for
+
+This is one bounded request for a disposable development deployment of
+this branch. Nothing below has been done. Every existing service, branch,
+database and credential stays as it is: nothing suspended is woken, the
+legacy staging service is not touched, and no automatic deploy is turned
+on.
+
+**Render.** One new web service.
+
+| Setting | Value |
+| --- | --- |
+| Name | `nebulavisory-genesis-dev` |
+| Workspace | `tea-d6idhu3h46gs73eqkb0g` |
+| Region | Oregon |
+| Plan | free |
+| Runtime | Docker, `deploy/genesis/Dockerfile` |
+| Branch | `claude/genesis-nx6-179747154726538` |
+| Automatic deploys | off |
+| Health check | `/healthz` |
+
+**Neon.** One new project, `nebulavisory-genesis-dev`: PostgreSQL 17, AWS
+us-west-2, free plan.
+
+- It is empty, and it holds synthetic data only.
+- Migrations 001 to 042 are applied there, and only there.
+- The roles are created there: owner, runtime, native reader and native
+  writer, with the grants `apps/api/src/platform/persistence/role-grants.ts`
+  writes and the asset store's role verifier checks.
+- If the plan does not allow another project, the alternative is a new root
+  branch in `dark-lake-42832061` created schema-only, so that no staging
+  data is copied. This alternative needs its own yes.
+
+**Secrets.** Names only; the values are the owner's to enter, in the
+platform's settings.
+
+- `SESSION_SECRET` (Render generates it).
+- `DATABASE_URL` (runtime role), `NV_NATIVE_AUTHORITY_DATABASE_URL`,
+  `NV_NATIVE_ASSETS_DATABASE_URL`. Each uses `sslmode=verify-full`.
+- `NV_CLERK_ISSUER`, `NV_CLERK_PUBLISHABLE_KEY` and
+  `NV_CLERK_AUTHORIZED_PARTIES`, for a Clerk development instance.
+- `NV_PUBLIC_ORIGIN`.
+- For the later GitHub step: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
+  `NV_GITHUB_CLIENT_ID`, and three secret files: `github-client-secret`,
+  `github-private-key.pem`, `github-webhook-secret`.
+
+**Operations.**
+
+1. Create the Neon project and its roles, and apply the migrations.
+2. Create the Render service, suspended.
+3. Set the variables.
+4. Run one manual deploy.
+5. Check `/healthz` and the account sign-in with a Clerk test user.
+6. Measure memory on the instance.
+
+Nothing else is done, and no live provider is tested until the next
+approval.
+
+**Scope and expiry.** The approval covers this branch only, and lasts 14
+days from approval. When it ends, the service is suspended. Deleting the
+service and the project waits for the owner's own word.
+
+**Cost ceiling.** Zero. Any step that asks for a payment method or leaves
+a free plan stops there.
+
+### 5.4 What follows once it is approved
+
+| Step | Needs |
+| --- | --- |
+| G1b: real Clerk sign-in on the dev host | A Clerk development instance and its keys, entered by the owner. |
+| A6/A7: a connection and a scan against a real repository | The owner registers a development GitHub App (read-only contents and metadata; webhooks to the dev host) and installs it on one test repository. |
+| B8: the hosted checklist | The two steps above. |

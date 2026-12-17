@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+'use strict';
+
+/*
+ * One host for a Genesis development deployment (NX-6): the Node server, the
+ * native control plane and the scan worker, run as one service.
+ *
+ * The plane listens on loopback only, on a port of the host's choosing; the
+ * server reaches it there (NV_NATIVE_ASSETS_URL) and is the only process
+ * that listens on the service's public port (PORT). The worker reaches the
+ * plane's broker on the same loopback address with a secret this host makes
+ * at boot, unless one is given, and holds no provider credential.
+ *
+ * Each process is given only what it needs. The plane gets the GitHub App's
+ * secrets and its two database roles; the server gets everything else but
+ * those; the worker gets the broker's address and its secret, and nothing
+ * more. Secrets are passed as files, never as values.
+ *
+ * Start-up is in order (plane, server, worker), each waiting for the one
+ * before to listen. If any process exits, the others are stopped and the
+ * host exits non-zero, so the platform restarts the whole. SIGTERM and
+ * SIGINT stop them in reverse order, each given ten seconds.
+ *
+ * NV_HOST_MEASURE_MS, when set, logs each process's resident memory at that
+ * interval, and the peaks when the host stops: the numbers a 512 MB
+ * instance has to hold.
+ */
+
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const GRACE_MS = 10_000;
+const READY_MS = 60_000;
+const POLL_MS = 200;
+const SECRET_BYTES = 48;
+
+/* The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset. */
+const PLANE_ONLY = /^NV_(NATIVE_|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$)/;
+/* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
+const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
+
+const log = (event, detail = {}) => process.stdout.write(`${JSON.stringify({ component: 'host', event, ...detail })}\n`);
+
+function pick(env, keep) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => COMMON.test(name) || keep(name)));
+}
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+/* Ready when the port accepts a connection; refused when the process exits first or the time runs out. */
+async function listening(port, child, what) {
+  const until = Date.now() + READY_MS;
+  while (Date.now() < until) {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`${what} exited before it listened`);
+    const open = await new Promise(resolve => {
+      const socket = net.connect({ host: '127.0.0.1', port }, () => { socket.end(); resolve(true); });
+      socket.once('error', () => resolve(false));
+    });
+    if (open) return;
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+  }
+  throw new Error(`${what} did not listen within ${READY_MS / 1000} s`);
+}
+
+/* A process's lines on the host's own output, each marked with its name. */
+function start(name, command, args, env) {
+  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const stream of [child.stdout, child.stderr]) {
+    let rest = '';
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const line of lines) if (line) process.stdout.write(`[${name}] ${line}\n`);
+    });
+  }
+  return child;
+}
+
+/* Resident and peak memory, in KiB, as Linux reports them; null where /proc is not there. */
+function memoryOf(pid) {
+  try {
+    const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+    const read = key => Number((new RegExp(`^${key}:\\s+(\\d+) kB$`, 'm').exec(status) || [])[1]);
+    return { rss: read('VmRSS'), peak: read('VmHWM') };
+  } catch {
+    return null;
+  }
+}
+
+async function main(env = process.env) {
+  const port = env.PORT;
+  /* A TCP port as decimal digits, 1 to 65535: "10000" is one, "0", "65536" and "ten" are not. */
+  if (!/^\d{1,5}$/.test(String(port ?? '')) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error('PORT names the port the service listens on, 1 to 65535');
+  }
+  if (!env.NV_NATIVE_AUTHORITY_DATABASE_URL || !env.NV_NATIVE_ASSETS_DATABASE_URL) {
+    throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL and NV_NATIVE_ASSETS_DATABASE_URL name the plane\'s two database roles');
+  }
+  const planeBinary = env.NV_HOST_PLANE_BINARY || path.join(ROOT, 'bin', 'nv-control-plane');
+  const planePort = Number(env.NV_HOST_PLANE_PORT) || await freePort();
+  const plane = `http://127.0.0.1:${planePort}`;
+  let workerSecret = env.NV_SCAN_WORKER_SECRET_FILE;
+  if (!workerSecret) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-'));
+    fs.chmodSync(dir, 0o700);
+    workerSecret = path.join(dir, 'worker-secret');
+    fs.writeFileSync(workerSecret, crypto.randomBytes(SECRET_BYTES).toString('hex'), { mode: 0o600 });
+  }
+
+  const children = [];
+  const peaks = new Map();
+  let stopping = false;
+  const stop = async code => {
+    if (stopping) return;
+    stopping = true;
+    for (const { name, child } of [...children].reverse()) {
+      if (child.exitCode !== null || child.signalCode !== null) continue;
+      child.kill('SIGTERM');
+      const ended = await Promise.race([
+        new Promise(resolve => child.once('exit', () => resolve(true))),
+        new Promise(resolve => setTimeout(() => resolve(false), GRACE_MS))
+      ]);
+      if (!ended) { log('host-kill', { process: name }); child.kill('SIGKILL'); }
+    }
+    if (peaks.size) log('host-memory-peak', { kib: Object.fromEntries(peaks) });
+    process.exit(code);
+  };
+  const watch = (name, child) => {
+    children.push({ name, child });
+    child.once('exit', (code, signal) => {
+      if (stopping) return;
+      log('host-process-exited', { process: name, code, signal });
+      void stop(1);
+    });
+  };
+  process.once('SIGTERM', () => { log('host-stopping', { signal: 'SIGTERM' }); void stop(0); });
+  process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
+
+  const planeProcess = start('plane', planeBinary, [], {
+    ...pick(env, name => PLANE_ONLY.test(name)), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, NV_SCAN_WORKER_SECRET_FILE: workerSecret
+  });
+  watch('plane', planeProcess);
+  await listening(planePort, planeProcess, 'the control plane');
+
+  const serverEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !PLANE_ONLY.test(name) && !/^NV_(SCAN_|HOST_)/.test(name)));
+  /* The server as written, or the compiled one the deployment built (scripts/build-server.js). */
+  const serverEntry = env.NV_HOST_SERVER_ENTRY || path.join(ROOT, 'apps', 'api', 'src', 'main.ts');
+  const serverProcess = start('server', process.execPath, [serverEntry], { ...serverEnv, NV_NATIVE_ASSETS_URL: plane });
+  watch('server', serverProcess);
+  await listening(Number(port), serverProcess, 'the server');
+
+  const workerProcess = start('worker', process.execPath, [path.join(ROOT, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')], {
+    ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: workerSecret
+  });
+  watch('worker', workerProcess);
+  log('host-ready', { port: Number(port), plane: planePort });
+
+  const every = Number(env.NV_HOST_MEASURE_MS);
+  if (every > 0) {
+    setInterval(() => {
+      const kib = {};
+      for (const { name, child } of children) {
+        const memory = child.pid ? memoryOf(child.pid) : null;
+        if (!memory) continue;
+        kib[name] = memory.rss;
+        peaks.set(name, Math.max(peaks.get(name) || 0, memory.peak || 0));
+      }
+      const total = Object.values(kib).reduce((sum, value) => sum + (value || 0), 0);
+      log('host-memory', { kib, totalKib: total });
+    }, every).unref();
+  }
+}
+
+if (require.main === module) {
+  main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
+}
+
+module.exports = { main, PLANE_ONLY };

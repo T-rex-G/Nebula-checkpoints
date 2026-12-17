@@ -238,25 +238,24 @@ async function main() {
 
     const sim = start('sim', simBinary, [], { NV_SIM_LISTEN: `127.0.0.1:${simPort}`, NV_SIM_SCENARIO_FILE: secret('scenario.json', JSON.stringify(world)), NV_SIM_APP_KEY_FILE: keyFile });
     await listening(simPort, sim, 'the simulator');
-    const workerSecretFile = secret('worker-secret', secretOf());
-    const plane = start('plane', planeBinary, [], {
-      NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`,
+    /*
+     * The plane, the server and the worker as a deployment runs them: one host (scripts/genesis-host.js), which gives each
+     * process only its own variables, makes the worker's secret, starts them in order and measures their memory.
+     */
+    const host = start('host', process.execPath, [path.join(ROOT, 'scripts', 'genesis-host.js')], {
+      NV_HOST_PLANE_BINARY: planeBinary, NV_HOST_SERVER_ENTRY: serverEntry(), NV_HOST_PLANE_PORT: String(planePort), NV_HOST_MEASURE_MS: '1000', NV_SCAN_WORKER_NAME: 'slice-worker',
       NV_NATIVE_AUTHORITY_DATABASE_URL: urlAs(ROLES.reader, passwords.reader), NV_NATIVE_ASSETS_DATABASE_URL: urlAs(ROLES.writer, passwords.writer),
       NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-dev', NV_GITHUB_CLIENT_ID: 'Iv1simclient',
       NV_GITHUB_CLIENT_SECRET_FILE: secret('client-secret', clientSecret), NV_GITHUB_PRIVATE_KEY_FILE: keyFile, NV_GITHUB_WEBHOOK_SECRET_FILE: secret('webhook-secret', webhookSecret),
-      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile
-    });
-    await listening(planePort, plane, 'the control plane');
-    const server = start('server', process.execPath, [serverEntry()], {
+      NV_GITHUB_API_BASE: SIM, NV_GITHUB_WEB_BASE: SIM, NV_GITHUB_ALLOW_LOOPBACK_HTTP: '1', NV_PUBLIC_ORIGIN: ORIGIN,
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
-      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_NATIVE_ASSETS_URL: PLANE
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
     });
-    await listening(serverPort, server, 'the server');
-    start('worker', process.execPath, [path.join(ROOT, 'apps/api/src/modules/uranus/application/scan-worker.ts')], {
-      NV_SCAN_BROKER_URL: PLANE, NV_SCAN_WORKER_SECRET_FILE: workerSecretFile, NV_SCAN_WORKER_NAME: 'slice-worker'
-    });
+    await listening(planePort, host, 'the control plane');
+    await listening(serverPort, host, 'the server');
+    assert.equal(PLANE, `http://127.0.0.1:${planePort}`);
 
     /* The server, as the page and GitHub reach it. */
     const ask = async (route, { cookie, method = 'GET', body, headers = {} } = {}) => {
@@ -475,8 +474,14 @@ async function main() {
     throw error;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const child of children) child.kill('SIGTERM');
-    await new Promise(resolve => setTimeout(resolve, 300));
+    /* Each process asked to stop, and waited for: the host stops its own in turn before the database is removed. */
+    await Promise.all(children.map(child => (child.exitCode !== null || child.signalCode !== null ? null : new Promise(resolve => {
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+      setTimeout(resolve, 15000).unref();
+    }))));
+    const measured = logs.split('\n').filter(line => line.includes('"host-memory-peak"'));
+    if (measured.length) console.log(`slice memory: ${measured.at(-1).replace(/^\[host\] /, '')}`);
     await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
     fs.rmSync(work, { recursive: true, force: true });
   }

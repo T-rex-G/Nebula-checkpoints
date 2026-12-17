@@ -1,0 +1,39 @@
+# Genesis development host (NX-6): the Node server, the native control plane
+# and the scan worker in one image, run by scripts/genesis-host.js.
+#
+# Build from the repository root:
+#   docker build -f deploy/genesis/Dockerfile -t nebulavisory-genesis-dev .
+#
+# Versions are the repository's own pins: Node 26.15.0 (.nvmrc, package.json
+# engines) and Rust 1.100.1 (rust-toolchain.toml). Before the image is used
+# for a hosted service, pin each base image by its digest as well as its tag,
+# and record the digests with the approval: a tag can move.
+#
+# Nothing secret is built in. The service gives the image its configuration
+# at run time: PORT, the three database URLs (DATABASE_URL for the server's
+# runtime role, NV_NATIVE_AUTHORITY_DATABASE_URL and
+# NV_NATIVE_ASSETS_DATABASE_URL for the plane's two roles), the Clerk
+# settings, and the GitHub App's settings with its secrets as files
+# (NV_GITHUB_*_FILE) mounted from the platform's secret files.
+
+FROM rust:1.100.1-slim-bookworm AS native
+WORKDIR /build
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY native ./native
+RUN cargo build --locked --release -p nv-control-plane --bin nv-control-plane
+
+FROM node:26.15.0-bookworm-slim AS web
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --ignore-scripts
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+FROM node:26.15.0-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=web --chown=node:node /app /app
+COPY --from=native --chown=node:node /build/target/release/nv-control-plane /app/bin/nv-control-plane
+USER node
+EXPOSE 10000
+CMD ["node", "scripts/genesis-host.js"]

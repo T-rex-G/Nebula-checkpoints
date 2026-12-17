@@ -1088,6 +1088,14 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         }
         claim
     };
+    // An honest class count beside ineligible counts the broker never saw.
+    let ineligible = |counts: serde_json::Value| {
+        let mut claim = classed(RULESET, 1, 1);
+        if let Some(fields) = claim.as_object_mut() {
+            fields.insert("ineligible".to_owned(), counts);
+        }
+        claim
+    };
     // A blob reserved and answered as `delivered`.
     let take = |scan: String, lease: String, sha: String, delivered: Delivered| {
         let store = store.clone();
@@ -1109,7 +1117,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     };
     let other_ruleset = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
     // (scan key, ruleset, how a.js was answered, the finding, the claim, the reason)
-    for (key, ruleset, delivered, named, claim, why) in [
+    for (key, ruleset, delivered, named, claim, why) in vec![
         (
             "outside-0001",
             RULESET,
@@ -1255,6 +1263,22 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             Some(Delivered::Text(6, 1)),
             finding("a.js", Some(1)),
             classed(RULESET, 2, 2),
+            "coverage_classes_exceed_broker",
+        ),
+        (
+            "classes-0003",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            ineligible(serde_json::json!({ "excluded": 9_999_999 })),
+            "coverage_classes_exceed_broker",
+        ),
+        (
+            "classes-0004",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            ineligible(serde_json::json!({ "not_followed": 5 })),
             "coverage_classes_exceed_broker",
         ),
     ] {
@@ -1698,6 +1722,18 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(
         decide("trend-new", "false_positive", None, "decide-0001").await?,
         Err(Refused::KeyReused)
+    );
+    // A key that came back unanswered and is sent again with another
+    // decision is not the first decision: it is refused, not replayed.
+    assert_eq!(
+        decide("trend-kept", "false_positive", None, "decide-0001").await?,
+        Err(Refused::KeyReused),
+        "the same key with another disposition is refused"
+    );
+    assert_eq!(
+        decide("trend-kept", "open", None, "decide-0001").await?,
+        Err(Refused::KeyReused),
+        "nor is a reopening the accepted risk it replays"
     );
     assert_eq!(
         decide("never-found", "false_positive", None, "decide-0002").await?,

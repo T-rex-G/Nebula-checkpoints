@@ -209,6 +209,7 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
   const today = useMemo(() => new Date(), []);
   const [request, setRequest] = useState<DecisionRequest>({ disposition: statusOf(finding) === 'open' ? 'accepted_risk' : 'open', reason: '', expiresOn: dayAfter(today, FIRST_OFFER_DAYS) });
   const [key, setKey] = useState(mintKey);
+  const change = (next: DecisionRequest): void => { setRequest(next); setKey(mintKey()); };
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [history, setHistory] = useState<readonly Decision[] | null>(null);
@@ -239,7 +240,7 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
         <div className="ws-field">
           <label className="ws-field-label" htmlFor={ids.kind}>Decision</label>
           <select id={ids.kind} className="ws-select" value={request.disposition}
-            onChange={event => setRequest({ ...request, disposition: event.target.value as DispositionState })}>
+            onChange={event => change({ ...request, disposition: event.target.value as DispositionState })}>
             {DISPOSITIONS.map(state => <option key={state} value={state}>{DECISION_WORDS[state]}</option>)}
           </select>
         </div>
@@ -247,13 +248,13 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
           <div className="ws-field">
             <label className="ws-field-label" htmlFor={ids.until}>Accepted until (last day)</label>
             <input id={ids.until} className="ws-input" type="date" value={request.expiresOn} min={dayAfter(today, 1)} max={dayAfter(today, ACCEPT_MAX_DAYS)}
-              onChange={event => setRequest({ ...request, expiresOn: event.target.value })} />
+              onChange={event => change({ ...request, expiresOn: event.target.value })} />
           </div>
         ) : null}
         <div className="ws-field ws-field-grow">
           <label className="ws-field-label" htmlFor={ids.reason}>Reason</label>
           <textarea id={ids.reason} className="ws-input ws-textarea" value={request.reason} maxLength={1000} rows={3}
-            onChange={event => setRequest({ ...request, reason: event.target.value })} />
+            onChange={event => change({ ...request, reason: event.target.value })} />
         </div>
         {request.reason && problem ? <p className="ws-text ws-muted">{problem}</p> : null}
         <div className="ws-actions">

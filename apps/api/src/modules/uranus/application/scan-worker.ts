@@ -112,10 +112,34 @@ export interface FindingRow {
   readonly evidence: FindingEvidence | null;
 }
 
-const clip = (value: unknown, max: number): string => String(value ?? '').slice(0, max);
-const words = (value: unknown, max: number): string | null => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null);
+/*
+ * The plane bounds text in UTF-8 bytes and refuses control characters in evidence (nv-authority-pg scans.rs,
+ * Evidence::holds): one value that breaks either would refuse the whole publication, so every value is made
+ * to keep the plane's rules here, before it leaves.
+ */
+const encoder = new TextEncoder();
+const bytesOf = (text: string): number => encoder.encode(text).length;
+/* The longest prefix of the text that fits in `max` UTF-8 bytes, cut between code points. */
+function fitBytes(text: string, max: number): string {
+  if (bytesOf(text) <= max) return text;
+  return [...text].reduce((kept, char) => {
+    const size = bytesOf(char);
+    return kept.full || kept.used + size > max ? { ...kept, full: true } : { text: kept.text + char, used: kept.used + size, full: false };
+  }, { text: '', used: 0, full: false }).text;
+}
+/* Control characters (Unicode category Cc): "a\tb" holds one at the tab; "a b" holds none. */
+const CONTROL = /\p{Cc}/gu;
+const HAS_CONTROL = /\p{Cc}/u;
+const clip = (value: unknown, max: number): string => fitBytes(String(value ?? ''), max);
+/* A short evidence text: control characters become spaces, then it is trimmed and fitted; nothing left is absent. */
+function words(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  return fitBytes(value.replace(CONTROL, ' ').trim(), max).trim() || null;
+}
+const noteOf = (value: unknown): string => fitBytes(String(value ?? '').replace(CONTROL, ' '), 200);
 const lineOf = (value: unknown): number | null => (Number.isSafeInteger(value) && Number(value) >= 1 ? Number(value) : null);
-const pathOf = (value: unknown): string | null => (typeof value === 'string' && value && value.length <= 4096 ? value : null);
+/* A path is the file's identity: one the plane would refuse is left out, not altered. */
+const pathOf = (value: unknown): string | null => (typeof value === 'string' && value && !HAS_CONTROL.test(value) && bytesOf(value) <= 4096 ? value : null);
 
 function traceOf(value: unknown): { trace: TraceStep[]; truncated: boolean } {
   if (!Array.isArray(value)) return { trace: [], truncated: false };
@@ -123,7 +147,7 @@ function traceOf(value: unknown): { trace: TraceStep[]; truncated: boolean } {
     const path = pathOf(step.path);
     const line = lineOf(step.line);
     const role = String(step.role);
-    return path && line && STEP_ROLES.includes(role) ? [{ path, line, role, note: clip(step.note, 200) }] : [];
+    return path && line && STEP_ROLES.includes(role) ? [{ path, line, role, note: noteOf(step.note) }] : [];
   });
   return { trace: steps.slice(0, TRACE_STEPS), truncated: steps.length > TRACE_STEPS || steps.length < value.length };
 }
@@ -141,12 +165,29 @@ function subjectOf(detail: unknown): Record<string, string | boolean> | null {
   return Object.keys(subject).length ? subject : null;
 }
 
+/* The most evidence the database keeps for one finding, as jsonb text (041), less a margin for how it is stored. */
+export const EVIDENCE_TEXT_BUDGET = 16_384 - 1024;
+/* jsonb's text is compact JSON with a space after each colon and each comma between members. */
+function spacesOf(value: unknown): number {
+  if (Array.isArray(value)) return value.reduce((sum: number, item: unknown) => sum + spacesOf(item), Math.max(0, value.length - 1));
+  if (!isObject(value)) return 0;
+  const members = Object.values(value);
+  return members.reduce((sum: number, item: unknown) => sum + spacesOf(item), Math.max(0, members.length * 2 - 1));
+}
+export const jsonbBytes = (value: unknown): number => bytesOf(JSON.stringify(value)) + spacesOf(value);
+/* Evidence over the budget drops its last trace steps, marked truncated, until it fits; if nothing fits, there is none. */
+function fitted(evidence: FindingEvidence): FindingEvidence | null {
+  if (jsonbBytes(evidence) <= EVIDENCE_TEXT_BUDGET) return evidence;
+  if (!evidence.trace.length) return null;
+  return fitted({ ...evidence, trace: evidence.trace.slice(0, -1), traceTruncated: true });
+}
+
 export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | null {
   const kind = String(finding.evidence);
   if (!EVIDENCE_KINDS.includes(kind)) return null;
   const { trace, truncated } = traceOf(finding.trace);
   const reach = isObject(finding.reach) && REACH_AUTH.includes(String(finding.reach.auth))
-    ? { method: clip(finding.reach.method, 16) || 'ANY', route: words(finding.reach.route, 512), auth: String(finding.reach.auth), framework: words(finding.reach.framework, 64) }
+    ? { method: words(finding.reach.method, 16) ?? 'ANY', route: words(finding.reach.route, 512), auth: String(finding.reach.auth), framework: words(finding.reach.framework, 64) }
     : null;
   /* Read from the rule, not from the finding: the labels are the catalogue's. */
   const known = standardsFor(String(finding.rule));
@@ -155,12 +196,12 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   const blocker = words(finding.blocker, 600);
   const check = words(finding.check, 600);
   const subject = subjectOf(finding.detail);
-  return {
+  return fitted({
     v: EVIDENCE_VERSION, kind, trace,
     ...(truncated ? { traceTruncated: true } : {}),
     ...(reach ? { reach } : {}), ...(origin ? { origin } : {}), ...(blocker ? { blocker } : {}), ...(check ? { check } : {}),
     ...(standards ? { standards } : {}), ...(subject ? { subject } : {})
-  };
+  });
 }
 
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
@@ -172,7 +213,7 @@ export function findingRows(findings: readonly unknown[]): FindingRow[] {
     const raw = String(finding.id ?? '');
     const findingId = /^[A-Za-z0-9_-]{1,128}$/.test(raw) ? raw : createHash('sha256').update(raw).digest('hex');
     const line = lineOf(finding.line);
-    const path = typeof finding.path === 'string' && finding.path ? finding.path.slice(0, 4096) : null;
+    const path = typeof finding.path === 'string' && finding.path && bytesOf(finding.path) <= 4096 ? finding.path : null;
     rows.push({
       findingId, ruleId: clip(finding.rule, 128) || 'unknown', category: clip(finding.category, 64) || 'unknown', severity,
       verdict: clip(finding.verdict, 64) || 'unknown', title: clip(finding.title, 300) || clip(finding.rule, 300) || 'Finding',

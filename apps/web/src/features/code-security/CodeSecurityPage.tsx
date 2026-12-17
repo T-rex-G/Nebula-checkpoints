@@ -121,9 +121,10 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
           </ul>
           {coverage && coverage.classes ? (
             <>
-              <h3 className="ws-subtitle">By class of file</h3>
+              <h3 className="ws-subtitle">By class of file, as the scanner counts</h3>
+              <p className="ws-text ws-muted">The scanner's own split. The service holds its totals to the broker's record above, not each class.</p>
               <table className="ws-table">
-                <caption className="ws-sr">Files of each class in the tree, and how many the broker released to the scanner</caption>
+                <caption className="ws-sr">Files of each class in the tree and how many the scanner says it was given, as the scanner counts them</caption>
                 <thead><tr><th scope="col">Class</th><th scope="col">In the tree</th><th scope="col">Released</th></tr></thead>
                 <tbody>
                   {coverage.classes.map(one => (

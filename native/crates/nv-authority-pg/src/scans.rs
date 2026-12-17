@@ -1155,7 +1155,22 @@ async fn contradiction(
         if named != Some(declared) {
             return Ok(Some("coverage_policy_mismatch"));
         }
-        if total("inTree") > number(blobs) || total("released") > number(released) {
+        let ineligible = |key: &str| {
+            coverage
+                .get("ineligible")
+                .and_then(|counts| counts.get(key))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let listed = ["excluded", "unsupported", "size_unknown"]
+            .iter()
+            .map(|key| ineligible(key))
+            .fold(total("inTree"), u64::saturating_add);
+        if total("inTree") > number(blobs)
+            || total("released") > number(released)
+            || listed > number(blobs)
+            || ineligible("not_followed") > number(others)
+        {
             return Ok(Some("coverage_classes_exceed_broker"));
         }
     }

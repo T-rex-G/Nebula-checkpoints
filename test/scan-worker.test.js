@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
 const {
-  boundPublication, coverageOf, createBroker, findingRows, runOnce
+  boundPublication, coverageOf, createBroker, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 
 const COMMIT = 'a'.repeat(40);
@@ -152,6 +152,32 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
   const http = createBroker({ base: 'http://127.0.0.1:7810/', secret: 'y'.repeat(40), fetch: async (url, init) => { seen.push([String(url), init.headers]); return new Response('{"ok":true}'); } });
   assert.deepEqual(await http.call('GET', '/internal/scans/v1/s1/tree', 'lease'), { status: 200, body: { ok: true } });
   assert.deepEqual(seen[0], ['http://127.0.0.1:7810/internal/scans/v1/s1/tree', { 'x-nv-worker': 'y'.repeat(40), 'x-nv-lease': 'lease' }]);
+
+  /*
+   * Evidence keeps the plane's rules before it leaves, so one odd value never refuses a whole publication: a
+   * trace step whose path holds a control character is left out (and the trace marked cut), text loses its
+   * control characters, every bound is in UTF-8 bytes, and evidence over the database's size drops its last
+   * steps until it fits.
+   */
+  {
+    const UTF8 = new TextEncoder();
+    const bytes = text => UTF8.encode(text).length;
+    const step = (path, note = 'a step') => ({ path, line: 1, role: 'propagation', note });
+    const tabbed = evidenceOf({ evidence: 'traced', rule: 'SEC-001', trace: [step('src/a\tb.js'), step('src/ok.js', 'line\none')],
+      reach: { method: 'GET\n', route: '/é'.repeat(400), auth: 'open', framework: 'express' }, blocker: 'needs\u0007 a check' });
+    assert.deepEqual(tabbed.trace.map(one => one.path), ['src/ok.js'], 'a path with a control character is left out, not altered');
+    assert.equal(tabbed.traceTruncated, true, 'and the trace says it was cut');
+    assert.equal(tabbed.trace[0].note, 'line one', 'a note loses its control characters');
+    assert.equal(tabbed.reach.method, 'GET');
+    assert.ok(bytes(tabbed.reach.route) <= 512 && !tabbed.reach.route.includes('\uFFFD'), 'a route is cut in bytes, between characters');
+    assert.equal(tabbed.blocker, 'needs  a check');
+    const long = evidenceOf({ evidence: 'traced', rule: 'SEC-001', trace: Array.from({ length: 32 }, (_, n) => step(`src/${'d'.repeat(900)}/${n}.js`)) });
+    assert.ok(long.trace.length < 32 && long.traceTruncated, 'evidence over the bound drops its last steps');
+    assert.ok(jsonbBytes(long) <= EVIDENCE_TEXT_BUDGET, `and fits the budget: ${jsonbBytes(long)}`);
+    const [row] = findingRows([{ id: 'f-1', severity: 'serious', rule: 'SEC-001', title: 'é'.repeat(300), path: `src/${'é'.repeat(3000)}.js`, line: 3 }]);
+    assert.ok(bytes(row.title) <= 300, 'a title is bounded in bytes');
+    assert.equal(row.path, null, 'a path past the plane\'s bound is left out, not cut');
+  }
 
   console.log('scan worker tests passed');
 })().catch(error => { console.error(error); process.exit(1); });

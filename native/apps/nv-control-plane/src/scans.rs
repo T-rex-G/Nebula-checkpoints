@@ -467,14 +467,50 @@ async fn list_decisions(
 /// `YYYY-MM-DD`: the last day an accepted risk stands. The store holds it to
 /// a day after today and within a year.
 fn is_day(value: &str) -> bool {
-    value.len() == 10
+    let shaped = value.len() == 10
         && value.bytes().enumerate().all(|(i, b)| {
             if i == 4 || i == 7 {
                 b == b'-'
             } else {
                 b.is_ascii_digit()
             }
-        })
+        });
+    let part =
+        |range: std::ops::Range<usize>| value.get(range).and_then(|text| text.parse::<u32>().ok());
+    let (Some(year), Some(month), Some(day)) = (part(0..4), part(5..7), part(8..10)) else {
+        return false;
+    };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    shaped && year >= 1 && (1..=last).contains(&day)
+}
+
+/// A released file's lines as the TypeScript compiler numbers them, which
+/// is how Uranus places a finding: a line ends at LF, CR (CRLF counting
+/// once), U+2028 or U+2029. A count by LF alone would place an honest
+/// finding beyond the file.
+fn lines_of(text: &str) -> u32 {
+    let mut breaks: u32 = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                breaks = breaks.saturating_add(1);
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => breaks = breaks.saturating_add(1),
+            _ => {}
+        }
+    }
+    breaks.saturating_add(1)
 }
 
 /// An owner's decision about a finding: accepted as a risk until a day, a
@@ -554,6 +590,12 @@ async fn decide(
     {
         Ok(Ok(decision)) => finish(
             (StatusCode::CREATED, Json(json!({ "decision": decision }))).into_response(),
+            &correlation,
+        ),
+        Ok(Err(Refused::KeyReused)) => refuse(
+            StatusCode::CONFLICT,
+            "FINDING_DECISION_KEY_REUSED",
+            "That request's key already names another decision. Decide again.",
             &correlation,
         ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
@@ -985,9 +1027,7 @@ async fn blob(
             Ok(text) => (
                 Delivered::Text(
                     u64::try_from(text.len()).unwrap_or(u64::MAX),
-                    u32::try_from(text.bytes().filter(|&b| b == b'\n').count())
-                        .unwrap_or(u32::MAX)
-                        .saturating_add(1),
+                    lines_of(&text),
                 ),
                 Some(text),
                 None,
@@ -1153,7 +1193,41 @@ fn finding_holds(finding: &Finding) -> bool {
         && finding.fix.len() <= 4000
         && finding.path.as_ref().is_none_or(|path| text(path, 4096))
         && finding.line.is_none_or(|line| line >= 1)
-        && finding.evidence.as_ref().is_none_or(Evidence::holds)
+        && finding
+            .evidence
+            .as_ref()
+            .is_none_or(|evidence| evidence.holds() && evidence_fits(evidence))
+}
+
+/// The most evidence one finding carries, as PostgreSQL writes jsonb as
+/// text (041: `octet_length(evidence::text) <= 16384`).
+const EVIDENCE_TEXT_MAX: usize = 16_384;
+
+/// Whether the evidence fits the database's bound. jsonb's text is compact
+/// JSON with a space after each colon and each comma between members, so
+/// that is added to serde's compact length.
+fn evidence_fits(evidence: &Evidence) -> bool {
+    fn spaces(value: &Value) -> usize {
+        match value {
+            Value::Object(members) => members.values().map(spaces).fold(
+                members.len().saturating_mul(2).saturating_sub(1),
+                usize::saturating_add,
+            ),
+            Value::Array(items) => items
+                .iter()
+                .map(spaces)
+                .fold(items.len().saturating_sub(1), usize::saturating_add),
+            _ => 0,
+        }
+    }
+    serde_json::to_value(evidence)
+        .ok()
+        .and_then(|value| {
+            serde_json::to_string(&value)
+                .ok()
+                .map(|text| text.len().saturating_add(spaces(&value)))
+        })
+        .is_some_and(|length| length <= EVIDENCE_TEXT_MAX)
 }
 
 /// The worker's findings and coverage: published only if the scan's
@@ -1336,6 +1410,74 @@ mod tests {
 
     fn evidence(value: Value) -> Option<Evidence> {
         serde_json::from_value(value).ok()
+    }
+
+    #[test]
+    fn a_decision_day_is_a_day_of_the_calendar() {
+        for day in ["2027-01-31", "2028-02-29", "2000-02-29", "2027-12-31"] {
+            assert!(is_day(day), "{day} is a day");
+        }
+        for day in [
+            "2027-02-29",
+            "1900-02-29",
+            "2027-02-30",
+            "2027-04-31",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-01-00",
+            "0000-01-01",
+            "2027-1-01",
+            "2027/01/01",
+            "",
+        ] {
+            assert!(!is_day(day), "{day} is not a day");
+        }
+    }
+
+    #[test]
+    fn lines_are_counted_as_the_engine_numbers_them() {
+        assert_eq!(lines_of(""), 1);
+        assert_eq!(lines_of("a\nb\nc"), 3);
+        assert_eq!(
+            lines_of("a\n"),
+            2,
+            "a final newline opens a last, empty line"
+        );
+        assert_eq!(lines_of("a\r\nb\r\nc"), 3, "CRLF is one break");
+        assert_eq!(lines_of("a\rb\rc"), 3, "a lone CR is a break");
+        assert_eq!(
+            lines_of("a\u{2028}b\u{2029}c"),
+            3,
+            "the Unicode line and paragraph separators are breaks"
+        );
+        assert_eq!(
+            lines_of("a\u{85}b\u{b}c\u{c}d"),
+            1,
+            "NEL, VT and FF are not"
+        );
+    }
+
+    #[test]
+    fn evidence_larger_than_the_database_holds_is_refused_here() {
+        let step = |n: usize| json!({ "path": format!("src/{}/f.js", "d".repeat(n)), "line": 1, "role": "propagation", "note": "x" });
+        let traced = |n: usize| {
+            evidence(
+                json!({ "v": 1, "kind": "traced", "trace": (0..32).map(|_| step(n)).collect::<Vec<_>>() }),
+            )
+        };
+        assert!(
+            traced(10).is_some_and(|e| e.holds() && evidence_fits(&e)),
+            "small evidence fits"
+        );
+        let large = traced(600);
+        assert!(
+            large.as_ref().is_some_and(Evidence::holds),
+            "each step is within its own bounds"
+        );
+        assert!(
+            large.is_some_and(|e| !evidence_fits(&e)),
+            "but together they pass the database's bound"
+        );
     }
 
     #[test]

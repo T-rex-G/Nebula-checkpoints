@@ -225,6 +225,36 @@ async fn by_key(
     .transpose()
 }
 
+/// The decision in the asset audit, in its transaction: workspace,
+/// disposition, correlation, deciding principal and asset, in that order.
+async fn audit_triage(
+    c: &mut sqlx::PgConnection,
+    [workspace, disposition, correlation, principal, asset]: [&str; 5],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id)
+         VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid)",
+    )
+    .bind(workspace)
+    .bind(disposition)
+    .bind(correlation)
+    .bind(principal)
+    .bind(asset)
+    .execute(&mut *c)
+    .await
+    .map(|_| ())
+}
+
+/// How the end of an accepted risk's last day reads back from the store.
+async fn expiry_text(c: &mut sqlx::PgConnection, day: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT to_char(($1::date + 1)::timestamp, {TIME})"
+    )))
+    .bind(day)
+    .fetch_one(&mut *c)
+    .await
+}
+
 /// An accepted risk lapses at the end of a day after today and within a
 /// year, by the database's clock.
 async fn lapses_in_range(c: &mut sqlx::PgConnection, day: &str) -> Result<bool, sqlx::Error> {
@@ -399,8 +429,19 @@ impl AssetStore {
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (p, w, a, finding, disposition, reason, expires, key, k) = owned;
+                // What the stored decision would read back as, so a replayed key
+                // is the same decision only if every part of it is the same.
+                let expected = match expires.as_deref() {
+                    Some(day) => Some(expiry_text(c, day).await?),
+                    None => None,
+                };
                 let same = |decision: Decision| {
-                    if decision.asset_id == a && decision.finding_id == finding {
+                    if decision.asset_id == a
+                        && decision.finding_id == finding
+                        && decision.disposition == disposition
+                        && decision.reason == reason
+                        && decision.expires_at == expected
+                    {
                         Ok(decision)
                     } else {
                         Err(Refused::KeyReused)
@@ -452,6 +493,14 @@ impl AssetStore {
                 if inserted.is_some() && standing(c, &w, &p).await?.as_deref() != Some("owner") {
                     return Ok(Err(Refused::NotOwner));
                 }
+                // The waits above can cross midnight: the day must still be after
+                // today by the clock read now, or the insert is undone.
+                if inserted.is_some()
+                    && let Some(day) = expires.as_deref()
+                    && !lapses_in_range(c, day).await?
+                {
+                    return Ok(Err(Refused::OutOfRange));
+                }
                 let Some(decision_id) = inserted else {
                     // The same key, at the same time, recorded first.
                     return match by_key(c, &w, &p, &key).await? {
@@ -459,17 +508,7 @@ impl AssetStore {
                         None => Err(sqlx::Error::RowNotFound),
                     };
                 };
-                sqlx::query(
-                    "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id)
-                     VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid)",
-                )
-                .bind(&w)
-                .bind(&disposition)
-                .bind(&k)
-                .bind(&p)
-                .bind(&a)
-                .execute(&mut *c)
-                .await?;
+                audit_triage(c, [&w, &disposition, &k, &p, &a]).await?;
                 let row = sqlx::query(sqlx::AssertSqlSafe(decisions_query(
                     "d.decision_id = $3::uuid",
                 )))

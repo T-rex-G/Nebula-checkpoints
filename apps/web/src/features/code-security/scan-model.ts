@@ -59,7 +59,7 @@ export interface Coverage {
   readonly ineligible: Readonly<Record<string, number>> | null;
 }
 
-/* One class of the engine's selection: how many of its files the tree holds, and how many the broker released. */
+/* One class of the engine's selection, as the scanner counts it: how many of its files the tree holds, and how many it was given. The store holds the totals, not each class, to the broker's record. */
 export interface CoverageClass {
   readonly name: string;
   readonly inTree: number;

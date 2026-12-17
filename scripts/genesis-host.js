@@ -16,6 +16,12 @@
  * those; the worker gets the broker's address and its secret, and nothing
  * more. Secrets are passed as files, never as values.
  *
+ * Connected assets need the GitHub App: the plane refuses to start with the
+ * asset store's role and no App. Until the deployment names that role
+ * (NV_NATIVE_ASSETS_DATABASE_URL), the host runs accounts only: the plane
+ * serves its authority role alone, the server is given no plane address (so
+ * it offers no asset page and registers no asset route), and no worker runs.
+ *
  * Start-up is in order (plane, server, worker), each waiting for the one
  * before to listen. If any process exits, the others are stopped and the
  * host exits non-zero, so the platform restarts the whole. SIGTERM and
@@ -56,6 +62,17 @@ function pick(env, keep) {
 /* What the plane is given from the host's environment: its own variables and NODE_ENV, which decides its production posture (secure cookie, https origin, no loopback GitHub). */
 function planeEnvironment(env) {
   return pick(env, name => PLANE_ONLY.test(name) || name === 'NODE_ENV');
+}
+
+/* Whether the deployment connects assets: it names the asset store's role, which the plane accepts only with the GitHub App. */
+function connectsAssets(env) {
+  return Boolean(env.NV_NATIVE_ASSETS_DATABASE_URL);
+}
+
+/* What the server is given: everything but the plane's and the host's own, and the plane's address only where assets are connected. */
+function serverEnvironment(env, plane) {
+  const given = Object.fromEntries(Object.entries(env).filter(([name]) => !PLANE_ONLY.test(name) && !/^NV_(SCAN_|HOST_)/.test(name)));
+  return connectsAssets(env) ? { ...given, NV_NATIVE_ASSETS_URL: plane } : given;
 }
 
 async function freePort() {
@@ -116,14 +133,15 @@ async function main(env = process.env) {
   if (!/^\d{1,5}$/.test(String(port ?? '')) || Number(port) < 1 || Number(port) > 65535) {
     throw new Error('PORT names the port the service listens on, 1 to 65535');
   }
-  if (!env.NV_NATIVE_AUTHORITY_DATABASE_URL || !env.NV_NATIVE_ASSETS_DATABASE_URL) {
-    throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL and NV_NATIVE_ASSETS_DATABASE_URL name the plane\'s two database roles');
+  if (!env.NV_NATIVE_AUTHORITY_DATABASE_URL) {
+    throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL names the plane\'s authority role');
   }
+  const assets = connectsAssets(env);
   const planeBinary = env.NV_HOST_PLANE_BINARY || path.join(ROOT, 'bin', 'nv-control-plane');
   const planePort = Number(env.NV_HOST_PLANE_PORT) || await freePort();
   const plane = `http://127.0.0.1:${planePort}`;
   let workerSecret = env.NV_SCAN_WORKER_SECRET_FILE;
-  if (!workerSecret) {
+  if (assets && !workerSecret) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-'));
     fs.chmodSync(dir, 0o700);
     workerSecret = path.join(dir, 'worker-secret');
@@ -160,23 +178,24 @@ async function main(env = process.env) {
   process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
 
   const planeProcess = start('plane', planeBinary, [], {
-    ...planeEnvironment(env), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, NV_SCAN_WORKER_SECRET_FILE: workerSecret
+    ...planeEnvironment(env), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, ...(assets ? { NV_SCAN_WORKER_SECRET_FILE: workerSecret } : {})
   });
   watch('plane', planeProcess);
   await listening(planePort, planeProcess, 'the control plane');
 
-  const serverEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !PLANE_ONLY.test(name) && !/^NV_(SCAN_|HOST_)/.test(name)));
   /* The server as written, or the compiled one the deployment built (scripts/build-server.js). */
   const serverEntry = env.NV_HOST_SERVER_ENTRY || path.join(ROOT, 'apps', 'api', 'src', 'main.ts');
-  const serverProcess = start('server', process.execPath, [serverEntry], { ...serverEnv, NV_NATIVE_ASSETS_URL: plane });
+  const serverProcess = start('server', process.execPath, [serverEntry], serverEnvironment(env, plane));
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
-  const workerProcess = start('worker', process.execPath, [path.join(ROOT, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')], {
-    ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: workerSecret
-  });
-  watch('worker', workerProcess);
-  log('host-ready', { port: Number(port), plane: planePort });
+  if (assets) {
+    const workerProcess = start('worker', process.execPath, [path.join(ROOT, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')], {
+      ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: workerSecret
+    });
+    watch('worker', workerProcess);
+  }
+  log('host-ready', { port: Number(port), plane: planePort, assets });
 
   const every = Number(env.NV_HOST_MEASURE_MS);
   if (every > 0) {
@@ -198,4 +217,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY, planeEnvironment };
+module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment };

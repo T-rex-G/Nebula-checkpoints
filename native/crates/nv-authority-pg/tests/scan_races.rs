@@ -19,7 +19,8 @@ use nv_authority::connection::{
 };
 use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Ending, Finding, Listing, Step, TreeFile, Verdict,
+    Admitted, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
+    RETRY_BACKOFF_SECONDS, Step, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, StoreError};
 use sqlx::Connection;
@@ -34,6 +35,11 @@ const CORRELATION: &str = "test:race";
 const COMMIT: &str = "1111111111111111111111111111111111111111";
 const RULESET: &str = "abababababababababababababababababababababababababababababababab";
 const BLOB: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// A lease that lapsed long enough ago that a first attempt's retry backoff
+/// (`RETRY_BACKOFF_SECONDS`, 30 s per attempt made) has passed: the scan may
+/// be claimed again at once. A lapse just now is not re-claimable until the
+/// backoff ends (`a_lapsed_attempt_waits_out_its_backoff`).
+const LAPSED_PAST_BACKOFF: &str = "UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '31 seconds' WHERE scan_id = $1::uuid";
 
 /// Bounds long enough that a test's own pause never ends a transaction; the
 /// production bounds are held to in `a_wait_past_the_bound_fails_closed_and_is_retried`.
@@ -105,6 +111,18 @@ struct Ready {
 }
 
 async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Result<Ready, Failure> {
+    let (alice, connection) = bound(store, scratch, installation, &[101, 102]).await?;
+    scan_of(store, alice, connection, installation, 101).await
+}
+
+/// An account of its own with the installation bound, listing `repositories`
+/// (`octo-<installation>/repo-<id>`), none selected yet.
+async fn bound(
+    store: &AssetStore,
+    scratch: &Scratch,
+    installation: u64,
+    repositories: &[u64],
+) -> Result<(Account, String), Failure> {
     let mut owner = scratch.owner().await?;
     let alice = account(&mut owner).await?;
     owner.close().await?;
@@ -120,7 +138,7 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         reason: "verified",
         provider_user: Some(900_u64.saturating_add(installation)),
         repositories: Some(
-            [101_u64, 102]
+            repositories
                 .iter()
                 .map(|id| RepositoryFacts {
                     provider_repository_id: *id,
@@ -149,7 +167,7 @@ async fn ready(store: &AssetStore, scratch: &Scratch, installation: u64) -> Resu
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    scan_of(store, alice, connection, installation, 101).await
+    Ok((alice, connection))
 }
 
 /// A scan of the connection's repository `repository`, selected, queued,
@@ -219,7 +237,7 @@ async fn scan_of(
         .scan_id;
     let lease = format!("lease-{installation}-{repository}-0123456789abcdef0123456789");
     let claimed = store
-        .claim_scan("race-test", &lease, 60, RULESET)
+        .claim_scan("race-test", &lease, 60, RULESET, CORRELATION)
         .await
         .map_err(fail)?
         .ok_or("a claim")?;
@@ -828,7 +846,7 @@ async fn a_release_is_judged_again_after_the_answer() -> Outcome {
                     .await?;
             }
             Meanwhile::LeaseTaken => {
-                sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE scan_id = $1::uuid")
+                sqlx::query(LAPSED_PAST_BACKOFF)
                     .bind(&ready.scan)
                     .execute(&mut owner)
                     .await?;
@@ -838,6 +856,7 @@ async fn a_release_is_judged_again_after_the_answer() -> Outcome {
                         "lease-other-0123456789abcdef0123456789",
                         60,
                         RULESET,
+                        CORRELATION,
                     )
                     .await
                     .map_err(fail)?
@@ -1307,14 +1326,14 @@ async fn a_release_is_of_its_attempt() -> Outcome {
     );
     // The first worker goes; its lease lapses and a second claims the scan.
     let mut owner = scratch.owner().await?;
-    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE scan_id = $1::uuid")
+    sqlx::query(LAPSED_PAST_BACKOFF)
         .bind(&first.scan)
         .execute(&mut owner)
         .await?;
     owner.close().await?;
     let lease = "lease-second-attempt-0123456789abcdef0123".to_owned();
     let claimed = store
-        .claim_scan("race-second", &lease, 60, RULESET)
+        .claim_scan("race-second", &lease, 60, RULESET, CORRELATION)
         .await
         .map_err(fail)?
         .ok_or("the scan claimed again")?;
@@ -1372,14 +1391,14 @@ async fn a_release_is_of_its_attempt() -> Outcome {
     // The same, read by the second attempt itself: it stands.
     let other = ready(&store, &scratch, 1301).await?;
     let mut owner = scratch.owner().await?;
-    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE scan_id = $1::uuid")
+    sqlx::query(LAPSED_PAST_BACKOFF)
         .bind(&other.scan)
         .execute(&mut owner)
         .await?;
     owner.close().await?;
     let again = "lease-second-attempt-of-other-0123456789ab".to_owned();
     store
-        .claim_scan("race-second", &again, 60, RULESET)
+        .claim_scan("race-second", &again, 60, RULESET, CORRELATION)
         .await
         .map_err(fail)?
         .ok_or("the other scan claimed again")?;
@@ -1500,5 +1519,857 @@ async fn an_admission_waits_for_a_suspension_that_wrote_first() -> Outcome {
     .await?;
     owner.close().await?;
     assert_eq!(queued, 0, "nothing queued");
+    scratch.drop().await
+}
+
+fn running(step: &Step) -> Verdict {
+    verdict(step, Stage::PreAction, Action::RunAnalysis)
+}
+
+/// The scan's lease, lapsed `ago` seconds before now.
+async fn lapse(scratch: &Scratch, scan: &str, ago: u32) -> Outcome {
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - make_interval(secs => $2) WHERE scan_id = $1::uuid")
+        .bind(scan)
+        .bind(f64::from(ago))
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    Ok(())
+}
+
+/// The scan's attempts, lapses and endings in the audit, oldest first, each
+/// with the stage the scan had reached.
+async fn trail(scratch: &Scratch, scan: &str) -> Result<Vec<(String, Option<String>)>, Failure> {
+    let mut owner = scratch.owner().await?;
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT reason, scan_stage FROM nv_asset_audit
+          WHERE job_id = $1::uuid AND stage = 'scan' AND decision = 'record'
+            AND reason IN ('attempt_started', 'lease_lapsed', 'attempts_spent', 'cancelled')
+          ORDER BY at, audit_id",
+    )
+    .bind(scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(rows)
+}
+
+fn said(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    pairs
+        .iter()
+        .map(|(reason, stage)| ((*reason).to_owned(), Some((*stage).to_owned())))
+        .collect()
+}
+
+async fn view_of(
+    store: &AssetStore,
+    ready: &Ready,
+) -> Result<nv_authority_pg::scans::ScanView, Failure> {
+    let (view, _, _) = store
+        .scan(&ready.owner.principal, &ready.owner.workspace, &ready.scan)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    Ok(view)
+}
+
+async fn read_blob(store: &AssetStore, scan: &str, lease: &str) -> Outcome {
+    store
+        .reserve_blob(scan, lease, 60, BLOB, 1024, reading, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, _, released) = store
+        .release_blob(
+            scan,
+            lease,
+            60,
+            BLOB,
+            Delivered::Text(6, 1),
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    if released {
+        Ok(())
+    } else {
+        Err("the blob is released".into())
+    }
+}
+
+/// The hosted failure, in the store: every attempt's lease lapses (a worker
+/// that cannot renew), each is claimed again only after its backoff, and the
+/// last leaves the scan failed for want of attempts. Each moment is in the
+/// audit with the stage its attempt had reached, the scan says where the
+/// last one stopped, nothing is published, and no old lease reads or
+/// publishes anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1600).await?;
+    read_blob(&store, &first.scan, &first.lease).await?;
+    let mut leases = vec![first.lease.clone()];
+    // Attempts 2 and 3: each claimed after its backoff, each says where it is, then stops renewing.
+    for (made, progress) in (1_u32..).zip([
+        Progress {
+            stage: "analysing",
+            counted: None,
+        },
+        Progress {
+            stage: "scanning",
+            counted: Some(Counted { done: 1, total: 2 }),
+        },
+    ]) {
+        lapse(&scratch, &first.scan, made * RETRY_BACKOFF_SECONDS + 1).await?;
+        let lease = format!("lease-attempt-{made}-0123456789abcdef0123456789");
+        let claimed = store
+            .claim_scan("race-retry", &lease, 60, RULESET, CORRELATION)
+            .await
+            .map_err(fail)?
+            .ok_or("claimed again once its backoff passed")?;
+        assert_eq!(claimed.scan_id, first.scan);
+        let (_, beat) = store
+            .heartbeat(
+                &first.scan,
+                &lease,
+                60,
+                Some(progress),
+                running,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(beat, Verdict::Go);
+        leases.push(lease);
+    }
+    let held = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            held.stage.as_str(),
+            held.progress,
+            held.attempts,
+            held.failed_stage.as_deref()
+        ),
+        (
+            "scanning",
+            Some(Counted { done: 1, total: 2 }),
+            3,
+            Some("analysing")
+        ),
+        "the third attempt is counting, and the second stopped while analysing"
+    );
+    let before = delivery(&scratch, &first.scan).await?;
+    lapse(&scratch, &first.scan, 1).await?;
+    assert!(
+        store
+            .claim_scan(
+                "race-retry",
+                "lease-attempt-4-0123456789abcdef0123456789",
+                60,
+                RULESET,
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?
+            .is_none(),
+        "no attempt is left to claim"
+    );
+    assert_eq!(
+        scan_state(&scratch, &first.scan).await?,
+        ("failed".to_owned(), "attempts_spent".to_owned(), 0)
+    );
+    let ended = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            ended.stage.as_str(),
+            ended.failed_stage.as_deref(),
+            ended.attempts,
+            ended.max_attempts,
+            ended.progress,
+            ended.retry_at.is_none()
+        ),
+        ("finished", Some("scanning"), 3, 3, None, true)
+    );
+    assert!(ended.started_at.is_some() && ended.listed_at.is_some() && ended.finished_at.is_some());
+    assert_eq!(
+        trail(&scratch, &first.scan).await?,
+        said(&[
+            ("attempt_started", "claimed"),
+            ("lease_lapsed", "reading"),
+            ("attempt_started", "claimed"),
+            ("lease_lapsed", "analysing"),
+            ("attempt_started", "claimed"),
+            ("attempts_spent", "scanning"),
+        ])
+    );
+    // Every lease the scan ever had: nothing read, nothing published.
+    for lease in &leases {
+        let publication = store
+            .publish_scan(
+                &first.scan,
+                lease,
+                RULESET,
+                Vec::new(),
+                coverage(),
+                publishing,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?;
+        assert_eq!(
+            publication,
+            Err(nv_authority_pg::assets::Refused::Unknown),
+            "{lease} publishes nothing"
+        );
+        let released = store
+            .release_blob(
+                &first.scan,
+                lease,
+                60,
+                BLOB,
+                Delivered::Text(6, 1),
+                reading,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?;
+        assert!(released.is_err(), "{lease} releases nothing");
+    }
+    assert_eq!(
+        delivery(&scratch, &first.scan).await?,
+        before,
+        "the broker's counts stand"
+    );
+    assert_eq!(scan_state(&scratch, &first.scan).await?.2, 0, "no finding");
+    scratch.drop().await
+}
+
+/// A lapsed attempt is claimed again only once its backoff has passed:
+/// [`RETRY_BACKOFF_SECONDS`] per attempt made, after its lease ended. The
+/// scan says when, by the claim's own test. The claim gives what is left of
+/// the time all attempts share, from the first one's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1610).await?;
+    let claim = |lease: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .claim_scan("race-backoff", lease, 60, RULESET, CORRELATION)
+                .await
+                .map_err(fail)
+        }
+    };
+    lapse(&scratch, &first.scan, 1).await?;
+    assert!(
+        claim("lease-backoff-a-0123456789abcdef0123456789")
+            .await?
+            .is_none(),
+        "not at once"
+    );
+    let waiting = view_of(&store, &first).await?;
+    let mut owner = scratch.owner().await?;
+    let expected: String = sqlx::query_scalar(
+        "SELECT to_char((lease_expires_at + attempts * make_interval(secs => $2)) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+           FROM nv_code_scans WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .bind(f64::from(RETRY_BACKOFF_SECONDS))
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        (waiting.state.as_str(), waiting.retry_at),
+        ("running", Some(expected)),
+        "it says when it may be claimed again"
+    );
+    lapse(&scratch, &first.scan, RETRY_BACKOFF_SECONDS - 2).await?;
+    assert!(
+        claim("lease-backoff-b-0123456789abcdef0123456789")
+            .await?
+            .is_none(),
+        "not within its backoff"
+    );
+    lapse(&scratch, &first.scan, RETRY_BACKOFF_SECONDS + 1).await?;
+    let second = claim("lease-backoff-c-0123456789abcdef0123456789")
+        .await?
+        .ok_or("claimed once the backoff passed")?;
+    assert!(
+        (590..=600).contains(&second.remaining_seconds),
+        "{}",
+        second.remaining_seconds
+    );
+    // A second lapse waits twice as long.
+    lapse(&scratch, &first.scan, RETRY_BACKOFF_SECONDS + 1).await?;
+    assert!(
+        claim("lease-backoff-d-0123456789abcdef0123456789")
+            .await?
+            .is_none(),
+        "a longer backoff the second time"
+    );
+    // The time is the scan's: an attempt starting 595 s after the first has what is left.
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET started_at = clock_timestamp() - interval '595 seconds' WHERE scan_id = $1::uuid")
+        .bind(&first.scan)
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    lapse(&scratch, &first.scan, 2 * RETRY_BACKOFF_SECONDS + 1).await?;
+    let third = claim("lease-backoff-e-0123456789abcdef0123456789")
+        .await?
+        .ok_or("claimed once the longer backoff passed")?;
+    assert!(third.remaining_seconds <= 5, "{}", third.remaining_seconds);
+    assert_eq!(view_of(&store, &first).await?.attempts, 3);
+    scratch.drop().await
+}
+
+/// How many audit rows there are, and whether the scan was asked to stop.
+async fn written(scratch: &Scratch, scan: &str) -> Result<(i64, bool), Failure> {
+    let mut owner = scratch.owner().await?;
+    let rows: (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM nv_asset_audit), (SELECT cancel_requested FROM nv_code_scans WHERE scan_id = $1::uuid)",
+    )
+    .bind(scan)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(rows)
+}
+
+/// A cancellation asked for while a scan runs: recorded with the asset, the
+/// scan and the stage it was at; the publication that follows is refused
+/// and nothing lands. A lapsed scan that was asked to stop ends cancelled,
+/// not failed, even with no attempts left. A finished scan has nothing to
+/// cancel, and nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_running_scan_publishes_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1620).await?;
+    read_blob(&store, &first.scan, &first.lease).await?;
+    let (p, w) = (&first.owner.principal, &first.owner.workspace);
+    let asked = store
+        .cancel_scan(p, w, &first.scan, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(asked, "running", "a running scan is asked to stop");
+    let mut owner = scratch.owner().await?;
+    let recorded: (String, String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT decision, reason, asset_id::text, job_id::text, scan_stage FROM nv_asset_audit WHERE stage = 'cancel' AND workspace_id = $1::uuid",
+    )
+    .bind(w)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        recorded,
+        (
+            "record".to_owned(),
+            "cancel_requested".to_owned(),
+            Some(first.asset.clone()),
+            Some(first.scan.clone()),
+            Some("reading".to_owned())
+        )
+    );
+    let finding = Finding {
+        finding_id: "f-cancelled".to_owned(),
+        rule_id: "SEC-011".to_owned(),
+        category: "injection".to_owned(),
+        severity: "critical".to_owned(),
+        verdict: "confirmed".to_owned(),
+        title: "t".to_owned(),
+        why: String::new(),
+        fix: String::new(),
+        path: Some("a.js".to_owned()),
+        line: Some(1),
+        evidence: None,
+    };
+    let read_one = serde_json::json!({
+        "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
+        "treeTruncated": false, "complete": true, "limits": []
+    });
+    let published = store
+        .publish_scan(
+            &first.scan,
+            &first.lease,
+            RULESET,
+            vec![finding],
+            read_one,
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(published, Verdict::Stop(Ending::Cancelled, "cancelled"));
+    assert_eq!(
+        scan_state(&scratch, &first.scan).await?,
+        ("cancelled".to_owned(), "cancelled".to_owned(), 0)
+    );
+    assert_eq!(
+        view_of(&store, &first).await?.failed_stage.as_deref(),
+        Some("publishing")
+    );
+
+    // Asked to stop, then its lease lapsed with no attempt left: cancelled, as asked.
+    let other = ready(&store, &scratch, 1621).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET max_attempts = 1 WHERE scan_id = $1::uuid")
+        .bind(&other.scan)
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    store
+        .cancel_scan(
+            &other.owner.principal,
+            &other.owner.workspace,
+            &other.scan,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    lapse(&scratch, &other.scan, 1).await?;
+    assert!(
+        store
+            .claim_scan(
+                "race-cancel",
+                "lease-cancel-0123456789abcdef0123456789",
+                60,
+                RULESET,
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?
+            .is_none()
+    );
+    assert_eq!(
+        scan_state(&scratch, &other.scan).await?,
+        ("cancelled".to_owned(), "cancelled".to_owned(), 0)
+    );
+    assert_eq!(
+        trail(&scratch, &other.scan).await?,
+        said(&[("attempt_started", "claimed"), ("cancelled", "listing")])
+    );
+
+    // Finished: its state, and nothing written.
+    let done = ready(&store, &scratch, 1622).await?;
+    assert_eq!(publish(&store, &done, publishing).await?, Verdict::Go);
+    let before = written(&scratch, &done.scan).await?;
+    assert_eq!(
+        store
+            .cancel_scan(
+                &done.owner.principal,
+                &done.owner.workspace,
+                &done.scan,
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?,
+        Ok("succeeded".to_owned())
+    );
+    assert_eq!(
+        written(&scratch, &done.scan).await?,
+        before,
+        "nothing written for a finished scan"
+    );
+    scratch.drop().await
+}
+
+/// Steps record where the scan is: the claim, the tree, a read, what the
+/// worker says (a bare renewal says nothing), and the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_step_records_where_the_scan_is() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1640).await?;
+    let listed = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            listed.stage.as_str(),
+            listed.attempts,
+            listed.max_attempts,
+            listed.progress
+        ),
+        ("listing", 1, 3, None)
+    );
+    assert!(
+        listed.started_at.is_some()
+            && listed.listed_at.is_some()
+            && listed.last_progress_at.is_some()
+    );
+    read_blob(&store, &first.scan, &first.lease).await?;
+    assert_eq!(view_of(&store, &first).await?.stage, "reading");
+    let beat = |progress: Option<Progress>| {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), first.lease.clone());
+        async move {
+            store
+                .heartbeat(&scan, &lease, 60, progress, running, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)
+                .map(|(_, verdict)| verdict)
+        }
+    };
+    let counted = Progress {
+        stage: "reading",
+        counted: Some(Counted { done: 1, total: 4 }),
+    };
+    assert_eq!(beat(Some(counted)).await?, Verdict::Go);
+    let reading = view_of(&store, &first).await?;
+    assert_eq!(
+        (reading.stage.as_str(), reading.progress),
+        ("reading", Some(Counted { done: 1, total: 4 }))
+    );
+    assert_eq!(beat(None).await?, Verdict::Go);
+    assert_eq!(
+        view_of(&store, &first).await?.progress,
+        reading.progress,
+        "a bare renewal moves nothing"
+    );
+    let analysing = Progress {
+        stage: "analysing",
+        counted: None,
+    };
+    assert_eq!(beat(Some(analysing)).await?, Verdict::Go);
+    let moved = view_of(&store, &first).await?;
+    assert_eq!(
+        (moved.stage.as_str(), moved.progress),
+        ("analysing", None),
+        "a new stage starts uncounted"
+    );
+    assert_eq!(publish(&store, &first, publishing).await?, Verdict::Go);
+    let done = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            done.state.as_str(),
+            done.stage.as_str(),
+            done.progress,
+            done.failed_stage
+        ),
+        ("succeeded", "finished", None, None)
+    );
+    let mut owner = scratch.owner().await?;
+    let published: Option<String> = sqlx::query_scalar(
+        "SELECT scan_stage FROM nv_asset_audit WHERE job_id = $1::uuid AND reason = 'published'",
+    )
+    .bind(&first.scan)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(published.as_deref(), Some("publishing"));
+    scratch.drop().await
+}
+
+/// One workspace, six repositories: one with findings, one read in full
+/// with none, one read in part, one whose scan failed, one scanned and then
+/// deselected, one never selected. The assessment lists the five in scope,
+/// each with how its latest scan ended and its latest that succeeded; the
+/// activity reads back every event once, a page at a time, and only what a
+/// filter asks for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assessment_and_the_activity_read_back_every_asset_and_event() -> Outcome {
+    use nv_authority_pg::activity::{Cursor, Page};
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let installation = 1630;
+    let (alice, connection) = bound(
+        &store,
+        &scratch,
+        installation,
+        &[101, 102, 103, 104, 105, 106],
+    )
+    .await?;
+    let complete = serde_json::json!({
+        "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
+        "treeTruncated": false, "complete": true, "limits": ["dependency_advisories_not_checked"]
+    });
+    let finding = Finding {
+        finding_id: "f-assessed".to_owned(),
+        rule_id: "SEC-011".to_owned(),
+        category: "injection".to_owned(),
+        severity: "serious".to_owned(),
+        verdict: "needs-validation".to_owned(),
+        title: "t".to_owned(),
+        why: String::new(),
+        fix: String::new(),
+        path: Some("a.js".to_owned()),
+        line: Some(1),
+        evidence: None,
+    };
+    let mut scans = Vec::new();
+    for repository in 101..=105_u64 {
+        let scan = scan_of(
+            &store,
+            alice.clone(),
+            connection.clone(),
+            installation,
+            repository,
+        )
+        .await?;
+        let (findings, cover) = match repository {
+            101 => (vec![finding.clone()], Some(complete.clone())),
+            102 | 105 => (Vec::new(), Some(complete.clone())),
+            103 => (Vec::new(), Some(coverage())),
+            _ => (Vec::new(), None),
+        };
+        if let Some(cover) = cover {
+            if cover.get("read") == Some(&serde_json::json!(1)) {
+                read_blob(&store, &scan.scan, &scan.lease).await?;
+            }
+            let published = store
+                .publish_scan(
+                    &scan.scan,
+                    &scan.lease,
+                    RULESET,
+                    findings,
+                    cover,
+                    publishing,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            assert_eq!(published, Verdict::Go, "repo-{repository} published");
+        } else {
+            store
+                .end_scan(
+                    &scan.scan,
+                    &scan.lease,
+                    Ending::Failed,
+                    "engine_error",
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+        }
+        scans.push(scan);
+    }
+    let deselected = scans.get(4).ok_or("repo-105")?;
+    store
+        .deselect(
+            &alice.principal,
+            &alice.workspace,
+            &deselected.asset,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+
+    let standing = store
+        .findings(&alice.principal, &alice.workspace, None)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        (standing.assets_scanned, standing.assets_truncated),
+        (4, false)
+    );
+    let read: Vec<_> = standing
+        .assets
+        .iter()
+        .map(|one| {
+            (
+                one.full_name.clone(),
+                one.selected,
+                one.presence.clone(),
+                one.latest_scan.as_ref().map(|scan| scan.state.clone()),
+                one.latest_scan
+                    .as_ref()
+                    .and_then(|scan| scan.failed_stage.clone()),
+                one.latest_succeeded
+                    .as_ref()
+                    .map(|scan| (scan.coverage.complete, scan.scan.finding_count)),
+            )
+        })
+        .collect();
+    let name = |id: u64| format!("octo-{installation}/repo-{id}");
+    let listed = "listed".to_owned();
+    assert_eq!(
+        read,
+        vec![
+            (
+                name(101),
+                true,
+                listed.clone(),
+                Some("succeeded".to_owned()),
+                None,
+                Some((true, Some(1)))
+            ),
+            (
+                name(102),
+                true,
+                listed.clone(),
+                Some("succeeded".to_owned()),
+                None,
+                Some((true, Some(0)))
+            ),
+            (
+                name(103),
+                true,
+                listed.clone(),
+                Some("succeeded".to_owned()),
+                None,
+                Some((false, Some(0)))
+            ),
+            (
+                name(104),
+                true,
+                listed.clone(),
+                Some("failed".to_owned()),
+                Some("listing".to_owned()),
+                None
+            ),
+            (
+                name(105),
+                false,
+                listed,
+                Some("succeeded".to_owned()),
+                None,
+                Some((true, Some(0)))
+            ),
+        ],
+        "five in scope, the never-selected sixth left out"
+    );
+    let first = standing.assets.first().ok_or("repo-101")?;
+    let succeeded = first
+        .latest_succeeded
+        .as_ref()
+        .ok_or("its succeeded scan")?;
+    assert_eq!(
+        (
+            succeeded.scan.ruleset_digest.as_deref(),
+            succeeded.scan.attempts,
+            succeeded.scan.max_attempts,
+            succeeded.coverage.eligible,
+            succeeded.coverage.read,
+            succeeded.coverage.unsupported,
+            succeeded.coverage.oversize,
+            succeeded.coverage.limits.clone(),
+        ),
+        (
+            Some(RULESET),
+            1,
+            3,
+            1,
+            1,
+            None,
+            0,
+            vec!["dependency_advisories_not_checked".to_owned()]
+        )
+    );
+    assert!(succeeded.scan.started_at.is_some() && succeeded.scan.finished_at.is_some());
+    let failed = scans.get(3).ok_or("repo-104")?;
+    let one = store
+        .findings(&alice.principal, &alice.workspace, Some(&failed.asset))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(one.assets.len(), 1, "one asset when one is asked for");
+    assert_eq!(
+        one.assets
+            .first()
+            .and_then(|asset| asset.latest_scan.as_ref())
+            .map(|scan| scan.reason.as_str()),
+        Some("engine_error")
+    );
+
+    // Every event, a page of four at a time.
+    let page = |query: Page| {
+        let (store, p, w) = (
+            store.clone(),
+            alice.principal.clone(),
+            alice.workspace.clone(),
+        );
+        async move {
+            store
+                .activity_page(&p, &w, query)
+                .await
+                .map_err(fail)?
+                .map_err(fail)
+        }
+    };
+    let everything = page(Page::default()).await?;
+    assert!(!everything.truncated && everything.next_cursor.is_none());
+    let ids: Vec<String> = everything
+        .events
+        .iter()
+        .map(|event| event.event_id.clone())
+        .collect();
+    assert!(ids.len() > 8, "enough to page through ({})", ids.len());
+    let mut paged = Vec::new();
+    let mut before = None;
+    loop {
+        let read = page(Page {
+            before: before.take(),
+            limit: Some(4),
+            ..Page::default()
+        })
+        .await?;
+        assert!(read.events.len() <= 4);
+        assert_eq!(read.truncated, read.next_cursor.is_some());
+        paged.extend(read.events.iter().map(|event| event.event_id.clone()));
+        match read.next_cursor {
+            Some(cursor) => {
+                before = Some(Cursor::parse(&cursor).ok_or("a cursor the store reads back")?);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(paged, ids, "the pages, in order, hold every event once");
+    let of_failed = page(Page {
+        scan_id: Some(failed.scan.clone()),
+        ..Page::default()
+    })
+    .await?;
+    let reasons: Vec<&str> = of_failed
+        .events
+        .iter()
+        .map(|event| event.reason.as_str())
+        .collect();
+    assert!(
+        of_failed
+            .events
+            .iter()
+            .all(|event| event.scan_id.as_deref() == Some(failed.scan.as_str()))
+    );
+    for reason in ["admitted", "attempt_started", "tree_listed", "engine_error"] {
+        assert!(reasons.contains(&reason), "{reason} in {reasons:?}");
+    }
+    let ending = of_failed
+        .events
+        .iter()
+        .find(|event| event.reason == "engine_error")
+        .ok_or("the ending")?;
+    assert_eq!(ending.scan_stage.as_deref(), Some("listing"));
+    let narrowed = page(Page {
+        stage: Some("scan".to_owned()),
+        decision: Some("allow".to_owned()),
+        asset_id: Some(first.asset_id.clone()),
+        ..Page::default()
+    })
+    .await?;
+    assert_eq!(
+        narrowed
+            .events
+            .iter()
+            .map(|event| (
+                event.stage.as_str(),
+                event.decision.as_str(),
+                event.reason.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [("scan", "allow", "published")]
+    );
     scratch.drop().await
 }

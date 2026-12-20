@@ -16,9 +16,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::StoreError;
-use crate::assets::{
-    AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, audit, authorised,
-};
+use crate::assets::{AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised};
 
 /// What a scan may spend, and how often it may be tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,6 +50,39 @@ pub struct Admitted<'a> {
     pub budget: Budget,
 }
 
+/// How long a lapsed attempt waits, per attempt made, before the scan may be
+/// claimed again: after its lease ends plus `attempts` times this, so a
+/// failure that repeats is not retried at once by the same starved worker.
+pub const RETRY_BACKOFF_SECONDS: u32 = 30;
+
+/// Where a scan is (migration 043), from admission to its end.
+pub const STAGES: [&str; 8] = [
+    "queued",
+    "claimed",
+    "listing",
+    "reading",
+    "analysing",
+    "scanning",
+    "publishing",
+    "finished",
+];
+
+/// How many of how many a worker says it has done in its stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Counted {
+    pub done: i32,
+    pub total: i32,
+}
+
+/// What a worker says with its heartbeat (043): one of the stages it works
+/// in and, while it counts, how many of how many. The control plane has held
+/// it to that shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub stage: &'static str,
+    pub counted: Option<Counted>,
+}
+
 /// A scan as the workspace sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,8 +97,28 @@ pub struct ScanView {
     pub state: String,
     pub reason: String,
     pub requested_at: String,
+    /// When its first attempt was claimed; none while it has only queued.
+    pub started_at: Option<String>,
+    /// When the broker recorded the commit's tree.
+    pub listed_at: Option<String>,
     pub finished_at: Option<String>,
     pub finding_count: Option<i32>,
+    /// Attempts claimed so far, of the most it may have.
+    pub attempts: i32,
+    pub max_attempts: i32,
+    /// One of [`STAGES`], and when it was entered.
+    pub stage: String,
+    pub stage_at: String,
+    /// The worker's own count in that stage, when it gave one.
+    pub progress: Option<Counted>,
+    /// When the scan last moved on: a broker step or a heartbeat that said where it was.
+    pub last_progress_at: Option<String>,
+    /// The stage the latest attempt that did not succeed had reached.
+    pub failed_stage: Option<String>,
+    /// For a running scan whose lease lapsed: when it may be claimed again.
+    pub retry_at: Option<String>,
+    /// The store's clock when this was read, to measure the times above against.
+    pub observed_at: String,
 }
 
 /// A finding as the engine reported it: no source text.
@@ -261,6 +312,9 @@ pub struct Claimed {
     pub lease_token: String,
     pub commit_sha: String,
     pub budget: Budget,
+    /// What is left of the budget's time, counted from the first attempt's
+    /// start: the time every attempt shares, and the most this one may take.
+    pub remaining_seconds: u32,
 }
 
 /// A worker's step, held to the lease: the scan, its authority now, and
@@ -399,12 +453,24 @@ fn budget_of(row: &PgRow) -> Result<Budget, sqlx::Error> {
     })
 }
 
+/// `retry_text` is the claim's own test (`claim_scan`), with
+/// [`RETRY_BACKOFF_SECONDS`] written out: the store's tests hold the two to it.
 const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.commit_sha, s.engine, s.engine_version, s.ruleset, s.state, s.reason,
        to_char(s.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_text,
-       to_char(s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_text, s.finding_count
+       to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_text,
+       to_char(s.listed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS listed_text,
+       to_char(s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_text, s.finding_count,
+       s.attempts, s.max_attempts, s.stage, to_char(s.stage_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS stage_text,
+       s.progress_done, s.progress_total,
+       to_char(s.last_progress_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS progress_text, s.failed_stage,
+       to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp()
+                    THEN s.lease_expires_at + s.attempts * make_interval(secs => 30) END AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS retry_text,
+       to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS observed_text
   FROM nv_code_scans s JOIN nv_asset_repositories r ON r.asset_id = s.asset_id AND r.workspace_id = s.workspace_id";
 
 fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
+    let done: Option<i32> = row.try_get("progress_done")?;
+    let total: Option<i32> = row.try_get("progress_total")?;
     Ok(ScanView {
         scan_id: row.try_get("scan_id")?,
         asset_id: row.try_get("asset_id")?,
@@ -416,8 +482,19 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
         state: row.try_get("state")?,
         reason: row.try_get("reason")?,
         requested_at: row.try_get("requested_text")?,
+        started_at: row.try_get("started_text")?,
+        listed_at: row.try_get("listed_text")?,
         finished_at: row.try_get("finished_text")?,
         finding_count: row.try_get("finding_count")?,
+        attempts: row.try_get("attempts")?,
+        max_attempts: row.try_get("max_attempts")?,
+        stage: row.try_get("stage")?,
+        stage_at: row.try_get("stage_text")?,
+        progress: done.zip(total).map(|(done, total)| Counted { done, total }),
+        last_progress_at: row.try_get("progress_text")?,
+        failed_stage: row.try_get("failed_stage")?,
+        retry_at: row.try_get("retry_text")?,
+        observed_at: row.try_get("observed_text")?,
     })
 }
 
@@ -683,7 +760,8 @@ impl AssetStore {
     }
 
     /// Cancels a scan for an owner: a queued scan ends at once; a running one
-    /// is asked to stop, and its worker ends it at its next step.
+    /// is asked to stop, and its worker ends it at its next step. A scan that
+    /// has already ended is answered with its state, and nothing is written.
     ///
     /// # Errors
     ///
@@ -708,33 +786,47 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    let state: Option<String> = sqlx::query_scalar(
+                    let asked: Option<(String, String, String, String)> = sqlx::query_as(
                         "UPDATE nv_code_scans
                         SET cancel_requested = true,
                             state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
                             reason = CASE WHEN state = 'queued' THEN 'cancelled' ELSE reason END,
-                            finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END
-                      WHERE workspace_id = $1::uuid AND scan_id = $2::uuid
-                  RETURNING state",
+                            finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
+                            failed_stage = CASE WHEN state = 'queued' THEN stage ELSE failed_stage END,
+                            stage_at = CASE WHEN state = 'queued' THEN clock_timestamp() ELSE stage_at END,
+                            stage = CASE WHEN state = 'queued' THEN 'finished' ELSE stage END
+                      WHERE workspace_id = $1::uuid AND scan_id = $2::uuid AND state IN ('queued', 'running')
+                  RETURNING state, asset_id::text, authority_id::text,
+                            -- Where it stood: a queued scan ended there; a running one is still at its stage.
+                            CASE WHEN state = 'cancelled' THEN failed_stage ELSE stage END",
                     )
                     .bind(&w)
                     .bind(&id)
                     .fetch_optional(&mut *c)
                     .await?;
-                    let Some(state) = state else {
-                        return Ok(Err(Refused::Unknown));
+                    let Some((state, asset, authority, reached)) = asked else {
+                        let ended: Option<String> = sqlx::query_scalar(
+                            "SELECT state FROM nv_code_scans WHERE workspace_id = $1::uuid AND scan_id = $2::uuid",
+                        )
+                        .bind(&w)
+                        .bind(&id)
+                        .fetch_optional(&mut *c)
+                        .await?;
+                        return Ok(ended.ok_or(Refused::Unknown));
                     };
-                    audit(
-                        c,
-                        Some(&w),
-                        "cancel",
-                        "record",
-                        "cancel_requested",
-                        &k,
-                        Some(&p),
-                        None,
-                        None,
+                    sqlx::query(
+                        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id,
+                                                    authority_id, asset_id, job_id, scan_stage)
+                         VALUES (gen_random_uuid(), $1::uuid, 'cancel', 'record', 'cancel_requested', $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7)",
                     )
+                    .bind(&w)
+                    .bind(&k)
+                    .bind(&p)
+                    .bind(&authority)
+                    .bind(&asset)
+                    .bind(&id)
+                    .bind(&reached)
+                    .execute(&mut *c)
                     .await?;
                     Ok(Ok(state))
                 })
@@ -744,65 +836,123 @@ impl AssetStore {
     }
 
     /// Gives a worker the oldest scan that is queued, or whose lease lapsed
-    /// (its worker is gone) with attempts left; a lapsed scan without them
-    /// fails. `None` when there is nothing to do.
+    /// (its worker is gone) with attempts left and its backoff waited out
+    /// ([`RETRY_BACKOFF_SECONDS`] per attempt made); a lapsed scan without
+    /// attempts fails, and one whose cancellation was asked for ends
+    /// cancelled, whatever its attempts. Each of those, and each attempt
+    /// started, is an audit row with the stage the scan had reached. `None`
+    /// when there is nothing to do.
     ///
     /// # Errors
     ///
     /// Any [`StoreError`].
+    #[allow(clippy::too_many_lines)] // one claim's sweeps and its record, in the order they run
     pub async fn claim_scan(
         &self,
         worker: &str,
         lease_token: &str,
         lease_seconds: u32,
         ruleset_digest: &str,
+        correlation: &str,
     ) -> Result<Option<Claimed>, StoreError> {
-        let (worker, token, ruleset) = (
+        let (worker, token, ruleset, k) = (
             worker.to_owned(),
             lease_token.to_owned(),
             ruleset_digest.to_owned(),
+            correlation.to_owned(),
         );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
-                sqlx::query(
-                    "UPDATE nv_code_scans SET state = 'failed', reason = 'attempts_spent', finished_at = now(),
-                            lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL
-                      WHERE state = 'running' AND lease_expires_at < now() AND attempts >= max_attempts",
-                )
-                .execute(&mut *c)
-                .await?;
-                sqlx::query(
-                    "UPDATE nv_code_scans SET state = 'cancelled', reason = 'cancelled', finished_at = now(),
-                            lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL
-                      WHERE state IN ('queued', 'running') AND cancel_requested AND (state = 'queued' OR lease_expires_at < now())",
-                )
-                .execute(&mut *c)
-                .await?;
+                // What its owner asked for is what a lapsed scan ends as: cancelled
+                // first, then failed for want of attempts.
+                for (reason, ending) in [
+                    (
+                        "cancelled",
+                        "state = 'cancelled', reason = 'cancelled' WHERE state IN ('queued', 'running') AND cancel_requested
+                                 AND (state = 'queued' OR lease_expires_at < now())",
+                    ),
+                    (
+                        "attempts_spent",
+                        "state = 'failed', reason = 'attempts_spent'
+                          WHERE state = 'running' AND lease_expires_at < now() AND attempts >= max_attempts",
+                    ),
+                ] {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "WITH ended AS (
+                           UPDATE nv_code_scans SET finished_at = now(), lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                                  failed_stage = stage, stage = 'finished', stage_at = clock_timestamp(), progress_done = NULL, progress_total = NULL,
+                                  {ending}
+                           RETURNING scan_id, workspace_id, authority_id, asset_id, failed_stage)
+                         INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, authority_id, asset_id, job_id, scan_stage)
+                         SELECT gen_random_uuid(), workspace_id, clock_timestamp(), 'scan', 'record', '{reason}', $1, authority_id, asset_id, scan_id, failed_stage
+                           FROM ended"
+                    )))
+                    .bind(&k)
+                    .execute(&mut *c)
+                    .await?;
+                }
                 let row = sqlx::query(
-                    "UPDATE nv_code_scans s
+                    "WITH picked AS (
+                        SELECT scan_id, state = 'running' AS lapsed, stage AS reached FROM nv_code_scans
+                         WHERE state = 'queued'
+                            OR (state = 'running' AND lease_expires_at + attempts * make_interval(secs => $5) < now())
+                         ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
+                     UPDATE nv_code_scans s
                         SET state = 'running', reason = 'running', attempts = s.attempts + 1, lease_owner = $1, lease_digest = $2,
                             files_released = 0, bytes_released = 0,
                             lease_expires_at = clock_timestamp() + make_interval(secs => $3), started_at = COALESCE(s.started_at, now()),
-                            ruleset_digest = $4
-                      WHERE s.scan_id = (SELECT scan_id FROM nv_code_scans
-                                          WHERE state = 'queued' OR (state = 'running' AND lease_expires_at < now())
-                                          ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
-                  RETURNING s.scan_id::text, s.commit_sha, s.budget_files::int8, s.budget_bytes, s.budget_seconds::int8, s.max_attempts::int8",
+                            ruleset_digest = $4, stage = 'claimed', stage_at = clock_timestamp(), progress_done = NULL, progress_total = NULL,
+                            last_progress_at = clock_timestamp(),
+                            failed_stage = CASE WHEN p.lapsed THEN p.reached ELSE s.failed_stage END
+                       FROM picked p
+                      WHERE s.scan_id = p.scan_id
+                  RETURNING s.scan_id::text, s.workspace_id::text, s.authority_id::text, s.asset_id::text, p.lapsed, p.reached,
+                            s.commit_sha, s.budget_files::int8, s.budget_bytes, s.budget_seconds::int8, s.max_attempts::int8,
+                            GREATEST(0, floor(extract(epoch FROM s.started_at + make_interval(secs => s.budget_seconds) - clock_timestamp())))::int8
+                              AS remaining",
                 )
                 .bind(&worker)
                 .bind(digest(&token))
                 .bind(f64::from(lease_seconds.clamp(5, 300)))
                 .bind(&ruleset)
+                .bind(f64::from(RETRY_BACKOFF_SECONDS))
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(row) = row else {
                     return Ok(Ok(None));
                 };
+                let scan: String = row.try_get("scan_id")?;
+                let lapsed: bool = row.try_get("lapsed")?;
+                let reached: String = row.try_get("reached")?;
+                // The attempt before lapsed where it stood; this one starts. In
+                // that order, by the clock, so the record reads in order.
+                for (reason, stage) in [
+                    ("lease_lapsed", reached.as_str()),
+                    ("attempt_started", "claimed"),
+                ]
+                .into_iter()
+                .filter(|(reason, _)| lapsed || *reason == "attempt_started")
+                {
+                    sqlx::query(
+                        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, authority_id, asset_id, job_id, scan_stage)
+                         VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), 'scan', 'record', $2, $3, $4::uuid, $5::uuid, $6::uuid, $7)",
+                    )
+                    .bind(row.try_get::<String, _>("workspace_id")?)
+                    .bind(reason)
+                    .bind(&k)
+                    .bind(row.try_get::<String, _>("authority_id")?)
+                    .bind(row.try_get::<String, _>("asset_id")?)
+                    .bind(&scan)
+                    .bind(stage)
+                    .execute(&mut *c)
+                    .await?;
+                }
                 Ok(Ok(Some(Claimed {
-                    scan_id: row.try_get("scan_id")?,
+                    scan_id: scan,
                     lease_token: token.clone(),
                     commit_sha: row.try_get("commit_sha")?,
                     budget: budget_of(&row)?,
+                    remaining_seconds: u32::try_from(row.try_get::<i64, _>("remaining")?).unwrap_or(u32::MAX),
                 })))
             })
         })
@@ -829,6 +979,36 @@ impl AssetStore {
     where
         J: FnOnce(&Step) -> Verdict + Send + 'static,
     {
+        self.heartbeat(
+            scan_id,
+            lease_token,
+            renew_seconds,
+            None,
+            judge,
+            correlation,
+        )
+        .await
+    }
+
+    /// A worker's heartbeat: a [`AssetStore::step`] that, when the worker
+    /// says where it is, records its stage and count in the same transaction,
+    /// before it is judged, so a scan that stops there stops at that stage.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn heartbeat<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        progress: Option<Progress>,
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
         let (id, lease, k) = (
             scan_id.to_owned(),
             digest(lease_token),
@@ -839,6 +1019,9 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                if let Some(said) = progress {
+                    advance(c, &id, said.stage, said.counted).await?;
+                }
                 let verdict = judge(&step);
                 match verdict {
                     Verdict::Go => {
@@ -887,6 +1070,7 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                advance(c, &id, "publishing", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
                     end(c, &id, ending, reason).await?;
@@ -942,9 +1126,13 @@ impl AssetStore {
                     .bind(&id)
                     .fetch_one(&mut *c)
                     .await?;
+                // Recorded while the scan is still publishing, so the row says the stage it published from.
+                audit_step(c, &step, "allow", "published", &k).await?;
                 sqlx::query(
                     "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), coverage = $2::jsonb,
-                            finding_count = $3, lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL
+                            finding_count = $3, lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                            stage = 'finished', stage_at = clock_timestamp(), last_progress_at = clock_timestamp(),
+                            progress_done = NULL, progress_total = NULL
                       WHERE scan_id = $1::uuid",
                 )
                 .bind(&id)
@@ -952,7 +1140,6 @@ impl AssetStore {
                 .bind(i32::try_from(count).unwrap_or(i32::MAX))
                 .execute(&mut *c)
                 .await?;
-                audit_step(c, &step, "allow", "published", &k).await?;
                 Ok(Ok(Verdict::Go))
             })
         })
@@ -1357,6 +1544,7 @@ async fn held(
     }))
 }
 
+/// Ends a scan other than in success, keeping the stage it stopped at.
 async fn end(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
@@ -1364,7 +1552,8 @@ async fn end(
     reason: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE nv_code_scans SET state = $2, reason = $3, finished_at = now(), lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL
+        "UPDATE nv_code_scans SET state = $2, reason = $3, finished_at = now(), lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                failed_stage = stage, stage = 'finished', stage_at = clock_timestamp(), progress_done = NULL, progress_total = NULL
           WHERE scan_id = $1::uuid",
     )
     .bind(scan_id)
@@ -1375,6 +1564,33 @@ async fn end(
     Ok(())
 }
 
+/// The scan moved on, now, to `stage`: entered anew, its time is now and
+/// its counts start empty; counts said with it replace those kept.
+async fn advance(
+    c: &mut sqlx::PgConnection,
+    scan_id: &str,
+    stage: &str,
+    counted: Option<Counted>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE nv_code_scans
+            SET progress_done = CASE WHEN $3::int4 IS NOT NULL THEN $3 WHEN stage = $2 THEN progress_done END,
+                progress_total = CASE WHEN $3::int4 IS NOT NULL THEN $4 WHEN stage = $2 THEN progress_total END,
+                stage_at = CASE WHEN stage = $2 THEN stage_at ELSE clock_timestamp() END,
+                stage = $2, last_progress_at = clock_timestamp()
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(scan_id)
+    .bind(stage)
+    .bind(counted.map(|counted| counted.done))
+    .bind(counted.map(|counted| counted.total))
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// A step in the asset audit, with the stage the scan stood at: its stage
+/// while it runs, the one it stopped at once it has ended.
 async fn audit_step(
     c: &mut sqlx::PgConnection,
     step: &Step,
@@ -1383,8 +1599,10 @@ async fn audit_step(
     correlation: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, authority_id, asset_id, job_id)
-         VALUES (gen_random_uuid(), $1::uuid, 'scan', $2, $3, $4, $5::uuid, $6::uuid, $7::uuid)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, authority_id, asset_id, job_id, scan_stage)
+         SELECT gen_random_uuid(), $1::uuid, 'scan', $2, $3, $4, $5::uuid, $6::uuid, $7::uuid,
+                CASE WHEN s.state = 'running' THEN s.stage ELSE s.failed_stage END
+           FROM nv_code_scans s WHERE s.scan_id = $7::uuid",
     )
     .bind(&step.workspace_id)
     .bind(decision)
@@ -1430,6 +1648,7 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                advance(c, &id, "listing", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
                     end(c, &id, ending, reason).await?;
@@ -1531,6 +1750,7 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                advance(c, &id, "reading", None).await?;
                 let mut verdict = judge(&step);
                 if verdict == Verdict::Go {
                     let file: Option<(i64, bool)> = sqlx::query_as(
@@ -1625,6 +1845,7 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                advance(c, &id, "reading", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
                     end(c, &id, ending, reason).await?;

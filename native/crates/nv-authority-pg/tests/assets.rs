@@ -859,7 +859,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
                 .map_err(fail)?;
             let lease = format!("lease-{key}-0123456789abcdef0123456789");
             let claimed = store
-                .claim_scan("store-test", &lease, 60, RULESET)
+                .claim_scan("store-test", &lease, 60, RULESET, CORRELATION)
                 .await
                 .map_err(fail)?
                 .ok_or("a claim")?;
@@ -895,7 +895,7 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
     assert_eq!(queued, 1, "nothing else was recorded");
     let lease = "lease-together-0123456789abcdef0123456789";
     let claimed = store
-        .claim_scan("store-test", lease, 60, RULESET)
+        .claim_scan("store-test", lease, 60, RULESET, CORRELATION)
         .await
         .map_err(fail)?
         .ok_or("a claim")?;

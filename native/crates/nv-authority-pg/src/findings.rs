@@ -81,6 +81,75 @@ pub struct Resolved {
     pub latest_complete: bool,
 }
 
+/// The most assets one read assesses.
+pub const MAX_ASSETS: i64 = 1_000;
+
+/// One scan of an asset, as an assessment names it: what ran, how it ended,
+/// and where an attempt that did not succeed stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanRecord {
+    pub scan_id: String,
+    /// `queued`, `running`, `succeeded`, `failed`, `cancelled` or `fenced`.
+    pub state: String,
+    pub reason: String,
+    pub commit: String,
+    pub engine: String,
+    pub engine_version: String,
+    /// The ruleset admitted (its label) and the digest the worker declared at its claim.
+    pub ruleset: String,
+    pub ruleset_digest: Option<String>,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub requested_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub finding_count: Option<i32>,
+    pub failed_stage: Option<String>,
+}
+
+/// What a succeeded scan read, in the numbers its coverage gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageSummary {
+    /// As published, which the store refused to let overstate what was released.
+    pub complete: bool,
+    pub limits: Vec<String>,
+    pub eligible: i64,
+    pub read: i64,
+    /// Paths of a kind the scanner does not read; none for a scan published
+    /// before coverage was counted by class.
+    pub unsupported: Option<i64>,
+    /// Eligible files too large to read.
+    pub oversize: i64,
+    pub unreadable: i64,
+}
+
+/// A succeeded scan with its coverage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Succeeded {
+    #[serde(flatten)]
+    pub scan: ScanRecord,
+    pub coverage: CoverageSummary,
+}
+
+/// An asset in scope of the assessment: selected now, or scanned before,
+/// with its latest scan whatever its end, and its latest that succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assessed {
+    pub asset_id: String,
+    pub full_name: String,
+    pub default_branch: String,
+    /// `listed` while the installation still lists it, `removed` once not.
+    pub presence: String,
+    /// Whether a verified authority covers it now.
+    pub selected: bool,
+    pub latest_scan: Option<ScanRecord>,
+    pub latest_succeeded: Option<Succeeded>,
+}
+
 /// The workspace's findings as they stand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +162,76 @@ pub struct Standing {
     pub tracked_truncated: bool,
     /// More were resolved than the first [`MAX_RESOLVED`] returned here.
     pub resolved_truncated: bool,
+    /// Every asset selected now or scanned before, by name, with how its
+    /// latest scan ended: the assessment the findings are a part of.
+    pub assets: Vec<Assessed>,
+    /// More such assets exist than the first [`MAX_ASSETS`] returned here.
+    pub assets_truncated: bool,
+}
+
+/// A scan's columns under a prefix (`l_` the latest, `s_` the latest that
+/// succeeded), from the row the lateral join `alias` names.
+fn scan_columns(alias: &str, p: &str) -> String {
+    format!(
+        "{alias}.scan_id::text AS {p}scan_id, {alias}.state AS {p}state, {alias}.reason AS {p}reason, {alias}.commit_sha AS {p}commit,
+         {alias}.engine AS {p}engine, {alias}.engine_version AS {p}engine_version, {alias}.ruleset AS {p}ruleset,
+         {alias}.ruleset_digest AS {p}ruleset_digest, {alias}.attempts AS {p}attempts, {alias}.max_attempts AS {p}max_attempts,
+         to_char({alias}.requested_at AT TIME ZONE 'UTC', {TIME}) AS {p}requested_at,
+         to_char({alias}.started_at AT TIME ZONE 'UTC', {TIME}) AS {p}started_at,
+         to_char({alias}.finished_at AT TIME ZONE 'UTC', {TIME}) AS {p}finished_at,
+         {alias}.finding_count AS {p}finding_count, {alias}.failed_stage AS {p}failed_stage"
+    )
+}
+
+fn scan_record(row: &PgRow, p: &str) -> Result<Option<ScanRecord>, sqlx::Error> {
+    let get = |column: &str| format!("{p}{column}");
+    let Some(scan_id) = row.try_get::<Option<String>, _>(get("scan_id").as_str())? else {
+        return Ok(None);
+    };
+    Ok(Some(ScanRecord {
+        scan_id,
+        state: row.try_get(get("state").as_str())?,
+        reason: row.try_get(get("reason").as_str())?,
+        commit: row.try_get(get("commit").as_str())?,
+        engine: row.try_get(get("engine").as_str())?,
+        engine_version: row.try_get(get("engine_version").as_str())?,
+        ruleset: row.try_get(get("ruleset").as_str())?,
+        ruleset_digest: row.try_get(get("ruleset_digest").as_str())?,
+        attempts: row.try_get(get("attempts").as_str())?,
+        max_attempts: row.try_get(get("max_attempts").as_str())?,
+        requested_at: row.try_get(get("requested_at").as_str())?,
+        started_at: row.try_get(get("started_at").as_str())?,
+        finished_at: row.try_get(get("finished_at").as_str())?,
+        finding_count: row.try_get(get("finding_count").as_str())?,
+        failed_stage: row.try_get(get("failed_stage").as_str())?,
+    }))
+}
+
+fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
+    let latest_succeeded = match scan_record(row, "s_")? {
+        Some(scan) => Some(Succeeded {
+            scan,
+            coverage: CoverageSummary {
+                complete: row.try_get("complete")?,
+                limits: row.try_get("limits")?,
+                eligible: row.try_get("eligible")?,
+                read: row.try_get("read")?,
+                unsupported: row.try_get("unsupported")?,
+                oversize: row.try_get("oversize")?,
+                unreadable: row.try_get("unreadable")?,
+            },
+        }),
+        None => None,
+    };
+    Ok(Assessed {
+        asset_id: row.try_get("asset_id")?,
+        full_name: row.try_get("full_name")?,
+        default_branch: row.try_get("default_branch")?,
+        presence: row.try_get("presence")?,
+        selected: row.try_get("selected")?,
+        latest_scan: scan_record(row, "l_")?,
+        latest_succeeded,
+    })
 }
 
 /// One decision, as recorded.
@@ -279,6 +418,51 @@ async fn lapses_in_range(c: &mut sqlx::PgConnection, day: &str) -> Result<bool, 
     .await
 }
 
+/// Every asset selected now or scanned before (of one asset when `asset`
+/// names it), by name, with its latest scan and its latest that succeeded.
+/// The latest succeeded scan is chosen as SCOPES chooses it, so the
+/// assessment and the findings speak of the same scan.
+async fn assessed(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+) -> Result<Vec<Assessed>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT r.asset_id::text AS asset_id, r.full_name, r.default_branch, r.presence,
+                EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified') AS selected,
+                {latest}, {succeeded},
+                COALESCE((ss.coverage ->> 'complete')::boolean, false) AS complete,
+                ARRAY(SELECT jsonb_array_elements_text(COALESCE(ss.coverage -> 'limits', '[]'::jsonb))) AS limits,
+                COALESCE((ss.coverage ->> 'eligible')::int8, 0) AS eligible,
+                COALESCE((ss.coverage ->> 'read')::int8, 0) AS read,
+                (ss.coverage -> 'ineligible' ->> 'unsupported')::int8 AS unsupported,
+                COALESCE((ss.coverage -> 'skipped' ->> 'oversize')::int8, 0) AS oversize,
+                COALESCE((ss.coverage ->> 'unreadable')::int8, 0) AS unreadable
+           FROM nv_asset_repositories r
+           LEFT JOIN LATERAL (
+             SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id
+              ORDER BY s.requested_at DESC, s.scan_id DESC LIMIT 1) ls ON true
+           LEFT JOIN LATERAL (
+             SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id AND s.state = 'succeeded'
+              ORDER BY s.finished_at DESC, s.scan_id LIMIT 1) ss ON true
+          WHERE r.workspace_id = $1::uuid AND ($2::uuid IS NULL OR r.asset_id = $2::uuid)
+            AND (ls.scan_id IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified'))
+          ORDER BY r.full_name, r.asset_id
+          LIMIT {over_assets}",
+        latest = scan_columns("ls", "l_"),
+        succeeded = scan_columns("ss", "s_"),
+        over_assets = MAX_ASSETS.saturating_add(1)
+    )))
+    .bind(workspace)
+    .bind(asset)
+    .fetch_all(&mut *c)
+    .await?
+    .iter()
+    .map(assessed_of)
+    .collect()
+}
+
 impl AssetStore {
     /// The workspace's findings as they stand: those of each asset's latest
     /// succeeded scan (of one asset when `asset_id` names it), with their
@@ -361,12 +545,16 @@ impl AssetStore {
                 .bind(&a)
                 .fetch_one(&mut *c)
                 .await?;
+                let mut assets = assessed(c, &w, a.as_deref()).await?;
+                let assets_truncated = past(&mut assets, MAX_ASSETS);
                 Ok(Ok(Standing {
                     tracked,
                     resolved,
                     assets_scanned,
                     tracked_truncated,
                     resolved_truncated,
+                    assets,
+                    assets_truncated,
                 }))
             })
         })

@@ -29,8 +29,8 @@ use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Delivered, Ending, Evidence, Finding, Listing, Reserve, Step, TreeFile,
-    Verdict,
+    Admitted, Budget, Counted, Delivered, Ending, Evidence, Finding, Listing, Progress, Reserve,
+    Step, TreeFile, Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -91,6 +91,32 @@ fn provider_failure(error: GithubError, correlation: &str) -> Response {
         "GitHub could not be asked right now. Try again.",
         correlation,
     )
+}
+
+/// An admission GitHub could not answer: refused as [`provider_failure`],
+/// and recorded against the asset first, so the request is not lost from
+/// the workspace's activity. The error's words stay here.
+async fn admission_unavailable(
+    assets: &Assets,
+    who: &crate::assets::Caller,
+    asset: &str,
+    error: GithubError,
+    correlation: &str,
+) -> Response {
+    let _ = assets
+        .store
+        .record(
+            Some(&who.workspace),
+            "admission",
+            "deny",
+            "provider_unavailable",
+            correlation,
+            Some(&who.principal),
+            None,
+            Some(asset),
+        )
+        .await;
+    provider_failure(error, correlation)
 }
 
 /// An owner's request for a scan: admitted by `judge_scan` at admission (a
@@ -224,7 +250,10 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
                             return unavailable(&correlation);
                         }
                     }
-                    Err(error) => return provider_failure(error, &correlation),
+                    Err(error) => {
+                        return admission_unavailable(&assets, &who, &asset, error, &correlation)
+                            .await;
+                    }
                 }
             }
             other => {
@@ -263,7 +292,9 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         .await
     {
         Ok(token) => token,
-        Err(error) => return provider_failure(error, &correlation),
+        Err(error) => {
+            return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
+        }
     };
     let commit = match assets
         .github
@@ -271,7 +302,9 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         .await
     {
         Ok(commit) => commit,
-        Err(error) => return provider_failure(error, &correlation),
+        Err(error) => {
+            return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
+        }
     };
     let admitted = Admitted {
         asset_id: &asset,
@@ -742,7 +775,7 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
     };
     match assets
         .store
-        .claim_scan(&name, &lease, LEASE_SECONDS, &ruleset)
+        .claim_scan(&name, &lease, LEASE_SECONDS, &ruleset, &correlation)
         .await
     {
         Ok(Some(claimed)) => finish(
@@ -752,6 +785,8 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
                 "commit": claimed.commit_sha,
                 "leaseSeconds": LEASE_SECONDS,
                 "budget": claimed.budget,
+                // The budget's time is the scan's, not the attempt's: what is left of it.
+                "remainingSeconds": claimed.remaining_seconds,
             }))
             .into_response(),
             &correlation,
@@ -784,13 +819,13 @@ fn worker_lease(
         .ok_or_else(|| lapsed(correlation))
 }
 
-/// A worker step held to its lease and judged before anything is read.
+/// A worker's heartbeat held to its lease, what it says of its progress
+/// recorded with the renewal, and judged before anything is read.
 async fn held_step(
     assets: &Assets,
     headers: &HeaderMap,
     scan_id: &str,
-    stage: Stage,
-    action: Action,
+    progress: Option<Progress>,
     correlation: &str,
 ) -> Result<Step, Response> {
     if !worker(assets, headers) {
@@ -802,11 +837,12 @@ async fn held_step(
     let issuer = assets.issuer.to_string();
     match assets
         .store
-        .step(
+        .heartbeat(
             scan_id,
             &lease,
             LEASE_SECONDS,
-            move |step| verdict(step, stage, action, &issuer),
+            progress,
+            move |step| verdict(step, Stage::PreAction, Action::RunAnalysis, &issuer),
             correlation,
         )
         .await
@@ -820,38 +856,43 @@ async fn held_step(
 
 /// What a worker says it is doing, with its heartbeat (an empty body says
 /// nothing): one of four stages and, while it counts files, how many of how
-/// many, both or neither, done no more than total. Nothing else is accepted.
-/// It is held to that shape here and not kept yet.
-fn progress_holds(body: &[u8]) -> bool {
+/// many, both or neither, done no more than total. Nothing else is accepted:
+/// `Err` refuses the body, `Ok(None)` is a bare renewal.
+fn progress_of(body: &[u8]) -> Result<Option<Progress>, ()> {
     if body.is_empty() {
-        return true;
+        return Ok(None);
     }
     let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
-        return false;
+        return Err(());
     };
     let count = |key: &str| match fields.get(key) {
         None => Some(None),
         Some(value) => value
             .as_u64()
             .filter(|count| *count <= PROGRESS_COUNT_MAX)
+            .and_then(|count| i32::try_from(count).ok())
             .map(Some),
     };
     let (Some(done), Some(total)) = (count("done"), count("total")) else {
-        return false;
+        return Err(());
     };
     let counted = match (done, total) {
-        (Some(done), Some(total)) => done <= total,
-        (None, None) => true,
-        _ => false,
+        (Some(done), Some(total)) if done <= total => Some(Counted { done, total }),
+        (None, None) => None,
+        _ => return Err(()),
     };
-    counted
-        && fields
-            .keys()
-            .all(|key| matches!(key.as_str(), "stage" | "done" | "total"))
-        && matches!(
-            fields.get("stage").and_then(Value::as_str),
-            Some("reading" | "analysing" | "scanning" | "publishing")
-        )
+    let stage = match fields.get("stage").and_then(Value::as_str) {
+        Some("reading") => "reading",
+        Some("analysing") => "analysing",
+        Some("scanning") => "scanning",
+        Some("publishing") => "publishing",
+        _ => return Err(()),
+    };
+    fields
+        .keys()
+        .all(|key| matches!(key.as_str(), "stage" | "done" | "total"))
+        .then_some(Some(Progress { stage, counted }))
+        .ok_or(())
 }
 
 async fn heartbeat(
@@ -865,24 +906,15 @@ async fn heartbeat(
         return not_worker(&correlation);
     }
     // Refused before the step: a body that does not hold renews nothing.
-    if !progress_holds(&body) {
+    let Ok(progress) = progress_of(&body) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "SCAN_PROGRESS_INVALID",
             "Say the stage as reading, analysing, scanning or publishing, and done no more than total.",
             &correlation,
         );
-    }
-    match held_step(
-        &assets,
-        &headers,
-        &scan_id,
-        Stage::PreAction,
-        Action::RunAnalysis,
-        &correlation,
-    )
-    .await
-    {
+    };
+    match held_step(&assets, &headers, &scan_id, progress, &correlation).await {
         Ok(_) => finish(Json(json!({ "go": true })).into_response(), &correlation),
         Err(response) => response,
     }
@@ -1478,7 +1510,7 @@ mod tests {
             r#"{"stage":"publishing"}"#,
             r#"{"stage":"reading","done":1000000,"total":1000000}"#,
         ] {
-            assert!(progress_holds(body.as_bytes()), "{body} holds");
+            assert!(progress_of(body.as_bytes()).is_ok(), "{body} holds");
         }
         for body in [
             "null",
@@ -1497,8 +1529,16 @@ mod tests {
             r#"{"stage":"reading","done":0,"total":1000001}"#,
             "{\"stage\":\"reading\"",
         ] {
-            assert!(!progress_holds(body.as_bytes()), "{body} is refused");
+            assert!(progress_of(body.as_bytes()).is_err(), "{body} is refused");
         }
+        assert_eq!(progress_of(b""), Ok(None), "an empty body says nothing");
+        assert_eq!(
+            progress_of(br#"{"stage":"scanning","done":2,"total":4}"#),
+            Ok(Some(Progress {
+                stage: "scanning",
+                counted: Some(Counted { done: 2, total: 4 })
+            }))
+        );
     }
 
     #[test]

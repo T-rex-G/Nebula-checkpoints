@@ -85,8 +85,8 @@ function ScanSteps({ state }: { readonly state: ScanState }): ReactElement {
   );
 }
 
-function ScanView({ detail, cancelling, cancelError, onCancel }: {
-  readonly detail: ScanDetail; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
+function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
+  readonly detail: ScanDetail; readonly visible: boolean; readonly cancelling: boolean; readonly cancelError: string | null; readonly onCancel: (scan: Scan) => void;
 }): ReactElement {
   const { scan, findings, coverage, broker } = detail;
   const summary = resultSummary(detail);
@@ -100,8 +100,11 @@ function ScanView({ detail, cancelling, cancelError, onCancel }: {
       <section className="ws-block" aria-labelledby="wsScanTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScanTitle">Scan of {scan.fullName}</h2>
-          {/* Keyed by the scan and its state, so the live chip's few pulses play again only when either changes. */}
-          <StatusChip key={`${scan.scanId}/${scan.state}`} look={scanLook(scan.state)} live={isActive(scan.state)}>{stateLabel(scan.state)}</StatusChip>
+          {/*
+            * Keyed by the scan alone, so queued becoming running does not start the few pulses over; live only while the
+            * page is in view, as its questions are, so a hidden page's chip does not pulse for a scan no one is asking about.
+            */}
+          <StatusChip key={scan.scanId} look={scanLook(scan.state)} live={isActive(scan.state) && visible}>{stateLabel(scan.state)}</StatusChip>
         </div>
         <ScanSteps state={scan.state} />
         {summary ? <p className="ws-summary">{summary}</p> : null}
@@ -359,7 +362,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
       </section>
       {open && detail.loaded.kind === 'loading' ? <Reading what="Reading this scan…" /> : null}
       {open && detail.loaded.kind === 'failed' ? <Failed said={detail.loaded.said} retry={() => setDetailAgain(n => n + 1)} /> : null}
-      {shown ? <ScanView detail={shown} cancelling={cancelling} cancelError={cancelError} onCancel={one => { void cancel(one); }} /> : null}
+      {shown ? <ScanView detail={shown} visible={visible} cancelling={cancelling} cancelError={cancelError} onCancel={one => { void cancel(one); }} /> : null}
     </>
   );
 }

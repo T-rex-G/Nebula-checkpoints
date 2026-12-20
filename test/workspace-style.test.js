@@ -133,12 +133,12 @@ check('every custom property the file reads is declared, in the tokens or in the
   assert.deepEqual(unknown, []);
 });
 
-check('no selector is written twice at the top level', () => {
+/* Each selector and property a top-level rule sets, one key for each, wherever the selector stands in a list. Example: ".ws-x,.ws-table{width:auto}" sets ".ws-x | width" and ".ws-table | width". */
+const settings = rule => rule.selectors.flatMap(selector => Object.keys(rule.decl).map(prop => `${tidy(selector)} | ${prop}`));
+check('no selector is given the same property twice at the top level', () => {
+  assert.deepEqual(settings({ selectors: ['.ws-x', ' .ws-table '], decl: { width: 'auto' } }), ['.ws-x | width', '.ws-table | width']);
   const seen = new Map();
-  topRules.forEach(rule => {
-    const key = rule.selectors.map(tidy).sort().join(', ');
-    seen.set(key, (seen.get(key) || 0) + 1);
-  });
+  topRules.flatMap(settings).forEach(key => seen.set(key, (seen.get(key) || 0) + 1));
   assert.deepEqual([...seen].filter(([, count]) => count > 1).map(([key]) => key), [], 'a later rule for the same selector can quietly undo an earlier one');
 });
 

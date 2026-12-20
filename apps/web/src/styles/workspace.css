@@ -166,11 +166,14 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-table{width:100%;border-collapse:collapse;font-size:var(--font-size-sm)}
 /* A table of a few short figures stays near its labels. */
 .ws-table-narrow{max-width:36rem}
+/* Its figures stand on one line, whatever a meter under one of them adds to its cell. */
+.ws-table-narrow tbody :is(th,td){vertical-align:baseline}
 .ws-table th,.ws-table td{padding:var(--space-2) var(--space-3) var(--space-2) 0;text-align:left;vertical-align:middle;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}
 .ws-table th{font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);color:var(--text-tertiary)}
 .ws-table thead th{border-top:0;border-bottom:1px solid var(--border-default);overflow-wrap:normal;white-space:nowrap}
 .ws-table tbody th{font-weight:var(--font-weight-regular)}
-.ws-table tbody tr:first-child td{border-top:0}
+/* The first row has no rule of its own: the head's rule is above it, under its row header as under its cells. */
+.ws-table tbody tr:first-child :is(td,th){border-top:0}
 .ws-table td+td,.ws-table th+th{padding-left:var(--space-4)}
 .ws-table td{font-variant-numeric:tabular-nums}
 .ws-table .ws-cell-end,.ws-table .ws-num{text-align:right}
@@ -188,6 +191,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-stat .ws-stat-detail{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary)}
 /* Facts as tiles: the figure large and in ink, never tinted, what it is out of under it; two columns in a phone's card at 320px. */
 .ws-tiles .ws-stat{flex-basis:7.5rem}
+/* A caption may take two lines, so every tile keeps room for two: the figures of a row stand level. */
+.ws-tiles .ws-stat>dt{min-height:2lh}
 .ws-tiles .ws-stat>dd:first-of-type{font-family:var(--font-display);font-size:var(--font-size-3xl);font-weight:var(--font-weight-semibold);line-height:1.1;letter-spacing:-.02em}
 @media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
 /* What is open, split by severity: each part as wide as its share and no wider, so a small share is not overstated. The legend says the figures. */
@@ -324,9 +329,27 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 .ws-input:focus-visible,.ws-select:focus-visible{outline:1px solid var(--focus-ring);outline-offset:0;border-color:var(--focus-ring);box-shadow:0 0 0 4px var(--focus-halo)}
 .ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
+/* Whatever takes focus on the page is brought into view below the bar along the top (57px), not under it, Shift+Tab included. */
+.ws-main :is(a,button,input,select,textarea,summary,[tabindex]){scroll-margin-top:calc(57px + var(--space-2))}
 
-/* A finger needs a larger target than a pointer. */
-@media (pointer:coarse){.ws-btn,.ws-btn-small,.ws-menu,.ws-nav-link,.ws-input,.ws-select,.ws-toggle{min-height:44px}}
+/* A finger needs a larger target than a pointer: 44px each way for a control, and for a link that stands alone, not one in a sentence. */
+@media (pointer:coarse){
+  .ws-btn,.ws-btn-small,.ws-menu,.ws-nav-link,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary{min-height:44px}
+  :is(.ws-actions,.ws-card,.ws-block,.ws-coverage-item)>.ws-link{display:inline-flex;align-items:center;min-height:44px}
+  .ws-menu{min-width:44px;justify-content:center}
+}
+
+/* -- Forced colours ------------------------------------------------------------------ */
+/*
+ * A high-contrast theme paints grounds and edges in its own colours and draws no shadow, so a state marked by a ground,
+ * an edge's colour or a ring would not show: each is drawn here in the theme's own colours instead.
+ */
+@media (forced-colors:active){
+  .ws-toggle[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}
+  .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-nav-link[aria-current="page"]{outline:2px solid Highlight;outline-offset:-2px}
+  .ws-step[data-state="done"] .ws-step-dot{forced-color-adjust:none;background:CanvasText;border-color:CanvasText}
+  .ws-step[data-state="current"] .ws-step-dot{outline:1px solid CanvasText;outline-offset:2px}
+}
 
 /* -- Motion ---------------------------------------------------------------------- */
 /*
@@ -349,7 +372,8 @@ body[data-view="workspace"] .acct-shell{display:none}
     transition:color var(--duration-slow) var(--ease),border-color var(--duration-slow) var(--ease),background-color var(--duration-slow) var(--ease)}
   /*
    * A state still changing pulses three times, 4.32s in all, and then is still: under the five seconds after which
-   * motion must be stoppable. The chip is keyed by its scan and state, so it plays again only when either changes.
+   * motion must be stoppable. The chip is keyed by its scan alone and is live only while the page is in view, so it
+   * plays once for each scan opened, and once more only after the page was out of view.
    */
   :root:not([data-motion="off"]) .ws-chip[data-live]{animation:ws-live calc(var(--duration-slow) * 4) var(--ease) 3}
   @keyframes ws-live{50%{box-shadow:0 0 0 4px color-mix(in oklab,var(--tone) 18%,transparent)}}

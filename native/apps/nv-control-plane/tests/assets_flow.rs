@@ -1202,6 +1202,14 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         (590..=600).contains(&remaining),
         "a first attempt has its whole budget: {remaining}"
     );
+    // And the budget's files and bytes, as every attempt's reads left them.
+    assert_eq!(
+        (
+            at(&claimed.body, &["remainingFiles"]),
+            at(&claimed.body, &["remainingBytes"])
+        ),
+        (&json!(5_000), &json!(64 * 1024 * 1024))
+    );
     let lease = at(&claimed.body, &["leaseToken"])
         .as_str()
         .ok_or("a lease")?
@@ -1272,6 +1280,45 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         )
         .await?;
     assert_eq!(at(&read.body, &["text"]), &json!("# alpha\n"));
+
+    // Many blobs in one request, under the same checks, answered in the order
+    // asked. Only a list of 1 to 100 distinct blob ids is a batch.
+    let batch = format!("/internal/scans/v1/{scan_id}/blobs");
+    let both = json!({ "shas": [blob, readme] }).to_string();
+    let read = gate.worker("POST", &batch, Some(&lease), &both).await?;
+    assert_eq!(
+        (read.status, &read.body),
+        (
+            200,
+            &json!({ "blobs": [
+                { "sha": blob, "text": "export const answer = 42;\n" },
+                { "sha": readme, "text": "# alpha\n" }
+            ] })
+        )
+    );
+    let many: Vec<String> = (0..101).map(|n| format!("{n:040x}")).collect();
+    for body in [
+        json!({ "shas": [] }).to_string(),
+        json!({ "shas": [blob, blob] }).to_string(),
+        json!({ "shas": [blob], "paths": ["src/app.js"] }).to_string(),
+        json!({ "shas": ["src/app.js"] }).to_string(),
+        json!({ "shas": many }).to_string(),
+        json!([blob]).to_string(),
+    ] {
+        let refused = gate.worker("POST", &batch, Some(&lease), &body).await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (400, &json!("SCAN_REQUEST_INVALID")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        gate.worker("POST", &batch, Some(&wrong_lease), &both)
+            .await?
+            .status,
+        409,
+        "a batch is held to its lease"
+    );
 
     // A heartbeat renews with no body, or with the worker's progress: one of
     // four stages and bounded counts. Anything else is refused before it
@@ -1440,12 +1487,13 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     assert_eq!(at(&shown.body, &["coverage", "complete"]), &json!(true));
     // The broker's own count beside the worker's claim: both files released,
-    // their bytes, nothing withheld or unanswered.
+    // nothing withheld or unanswered, and their bytes twice: read one at a
+    // time, then again in one batch, each read charged, each file once.
     assert_eq!(
         at(&shown.body, &["coverage", "broker"]),
         &json!({
             "filesListed": 2, "entriesNotFollowed": 0, "filesReserved": 2, "filesReleased": 2, "filesWithheld": 0,
-            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 34, "bytesReleased": 34,
+            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 68, "bytesReleased": 68,
             "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
         })
     );

@@ -315,6 +315,10 @@ pub struct Claimed {
     /// What is left of the budget's time, counted from the first attempt's
     /// start: the time every attempt shares, and the most this one may take.
     pub remaining_seconds: u32,
+    /// What is left of the budget's files and bytes, as every attempt's
+    /// reservations charged them: the most this one may reserve.
+    pub remaining_files: u64,
+    pub remaining_bytes: u64,
 }
 
 /// A worker's step, held to the lease: the scan, its authority now, and
@@ -369,6 +373,17 @@ pub enum Reserve {
     Granted,
     /// Larger than one file may be: not asked for, not charged.
     TooLarge,
+}
+
+/// What the broker may do for a batch of blob requests, by its own records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Batch {
+    /// Each blob as one request for it would be answered, in the order asked:
+    /// granted and charged, or too large and neither.
+    Reserved(Vec<Reserve>),
+    /// The blobs granted would carry more than one batch may: nothing is
+    /// reserved or charged, and the scan goes on.
+    TooMuch,
 }
 
 /// What GitHub answered for a reserved blob, as the broker found it.
@@ -909,7 +924,9 @@ impl AssetStore {
                   RETURNING s.scan_id::text, s.workspace_id::text, s.authority_id::text, s.asset_id::text, p.lapsed, p.reached,
                             s.commit_sha, s.budget_files::int8, s.budget_bytes, s.budget_seconds::int8, s.max_attempts::int8,
                             GREATEST(0, floor(extract(epoch FROM s.started_at + make_interval(secs => s.budget_seconds) - clock_timestamp())))::int8
-                              AS remaining",
+                              AS remaining,
+                            GREATEST(0, s.budget_files::int8 - s.files_served::int8) AS remaining_files,
+                            GREATEST(0, s.budget_bytes::int8 - s.bytes_served::int8) AS remaining_bytes",
                 )
                 .bind(&worker)
                 .bind(digest(&token))
@@ -953,6 +970,8 @@ impl AssetStore {
                     commit_sha: row.try_get("commit_sha")?,
                     budget: budget_of(&row)?,
                     remaining_seconds: u32::try_from(row.try_get::<i64, _>("remaining")?).unwrap_or(u32::MAX),
+                    remaining_files: count_of(&row, "remaining_files")?,
+                    remaining_bytes: count_of(&row, "remaining_bytes")?,
                 })))
             })
         })
@@ -1912,6 +1931,237 @@ impl AssetStore {
                     audit_step(c, &step, "record", reason, &k).await?;
                 }
                 Ok(Ok((step, verdict, released)))
+            })
+        })
+        .await
+    }
+}
+
+impl AssetStore {
+    /// Reads of many blobs reserved in one step, as [`AssetStore::reserve_blob`]
+    /// reserves one: the step held and judged once, then every blob asked
+    /// for, in one transaction, so the scan's row is locked once for the
+    /// batch. A batch is judged whole, before anything of it is written: one
+    /// blob the recorded tree does not list, or a batch that would take the
+    /// scan past its budget, ends the scan as the single read would at that
+    /// blob, and nothing of the batch is reserved or charged. Granted blobs
+    /// whose listed sizes come to more than `batch_bytes` are not reserved
+    /// ([`Batch::TooMuch`]) and the scan goes on. Otherwise each is answered
+    /// as its own request would be, in the order asked, and charged the same:
+    /// a blob not reserved before counts once against the files, and every
+    /// grant's listed size against the bytes. The caller names each blob
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_blobs<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        blob_shas: &[String],
+        file_limit: u64,
+        batch_bytes: u64,
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict, Option<Batch>)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
+        let (id, lease, k, shas) = (
+            scan_id.to_owned(),
+            digest(lease_token),
+            correlation.to_owned(),
+            blob_shas.to_vec(),
+        );
+        self.transact(Scope::System, move |c| {
+            Box::pin(async move {
+                let Some(step) = held(c, &id, &lease).await? else {
+                    return Ok(Err(Refused::Unknown));
+                };
+                advance(c, &id, "reading", None).await?;
+                let verdict = judge(&step);
+                if let Verdict::Stop(ending, reason) = verdict {
+                    end(c, &id, ending, reason).await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                    return Ok(Ok((step, verdict, None)));
+                }
+                let listed: Vec<(String, i64, bool)> = sqlx::query_as(
+                    "SELECT DISTINCT ON (blob_sha) blob_sha, size, served FROM nv_code_scan_files
+                      WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = ANY($2::text[]) ORDER BY blob_sha",
+                )
+                .bind(&id)
+                .bind(&shas)
+                .fetch_all(&mut *c)
+                .await?;
+                let mut files = step.served.reserved_files;
+                let mut bytes = step.served.reserved_bytes;
+                let mut carried = 0_u64;
+                let (mut answers, mut granted, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
+                for sha in &shas {
+                    let Some((_, size, served)) = listed.iter().find(|(listed, ..)| listed == sha) else {
+                        let verdict = Verdict::Stop(Ending::Failed, "outside_tree");
+                        end(c, &id, Ending::Failed, "outside_tree").await?;
+                        audit_step(c, &step, "deny", "outside_tree", &k).await?;
+                        return Ok(Ok((step, verdict, None)));
+                    };
+                    let size = u64::try_from(*size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
+                    if size > file_limit {
+                        withheld.push(sha.clone());
+                        answers.push(Reserve::TooLarge);
+                        continue;
+                    }
+                    files = files.saturating_add(u64::from(!served));
+                    bytes = bytes.saturating_add(size);
+                    carried = carried.saturating_add(size);
+                    granted.push(sha.clone());
+                    answers.push(Reserve::Granted);
+                }
+                // The charges only grow along the batch: past the budget at its
+                // end is past it at some blob of it.
+                if files > u64::from(step.budget.files) || bytes > step.budget.bytes {
+                    let verdict = Verdict::Stop(Ending::Failed, "budget_exceeded");
+                    end(c, &id, Ending::Failed, "budget_exceeded").await?;
+                    audit_step(c, &step, "deny", "budget_exceeded", &k).await?;
+                    return Ok(Ok((step, verdict, None)));
+                }
+                if carried > batch_bytes {
+                    return Ok(Ok((step, Verdict::Go, Some(Batch::TooMuch))));
+                }
+                renew(c, &id, renew_seconds).await?;
+                for (column, chosen) in [("withheld", &withheld), ("served", &granted)] {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "UPDATE nv_code_scan_files SET {column} = true WHERE scan_id = $1::uuid AND kind = 'blob' AND blob_sha = ANY($2::text[])"
+                    )))
+                    .bind(&id)
+                    .bind(chosen)
+                    .execute(&mut *c)
+                    .await?;
+                }
+                sqlx::query("UPDATE nv_code_scans SET files_served = $2, bytes_served = $3 WHERE scan_id = $1::uuid")
+                    .bind(&id)
+                    .bind(as_i64(files)?)
+                    .bind(as_i64(bytes)?)
+                    .execute(&mut *c)
+                    .await?;
+                Ok(Ok((step, Verdict::Go, Some(Batch::Reserved(answers)))))
+            })
+        })
+        .await
+    }
+
+    /// What GitHub answered for a batch of reserved blobs, recorded as
+    /// [`AssetStore::release_blob`] records one: the step held and judged
+    /// again once, then every answer, in one transaction whose commit
+    /// releases the texts it says `true` for, in the order given. A blob of
+    /// the batch this scan never reserved ends the scan, and nothing of the
+    /// batch is released. Each blob once.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn release_blobs<J>(
+        &self,
+        scan_id: &str,
+        lease_token: &str,
+        renew_seconds: u32,
+        delivered: &[(String, Delivered)],
+        judge: J,
+        correlation: &str,
+    ) -> Outcome<(Step, Verdict, Vec<bool>)>
+    where
+        J: FnOnce(&Step) -> Verdict + Send + 'static,
+    {
+        let (id, lease, k, delivered) = (
+            scan_id.to_owned(),
+            digest(lease_token),
+            correlation.to_owned(),
+            delivered.to_vec(),
+        );
+        self.transact(Scope::System, move |c| {
+            Box::pin(async move {
+                let Some(step) = held(c, &id, &lease).await? else {
+                    return Ok(Err(Refused::Unknown));
+                };
+                advance(c, &id, "reading", None).await?;
+                let verdict = judge(&step);
+                if let Verdict::Stop(ending, reason) = verdict {
+                    end(c, &id, ending, reason).await?;
+                    audit_step(c, &step, "deny", reason, &k).await?;
+                    return Ok(Ok((step, verdict, Vec::new())));
+                }
+                let shas: Vec<String> = delivered.iter().map(|(sha, _)| sha.clone()).collect();
+                // Released in this attempt already: the same blob again is not another file.
+                let reserved: Vec<(String, i64, bool)> = sqlx::query_as(
+                    "SELECT DISTINCT ON (f.blob_sha) f.blob_sha, f.size,
+                            f.delivery IS NOT DISTINCT FROM 'released' AND f.released_attempt IS NOT DISTINCT FROM s.attempts
+                       FROM nv_code_scan_files f JOIN nv_code_scans s ON s.scan_id = f.scan_id
+                      WHERE f.scan_id = $1::uuid AND f.kind = 'blob' AND f.blob_sha = ANY($2::text[]) AND f.served
+                      ORDER BY f.blob_sha",
+                )
+                .bind(&id)
+                .bind(&shas)
+                .fetch_all(&mut *c)
+                .await?;
+                let mut answered = Vec::with_capacity(delivered.len());
+                for (sha, delivery) in &delivered {
+                    let Some((_, size, already)) = reserved.iter().find(|(reserved, ..)| reserved == sha) else {
+                        end(c, &id, Ending::Failed, "release_unreserved").await?;
+                        audit_step(c, &step, "deny", "release_unreserved", &k).await?;
+                        return Ok(Ok((step, Verdict::Stop(Ending::Failed, "release_unreserved"), Vec::new())));
+                    };
+                    let size = u64::try_from(*size).map_err(|_| sqlx::Error::Decode("a size".into()))?;
+                    // Text of another size than its listing is not the blob listed.
+                    let outcome = match *delivery {
+                        Delivered::Text(bytes, _) if bytes != size => "unavailable",
+                        other => other.outcome(),
+                    };
+                    let lines = match *delivery {
+                        Delivered::Text(_, lines) => Some(i32::try_from(lines.max(1)).unwrap_or(i32::MAX)),
+                        _ => None,
+                    };
+                    answered.push((sha.clone(), size, *already, outcome, lines, matches!(delivery, Delivered::Text(..))));
+                }
+                // A release of this attempt stands against a later failure in it;
+                // one of an earlier attempt does not.
+                sqlx::query(
+                    "UPDATE nv_code_scan_files f
+                        SET delivery = CASE WHEN d.already THEN 'released' ELSE d.outcome END,
+                            released_attempt = CASE WHEN d.already OR d.outcome = 'released' THEN s.attempts END,
+                            lines = CASE WHEN d.already THEN f.lines WHEN d.outcome = 'released' THEN d.lines END
+                       FROM nv_code_scans s, unnest($2::text[], $3::text[], $4::bool[], $5::int4[]) AS d(sha, outcome, already, lines)
+                      WHERE s.scan_id = f.scan_id AND f.scan_id = $1::uuid AND f.kind = 'blob' AND f.blob_sha = d.sha",
+                )
+                .bind(&id)
+                .bind(answered.iter().map(|one| one.0.clone()).collect::<Vec<_>>())
+                .bind(answered.iter().map(|one| one.3).collect::<Vec<_>>())
+                .bind(answered.iter().map(|one| one.2).collect::<Vec<_>>())
+                .bind(answered.iter().map(|one| one.4).collect::<Vec<_>>())
+                .execute(&mut *c)
+                .await?;
+                renew(c, &id, renew_seconds).await?;
+                let (mut files, mut bytes) = (0_i32, 0_u64);
+                for (_, size, already, outcome, _, text) in &answered {
+                    if *outcome == "released" {
+                        files = files.saturating_add(i32::from(!already));
+                        bytes = bytes.saturating_add(*size);
+                    } else {
+                        let reason = if *text { "size_mismatch" } else { outcome };
+                        audit_step(c, &step, "record", reason, &k).await?;
+                    }
+                }
+                sqlx::query(
+                    "UPDATE nv_code_scans SET files_released = files_released + $2, bytes_released = bytes_released + $3
+                      WHERE scan_id = $1::uuid",
+                )
+                .bind(&id)
+                .bind(files)
+                .bind(as_i64(bytes)?)
+                .execute(&mut *c)
+                .await?;
+                Ok(Ok((step, Verdict::Go, answered.iter().map(|one| one.3 == "released").collect())))
             })
         })
         .await

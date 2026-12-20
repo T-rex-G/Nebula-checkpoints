@@ -104,12 +104,15 @@ export function Stat({ label, detail, children }: { readonly label: string; read
   return <div className="ws-stat"><dt>{label}</dt><dd>{children}</dd>{detail ? <dd className="ws-stat-detail">{detail}</dd> : null}</div>;
 }
 
-/* An outcome, said once to a screen reader and kept in view until the next. The region is there before anything is said in it. */
+/*
+ * An outcome, said once to a screen reader and kept in view until the next. The region is there before anything is said
+ * in it. What is shown is keyed by what it says, so a new outcome is drawn anew and seen to replace the last.
+ */
 export function Outcome({ said }: { readonly said: string }): ReactElement {
   return (
     <>
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
-      {said ? <p className="ws-notice">{said}</p> : null}
+      {said ? <p className="ws-notice" key={said}>{said}</p> : null}
     </>
   );
 }

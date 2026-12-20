@@ -243,11 +243,17 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-field{display:grid;gap:var(--space-1);max-width:28rem}
 .ws-select{appearance:auto;min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
-.ws-commit summary{cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs)}
+/* A disclosure with a caret of its own, drawn in ink: pointing at what it holds, turned down once open. The browser's marker, in either engine's way of drawing it, is not drawn. */
+.ws-commit summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;width:max-content;max-width:100%;border-radius:var(--radius-xs);list-style:none}
+.ws-commit summary::-webkit-details-marker{display:none}
+.ws-commit summary::before{content:"";flex:none;width:6px;height:6px;margin:0 2px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(0) rotate(-45deg)}
+/* Turned down, its point sits under the middle of the line, so it is raised by as much. */
+.ws-commit[open] summary::before{transform:translateY(-1.5px) rotate(45deg)}
 .ws-commit code{display:block;margin-top:var(--space-1);overflow-wrap:anywhere;font-size:var(--font-size-xs)}
 .ws-btn:disabled{cursor:default;opacity:.6}
+/* A question before something that cannot be undone stands in front of everything, so it casts the modal's shadow, not an overlay's. */
 .ws-dialog{width:min(30rem,calc(100% - 2 * var(--space-4)));padding:var(--space-5);color:var(--text-primary);background:var(--surface-overlay);
-  border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-overlay)}
+  border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal)}
 .ws-dialog[open]{display:grid;gap:var(--space-4)}
 .ws-dialog::backdrop{background:var(--surface-scrim)}
 .ws-dialog-body{display:grid;gap:var(--space-3)}
@@ -351,4 +357,22 @@ body[data-view="workspace"] .acct-shell{display:none}
   /* A record a read again finds settles in from above, once: rows are keyed by their record, so the rows already shown stay put. */
   :root:not([data-motion="off"]) .ws-activity-item[data-new]{animation:ws-arrive var(--duration-base) var(--ease) both}
   @keyframes ws-arrive{from{opacity:0;transform:translateY(-4px)}}
+  /*
+   * The menu on a narrow screen slides in from its edge over a scrim that fades in, each time it opens. Only its entry
+   * moves: it closes at once, and focus goes back to the menu's button.
+   */
+  @media (max-width:959.98px){
+    :root:not([data-motion="off"]) .ws[data-menu="open"] .ws-nav{animation:ws-drawer var(--duration-slow) var(--ease) both}
+    :root:not([data-motion="off"]) .ws[data-menu="open"] .ws-scrim{animation:ws-fade var(--duration-base) var(--ease) both}
+  }
+  @keyframes ws-drawer{from{transform:translateX(-100%)}}
+  @keyframes ws-fade{from{opacity:0}}
+  /* A question rises a little and settles in front of the page, which dims behind it; answered, it goes at once. */
+  :root:not([data-motion="off"]) .ws-dialog[open]{animation:ws-dialog var(--duration-base) var(--ease-settle) both}
+  :root:not([data-motion="off"]) .ws-dialog[open]::backdrop{animation:ws-fade var(--duration-base) var(--ease) both}
+  @keyframes ws-dialog{from{opacity:0;transform:translateY(6px) scale(.97)}}
+  /* An outcome rises into place, so a new one is seen to replace the last: it is keyed by what it says. A callout stays put. */
+  :root:not([data-motion="off"]) .ws-notice:not([data-tone]){animation:ws-rise var(--duration-base) var(--ease) both}
+  /* A disclosure's caret turns as it opens and closes. */
+  :root:not([data-motion="off"]) .ws-commit summary::before{transition:transform var(--duration-fast) var(--ease)}
 }

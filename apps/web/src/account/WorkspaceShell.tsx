@@ -322,18 +322,20 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
     return () => { live = false; };
   }, [deps, state.body.workspace.id, confirmedUntil, attempt]);
 
-  /* The menu, on a narrow screen: open, focus moves into it; closed with Escape, focus returns to its button. */
+  /* The menu, on a narrow screen: open, focus moves into it; closed with Escape or on the scrim, focus returns to its button. */
+  const closeMenu = useCallback((): void => {
+    setMenu(false);
+    menuButton.current?.focus();
+  }, []);
   useEffect(() => {
     if (!menu) return undefined;
     nav.current?.querySelector('a')?.focus();
     const close = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      setMenu(false);
-      menuButton.current?.focus();
+      if (event.key === 'Escape') closeMenu();
     };
     document.addEventListener('keydown', close);
     return () => document.removeEventListener('keydown', close);
-  }, [menu]);
+  }, [menu, closeMenu]);
 
   const go = useCallback((to: string): void => {
     setMenu(false);
@@ -363,7 +365,7 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
           <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={deps.signOut}>Sign out</button>
         </div>
       </header>
-      <div className="ws-scrim" aria-hidden="true" onClick={() => setMenu(false)} />
+      <div className="ws-scrim" aria-hidden="true" onClick={closeMenu} />
       <nav ref={nav} id="wsNav" className="ws-nav" aria-label="Workspace">
         {NAVIGATION.map(group => (
           <div className="ws-nav-group" key={group.family}>

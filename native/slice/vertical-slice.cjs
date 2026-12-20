@@ -188,6 +188,8 @@ async function openShell(page, shell, state) {
 }
 
 async function accessible(page, label) {
+  /* Contrast is read once nothing is half faded in: every animation in the workspace ends, so this wait does too. */
+  await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
   const grave = result.violations.filter(violation => ['critical', 'serious'].includes(violation.impact));
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
@@ -439,8 +441,6 @@ async function main() {
     }));
     assert.equal(entered.focused, 'wsFindingTitle', 'focus lands on the opened finding\'s heading');
     assert(entered.moving.some(one => one.name === 'ws-rise') && entered.moving.every(one => Number.isFinite(one.iterations)), `the detail rises once, nothing repeats: ${JSON.stringify(entered)}`);
-    /* Contrast is read once nothing is half faded in. */
-    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
     await accessible(first.page, 'Findings');
     await shoot(first.page, 'findings');
     /* Asked for reduced motion: closed and opened again, the finding still takes focus and nothing moves. */
@@ -458,7 +458,6 @@ async function main() {
     assert.equal(await first.page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'the page loaded in its dark appearance');
     await first.page.locator('.ws-finding-row').first().click();
     await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();
-    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
     await accessible(first.page, 'Findings, dark');
     await shoot(first.page, 'findings-dark');
     await first.page.emulateMedia({ colorScheme: 'light' });
@@ -470,6 +469,19 @@ async function main() {
     await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
     await first.page.getByText('in 1 repository scanned').waitFor();
     await shoot(first.page, 'overview');
+    /* The menu on a phone: it slides in once and stops, holds contrast while open, and Escape closes it with focus back on its button. */
+    const desk = first.page.viewportSize();
+    await first.page.setViewportSize({ width: 390, height: 844 });
+    await first.page.getByRole('button', { name: 'Menu' }).click();
+    await first.page.locator('#wsNav').waitFor();
+    const drawer = await first.page.evaluate(() => document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations })));
+    assert(drawer.some(one => one.name === 'ws-drawer') && drawer.every(one => Number.isFinite(one.iterations)), `the menu slides in once, and nothing repeats: ${JSON.stringify(drawer)}`);
+    await accessible(first.page, 'Menu');
+    await shoot(first.page, 'menu');
+    await first.page.keyboard.press('Escape');
+    await first.page.locator('#wsNav').waitFor({ state: 'hidden' });
+    assert(await first.page.evaluate(() => document.activeElement.matches('.ws-menu')), 'closed with Escape, the menu gives focus back to its button');
+    await first.page.setViewportSize(desk);
 
     /* Findings as they stand (042): the first scan's, each one a first sighting; an owner's decision, kept and read back. */
     const standing = await ask(`/api/code-security/v1/findings?assetId=${alpha[1]}`, { cookie: owner.cookie });
@@ -541,7 +553,6 @@ async function main() {
     assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last read'),
       `only the record made since is marked new: ${JSON.stringify(found.marked)}`);
     assert(found.moving.every(one => Number.isFinite(one.iterations)), `nothing repeats: ${JSON.stringify(found.moving)}`);
-    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
     await accessible(first.page, 'Activity, read again');
     await shoot(first.page, 'activity');
 
@@ -566,6 +577,12 @@ async function main() {
     /* 7. Disconnecting fences the repository: a scan is then refused. */
     await first.page.goto('/workspace/management/integrations');
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).click();
+    /* The question rises once and settles, and holds contrast in front of the dimmed page. */
+    await first.page.getByRole('dialog').waitFor();
+    const question = await first.page.evaluate(() => document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations })));
+    assert(question.some(one => one.name === 'ws-dialog') && question.every(one => Number.isFinite(one.iterations)), `the question rises once, and nothing repeats: ${JSON.stringify(question)}`);
+    await accessible(first.page, 'Disconnect question');
+    if (SHOTS) await first.page.screenshot({ path: path.join(SHOTS, 'slice-question.png') });
     await first.page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
     await first.page.getByRole('button', { name: 'Disconnect, octo-owner' }).waitFor({ state: 'detached', timeout: 20000 });
     const fenced = await ask('/api/code-security/v1/scans', { method: 'POST', cookie: owner.cookie, body: { assetId: alpha[1] } });

@@ -672,3 +672,215 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await noGraveViolation(page);
   await shoot(page, info, 'dependencies');
 });
+
+/* ---- Reports' exports, Activity and Neural (NX-6 sections 6 and 7) ------------------------------------------------ */
+
+/* What a download held, read back from the browser's file. */
+async function downloaded(page, button) {
+  const [file] = await Promise.all([page.waitForEvent('download'), button.click()]);
+  /* A name of fixed words and the day: nothing a repository or a person named. */
+  expect(file.suggestedFilename()).toMatch(/^nebulavisory-(assessment|findings)-\d{4}-\d{2}-\d{2}\.(json|csv|sarif)$/);
+  return { name: file.suggestedFilename(), text: fs.readFileSync(await file.path(), 'utf8') };
+}
+
+/* The CSV's rows as cells: quoted cells may hold commas; the fixture's hold no quote or line break of their own. */
+const csvRows = text => text.trim().split('\r\n').map(line => [...line.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map(cell => cell[1].replace(/^"|"$/g, '')).slice(0, -1));
+
+test('the assessment exports hold the same repositories, findings and counts, and the findings exports say they are only findings', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/reports');
+  const assessment = page.getByRole('group', { name: 'Export the assessment' });
+  const json = JSON.parse((await downloaded(page, assessment.getByRole('button', { name: 'Assessment JSON' }))).text);
+  const csv = csvRows((await downloaded(page, assessment.getByRole('button', { name: 'Summary CSV' }))).text);
+  const sarif = JSON.parse((await downloaded(page, assessment.getByRole('button', { name: 'SARIF 2.1.0' }))).text);
+
+  expect(json.schema).toBe('nebulavisory.assessment/1');
+  expect(json.scope.workspace).toBe(WORKSPACE_ID);
+  expect(json.counts).toMatchObject({ assessed: 4, scanned: 2, complete: 1, failed: 2, inProgress: 1, withFindings: 1, stale: 1 });
+  expect(json.engine).toEqual({ name: 'uranus', version: '3.0.0', rulesetDigests: [fixtures.STANDING.tracked[0].ruleset] });
+  /* One row a repository in scope, findings or not; the failed and the scanning ones are there too, with why. */
+  const [head, ...rows] = csv;
+  const col = name => head.indexOf(name);
+  expect(rows.map(row => row[col('asset')]).sort()).toEqual(json.assets.map(one => one.fullName).sort());
+  expect(rows.find(row => row[col('asset')] === 'octo-owner/website')).toEqual(expect.arrayContaining(['failed', 'yes', 'newer_scan_unsuccessful']));
+  expect(rows.find(row => row[col('asset')] === 'octo-owner/infra')[col('status')]).toBe('in_progress');
+  /* SARIF: a run for each scan that ended and is assessed; a failed one did not execute, says why, and has no results. */
+  expect(sarif.version).toBe('2.1.0');
+  const runs = sarif.runs.map(run => [run.properties.asset, run.properties.state, run.invocations[0].executionSuccessful]);
+  expect(runs).toEqual([['octo-owner/payments-api', 'succeeded', true], ['octo-owner/website', 'succeeded', true], ['octo-owner/website', 'failed', false],
+    ['octo-owner/mobile-app', 'failed', false]]);
+  for (const run of sarif.runs.filter(one => !one.invocations[0].executionSuccessful)) {
+    expect(run.results).toBeUndefined();
+    expect(run.invocations[0].toolExecutionNotifications.map(one => one.level)).toEqual(['error']);
+  }
+  /* The same findings in each: the JSON's findings are SARIF's results, a decided one a suppression with its reason. */
+  const results = sarif.runs.flatMap(run => run.results ?? []);
+  const fingerprint = one => one.partialFingerprints['nebulavisory/findingId'];
+  expect(results.filter(one => one.kind !== 'open').map(fingerprint).sort()).toEqual(json.findings.map(one => one.findingId).sort());
+  /* A finding an incomplete scan did not see is not fixed: SARIF's "open", the JSON's not_seen_not_fixed. */
+  expect(results.filter(one => one.kind === 'open').map(fingerprint))
+    .toEqual(json.notSeenInLatestScan.filter(one => one.status === 'not_seen_not_fixed').map(one => one.findingId));
+  const decided = results.filter(one => one.suppressions?.length);
+  expect(decided.map(fingerprint).sort()).toEqual(['f-debug-log', 'f-md5-token']);
+  expect(decided.every(one => one.suppressions.every(s => s.justification))).toBe(true);
+  /* The CSV's figures are the JSON's. */
+  const total = key => rows.reduce((sum, row) => sum + Number(row[col(key)] || 0), 0);
+  expect(total('accepted_risk') + total('false_positive')).toBe(decided.length);
+  expect(total('not_seen')).toBe(json.notSeenInLatestScan.filter(one => one.status === 'not_seen_not_fixed').length);
+
+  /* The findings exports are findings only, and say so. */
+  const only = page.getByRole('group', { name: 'Export every finding, findings only' });
+  const findingsJson = JSON.parse((await downloaded(page, only.getByRole('button', { name: 'Findings JSON' }))).text);
+  expect(JSON.stringify(findingsJson)).toMatch(/findings only|only the findings/i);
+  const findingsCsv = csvRows((await downloaded(page, only.getByRole('button', { name: 'Findings CSV' }))).text);
+  expect(findingsCsv.length - 1).toBe(json.findings.length);
+  await noGraveViolation(page);
+  await shoot(page, info, 'reports-exports');
+});
+
+/* The activity in pages of PAGE, newest first, narrowed as the plane narrows it, with its cursor (microseconds, then the id). */
+const PAGE = 14;
+function pagedActivity(url) {
+  const where = new URL(url);
+  const by = ['stage', 'decision', 'assetId', 'scanId'].filter(key => where.searchParams.get(key));
+  const all = fixtures.ACTIVITY.events.filter(one => by.every(key => one[key] === where.searchParams.get(key)));
+  const before = where.searchParams.get('before');
+  const from = before ? all.findIndex(one => before.endsWith(one.eventId)) + 1 : 0;
+  const events = all.slice(from, from + PAGE);
+  const last = events.at(-1);
+  const more = from + PAGE < all.length;
+  return { events, truncated: more, nextCursor: more && last ? `${Date.parse(last.at) * 1000}_${last.eventId}` : null };
+}
+
+test('activity reads day by day, narrows with figures, reads older records and one scan\'s, and leads to what each is about', async ({ page }, info) => {
+  const asked = [];
+  await openPopulated(page, '/workspace');
+  await page.route(url => url.pathname === '/api/assets/v1/activity', route => {
+    asked.push(new URL(route.request().url()).search);
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pagedActivity(route.request().url())) });
+  });
+  await page.goto('/workspace/activity');
+  const card = page.getByRole('region', { name: 'Recorded activity' });
+  await expect(card).toContainText('The newest 14 records read; older ones are kept and can be read below.');
+  /* Each day a region named with how many records it holds. */
+  await expect(card.getByRole('region', { name: /, 14 records$/ })).toHaveCount(1);
+  const items = card.locator('.ws-activity-item');
+  await expect(items).toHaveCount(PAGE);
+  /* A refusal in words: what was refused, where the scan stood, what followed, who; and a way to the scan. */
+  const decisions = card.getByRole('group', { name: 'Decision, of the 14 read' });
+  await expect(decisions.getByRole('button', { name: /^Refused 1$/ })).toBeVisible();
+  await decisions.getByRole('button', { name: /^Refused/ }).click();
+  await expect(decisions.getByRole('button', { name: /^Refused/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText('Scan: files unavailable from GitHub, at reading files');
+  await expect(items.first()).toContainText('GitHub did not serve the files, so the scan has no result.');
+  await expect(items.first()).toContainText('The service · octo-owner/mobile-app');
+  const toScan = items.first().getByRole('link', { name: /^Open the scan: Scan, files unavailable from GitHub, octo-owner\/mobile-app$/ });
+  await expect(toScan).toHaveAttribute('href', /\/workspace\/security\/code\?asset=5a1b2c3d-0000-4000-8000-000000000003&scan=/);
+  await expect(card.getByRole('status')).toContainText('1 of 14 shown.');
+  /* Stage and repository narrow together, each choice with how many it would show. */
+  await decisions.getByRole('button', { name: /^Everything/ }).click();
+  const stage = card.getByRole('combobox', { name: 'Stage' });
+  await expect(stage.locator('option', { hasText: 'Scan requested (4)' })).toHaveCount(1);
+  await stage.selectOption({ label: 'Scan (9)' });
+  const repository = card.getByRole('combobox', { name: 'Repository' });
+  await repository.selectOption({ label: 'octo-owner/website (4)' });
+  await expect(items).toHaveCount(4);
+  await card.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(items).toHaveCount(PAGE);
+  await noGraveViolation(page);
+  await shoot(page, info, 'activity');
+  /* Older records, below what is shown, each once; then the oldest is said. */
+  await card.getByRole('button', { name: 'Read older records' }).click();
+  await expect(items).toHaveCount(fixtures.ACTIVITY.events.length);
+  await expect(card).toContainText(`${fixtures.ACTIVITY.events.length} records, newest first.`);
+  await expect(card).toContainText('That is the oldest record kept.');
+  expect(asked.at(-1)).toMatch(/^\?before=\d+_e0a1b2c3-0000-4000-8000-000000000040$/);
+  await expect(card.locator('.ws-activity-item').filter({ hasText: 'GitHub delivery: no connection matched' })).toContainText('matched no connection here, so it changed nothing');
+  /* One scan's whole history is the plane's to narrow to. */
+  await items.filter({ hasText: 'Scan: no attempts left' }).getByRole('button', { name: 'Only this scan' }).click();
+  await expect(card).toContainText('Every record of one scan of octo-owner/website, as the plane keeps them.');
+  expect(asked.at(-1)).toBe('?scanId=9c1b2c3d-0000-4000-8000-000000000022');
+  await expect(items).toHaveCount(3);
+  await card.getByRole('button', { name: 'Every scan' }).click();
+  await expect(items).toHaveCount(PAGE);
+});
+
+test('neural relates the workspace\'s records, and the list is a way through them by keyboard alone', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/neural');
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  await expect(card).toContainText('A solid line is observed in the data; a dashed one is inferred by a rule it states.');
+  const view = card.getByRole('group', { name: 'View' });
+  if (isPhone(info)) await expect(view.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+  else {
+    /* The map: every record drawn is a record read; fit and zoom from its own buttons. */
+    await expect(card.locator('.ws-neural-node')).toHaveCount(41);
+    await expect(card.locator('.ws-neural-edge[data-basis="inferred"]')).toHaveCount(1);
+    await noGraveViolation(page);
+    await shoot(page, info, 'neural-map');
+    /* Chosen by the pointer on the map: only what it is part of is drawn, and its detail stands beside it. */
+    await card.locator('.ws-neural-node').filter({ hasText: 'Weak hash used for a' }).click();
+    await expect(card.locator('.ws-neural-node')).toHaveCount(9);
+    await shoot(page, info, 'neural-map-focus');
+    await card.getByRole('button', { name: 'Zoom in' }).click();
+    await card.getByRole('button', { name: 'Fit all' }).click();
+    await card.getByRole('button', { name: 'Show everything' }).click();
+  }
+  /* By keyboard alone: the list view, a finding, what it is part of, a relation followed, a path asked for. */
+  await view.getByRole('button', { name: 'List' }).focus();
+  await page.keyboard.press('Enter');
+  const findings = card.getByRole('region', { name: 'Findings, 7' });
+  await findings.getByRole('button', { name: /^Weak hash used for a token/ }).focus();
+  await page.keyboard.press('Enter');
+  const detail = page.getByRole('complementary', { name: 'Weak hash used for a token' });
+  await expect(detail).toContainText('Finding');
+  await expect(card).toContainText('Showing what Weak hash used for a token is part of: 9 records.');
+  await expect(detail.getByRole('listitem').filter({ hasText: 'Scan that found this' })).toContainText('Observed');
+  await expect(card.getByRole('region', { name: /^Recorded events, 4$/ })).toBeVisible();
+  await detail.getByRole('button', { name: 'False positive' }).focus();
+  await page.keyboard.press('Enter');
+  const decision = page.getByRole('complementary', { name: 'False positive' });
+  await expect(decision.getByRole('heading', { name: 'False positive' })).toBeFocused();
+  const inferred = decision.getByRole('listitem').filter({ hasText: 'Inferred' });
+  await expect(inferred).toContainText('the same repository, the same decision, within a second');
+  /* How the decision is joined to the repository, step by step, each said observed or inferred: the fewest, through the record of it. */
+  await decision.getByRole('combobox', { name: 'How it is joined to' }).selectOption({ label: 'octo-owner/payments-api' });
+  const path = decision.getByRole('list', { name: 'Path in 2 steps' });
+  await expect(path.getByRole('listitem')).toHaveCount(3);
+  await expect(path.getByRole('listitem').nth(1)).toContainText('Recorded event records the decision (inferred)');
+  await expect(path.getByRole('listitem').nth(2)).toContainText('Recorded event is about the repository (observed)');
+  await path.getByRole('button', { name: 'Repository: octo-owner/payments-api' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('complementary', { name: 'octo-owner/payments-api' }).getByRole('heading', { name: 'octo-owner/payments-api' })).toBeFocused();
+  /* Back to everything, then narrowed: a severity keeps the findings of it and what they hang from. */
+  await card.getByRole('button', { name: 'Show everything' }).click();
+  await card.getByRole('combobox', { name: 'Severity' }).selectOption({ label: 'Critical (1)' });
+  await expect(card.getByRole('region', { name: 'Finding, 1' })).toContainText('SQL query built from request input');
+  await card.getByRole('combobox', { name: 'Severity' }).selectOption({ label: 'Any' });
+  await card.getByRole('searchbox', { name: 'Search' }).fill('mobile');
+  await expect(card.getByRole('status').filter({ hasText: 'match the search' })).toContainText(/\d+ records match the search\./);
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-list');
+  /* No identifier is printed but in its copy affordance. */
+  await expect(card.locator('.ws-neural-list')).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+});
+
+test('reports, activity and neural reflow at 320 pixels and on a phone held sideways, and keep still with reduced motion', async ({ page }, info) => {
+  test.skip(isPhone(info), 'the sizes are set here; once is enough');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const [width, height, size] of [[320, 640, '320'], [844, 390, 'landscape']]) {
+    await page.setViewportSize({ width, height });
+    for (const [address, name] of [['/workspace/reports', 'reports'], ['/workspace/activity', 'activity'], ['/workspace/neural', 'neural']]) {
+      await openPopulated(page, address);
+      await expect(heading(page)).toBeFocused();
+      await page.waitForLoadState('networkidle');
+      const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
+      expect(widths.scroll, `nothing beside ${address} at ${width} to scroll to`).toBeLessThanOrEqual(widths.view);
+      if (name === 'neural' && size === 'landscape') {
+        const glide = await page.locator('.ws-neural-camera').evaluate(one => getComputedStyle(one).transitionDuration);
+        expect(glide.split(',').every(part => parseFloat(part) === 0), `the map does not glide (${glide})`).toBe(true);
+      }
+      await shoot(page, info, `${name}-${size}`);
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  }
+});

@@ -6,6 +6,7 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
@@ -299,6 +300,39 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(await runOnce({ broker: leased, worker: 'test-worker', audit: inProcess, log: line => logged.push(line) }), 'lapsed');
     assert(!leased.steps.some(step => step.target.endsWith('/publish')), 'nothing is published once the lease has lapsed');
     assert.deepEqual(logged.at(-1), { event: 'scan-worker-finished', scanId: 's1', outcome: 'lapsed', code: 'SCAN_LEASE_LAPSED', stage: logged.at(-1).stage });
+  }
+
+  /*
+   * ---- A committed credential's id never carries its value -----------------------------------------
+   * Uranus's own id for a credential in an .env or YAML file digests the line's tokens, the value among them.
+   * The worker publishes SCR-001 under an id made from the rule, the path, the kind of credential and its
+   * place in the file: two different values on the same line publish the same id, a repeated scan publishes
+   * it again, and the value is nowhere in what is published. The values are made here, at random.
+   */
+  {
+    const value = () => `${['sk', 'live'].join('_')}_${crypto.randomBytes(18).toString('base64url').replace(/[-_]/g, 'x').slice(0, 24)}`;
+    const [first, second] = [value(), value()];
+    const envFile = secret => ({ [sha(7)]: { path: 'config/app.env', text: `APP_NAME=fixture\nSTRIPE_SECRET_KEY=${secret}\n` },
+      [sha(8)]: { path: 'deploy/app.yaml', text: `name: fixture\nstripe_key: ${secret}\nbackup_key: ${secret}\n` } });
+    const engineIds = secret => analyse({ files: Object.values(envFile(secret)) }).findings.filter(finding => finding.rule === 'SCR-001').map(finding => finding.id);
+    assert.notDeepEqual(engineIds(first), engineIds(second), 'the engine\'s own id moves with the value (why the worker does not publish it)');
+    const publish = async secret => {
+      const held = broker({ files: envFile(secret) });
+      assert.equal(await runOnce({ broker: held, worker: 'test-worker', log: () => {} }), 'published');
+      return held.calls.find(call => call.path.endsWith('/publish')).body;
+    };
+    const [one, again, other] = [await publish(first), await publish(first), await publish(second)];
+    const secretsOf = body => body.findings.filter(finding => finding.ruleId === 'SCR-001').map(finding => [finding.path, finding.line, finding.findingId]);
+    assert.deepEqual(secretsOf(one).map(([file, line]) => [file, line]), [['config/app.env', 2], ['deploy/app.yaml', 2], ['deploy/app.yaml', 3]],
+      `each credential is found: ${JSON.stringify(secretsOf(one))}`);
+    assert.deepEqual(secretsOf(again), secretsOf(one), 'a repeated scan names each the same');
+    assert.deepEqual(secretsOf(other), secretsOf(one), 'another value on the same line is the same finding');
+    assert.equal(new Set(secretsOf(one).map(([, , id]) => id)).size, 3, 'two of a kind in one file are two findings');
+    assert(secretsOf(one).every(([, , id]) => /^[0-9a-f]{24}$/.test(id)));
+    for (const [body, secret] of [[one, first], [other, second]]) {
+      const text = JSON.stringify(body);
+      assert(!text.includes(secret) && !text.includes(secret.slice(-16)), 'the value is nowhere in the publication');
+    }
   }
 
   console.log('scan worker tests passed');

@@ -210,14 +210,43 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   });
 }
 
+/*
+ * A committed credential's identity (SCR-001). The engine's id digests the
+ * tokens of the finding's line, and an unquoted value (.env, YAML) is one of
+ * them: the id would change with the secret, and anyone holding it could test
+ * a guess offline. The published id is made from the rule, the path, the kind
+ * of credential and its place among that file's credentials of that kind, in
+ * line order -- never from the value. Rotating the secret keeps the finding,
+ * and a repeated scan of the commit names it the same.
+ */
+const SECRET_RULE = 'SCR-001';
+const SECRET_ID_VERSION = 'scr-v1';
+const SECRET_ID_HEX = 24;
+const byText = (a: string, b: string): number => Number(a > b) - Number(a < b);
+function secretIds(findings: readonly Record<string, unknown>[]): Map<Record<string, unknown>, string> {
+  const secrets = findings.filter(finding => finding.rule === SECRET_RULE)
+    .sort((a, b) => byText(String(a.path ?? ''), String(b.path ?? '')) || (lineOf(a.line) ?? 0) - (lineOf(b.line) ?? 0));
+  const ordinals = new Map<string, number>();
+  const ids = new Map<Record<string, unknown>, string>();
+  for (const finding of secrets) {
+    const kind = isObject(finding.detail) ? String(finding.detail.credential ?? '') : '';
+    const place = [SECRET_RULE, String(finding.path ?? ''), kind].join('\0');
+    const ordinal = ordinals.get(place) || 0;
+    ordinals.set(place, ordinal + 1);
+    ids.set(finding, createHash('sha256').update(`${SECRET_ID_VERSION}\0${place}\0${ordinal}`).digest('hex').slice(0, SECRET_ID_HEX));
+  }
+  return ids;
+}
+
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
   const rows: FindingRow[] = [];
+  const secrets = secretIds(findings.filter(isObject));
   for (const finding of findings) {
     if (!isObject(finding)) continue;
     const severity = String(finding.severity);
     if (!SEVERITIES.includes(severity)) continue;
     const raw = String(finding.id ?? '');
-    const findingId = /^[A-Za-z0-9_-]{1,128}$/.test(raw) ? raw : createHash('sha256').update(raw).digest('hex');
+    const findingId = secrets.get(finding) ?? (/^[A-Za-z0-9_-]{1,128}$/.test(raw) ? raw : createHash('sha256').update(raw).digest('hex'));
     const line = lineOf(finding.line);
     const path = typeof finding.path === 'string' && finding.path && bytesOf(finding.path) <= 4096 ? finding.path : null;
     rows.push({

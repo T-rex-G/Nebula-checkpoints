@@ -9,10 +9,11 @@
  * scanned. A finding the latest scan did not see over incomplete coverage is
  * "not seen", never "fixed". An accepted risk past its day is open again.
  *
- * Exports are built from the same reading: SARIF 2.1.0 for code-scanning
- * tools, CSV for spreadsheets, JSON for evidence. Each names the engine and
- * ruleset the findings were published under and carries no source text,
- * because the answer holds none.
+ * The findings-only exports are built from the same reading: CSV for
+ * spreadsheets and JSON for evidence, each of findings alone, and saying so.
+ * What was assessed -- every repository in scope, its scans, coverage and
+ * failures, and SARIF with one run per scan -- is assessment-export.ts's.
+ * Neither carries source text, because the answer holds none.
  */
 import type { Look } from '../assets/assets-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
@@ -600,82 +601,8 @@ export function decisionBody(request: DecisionRequest, key: string): Record<stri
 
 /* ---- Exports ----------------------------------------------------------------------- */
 
-const SARIF_LEVELS: Readonly<Record<Severity, string>> = Object.freeze({ critical: 'error', serious: 'error', warning: 'warning' });
-
-/* A repository path as a SARIF URI reference: each segment percent-encoded, the slashes kept. */
-export const uriOf = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
-const SARIF_BASE = 'REPOROOT';
-
-/*
- * SARIF 2.1.0: one run per repository, engine and ruleset, each with the repository as its URI base and the
- * scanned commit as its revision; each result with its place, its trace as a code flow, and a decision as a
- * suppression.
- */
-export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
-  const runs = new Map<string, Tracked[]>();
-  findings.forEach(one => {
-    const key = `${one.assetId} ${one.commit} ${one.engineVersion} ${one.ruleset}`;
-    runs.set(key, [...(runs.get(key) ?? []), one]);
-  });
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
-    version: '2.1.0',
-    runs: [...runs.values()].map(group => {
-      const first = group[0] as Tracked;
-      const rules = [...new Map(group.map(one => [one.ruleId, one])).values()].map(one => ({
-        id: one.ruleId,
-        shortDescription: { text: one.title },
-        fullDescription: { text: one.why || one.title },
-        help: { text: one.fix || one.why || one.title },
-        properties: {
-          category: one.category,
-          tags: [one.evidence?.standards?.cwe, one.evidence?.standards?.owasp].filter((tag): tag is string => Boolean(tag))
-        }
-      }));
-      return {
-        tool: { driver: { name: 'Uranus', version: first.engineVersion, rules, properties: { ruleset: first.ruleset } } },
-        originalUriBaseIds: { [SARIF_BASE]: { uri: `https://github.com/${first.fullName}/`, description: { text: first.fullName } } },
-        versionControlProvenance: [{ repositoryUri: `https://github.com/${first.fullName}`, revisionId: first.commit }],
-        results: group.map(one => ({
-          ruleId: one.ruleId,
-          level: SARIF_LEVELS[one.severity],
-          message: { text: one.why ? `${one.title}. ${one.why}` : one.title },
-          ...(one.path ? {
-            locations: [{
-              physicalLocation: {
-                artifactLocation: { uri: uriOf(one.path), uriBaseId: SARIF_BASE },
-                ...(one.line ? { region: { startLine: one.line } } : {})
-              }
-            }]
-          } : {}),
-          ...(one.evidence && one.evidence.trace.length ? {
-            codeFlows: [{
-              threadFlows: [{
-                locations: one.evidence.trace.map(step => ({
-                  location: {
-                    physicalLocation: { artifactLocation: { uri: uriOf(step.path), uriBaseId: SARIF_BASE }, region: { startLine: step.line } },
-                    message: { text: `${roleLabel(step.role)}: ${step.note}` }
-                  }
-                }))
-              }]
-            }]
-          } : {}),
-          partialFingerprints: { 'nebulavisory/findingId': one.findingId },
-          ...(statusOf(one) !== 'open' && one.disposition ? {
-            suppressions: [{ kind: 'external', status: 'accepted', justification: `${statusLabel(statusOf(one))}: ${one.disposition.reason}` }]
-          } : {}),
-          properties: {
-            severity: one.severity, verdict: one.verdict, asset: one.fullName, commit: one.commit, trend: one.trend,
-            firstSeen: one.firstSeen, occurrences: one.occurrences, evidence: one.evidence?.kind ?? null
-          }
-        }))
-      };
-    })
-  };
-}
-
 /* A spreadsheet cell: quoted, and a leading formula character neutralised so a spreadsheet does not run it. */
-function cell(value: unknown): string {
+export function csvCell(value: unknown): string {
   const text = value === null || value === undefined ? '' : String(value);
   /* A cell a spreadsheet would run: matches "=SUM(A1)" and "@cmd", refuses "SUM".
      https://regex101.com/?flavor=javascript&regex=%5E%5B%3D%2B%5C-%40%5Ct%5Cr%5D&testString=%3DSUM%28A1%29%0A%40cmd%0ASUM */
@@ -696,12 +623,12 @@ export function toCsv(findings: readonly Tracked[]): string {
     one.evidence?.standards?.owasp ?? '', one.fullName, locationOf(one) ?? '', one.commit, trendLabel(one.trend), one.firstSeen, one.occurrences,
     one.verdict, one.evidence?.kind ?? '', `Uranus ${one.engineVersion}`, one.findingId, one.disposition?.reason ?? '',
     one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : ''
-  ].map(cell).join(','));
-  return `${[CSV_COLUMNS.map(cell).join(','), ...rows].join('\r\n')}\r\n`;
+  ].map(csvCell).join(','));
+  return `${[CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
 }
 
 /*
- * The evidence as JSON: the standing as read, with what it is and when it was taken. Given the findings shown
+ * The findings as JSON (findings only): the standing as read, with what it is and when it was taken. Given the findings shown
  * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see.
  */
 export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: readonly Tracked[] | null = null): Record<string, unknown> {
@@ -709,7 +636,9 @@ export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: rea
   return {
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
-    scope: shown ? 'findings shown under the page\'s filters' : 'every finding the service returned',
+    scope: shown
+      ? 'findings only: those shown under the page\'s filters'
+      : 'findings only: every finding the service returned. What was assessed, finding or not, is the nebulavisory.assessment/1 export.',
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
     summary: summarise(held),

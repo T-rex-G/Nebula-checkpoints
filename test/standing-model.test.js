@@ -10,9 +10,9 @@
  *   - counts are over the assets with a finished scan, and a finding the
  *     latest scan missed over incomplete coverage is not seen, not fixed;
  *   - a decision is checked as the plane checks it before it is sent;
- *   - SARIF, CSV and JSON carry the engine and ruleset, a decision as a
- *     suppression, the trace as a code flow, and neutralise spreadsheet
- *     formulas.
+ *   - the findings-only CSV and JSON carry the engine and ruleset, say they
+ *     are findings only, and neutralise spreadsheet formulas (SARIF and the
+ *     assessment are test/assessment-export.test.js's).
  */
 const assert = require('node:assert/strict');
 const model = require('../apps/web/src/features/code-security/standing-model.ts');
@@ -133,17 +133,6 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     finding(),
     finding({ findingId: 'fp', title: '=HYPERLINK("x")', disposition: { state: 'false_positive', reason: 'Fixture "only"', expiresAt: null, decidedAt: '2026-12-02T00:00:00Z', lapsed: false } })
   ]));
-  const sarif = model.toSarif(standing.tracked);
-  assert.equal(sarif.version, '2.1.0');
-  const [run] = sarif.runs;
-  assert.deepEqual([run.tool.driver.name, run.tool.driver.version, run.tool.driver.properties.ruleset], ['Uranus', '3.0.0', RULESET]);
-  assert.deepEqual(run.tool.driver.rules[0].properties.tags, ['CWE-78', 'A05:2025']);
-  const [first, second] = run.results;
-  assert.equal(first.level, 'error');
-  assert.equal(first.locations[0].physicalLocation.region.startLine, 5);
-  assert.equal(first.codeFlows[0].threadFlows[0].locations.length, 2, 'the trace is a code flow');
-  assert.equal(first.suppressions, undefined, 'an open finding is not suppressed');
-  assert.equal(second.suppressions[0].justification, 'False positive: Fixture "only"');
   const csv = model.toCsv(standing.tracked);
   const lines = csv.trim().split('\r\n');
   assert.equal(lines.length, 3);
@@ -155,21 +144,11 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.equal(json.summary.open, 1);
   assert(!JSON.stringify(json).includes('exec('), 'no source text');
   assert.deepEqual(json.truncated, { findings: false, notSeenInLatestScan: false });
-  assert.ok('notSeenInLatestScan' in json && /every finding/.test(json.scope));
+  assert.ok('notSeenInLatestScan' in json && /^findings only: every finding/.test(json.scope));
   const shownOnly = model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z'), [standing.tracked[0]]);
   assert.equal(shownOnly.findings.length, 1);
   assert.equal(shownOnly.summary.open + shownOnly.summary.falsePositive, 1, 'the summary covers the findings shown alone');
   assert.ok(!('notSeenInLatestScan' in shownOnly) && /shown/.test(shownOnly.scope), 'a filtered export says so and leaves out what it cannot filter');
-
-  /* SARIF: a path is a URI reference; each repository and commit is its own run, with its own base and revision. */
-  const odd = model.readStanding(answer([finding({ path: 'src/a b#c%.js' })]));
-  const [oddRun] = model.toSarif(odd.tracked).runs;
-  assert.equal(oddRun.results[0].locations[0].physicalLocation.artifactLocation.uri, 'src/a%20b%23c%25.js');
-  assert.equal(oddRun.results[0].locations[0].physicalLocation.artifactLocation.uriBaseId, 'REPOROOT');
-  assert.match(oddRun.originalUriBaseIds.REPOROOT.uri, /^https:\/\/github\.com\/.+\/$/);
-  assert.equal(oddRun.versionControlProvenance[0].revisionId, odd.tracked[0].commit);
-  const twoRepos = model.readStanding(answer([finding(), finding({ assetId: 'asset-2', fullName: 'acme/other', findingId: 'f2' })]));
-  assert.equal(model.toSarif(twoRepos.tracked).runs.length, 2, 'two repositories are two runs');
 
   /* Truncation: the service says when it stopped at its cap, and an answer without the flags is not read. */
   assert.equal(model.readStanding(answer([finding()], [], 1, true)).trackedTruncated, true);

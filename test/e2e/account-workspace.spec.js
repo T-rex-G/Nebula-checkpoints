@@ -581,7 +581,7 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   const report = page.getByRole('region', { name: 'What the report covers' });
   await expect(report).toContainText('octo-owner/mobile-app');
   await expect(report).toContainText('Last scan failed');
-  await expect(page.getByRole('region', { name: 'Findings report' })).toContainText('These exports are of findings');
+  await expect(page.getByRole('region', { name: 'Assessment report' })).toContainText('In scope: 4 repositories selected and listed by GitHub');
   await noGraveViolation(page);
   await shoot(page, info, 'reports');
 });

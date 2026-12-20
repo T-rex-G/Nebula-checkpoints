@@ -24,8 +24,10 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, toSarif, trendLabel, assess, coverageCaveat, currentStanding, noResultText, nothingOpenText, VERDICTS, blockerText
+  toEvidenceJson, trendLabel, assess, coverageCaveat, currentStanding, noResultText, nothingOpenText, VERDICTS, blockerText
 } from './standing-model.ts';
+import { assessmentCounts, assessmentScope, exportName, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
+import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
 import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
@@ -84,26 +86,33 @@ function download(name: string, type: string, text: string): void {
 const stamp = (): string => dayAfter(new Date(), 0);
 /* Exports are written to be read by a person as well as a tool. */
 const JSON_INDENT = 2;
+const asJson = (value: unknown): string => `${JSON.stringify(value, null, JSON_INDENT)}\n`;
 
-/* The three exports of a set of findings, each a download named with the day it was taken. */
-function Exports({ standing, findings, label }: { readonly standing: Standing; readonly findings: readonly Tracked[]; readonly label: string }): ReactElement {
+/* One download offered: its button's words, and what it holds when pressed (built then, from what is shown). */
+interface Offer { readonly label: string; readonly name: string; readonly type: string; readonly text: () => string }
+
+/* Downloads, each named with the day it was taken. */
+function Exports({ offers, label }: { readonly offers: readonly Offer[]; readonly label: string }): ReactElement {
   return (
     <div className="ws-actions" role="group" aria-label={label}>
-      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
-        onClick={() => download(`nebulavisory-findings-${stamp()}.sarif`, 'application/sarif+json', `${JSON.stringify(toSarif(findings), null, JSON_INDENT)}\n`)}>
-        SARIF
-      </button>
-      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
-        onClick={() => download(`nebulavisory-findings-${stamp()}.csv`, 'text/csv', toCsv(findings))}>
-        CSV
-      </button>
-      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small"
-        onClick={() => download(`nebulavisory-findings-${stamp()}.json`, 'application/json',
-          `${JSON.stringify(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings), null, JSON_INDENT)}\n`)}>
-        JSON evidence
-      </button>
+      {offers.map(offer => (
+        <button key={offer.name} type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => download(offer.name, offer.type, offer.text())}>
+          {offer.label}
+        </button>
+      ))}
     </div>
   );
+}
+
+/* The findings alone, CSV and JSON: of the findings shown when given them, and saying so in the JSON's scope. */
+function findingsOffers(standing: Standing, findings: readonly Tracked[]): readonly Offer[] {
+  return [
+    { label: 'Findings CSV', name: exportName('findings', stamp(), 'csv'), type: 'text/csv', text: () => toCsv(findings) },
+    {
+      label: 'Findings JSON', name: exportName('findings', stamp(), 'json'), type: 'application/json',
+      text: () => asJson(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings))
+    }
+  ];
 }
 
 /*
@@ -182,7 +191,12 @@ export function Posture({ standing }: { readonly standing: Standing }): ReactEle
         </p>
       ) : null}
       {standing.trackedTruncated || standing.resolvedTruncated ? (
-        <Callout tone="serious">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</Callout>
+        <Callout tone="serious">
+          More findings stand than the service returns at once. The counts and exports here cover {[
+            standing.trackedTruncated ? 'the first 5,000 findings, most severe first' : null,
+            standing.resolvedTruncated ? 'the first 1,000 findings no longer seen' : null
+          ].filter(Boolean).join(' and ')}.
+        </Callout>
       ) : null}
     </>
   );
@@ -620,7 +634,8 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
         <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">
           <div className="ws-block-head">
             <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
-            <Exports standing={value} findings={shown} label="Export the findings shown" />
+            <Exports offers={findingsOffers(value, shown)} label="Export the findings shown, findings only" />
+            {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
           <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
@@ -640,21 +655,71 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   );
 }
 
-/* Reports: the exports of everything as it stands, and what cannot be exported yet and why. */
-export function ReportsPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+/* What the assessment exports cover, said before they are offered: the repositories in scope, how each stands, and what is left out. */
+function ReportScope({ scope }: { readonly scope: AssessmentScope }): ReactElement {
+  const counts = assessmentCounts(scope);
+  const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
+  const parts = ([
+    ['complete', 'read in full'], ['partial', 'read in part'], ['failed', 'last scan failed'], ['cancelled', 'last scan cancelled'],
+    ['fenced', 'last scan stopped'], ['inProgress', 'scanning'], ['notScanned', 'never scanned'], ['stale', 'not current']
+  ] as const).filter(([key]) => (counts[key] ?? 0) > 0).map(([key, words]) => `${counts[key]} ${words}`);
+  return (
+    <div className="ws-report-scope">
+      <p className="ws-text">
+        In scope: {repositories(counts.assessed ?? 0)} selected and listed by GitHub{parts.length ? ` (${parts.join(', ')})` : ''}.
+        {' '}Each is in every export below, finding or not.
+      </p>
+      {scope.excluded.length ? (
+        <p className="ws-text ws-muted">
+          Left out: {scope.excluded.map(one => one.asset.fullName).join(', ')}, no longer selected or no longer listed. Their earlier results are kept by the service, not exported here.
+        </p>
+      ) : null}
+      {scope.truncated.assets || scope.truncated.findings || scope.truncated.notSeen ? (
+        <Callout tone="serious">The service returned only part of the workspace ({[
+          scope.truncated.assets ? 'its first 1,000 repositories' : null, scope.truncated.findings ? 'its first 5,000 findings' : null,
+          scope.truncated.notSeen ? 'its first 1,000 findings no longer seen' : null
+        ].filter(Boolean).join(', ')}); the exports say so and hold that part.</Callout>
+      ) : null}
+    </div>
+  );
+}
+
+/* The assessment, as JSON, the summary CSV and SARIF, built from one scope when pressed. */
+function assessmentOffers(standing: Standing, workspaceId: string | null): readonly Offer[] {
+  const scope = (): AssessmentScope => assessmentScope(standing, new Date(), workspaceId);
+  return [
+    { label: 'Assessment JSON', name: exportName('assessment', stamp(), 'json'), type: 'application/json', text: () => asJson(toAssessmentJson(scope())) },
+    { label: 'Summary CSV', name: exportName('assessment', stamp(), 'csv'), type: 'text/csv', text: () => toAssessmentCsv(scope()) },
+    { label: 'SARIF 2.1.0', name: exportName('assessment', stamp(), 'sarif'), type: 'application/sarif+json', text: () => asJson(toAssessmentSarif(scope())) }
+  ];
+}
+
+/* Reports: what was assessed and what was found, exported; what cannot be exported yet and why. */
+export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly workspaceId?: string | null }): ReactElement {
   const send = useSend(deps);
   const { standing, reload } = useStanding(send);
+  const scope = useMemo(() => (standing.kind === 'ready' ? assessmentScope(standing.value, new Date(), workspaceId) : null), [standing, workspaceId]);
   if (standing.kind === 'loading') return <Reading what="the workspace's findings" />;
-  if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
+  if (standing.kind === 'failed' || !scope) return <Failed said={standing.kind === 'failed' ? standing.said : UNREADABLE} retry={reload} />;
   const { value } = standing;
   return (
     <>
       <section className="ws-card" aria-labelledby="wsReportTitle">
-        <h2 className="ws-card-title" id="wsReportTitle">Findings report</h2>
+        <h2 className="ws-card-title" id="wsReportTitle">Assessment report</h2>
         <Posture standing={value} />
-        <p className="ws-text ws-muted">These exports are of findings: a repository with no result, or one read in part, is in the coverage below, not in them.</p>
-        <p className="ws-text">Every finding of every scanned repository, with its evidence, history and decision. SARIF is for code-scanning tools, CSV for spreadsheets, JSON for evidence you keep.</p>
-        <Exports standing={value} findings={value.tracked} label="Export every finding" />
+        <ReportScope scope={scope} />
+        <h3 className="ws-subtitle">The assessment</h3>
+        <p className="ws-text">
+          What was assessed, and how: each repository&apos;s latest scan whatever its end, its latest result with what it read and what limited it, why a scan did not finish,
+          and the findings with their evidence. JSON is the whole record; the summary CSV is one row per repository; SARIF has one run per scan for code-scanning tools,
+          saying whether the scan ran and, for one that did not, why.
+        </p>
+        <Exports offers={assessmentOffers(value, workspaceId)} label="Export the assessment" />
+        <h3 className="ws-subtitle">Findings only</h3>
+        <p className="ws-text">
+          The findings alone, with their evidence, history and decision: a repository with no finding, or none read, is not in these. Use the assessment for what was covered.
+        </p>
+        <Exports offers={findingsOffers(value, value.tracked)} label="Export every finding, findings only" />
         <p className="ws-text ws-muted">No source code is in any export: the service keeps none.</p>
       </section>
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />

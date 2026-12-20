@@ -27,8 +27,8 @@ export interface PageDeps {
   readonly reauthenticate: () => void;
 }
 
-/* A link to another page of the workspace, drawn by the shell. */
-export type PageLinkOf = (to: string, text: string) => ReactElement;
+/* A link to another page of the workspace, drawn by the shell; `name` when the text alone does not say all of it, starting with the text. */
+export type PageLinkOf = (to: string, text: string, name?: string) => ReactElement;
 
 export type Send = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<Answer | null>;
 

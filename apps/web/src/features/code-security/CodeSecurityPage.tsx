@@ -220,12 +220,29 @@ function useLoaded<T>(send: Send, path: string | null, again: number, read: (bod
   return { loaded: standing.path === path ? standing.loaded : { kind: 'loading' } as const, asking };
 }
 
+/* A repository's or scan's id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" and "ABC" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
+const MINTED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* The repository and the scan the address names (Scan history links here with both); anything else is not one. */
+const named = (name: 'asset' | 'scan'): string | null => {
+  const value = new URLSearchParams(window.location.search).get(name);
+  return value && MINTED.test(value) ? value : null;
+};
+
 export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const { standing: overview, reload: reloadOverview } = useOverview(send);
   const [said, say] = useState('');
-  const [chosen, choose] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const [chosen, choose] = useState<string | null>(() => named('asset'));
+  const [open, setOpen] = useState<string | null>(() => named('scan'));
+  /* The repository and the scan open are kept in the address, so a reload or a link opens them again. */
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (chosen) params.set('asset', chosen);
+    if (chosen && open) params.set('scan', open);
+    const search = params.toString() ? `?${params.toString()}` : '';
+    if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}`);
+  }, [chosen, open]);
   const [scansAgain, setScansAgain] = useState(0);
   const [detailAgain, setDetailAgain] = useState(0);
   const [starting, setStarting] = useState(false);
@@ -320,6 +337,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
       </section>
     );
   }
+  const history = link('/workspace/security/code/scans', 'Scan history');
   return (
     <>
       <Outcome said={said} />
@@ -341,7 +359,10 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       <section className="ws-block" aria-labelledby="wsScansTitle">
-        <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
+        <div className="ws-block-head">
+          <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
+          <div className="ws-actions">{history}</div>
+        </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
         {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}

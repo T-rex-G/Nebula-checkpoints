@@ -1,16 +1,18 @@
 /*
  * Findings across the workspace's assets (NX-6): what each asset's latest
  * scan found, how it was reached, since when, and what its owner decided;
- * the Reports page's exports of the same; and the Overview's posture, each
- * number with the count it is out of. What the standing means is
- * standing-model.ts's; this draws it.
+ * the Reports page's exports of the same; and the posture the Overview leads
+ * with, each number with the count it is out of. What the standing means is
+ * standing-model.ts's; this draws it. The same page draws a part of Code
+ * Security (secrets, dependencies) when given its scope. The filters and the
+ * finding opened are kept in the address (findings-address.ts).
  *
  * Colour is never the only signal: a severity is a word and a shape beside
  * its tint, a status is a word. A decision is sent once, with a key that
  * makes a retry the same decision, and its outcome is said in the page's
  * live region.
  */
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
@@ -25,6 +27,7 @@ import {
   toEvidenceJson, toSarif, trendLabel
 } from './standing-model.ts';
 import type { Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
+import { addressFilters, filtersSearch } from './findings-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
 
@@ -143,7 +146,7 @@ function NewSince({ summary, comparable }: { readonly summary: Summary; readonly
  * The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity; with no
  * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
  */
-function Posture({ standing }: { readonly standing: Standing }): ReactElement {
+export function Posture({ standing }: { readonly standing: Standing }): ReactElement {
   if (standing.assetsScanned === 0) return <p className="ws-text">No repository has been scanned yet, so there is no posture to show. That is not a clean result.</p>;
   const summary = summarise(standing);
   const assets = `${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`;
@@ -365,10 +368,13 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
 const LAPSED_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 
 /* A finding opened. Its heading takes focus when it opens, so it is said; the fix and the identifiers are set apart. */
-function Detail({ finding, send, onDecided }: { readonly finding: Tracked; readonly send: Send; readonly onDecided: () => void }): ReactElement {
+function Detail({ finding, send, onDecided, onBack }: { readonly finding: Tracked; readonly send: Send; readonly onDecided: () => void; readonly onBack: () => void }): ReactElement {
   const status = statusOf(finding);
   return (
     <section className="ws-detail" id="wsFindingDetail" aria-labelledby="wsFindingTitle">
+      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small ws-detail-back" onClick={onBack}>
+        <svg className="ws-tone-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3 5 8l5 5" /></svg>Back to the list
+      </button>
       <div className="ws-block-head">
         <SeverityMark severity={finding.severity} />
         <h2 className="ws-section-title" id="wsFindingTitle" tabIndex={-1}>{finding.title}</h2>
@@ -405,7 +411,8 @@ function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked
   const status = statusOf(finding);
   return (
     <li>
-      <button type="button" className="ws-row-button ws-finding-row" data-tone={finding.severity} aria-pressed={selected} onClick={onSelect}>
+      <button type="button" className="ws-row-button ws-finding-row" data-tone={finding.severity} aria-pressed={selected} onClick={onSelect}
+        data-finding={`${finding.assetId}/${finding.findingId}`}>
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />
           <span className="ws-row-title">{finding.title}</span>
@@ -423,60 +430,111 @@ function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked
   );
 }
 
-export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+/*
+ * A part of Code Security drawn as findings: the categories it holds, what the page says first, and what it says when
+ * none of the findings is in it (which, with every repository scanned in full, is still only what the scans read).
+ */
+export interface FindingsScope {
+  readonly categories: readonly string[];
+  readonly lead: ReactNode;
+  readonly none: string;
+}
+
+/* What a part of Code Security holds: its open findings by severity, and what was decided, each out of what it holds. */
+function ScopeSummary({ standing, scope }: { readonly standing: Standing; readonly scope: FindingsScope }): ReactElement {
+  const summary = summarise(standing);
+  const held = `of ${standing.tracked.length} in this area`;
+  return (
+    <>
+      <div className="ws-scope-lead">{scope.lead}</div>
+      <dl className="ws-stats ws-tiles">
+        <Stat label="Open" detail={`in ${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'} scanned`}>{summary.open}</Stat>
+        <Stat label="Accepted risk" detail={held}>{summary.accepted}</Stat>
+        <Stat label="False positive" detail={held}>{summary.falsePositive}</Stat>
+      </dl>
+      <SeveritySplit summary={summary} assets={`the ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`} />
+    </>
+  );
+}
+
+const keyOf = (finding: Tracked): string => `${finding.assetId}/${finding.findingId}`;
+
+export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope?: FindingsScope }): ReactElement {
   const send = useSend(deps);
   const { standing, reload } = useStanding(send);
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [selected, setSelected] = useState<string | null>(null);
+  /* The filters and the finding opened start from the address, and are kept in it as they change, without adding to history. */
+  const [start] = useState(() => addressFilters(window.location.search));
+  const [filters, setFilters] = useState<Filters>(start.filters);
+  const [selected, setSelected] = useState<string | null>(start.finding);
+  const opened = useRef(false);
+  useEffect(() => {
+    const search = filtersSearch(scope ? { ...filters, category: NO_FILTERS.category } : filters, selected);
+    if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}${window.location.hash}`);
+  }, [filters, selected, scope]);
   /*
    * A finding opened: its detail brought into view under the top bar, gliding only for a reader who allows motion,
-   * and its heading focused, so a screen reader says what opened. A decision reloads the list, not this.
+   * and its heading focused, so a screen reader says what opened. A decision reloads the list, not this. One opened by
+   * the address is focused once the findings are read.
    */
+  const ready = standing.kind === 'ready';
   useEffect(() => {
-    if (!selected) return;
-    document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() ? 'smooth' : 'auto' });
+    if (!selected || !ready) return;
+    const wide = window.matchMedia('(min-width: 1200px)').matches;
+    if (!wide || !opened.current) document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() && opened.current ? 'smooth' : 'auto' });
     document.getElementById('wsFindingTitle')?.focus({ preventScroll: true });
-  }, [selected]);
+    opened.current = true;
+  }, [selected, ready]);
+  const back = (): void => {
+    const was = selected;
+    setSelected(null);
+    window.requestAnimationFrame(() => {
+      const row = was ? document.querySelector<HTMLElement>(`[data-finding="${CSS.escape(was)}"]`) : null;
+      row?.scrollIntoView({ block: 'center' });
+      row?.focus({ preventScroll: true });
+    });
+  };
   if (standing.kind === 'loading') return <Reading what="the workspace's findings" />;
   if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
-  const { value } = standing;
+  const value = scope ? { ...standing.value, tracked: standing.value.tracked.filter(one => scope.categories.includes(one.category)) } : standing.value;
   if (value.assetsScanned === 0) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsNoScanTitle">
         <h2 className="ws-card-title" id="wsNoScanTitle">No repository has been scanned</h2>
         <p className="ws-text">Findings appear here once a scan of a selected repository finishes. Nothing has been checked yet, which is not the same as a clean result.</p>
-        <div className="ws-actions">{link('/workspace/security/code', 'Go to Code Security')}</div>
+        <div className="ws-actions">{link('/workspace/security/code', 'Go to Code review')}</div>
       </section>
     );
   }
   const shown = filterFindings(value.tracked, filters);
   /* The finding opened stays open after a decision moves it out of the filters, so its outcome and focus are kept. */
-  const current = value.tracked.find(one => `${one.assetId}/${one.findingId}` === selected) ?? null;
+  const current = value.tracked.find(one => keyOf(one) === selected) ?? null;
   return (
     <>
       <section className="ws-card" aria-labelledby="wsPostureTitle">
         <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
-        <Posture standing={value} />
-        <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>
+        {scope ? <ScopeSummary standing={value} scope={scope} /> : <Posture standing={value} />}
+        {scope ? null : <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>}
       </section>
-      <section className="ws-block" aria-labelledby="wsFindingsListTitle">
-        <div className="ws-block-head">
-          <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
-          <Exports standing={value} findings={shown} label="Export the findings shown" />
-          <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
-        </div>
-        <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
-        {shown.length ? (
-          <ul className="ws-rows ws-finding-list">
-            {shown.map(one => (
-              <FindingRow key={`${one.assetId}/${one.findingId}`} finding={one} selected={current === one}
-                onSelect={() => setSelected(now => (now === `${one.assetId}/${one.findingId}` ? null : `${one.assetId}/${one.findingId}`))} />
-            ))}
-          </ul>
-        ) : <p className="ws-text ws-muted">No finding matches these filters.</p>}
-      </section>
-      {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
-      {current ? <Detail key={`${current.assetId}/${current.findingId}`} finding={current} send={send} onDecided={reload} /> : null}
+      <div className="ws-investigate" data-open={current ? 'true' : 'false'}>
+        <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">
+          <div className="ws-block-head">
+            <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
+            <Exports standing={value} findings={shown} label="Export the findings shown" />
+            <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
+          </div>
+          <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
+          {shown.length ? (
+            <ul className="ws-rows ws-finding-list">
+              {shown.map(one => (
+                <FindingRow key={keyOf(one)} finding={one} selected={current === one}
+                  onSelect={() => setSelected(now => (now === keyOf(one) ? null : keyOf(one)))} />
+              ))}
+            </ul>
+          ) : <p className="ws-text ws-muted">{value.tracked.length || !scope ? 'No finding matches these filters.' : scope.none}</p>}
+        </section>
+        {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
+        {current ? <Detail key={keyOf(current)} finding={current} send={send} onDecided={reload} onBack={back} /> : null}
+      </div>
     </>
   );
 }
@@ -503,20 +561,5 @@ export function ReportsPage({ deps, link }: { readonly deps: PageDeps; readonly 
         <div className="ws-actions">{link('/workspace/findings', 'Go to Findings')}</div>
       </section>
     </>
-  );
-}
-
-/* The Overview's posture, when Findings is open in the workspace. */
-export function PostureCard({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
-  const send = useSend(deps);
-  const { standing, reload } = useStanding(send);
-  return (
-    <section className="ws-card" aria-labelledby="wsOverviewPostureTitle">
-      <h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2>
-      {standing.kind === 'loading' ? <Reading what="the workspace's findings" /> : null}
-      {standing.kind === 'failed' ? <Failed said={standing.said} retry={reload} /> : null}
-      {standing.kind === 'ready' ? <Posture standing={standing.value} /> : null}
-      <div className="ws-actions">{link('/workspace/findings', 'Open Findings')}</div>
-    </section>
   );
 }

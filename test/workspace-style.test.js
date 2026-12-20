@@ -3,9 +3,10 @@
 /*
  * The workspace's stylesheet, asked directly (apps/web/src/styles/workspace.css).
  *
- * The signed-in workspace is monochrome and still unless something real
- * happens. The page's own stylesheet has a backstop for motion; this one has
- * its rules written so it needs none, and what is held here keeps them so:
+ * The signed-in workspace is ink on its ground, with hue only for a state, and
+ * still unless something real happens. The page's own stylesheet has a
+ * backstop for motion; this one has its rules written so it needs none, and
+ * what is held here keeps them so:
  *
  *   - motion is opt-in: every transition and animation stands inside the one
  *     (prefers-reduced-motion:no-preference) block at the end of the file,
@@ -14,13 +15,16 @@
  *     not to be off (data-motion="off" on the root), so turning motion off in
  *     the product stills the workspace as the system's preference does;
  *   - every duration and easing is one of the design system's, never a time or
- *     a curve written into the rule;
+ *     a curve written into the rule; the one other thing a timing may read is
+ *     a block's place in an arrival (--ws-i), a count the file declares, and
+ *     only to delay that block's start;
  *   - hue is the tokens': every colour the file writes out is a grey;
  *   - every custom property it reads is declared, in the tokens or in the file;
  *   - no selector is written twice at the top level, so a later rule cannot
  *     quietly undo an earlier one;
- *   - the keyboard's ring reaches everything in the workspace, and a selected
- *     or current row is ringed in the control edge, which holds 3:1.
+ *   - the keyboard's ring reaches everything in the workspace, a selected or
+ *     current row is ringed in the control edge, which holds 3:1, and the page
+ *     in view is an ink pill in the rail.
  */
 
 const assert = require('node:assert/strict');
@@ -72,6 +76,8 @@ const TIME = /(?<![\w-])\d*\.?\d+m?s\b/i;
 const CURVE = /(?<![\w-])(ease(-in|-out|-in-out)?|linear|step-start|step-end)(?![\w-])|(cubic-bezier|steps|linear)\(/i;
 /* A timing token. Example: --duration-fast, --ease, --ease-settle. */
 const TIMING_TOKEN = /^--(duration-|ease(-|$))/;
+/* A block's place in an arrival: a count, read only by a delay. */
+const ORDER = '--ws-i';
 
 check('the readers are right before anything is read with them', () => {
   assert.deepEqual(animationNames('animation', 'ws-live calc(var(--duration-slow) * 4) ease-in-out 3'), ['ws-live']);
@@ -117,8 +123,13 @@ check('nothing moves forever, and every animation names keyframes the file holds
 check('every duration and easing is the design system\'s', () => {
   const written = moving.filter(one => TIME.test(withoutVars(one.value)) || CURVE.test(withoutVars(one.value))).map(said);
   assert.deepEqual(written, [], 'a time or a curve is written into a rule rather than read from the tokens');
-  const other = moving.flatMap(one => varCalls(one.value).filter(call => !TIMING_TOKEN.test(call.name)).map(call => `${said(one)} reads ${call.name}`));
+  const ordered = call => call.name === ORDER;
+  const other = moving.flatMap(one => varCalls(one.value).filter(call => !TIMING_TOKEN.test(call.name) && !(ordered(call) && one.prop === 'animation-delay'))
+    .map(call => `${said(one)} reads ${call.name}`));
   assert.deepEqual(other, [], 'a transition or an animation reads a custom property that is not a duration or an easing');
+  /* The place a delay reads is a whole number the file declares, so a block with none set starts at the first. */
+  const declared = every.filter(one => one.prop === ORDER).map(one => one.value.trim());
+  assert.ok(declared.length > 0 && declared.every(value => /^\d+$/.test(value)), `${ORDER} is not declared in the file as a count`);
 });
 
 check('every colour the file writes out is a grey: a hue is a token, kept for a meaning', () => {
@@ -153,12 +164,18 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   /* The page's heading is focused by the page so a screen reader says it, not by a key: it alone is let off the ring. */
   const unringed = topRules.filter(rule => NO_OUTLINE.test((rule.decl.outline || '').trim())).flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
   assert.deepEqual(unringed, [HEADING_FOCUS],'the page\'s heading draws a ring, or something else that takes focus is let off it');
-  const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-nav-link[aria-current="page"]'];
+  const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]'];
   SELECTED.forEach(selector => {
     const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));
     assert.ok(own.some(rule => /var\(--border-control\)/.test(rule.decl['box-shadow'] || '')), `${selector} is not ringed in the control edge`);
     assert.ok(own.every(rule => !Object.values(rule.decl).some(value => /--border-strong/.test(value))), `${selector} is edged in --border-strong, which is too faint to mark a state`);
   });
+  /* The page in view: the ink pill, ink on its ground at the highest contrast the two allow (design-tokens.test.js), its words in the ink's own contrast. */
+  const pill = topRules.filter(rule => rule.selectors.map(tidy).includes('.ws-rail-item[aria-current="page"]'));
+  assert.ok(pill.some(rule => (rule.decl.background || '').trim() === 'var(--ink)' && /var\(--ink-contrast\)/.test(rule.decl.color || '')), 'the page in view is not an ink pill in the rail');
+  /* And a high-contrast theme draws it in its own highlight, since it paints no ground. */
+  const forced = rules(WORKSPACE).filter(rule => rule.within.some(at => /forced-colors:\s*active/.test(at)));
+  assert.ok(forced.some(rule => rule.selectors.map(tidy).includes('.ws-rail-item[aria-current="page"]') && /Highlight/.test(rule.decl.outline || '')), 'the page in view is lost in a high-contrast theme');
 });
 
 /* A tone map entry. Example: ".ws [data-tone="critical"]" reads "critical"; ".ws-chip[data-tone="pending"]" is not one. */

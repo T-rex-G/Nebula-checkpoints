@@ -79,15 +79,16 @@
   --focus-halo:rgba(82,168,255,.3);
 
   /* -- Status: text tones, and the solid marks beside them ---------------- */
-  --status-critical:#F2A7A7;
-  --status-serious:#E8CC92;
-  --status-warning:#A9C4DF;
-  --status-good:#A8D5BE;
+  /* The legacy product's saturated risk palette on the dark ground: rose, amber, sky and mint, each 6.4:1 or more on every surface. */
+  --status-critical:#FB7185;
+  --status-serious:#FBBF24;
+  --status-warning:#7DD3FC;
+  --status-good:#6EE7B7;
   --status-info:#D4D4D4;
   --status-pending:#A1A1A1;
-  --status-critical-solid:#F87171;
-  --status-serious-solid:#F2B75B;
-  --status-good-solid:#34D399;
+  --status-critical-solid:#FB7185;
+  --status-serious-solid:#FBBF24;
+  --status-good-solid:#6EE7B7;
   --status-wash:6%;                           /* how much of a tone tints its ground */
   --status-edge:36%;                          /* and its border */
   --status-beam:#FFFFFF;

@@ -2,48 +2,44 @@
 'use strict';
 
 /*
- * The signed-in workspace shell (NX-2) in a real browser, on desktop and on a
- * phone. The account page loads Clerk's scripts by their pinned digests, so a
- * stand-in Clerk cannot be served to it, and a sign-in cannot be completed
- * here. Instead the built shell -- the very chunk the page loads once the
- * server opens a workspace -- is mounted into the built account page, under
- * the account page's own Content Security Policy, at the workspace's own
- * addresses; the contract it reads is built by the contract's own code
- * (packages/contracts/src/workspace-contract.ts) and served where the API
- * serves it. What the account flow would do (sign out, look at the session
- * again) is counted. The server's side -- that the contract is the session's
- * own and refused without one -- is held by
- * test/account-route-policy-server.test.js.
+ * The signed-in workspace shell (NX-2, NX-6) in a real browser, on desktop and on a phone. The account page loads
+ * Clerk's scripts by their pinned digests, so a stand-in Clerk cannot be served to it, and a sign-in cannot be
+ * completed here. Instead the built shell -- the very chunk the page loads once the server opens a workspace -- is
+ * mounted into the built account page, under the account page's own Content Security Policy, at the workspace's own
+ * addresses; the contract it reads is built by the contract's own code (packages/contracts/src/workspace-contract.ts)
+ * and served where the API serves it, and a populated workspace's answers come from the synthetic fixture
+ * (test/e2e/workspace-fixtures.js) in the plane's own form. What the account flow would do (sign out, look at the
+ * session again) is counted. The server's side -- that the contract is the session's own and refused without one --
+ * is held by test/account-route-policy-server.test.js.
  *
  * What is checked is what a person meets:
  *
- *   - the overview says who and what the workspace is, the session, and how
- *     many capabilities it has, with no critical or serious axe violation;
- *   - every other page of this release says it is not available, and that
- *     nothing was checked, never an empty result;
- *   - a direct address, a refresh, links, back and forward all land on the
- *     page they name, with its heading focused and its name in the title;
- *     an address that is no page says so;
- *   - the keyboard reaches the skip link, every page and Sign out, with
- *     focus seen; on a phone the menu opens, takes focus, and closes on
- *     Escape back to its button;
- *   - the server's word decides: a refused session is handed back to the
- *     flow once, a contract of another version says the page is out of date,
- *     an unreadable one shows nothing as available and can be asked again,
- *     and a workspace the contract does not recognise has only its session;
- *   - the shell reflows at 320 CSS pixels, menu open or not, and its controls
- *     do not animate with reduced motion.
+ *   - the rail: each entry its mark, name and line, the page in view an ink pill, the person's own pages not in it,
+ *     what is not open here folded once with how many, narrowed to its marks on request and kept so after a reload;
+ *   - the overview leads with posture and the next steps from the workspace's own data, never the workspace's id or
+ *     the session's times, and with no critical or serious axe violation in either theme;
+ *   - a page not open here says its state, what it needs and, for a page of results, that nothing was checked;
+ *   - a direct address, a refresh, links, back and forward land on the page they name, with its heading focused and
+ *     its name in the title; an address that is no page says so;
+ *   - Findings keeps its filters and the finding opened in the address, so a reload opens the same view;
+ *   - the account menu holds the person's own pages and signing out; the appearance and motion chosen are kept;
+ *   - the command palette opens on Ctrl+K, goes where it is told, and gives focus back when closed;
+ *   - on a phone the drawer is modal: the page behind is inert, and Escape, its close control and a swipe close it,
+ *     focus going back to the menu's button;
+ *   - the server's word decides: a refused session is handed back to the flow once, a contract of another version
+ *     says the page is out of date, an unreadable one shows nothing as available and can be asked again;
+ *   - the shell reflows at 320 CSS pixels, drawer open or not, and nothing moves with reduced motion.
  *
- * With NV_WORKSPACE_SCREENSHOTS set, the pages are captured there, for each
- * project, with synthetic data only.
+ * With NV_WORKSPACE_SCREENSHOTS set, the pages are captured there, for each project, with synthetic data only.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { default: AxeBuilder } = require('@axe-core/playwright');
-const { workspaceContract, WORKSPACE_CAPABILITIES } = require('../../packages/contracts/src/workspace-contract.ts');
+const { workspaceContract } = require('../../packages/contracts/src/workspace-contract.ts');
 const { PRODUCT_NAME } = require('../../packages/contracts/src/product.ts');
 const { accountPagePolicy } = require('../../apps/api/src/modules/identity-access/http/account-page-route.ts');
+const fixtures = require('./workspace-fixtures.js');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -64,13 +60,15 @@ const STATE = {
   }
 };
 const RELEASE = workspaceContract(FACTS);
+const HOSTED = workspaceContract({ ...FACTS, offered: fixtures.HOSTED_FEATURES });
 const SHELL = fs.readdirSync(path.join(ROOT, 'dist', 'web', 'build')).find(name => /^WorkspaceShell-[\w-]+\.js$/.test(name));
 
 /*
  * The built account page at every workspace address, without its own script, with one that mounts the built shell for
- * the signed-in state as the page does; the contract answered as `answer` says, and each request for it counted.
+ * the signed-in state as the page does; the contract answered as `answer` says, each request for it counted, and, for
+ * a populated workspace, the plane's other answers from the fixture.
  */
-async function openShell(page, address, answer = () => ({ status: 200, body: RELEASE })) {
+async function openShell(page, address, answer = () => ({ status: 200, body: RELEASE }), { populated = false } = {}) {
   if (!SHELL) throw new Error('No built WorkspaceShell chunk in dist/web/build: run node scripts/build-web.js');
   const built = fs.readFileSync(path.join(ROOT, 'dist', 'web', 'account.html'), 'utf8')
     .replace(/<script type="module"[^>]*><\/script>/g, '')
@@ -95,6 +93,12 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
     window.__shell = mountWorkspaceShell(host, { api, signOut: () => { calls.signOut += 1; }, reauthenticate: () => { calls.reauthenticate += 1; } });
     window.__shell.update(${JSON.stringify(STATE)});
   ` }));
+  if (populated) {
+    await page.route(url => url.pathname.startsWith('/api/') && url.pathname !== '/api/workspaces/current/contract', route => {
+      const fixed = fixtures.answer(route.request().url());
+      return fixed ? route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) }) : route.fulfill({ status: 404, body: '{}' });
+    });
+  }
   const asked = { count: 0 };
   await page.route('**/api/workspaces/current/contract', route => {
     asked.count += 1;
@@ -104,10 +108,12 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
   await page.goto(address);
   return asked;
 }
+const openPopulated = (page, address) => openShell(page, address, () => ({ status: 200, body: HOSTED }), { populated: true });
 
 const heading = page => page.getByRole('heading', { level: 1 });
 const nav = page => page.getByRole('navigation', { name: 'Workspace' });
 const isPhone = info => info.project.name === 'mobile';
+const accountButton = page => page.getByRole('button', { name: 'Account: fixture.person@example.test' });
 
 async function shoot(page, info, name) {
   if (!SHOTS) return;
@@ -115,39 +121,83 @@ async function shoot(page, info, name) {
   await page.screenshot({ path: path.join(SHOTS, `workspace-${name}-${info.project.name}.png`), fullPage: true });
 }
 
-test('the overview says what the workspace is and can do, with no critical or serious accessibility violation', async ({ page }, info) => {
+async function noGraveViolation(page) {
+  await page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+  const results = await new AxeBuilder({ page }).analyze();
+  const blocking = results.violations.filter(violation => ['critical', 'serious'].includes(violation.impact || ''));
+  expect(blocking.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
+}
+
+test('the rail is the workspace\'s, and what is not open here is folded once', async ({ page }, info) => {
   await openShell(page, '/workspace');
   await expect(heading(page)).toHaveText('Overview');
   await expect(heading(page)).toBeFocused();
   await expect(page).toHaveTitle(`Overview — ${PRODUCT_NAME}`);
-  await expect(page.getByRole('main')).toHaveCount(1);
-  const workspace = page.getByRole('region', { name: 'Personal workspace' });
-  await expect(workspace).toContainText(WORKSPACE_ID);
-  await expect(workspace).toContainText('You alone');
-  await expect(workspace).toContainText('Owner');
-  const can = page.getByRole('region', { name: 'What this workspace can do' });
-  await expect(can).toContainText(`2 of ${WORKSPACE_CAPABILITIES.length} capabilities are available in this workspace.`);
-  /* What is not open is said once for each family that has it, and every page is still a link to what it would be for. */
-  const closedFamilies = new Set(RELEASE.capabilities.filter(one => one.state !== 'available').map(one => one.family));
-  await expect(can.getByText('Not available:', { exact: true })).toHaveCount(closedFamilies.size);
-  await expect(can.getByRole('link')).toHaveCount(WORKSPACE_CAPABILITIES.length);
-  await expect(page.getByRole('region', { name: 'Session' })).toContainText('fixture.person@example.test');
-  await expect(page.locator('body')).not.toContainText(/coming soon|next release|trust score|0 findings|no findings/i);
-  await expect(page.locator('.acct-shell')).toBeHidden();
-
   if (isPhone(info)) await page.getByRole('button', { name: 'Menu' }).click();
-  await expect(nav(page).getByRole('link')).toHaveCount(WORKSPACE_CAPABILITIES.length);
-  await expect(nav(page).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
-  /* A page that is not open is dimmed, with no badge beside it: its state is in its name for a screen reader, and one note says it. */
-  await expect(nav(page).getByRole('link', { name: 'Findings, Not available' })).toHaveClass(/ws-nav-link-off/);
-  await expect(nav(page).getByRole('link', { name: 'Overview' })).not.toHaveClass(/ws-nav-link-off/);
-  await expect(nav(page).getByText('Dimmed pages are not open in this workspace. Each one says why.')).toBeVisible();
-  if (isPhone(info)) await page.keyboard.press('Escape');
+  /* What is open: the overview and the workspace's administration; the overview is the page in view, an ink pill. */
+  const current = nav(page).getByRole('link', { name: /^Overview/ });
+  await expect(current).toHaveAttribute('aria-current', 'page');
+  const ink = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ink').trim());
+  expect(await current.evaluate(link => getComputedStyle(link).backgroundColor)).toBe(await page.evaluate(colour => {
+    const probe = document.createElement('span');
+    probe.style.color = colour;
+    document.body.append(probe);
+    const said = getComputedStyle(probe).color;
+    probe.remove();
+    return said;
+  }, ink));
+  await expect(current).toContainText('Posture and next steps');
+  await expect(nav(page).getByRole('link', { name: /^Workspace administration/ })).toBeVisible();
+  /* The person's own pages are the account menu's, not the workspace's. */
+  for (const own of ['Profile & security', 'Sessions', 'Appearance', 'Privacy']) await expect(nav(page).getByRole('link', { name: new RegExp(`^${own}`) })).toHaveCount(0);
+  /* What is not open is listed once, folded, with how many; never called retired. */
+  const fold = nav(page).getByRole('button', { name: 'Not in this workspace' });
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold).toContainText('14');
+  await expect(nav(page).getByRole('link', { name: /^Agent Center/ })).toHaveCount(0);
+  await fold.click();
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  await expect(nav(page).getByRole('link', { name: /^Agent Center/ })).toContainText('Not available');
+  await expect(nav(page).getByRole('link', { name: /^Code Security/ })).toBeVisible();
+  await expect(nav(page).getByRole('link', { name: /^Secrets & Exposure/ })).toHaveCount(0);
+  await expect(nav(page)).not.toContainText(/retired|coming soon/i);
+  await shoot(page, info, 'rail');
+});
 
-  const results = await new AxeBuilder({ page }).analyze();
-  const blocking = results.violations.filter(violation => ['critical', 'serious'].includes(violation.impact || ''));
-  expect(blocking.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`)).toEqual([]);
+test('the overview leads with posture and next steps, and keeps identifiers out of it', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const posture = page.getByRole('region', { name: 'Security posture' });
+  await expect(posture).toContainText('Open findings');
+  await expect(posture).toContainText('in 2 repositories scanned');
+  await expect(posture.getByText('1 critical of 4 open')).toBeVisible();
+  await expect(posture).toContainText('of 5 listed');
+  const steps = page.getByRole('region', { name: 'Next steps' });
+  await expect(steps).toContainText('2 of 4 done');
+  await expect(steps.locator('[aria-current="step"]')).toContainText('Review findings');
+  await expect(steps).toContainText('1 incomplete, 1 with a failed last scan');
+  const repositories = page.getByRole('region', { name: 'Open findings by repository' });
+  await expect(repositories).toContainText('Incomplete scan');
+  await expect(repositories).toContainText('Last scan failed');
+  await expect(page.getByRole('region', { name: 'Recent scans' })).toContainText('octo-owner/mobile-app');
+  await expect(page.getByRole('region', { name: 'Recent activity' })).toContainText('Finding decision');
+  /* Not the workspace's id, not the session's times, not a capability inventory, not a score. */
+  const main = page.getByRole('main');
+  await expect(main).not.toContainText(WORKSPACE_ID);
+  await expect(main).not.toContainText(/Confirmed until|Session ends|capabilities are available|trust score|0 findings|no findings/i);
+  await noGraveViolation(page);
   await shoot(page, info, 'overview');
+  /* The identifiers have their place: the workspace's administration, with a copy control. */
+  await page.goto('/workspace/management/workspace');
+  await expect(heading(page)).toHaveText('Workspace administration');
+  await expect(page.getByRole('main')).toContainText(WORKSPACE_ID);
+  await expect(page.getByRole('button', { name: 'Copy the workspace id' })).toBeVisible();
+  /* And in light, the same holds. */
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/workspace');
+  await expect(page.getByRole('region', { name: 'Security posture' })).toContainText('in 2 repositories scanned');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await noGraveViolation(page);
+  await shoot(page, info, 'overview-light');
 });
 
 test('a direct address, links, refresh, back and forward land on the page they name', async ({ page }, info) => {
@@ -159,14 +209,16 @@ test('a direct address, links, refresh, back and forward land on the page they n
   await expect(state).toContainText('Findings is not available in this workspace.');
   await expect(state).toContainText('That is not the same as a clean result.');
   await expect(page.locator('body')).not.toContainText(/coming soon|next release|0 findings|no findings/i);
-  await shoot(page, info, 'findings');
+  await shoot(page, info, 'findings-closed');
 
   if (isPhone(info)) await page.getByRole('button', { name: 'Menu' }).click();
+  await nav(page).getByRole('button', { name: 'Not in this workspace' }).click();
   await nav(page).getByRole('link', { name: /^Agent Center/ }).click();
   await expect(page).toHaveURL(/\/workspace\/agents$/);
   await expect(heading(page)).toHaveText('Agent Center');
   await expect(heading(page)).toBeFocused();
   await expect(page).toHaveTitle(`Agent Center — ${PRODUCT_NAME}`);
+  await expect(page.getByRole('region', { name: 'Not available' })).toContainText('Agents open only once their tools and approvals have been qualified');
   if (isPhone(info)) await expect(page.getByRole('button', { name: 'Menu' })).toHaveAttribute('aria-expanded', 'false');
 
   await page.goBack();
@@ -190,61 +242,205 @@ test('a direct address, links, refresh, back and forward land on the page they n
   await expect(heading(page)).toHaveText('Overview');
 });
 
-test('the keyboard reaches every page and Sign out, with focus seen; on a phone the menu opens and closes', async ({ page }, info) => {
-  await openShell(page, '/workspace/account');
-  await expect(heading(page)).toHaveText('Account');
+test('findings keep their filters and the finding opened in the address', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/findings');
+  await expect(page.getByRole('heading', { level: 2, name: 'Where things stand' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Severity' }).selectOption('serious');
+  await expect(page).toHaveURL(/[?&]severity=serious/);
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 2 of 6');
+  await page.locator('.ws-finding-row').filter({ hasText: 'Private key committed' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
+  await expect(page).toHaveURL(/[?&]finding=5a1b2c3d-0000-4000-8000-000000000002%2Ff-key-website/);
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('serious');
+  await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
+  await shoot(page, info, 'findings');
+  /* An address naming what is not there opens the default view. */
+  await page.goto('/workspace/findings?severity=catastrophic&finding=%3Cscript%3E%2Fx');
+  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('all');
+  await expect(page.locator('#wsFindingDetail')).toHaveCount(0);
+  /* Secrets & Exposure is the same view, narrowed to its area. */
+  await page.goto('/workspace/security/code/exposure');
+  await expect(heading(page)).toHaveText('Secrets & Exposure');
+  await expect(page.locator('.ws-finding-row')).toHaveCount(1);
+  await expect(page.getByRole('main')).toContainText('no secret is tried against its service');
+  /* Scan history: every scan, the failed one with no result rather than a nought. */
+  await page.goto('/workspace/security/code/scans');
+  const scans = page.getByRole('region', { name: 'Scans, newest first' });
+  await expect(scans).toContainText('4 scans');
+  await expect(scans.getByText('No result').filter({ visible: true }).first()).toBeVisible();
+  await noGraveViolation(page);
+});
+
+test('the account menu holds the person\'s own pages, and what they choose is kept', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const button = accountButton(page);
+  await button.click();
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  for (const own of ['Profile & security', 'Sessions', 'Appearance', 'Privacy']) await expect(page.getByRole('link', { name: own, exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await shoot(page, info, 'account-menu');
+  await page.keyboard.press('Escape');
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+  await expect(button).toBeFocused();
+  /* No bare Sign out stands in the bar. */
+  await expect(page.locator('.ws-top').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+
+  await button.click();
+  await page.getByRole('link', { name: 'Appearance', exact: true }).click();
+  await expect(heading(page)).toHaveText('Appearance');
+  await expect(page.getByRole('navigation', { name: 'Your account' }).getByRole('link', { name: 'Appearance' })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('radio', { name: 'Light' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  const motion = page.getByRole('switch', { name: 'Animate the interface' });
+  await expect(motion).toHaveAttribute('aria-checked', 'true');
+  await motion.click();
+  await expect(motion).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'off');
+  await expect(page.getByRole('radio', { name: 'Light' })).toHaveAttribute('aria-checked', 'true');
+  await noGraveViolation(page);
+  await shoot(page, info, 'appearance');
+  /* The arrow keys move the choice, as in any radio group. */
+  await page.getByRole('radio', { name: 'Light' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  await page.getByRole('navigation', { name: 'Your account' }).getByRole('link', { name: 'Sessions' }).click();
+  await expect(page.getByRole('main')).toContainText('sess_fixture');
+  await page.getByRole('button', { name: 'Sign out of this browser' }).click();
+  expect(await page.evaluate(() => window.__calls.signOut)).toBe(1);
+  await page.getByRole('navigation', { name: 'Your account' }).getByRole('link', { name: 'Privacy' }).click();
+  await expect(page.getByRole('main')).toContainText('It left nothing in this browser.');
+  await button.click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  expect(await page.evaluate(() => window.__calls.signOut)).toBe(2);
+});
+
+test('the command palette goes where it is told, and gives focus back', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const search = page.getByRole('button', { name: 'Search the workspace' });
+  await search.click();
+  const dialog = page.getByRole('dialog', { name: 'Search the workspace' });
+  await expect(dialog).toBeVisible();
+  const box = dialog.getByRole('combobox', { name: 'Go to a page or run an action' });
+  await expect(box).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(box).toBeFocused();
+  await box.fill('scan hist');
+  await expect(dialog.getByRole('option').first()).toContainText('Scan history');
+  await expect(dialog.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/workspace\/security\/code\/scans$/);
+  await expect(heading(page)).toHaveText('Scan history');
   await expect(heading(page)).toBeFocused();
-  if (isPhone(info)) {
-    const menu = page.getByRole('button', { name: 'Menu' });
-    await expect(nav(page)).toBeHidden();
-    await menu.focus();
-    await page.keyboard.press('Enter');
-    await expect(menu).toHaveAttribute('aria-expanded', 'true');
-    await expect(nav(page).getByRole('link').first()).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(menu).toHaveAttribute('aria-expanded', 'false');
-    await expect(menu).toBeFocused();
-    await expect(nav(page)).toBeHidden();
-    await shoot(page, info, 'account');
-    await menu.click();
-    await shoot(page, info, 'menu');
-    await page.keyboard.press('Escape');
-  }
+  /* What is not open is never offered. */
+  await page.keyboard.press('Control+k');
+  await box.fill('agent');
+  await expect(dialog.getByRole('option')).toHaveText([/Nothing matches/]);
+});
+
+test('the rail narrows to its marks and stays so; the keyboard reaches everything with focus seen', async ({ page }, info) => {
+  test.skip(isPhone(info), 'A phone has the drawer, which does not narrow.');
+  await openPopulated(page, '/workspace');
+  await page.getByRole('button', { name: 'Narrow the sidebar to its marks' }).click();
+  await expect(page.locator('.ws')).toHaveAttribute('data-rail', 'collapsed');
+  await expect.poll(async () => Math.round((await nav(page).boundingBox())?.width ?? 0)).toBe(72);
+  await page.reload();
+  await expect(page.locator('.ws')).toHaveAttribute('data-rail', 'collapsed');
+  /* Narrowed, every entry keeps its name, and a pointer is told it. */
+  await expect(nav(page).getByRole('link', { name: /^Findings/ })).toHaveAttribute('title', 'Findings — Everything open, triaged');
+  await shoot(page, info, 'narrowed');
+  await page.getByRole('button', { name: 'Widen the sidebar' }).click();
+  await expect(page.locator('.ws')).toHaveAttribute('data-rail', 'wide');
+
   /* Once around the page from its heading, where focus starts: every stop seen. */
   const reached = [];
-  for (let n = 0; n < 60; n += 1) {
+  for (let n = 0; n < 80; n += 1) {
     await page.keyboard.press('Tab');
     const focus = await page.evaluate(() => {
       const active = document.activeElement;
       if (!active || active === document.body) return null;
       const style = getComputedStyle(active);
-      return { text: (active.textContent || '').trim(), outline: style.outlineStyle, shadow: style.boxShadow };
+      return { text: (active.getAttribute('aria-label') || active.textContent || '').trim(), outline: style.outlineStyle, shadow: style.boxShadow };
     });
     if (!focus) continue;
     if (focus.text === 'Skip to content' && reached.includes(focus.text)) break;
     expect(focus.outline !== 'none' || focus.shadow !== 'none', `focus on ${focus.text} is seen`).toBe(true);
     reached.push(focus.text);
   }
-  expect(reached).toEqual(expect.arrayContaining(['Skip to content', 'Sign out']));
-  if (!isPhone(info)) {
-    for (const label of ['Overview', 'Assets', 'Code Security', 'Agent Center', 'Audit', 'Settings']) {
-      expect(reached.some(text => text.startsWith(label)), `the keyboard reaches ${label}`).toBe(true);
-    }
+  expect(reached).toEqual(expect.arrayContaining(['Skip to content', 'Search the workspace', 'Account: fixture.person@example.test', 'Narrow the sidebar to its marks']));
+  for (const label of ['Overview', 'Assets', 'Findings', 'Code review', 'Scan history', 'Integrations', 'Workspace administration', 'Review findings']) {
+    expect(reached.some(text => text.startsWith(label)), `the keyboard reaches ${label}`).toBe(true);
   }
-  /* The skip link takes focus to the page's heading. */
   await page.getByRole('link', { name: 'Skip to content' }).focus();
   await page.keyboard.press('Enter');
   await expect(heading(page)).toBeFocused();
-  await page.getByRole('main').getByRole('button', { name: 'Sign out' }).focus();
+});
+
+test('on a phone the drawer is modal, and closes every way a drawer closes', async ({ page }, info) => {
+  test.skip(!isPhone(info), 'The drawer is the narrow screen\'s.');
+  await openPopulated(page, '/workspace');
+  const menu = page.getByRole('button', { name: 'Menu' });
+  await expect(nav(page)).toBeHidden();
+  await menu.focus();
   await page.keyboard.press('Enter');
-  expect(await page.evaluate(() => window.__calls.signOut)).toBe(1);
+  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  await expect(nav(page).getByRole('link', { name: /^Overview/ })).toBeFocused();
+  await expect(page.locator('#wsMain')).toHaveAttribute('inert', '');
+  await expect(page.locator('.ws-top')).toHaveAttribute('inert', '');
+  /* Tab stays in the drawer: the page behind it is inert. */
+  for (let n = 0; n < 30; n += 1) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement === document.body || Boolean(document.activeElement?.closest('#wsNav'))), 'focus stays in the drawer').toBe(true);
+  }
+  await shoot(page, info, 'drawer');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+  await expect(menu).toBeFocused();
+  await expect(page.locator('#wsMain')).not.toHaveAttribute('inert', '');
+  /* Its own close control. */
+  await menu.click();
+  await nav(page).getByRole('button', { name: 'Close navigation' }).click();
+  await expect(menu).toBeFocused();
+  await expect(nav(page)).toBeHidden();
+  /* The scrim. */
+  await menu.click();
+  await page.mouse.click(380, 400);
+  await expect(nav(page)).toBeHidden();
+  /* A swipe to the left. */
+  await menu.click();
+  await expect(nav(page)).toBeVisible();
+  await nav(page).evaluate(drawer => {
+    const at = (type, x) => drawer.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', clientX: x, clientY: 300, bubbles: true, isPrimary: true }));
+    at('pointerdown', 260);
+    at('pointermove', 230);
+    at('pointermove', 120);
+    at('pointerup', 40);
+  });
+  await expect(nav(page)).toBeHidden();
+  await expect(menu).toBeFocused();
+  /* A link in the drawer goes, and the drawer closes. */
+  await menu.click();
+  await nav(page).getByRole('link', { name: /^Findings/ }).click();
+  await expect(heading(page)).toHaveText('Findings');
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+  /* Tables become cards on a phone: the same rows, each a few short lines. */
+  await page.goto('/workspace');
+  await expect(page.getByRole('list', { name: 'Open findings by repository' })).toBeVisible();
+  expect(await page.locator('table:visible').count()).toBe(0);
 });
 
 test('the server\'s word decides what the shell shows', async ({ page }) => {
   /* A refused session goes back to the flow once; a second refusal in a row is reported, not asked again. */
   await openShell(page, '/workspace', () => ({ status: 401, body: { code: 'ACCOUNT_SIGNED_OUT' } }));
   await expect.poll(() => page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
-  await expect(page.getByRole('status')).toHaveText('Reading what this workspace can do…');
+  await expect(page.getByRole('status').filter({ hasText: 'Reading what this workspace can do…' })).toBeVisible();
   await expect(page.getByText('Not available')).toHaveCount(0);
   await page.evaluate(state => window.__shell.update({ ...state, body: { ...state.body, session: { ...state.body.session, verifiedUntil: '2026-12-14T10:20:00.000Z' } } }), STATE);
   await expect(page.getByRole('alert')).toContainText('could not be read, so nothing is shown as available');
@@ -269,7 +465,6 @@ test('the server\'s word decides what the shell shows', async ({ page }) => {
   await openShell(page, '/workspace', () => ({ status: 200, body: workspaceContract({ ...FACTS, workspace: { ...FACTS.workspace, id: '0a1b2c3d-0000-4000-8000-000000000000' } }) }));
   await expect.poll(() => page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
   await expect(page.getByText('0a1b2c3d-0000-4000-8000-000000000000')).toHaveCount(0);
-  /* Asked once: the same answer after the session is confirmed again is reported, not asked again. */
   await page.evaluate(state => window.__shell.update({ ...state, body: { ...state.body, session: { ...state.body.session, verifiedUntil: '2026-12-14T10:20:00.000Z' } } }), STATE);
   await expect(page.getByRole('alert')).toContainText('could not be read');
   expect(await page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
@@ -285,21 +480,24 @@ test('the server\'s word decides what the shell shows', async ({ page }) => {
 });
 
 test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', async ({ page }, info) => {
-  await page.setViewportSize({ width: 320, height: 900 });
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  for (const address of ['/workspace', '/workspace/management/ai-providers', '/workspace/account']) {
-    await openShell(page, address);
+  for (const address of ['/workspace', '/workspace/findings', '/workspace/security/code/scans', '/workspace/management/workspace', '/workspace/account/appearance']) {
+    await openPopulated(page, address);
     await expect(heading(page)).toBeFocused();
+    await page.waitForLoadState('networkidle');
     const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
     expect(widths.scroll, `nothing beside ${address} to scroll to`).toBeLessThanOrEqual(widths.view);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   }
+  await openShell(page, '/workspace/management/ai-providers');
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(nav(page)).toBeVisible();
-  const open = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
-  expect(open.scroll, 'nor with the menu open').toBeLessThanOrEqual(open.view);
+  const open = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth, moving: document.getAnimations().length }));
+  expect(open.scroll, 'nor with the drawer open').toBeLessThanOrEqual(open.view);
+  expect(open.moving, 'and the drawer arrives without moving').toBe(0);
+  const transition = await nav(page).getByRole('link', { name: /^Overview/ }).evaluate(link => getComputedStyle(link).transitionDuration);
+  expect(transition.split(',').every(part => parseFloat(part) === 0), `no animated entry (${transition})`).toBe(true);
   await page.keyboard.press('Escape');
-  const transition = await page.getByRole('main').getByRole('button', { name: 'Sign out' }).evaluate(button => getComputedStyle(button).transitionDuration);
-  expect(transition.split(',').every(part => parseFloat(part) === 0), `no animated control (${transition})`).toBe(true);
   await shoot(page, info, '320');
 });

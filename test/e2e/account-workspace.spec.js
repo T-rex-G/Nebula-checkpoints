@@ -515,3 +515,160 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await shoot(page, info, '320');
 });
 
+/* ---- Investigation, coverage and scan history (NX-6) ----------------------------------------- */
+
+test('a finding opened by its address survives a reload, side by side with the list on a wide screen and alone on a phone', async ({ page }, info) => {
+  const address = '/workspace/findings?verdict=needs-validation&finding=5a1b2c3d-0000-4000-8000-000000000001%2Ff-path-download';
+  await openPopulated(page, address);
+  const detail = page.locator('#wsFindingDetail');
+  const title = page.getByRole('heading', { level: 2, name: 'A file path is taken from the request' });
+  await expect(title).toBeFocused();
+  await page.reload();
+  await expect(title).toBeFocused();
+  await expect(page).toHaveURL(/[?&]verdict=needs-validation/);
+  if (!isPhone(info)) await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 3 of 7');
+  /* Severity and how sure the engine is are said apart; the engine's guard wording is made honest. */
+  await expect(detail.locator('.ws-chip')).toContainText('Needs validation');
+  await expect(detail).toContainText('A check on line 21 (src/files/download.ts) may guard this — validate it.');
+  await expect(detail).not.toContainText('A test on the value runs first');
+  /* The flow, step by step with its roles, where it is reached from and its standards. */
+  const trace = detail.getByRole('list', { name: /^Flow in 3 steps/ });
+  await expect(trace.getByRole('listitem')).toHaveCount(3);
+  await expect(trace).toContainText('Enters');
+  await expect(trace).toContainText('src/files/download.ts:27');
+  await expect(detail).toContainText('GET /files/:name');
+  await expect(detail).toContainText('CWE-22');
+  await expect(detail).toContainText('OWASP A01:2021');
+  /* Identifiers are kept to a disclosure with copy controls. */
+  await expect(detail.getByText('5a1b2c3d-0000-4000-8000-000000000001', { exact: true })).toBeHidden();
+  await detail.getByText('Identifiers').click();
+  await expect(detail.getByRole('button', { name: /^Copy the finding id/ })).toBeVisible();
+  const list = page.locator('.ws-investigate-list');
+  if (isPhone(info)) {
+    /* On a phone the finding is the page; back returns to the list, on the row it came from. */
+    await expect(list).toBeHidden();
+    await expect(page.getByRole('heading', { level: 2, name: 'Where things stand' })).toBeHidden();
+    await shoot(page, info, 'finding-alone');
+    await page.getByRole('button', { name: 'Back to the list' }).click();
+    await expect(detail).toHaveCount(0);
+    await expect(list).toBeVisible();
+    await expect(page.locator('[data-finding="5a1b2c3d-0000-4000-8000-000000000001/f-path-download"]')).toBeFocused();
+    await expect(page).not.toHaveURL(/finding=/);
+    await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 3 of 7');
+  } else {
+    const [listBox, detailBox] = [await list.boundingBox(), await detail.boundingBox()];
+    expect(detailBox.x, 'the detail stands beside the list').toBeGreaterThan(listBox.x + listBox.width - 1);
+    await expect(page.getByRole('button', { name: 'Back to the list' })).toBeHidden();
+    /* Another finding opens in place of the first, and the address follows. */
+    await page.locator('.ws-finding-row').filter({ hasText: 'Install step runs a script' }).click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Install step runs a script fetched over the network' })).toBeFocused();
+    await expect(page).toHaveURL(/f-install-script/);
+    await shoot(page, info, 'finding-split');
+  }
+  await noGraveViolation(page);
+});
+
+test('findings and reports name every repository\'s coverage, and nothing unread is called clean', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/findings');
+  const coverage = page.getByRole('region', { name: 'Coverage by repository' });
+  await expect(coverage).toContainText('4 selected repositories, by where the latest scan left them');
+  await expect(coverage).toContainText('1,200 of 1,904 eligible files');
+  await expect(coverage).toContainText('Not current: a newer scan did not finish with a result.');
+  await expect(coverage).toContainText('Dependency advisories: not checked for any repository.');
+  await expect(coverage.getByText('No result yet').filter({ visible: true })).toHaveCount(2);
+  await noGraveViolation(page);
+  await page.goto('/workspace/reports');
+  const report = page.getByRole('region', { name: 'What the report covers' });
+  await expect(report).toContainText('octo-owner/mobile-app');
+  await expect(report).toContainText('Last scan failed');
+  await expect(page.getByRole('region', { name: 'Findings report' })).toContainText('These exports are of findings');
+  await noGraveViolation(page);
+  await shoot(page, info, 'reports');
+});
+
+test('scan history says each scan\'s state, attempt, stages and what to do, and cancels and asks again', async ({ page }, info) => {
+  const posted = [];
+  await openPopulated(page, '/workspace/security/code/scans');
+  await page.route(url => url.pathname.startsWith('/api/code-security/v1/scans') && url.pathname !== '/api/code-security/v1/scans', async (route, request) => {
+    if (request.method() !== 'POST') return route.fallback();
+    posted.push(new URL(request.url()).pathname);
+    return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ state: 'running' }) });
+  });
+  await page.route(url => url.pathname === '/api/code-security/v1/scans', async (route, request) => {
+    if (request.method() !== 'POST') return route.fallback();
+    /* The harness's api() carries no body, so only the address is checked here; the body is test/scan-model.test.js's. */
+    posted.push(new URL(request.url()).pathname);
+    return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ scanId: '9c1b2c3d-0000-4000-8000-000000000099', state: 'queued' }) });
+  });
+  /* A scan that ran out of attempts: attempt 3 of 3, where it stopped, what to do; the partial result before it stays. */
+  const website = page.getByRole('region', { name: 'octo-owner/website' });
+  const spent = website.locator('.ws-scan-entry').first();
+  await spent.locator('summary').click();
+  await expect(spent).toContainText('Attempt 3 of 3');
+  await expect(spent).toContainText('It was tried as many times as a scan may be, and did not finish.');
+  await expect(spent).toContainText('It stopped while analysing the code.');
+  await expect(spent).toContainText('What to do: Scan again.');
+  const stages = spent.getByRole('list', { name: /^Stages of the scan/ });
+  await expect(stages.getByRole('listitem')).toHaveCount(8);
+  await expect(stages.locator('[data-state="stopped"]').first()).toContainText('Code analysed');
+  await expect(stages.locator('[data-state="skipped"]')).toHaveCount(2);
+  await expect(website.locator('.ws-scan-entry').nth(1)).toContainText('1 finding');
+  /* Cancelled, and stopped before it started: never a nought for a result. */
+  const mobile = page.getByRole('region', { name: 'octo-owner/mobile-app' });
+  await expect(mobile.locator('.ws-scan-entry').nth(1)).toContainText('Cancelled');
+  await expect(mobile.locator('.ws-scan-entry').nth(1)).toContainText('No result');
+  const infra = page.getByRole('region', { name: 'octo-owner/infra' });
+  const fenced = infra.locator('.ws-scan-entry').nth(1);
+  await fenced.locator('summary').click();
+  await expect(fenced).toContainText('Access to the repository changed while it waited or ran. It never started running.');
+  await expect(fenced).toContainText('Check that the repository is still selected');
+  /* A scan whose worker stopped answering: open, with when it will be tried again, and it can be cancelled. */
+  const lapsed = infra.locator('.ws-scan-entry').first();
+  await expect(lapsed.locator('details')).toHaveAttribute('open', '');
+  await expect(lapsed).toContainText('The last attempt stopped answering while analysing the code.');
+  await expect(lapsed.locator('[data-state="current"]')).toContainText('Code analysed');
+  await expect(infra.getByRole('button', { name: 'Scan again: octo-owner/infra' })).toBeDisabled();
+  await noGraveViolation(page);
+  await shoot(page, info, 'history');
+  await infra.getByRole('button', { name: /^Cancel the scan of octo-owner\/infra/ }).click();
+  await expect(page.locator('.ws-notice').filter({ hasText: 'Cancelling the scan of octo-owner/infra was asked for.' })).toBeVisible();
+  await website.getByRole('button', { name: 'Scan again: octo-owner/website' }).click();
+  await expect(page.locator('.ws-notice').filter({ hasText: 'A scan of octo-owner/website was requested: queued.' })).toBeVisible();
+  expect(posted).toEqual(['/api/code-security/v1/scans/9c1b2c3d-0000-4000-8000-000000000041/cancel', '/api/code-security/v1/scans']);
+  /* One repository, kept in the address. */
+  await page.getByRole('combobox', { name: 'Repository' }).selectOption({ label: 'octo-owner/website' });
+  await expect(page).toHaveURL(/[?&]repo=5a1b2c3d-0000-4000-8000-000000000002/);
+  await page.reload();
+  await expect(page.getByRole('region', { name: /^octo-owner\// })).toHaveCount(1);
+});
+
+test('code review, secrets and dependencies say what each scan read, and claim nothing more', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/security/code');
+  const repositories = page.getByRole('region', { name: 'Repositories' });
+  await expect(repositories).toContainText('Uranus 3.0.0');
+  await expect(repositories).toContainText('files past the budget not read');
+  await repositories.getByRole('button', { name: 'Show the scans of octo-owner/website' }).click();
+  await expect(page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/website' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Scan of octo-owner/website' })).toContainText('Attempt 3 of 3');
+  await noGraveViolation(page);
+  await shoot(page, info, 'code');
+  await page.goto('/workspace/security/code/exposure');
+  const secret = page.locator('.ws-finding-row').filter({ hasText: 'Private key committed' });
+  await expect(secret).toContainText('PEM private key');
+  await secret.click();
+  const detail = page.locator('#wsFindingDetail');
+  await expect(detail).toContainText('Credential kind');
+  await expect(detail).toContainText('Redacted.');
+  await expect(detail).toContainText('deploy/tls/site.pem:1');
+  await expect(detail.getByRole('button', { name: 'Record decision' })).toBeVisible();
+  await noGraveViolation(page);
+  await shoot(page, info, 'exposure');
+  await page.goto('/workspace/security/code/dependencies');
+  const advisories = page.getByRole('region', { name: 'Dependency advisories are not checked yet' });
+  await expect(advisories).toContainText('a known vulnerability in a dependency is not reported anywhere in this workspace');
+  await expect(advisories.getByText('6 of 6 read').filter({ visible: true })).toBeVisible();
+  await expect(advisories.getByText('No result yet').filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByRole('main')).not.toContainText(/CVE-|CVSS|EPSS|vulnerable package/);
+  await noGraveViolation(page);
+  await shoot(page, info, 'dependencies');
+});

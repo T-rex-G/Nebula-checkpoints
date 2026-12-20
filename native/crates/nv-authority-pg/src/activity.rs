@@ -48,14 +48,72 @@ pub struct Event {
     /// The repository's name while the asset is a repository of this workspace.
     pub full_name: Option<String>,
     pub scan_id: Option<String>,
+    /// The audit row's own id: the same event from one read to the next.
+    pub event_id: String,
+    /// For a scan's own steps (043): the stage the scan had reached.
+    pub scan_stage: Option<String>,
 }
 
-/// The newest events, and whether older ones were left out.
+/// A page of events, newest first, and whether older ones were left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
     pub events: Vec<Event>,
     pub truncated: bool,
+    /// Where the next, older page starts, while one remains: give it back as `before`.
+    pub next_cursor: Option<String>,
+}
+
+/// Where a page starts: before this event, by its instant (microseconds
+/// since the epoch) and its id, which keeps the order of one instant's
+/// events. Written `<micros>_<event id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    pub micros: i64,
+    pub event_id: String,
+}
+
+impl Cursor {
+    /// A cursor this store wrote, or `None`: digits, `_`, a lowercase UUID.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (micros, id) = text.split_once('_')?;
+        let digits = (1..=19).contains(&micros.len()) && micros.bytes().all(|b| b.is_ascii_digit());
+        let shaped = id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                }
+            });
+        if !digits || !shaped {
+            return None;
+        }
+        Some(Self {
+            micros: micros.parse().ok()?,
+            event_id: id.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}_{}", self.micros, self.event_id)
+    }
+}
+
+/// What a page asks for: older than `before`, at most `limit` (1 to
+/// [`MAX_EVENTS`]), and only events of a stage, a decision, an asset or a
+/// scan. The control plane has checked each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    pub before: Option<Cursor>,
+    pub limit: Option<i64>,
+    pub stage: Option<String>,
+    pub decision: Option<String>,
+    pub asset_id: Option<String>,
+    pub scan_id: Option<String>,
 }
 
 fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
@@ -68,6 +126,8 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
         asset_id: row.try_get("asset_id")?,
         full_name: row.try_get("full_name")?,
         scan_id: row.try_get("scan_id")?,
+        event_id: row.try_get("event_id")?,
+        scan_stage: row.try_get("scan_stage")?,
     })
 }
 
@@ -78,7 +138,25 @@ impl AssetStore {
     ///
     /// The database's, when it cannot be read.
     pub async fn activity(&self, principal: &str, workspace: &str) -> Outcome<Activity> {
+        self.activity_page(principal, workspace, Page::default())
+            .await
+    }
+
+    /// One page of the workspace's events, newest first, for its active
+    /// owner: keyset paged by (instant, id), so a page read later starts
+    /// where the one before ended whatever was added since.
+    ///
+    /// # Errors
+    ///
+    /// The database's, when it cannot be read.
+    pub async fn activity_page(
+        &self,
+        principal: &str,
+        workspace: &str,
+        page: Page,
+    ) -> Outcome<Activity> {
         let (w, p) = (workspace.to_owned(), principal.to_owned());
+        let limit = page.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
         self.transact(
             Scope::Owner {
                 principal,
@@ -86,36 +164,92 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    let (micros, before) = page
+                        .before
+                        .map(|cursor| (cursor.micros, cursor.event_id))
+                        .unzip();
+                    let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                         "SELECT to_char(a.at AT TIME ZONE 'UTC', {TIME}) AS at_text, a.stage, a.decision, a.reason,
                                 CASE WHEN a.actor_principal_id IS NULL THEN '{service}'
                                      WHEN a.actor_principal_id = $2::uuid THEN '{you}'
                                      ELSE '{member}' END AS actor,
-                                a.asset_id::text AS asset_id, r.full_name, a.job_id::text AS scan_id
+                                a.asset_id::text AS asset_id, r.full_name, a.job_id::text AS scan_id,
+                                a.audit_id::text AS event_id, a.scan_stage,
+                                (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
                            FROM nv_asset_audit a
                            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid
                           WHERE a.workspace_id = $1::uuid
+                            AND ($3::int8 IS NULL
+                                 OR (a.at, a.audit_id) < (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid))
+                            AND ($5::text IS NULL OR a.stage = $5)
+                            AND ($6::text IS NULL OR a.decision = $6)
+                            AND ($7::uuid IS NULL OR a.asset_id = $7::uuid)
+                            AND ($8::uuid IS NULL OR a.job_id = $8::uuid)
                           ORDER BY a.at DESC, a.audit_id DESC
-                          LIMIT {limit}",
+                          LIMIT $9",
                         service = actor::SERVICE,
                         you = actor::YOU,
                         member = actor::MEMBER,
-                        limit = MAX_EVENTS + 1
                     )))
                     .bind(&w)
                     .bind(&p)
+                    .bind(micros)
+                    .bind(before)
+                    .bind(page.stage)
+                    .bind(page.decision)
+                    .bind(page.asset_id)
+                    .bind(page.scan_id)
+                    .bind(limit.saturating_add(1))
                     .fetch_all(&mut *c)
                     .await?;
-                    let truncated = i64::try_from(rows.len()).unwrap_or(i64::MAX) > MAX_EVENTS;
-                    let events = rows
-                        .iter()
-                        .take(usize::try_from(MAX_EVENTS).unwrap_or(usize::MAX))
-                        .map(event_of)
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(Ok(Activity { events, truncated }))
+                    let kept = usize::try_from(limit).unwrap_or(usize::MAX);
+                    let truncated = rows.len() > kept;
+                    rows.truncate(kept);
+                    let next_cursor = match rows.last() {
+                        Some(last) if truncated => Some(
+                            Cursor {
+                                micros: last.try_get("at_micros")?,
+                                event_id: last.try_get("event_id")?,
+                            }
+                            .to_string(),
+                        ),
+                        _ => None,
+                    };
+                    let events = rows.iter().map(event_of).collect::<Result<Vec<_>, _>>()?;
+                    Ok(Ok(Activity {
+                        events,
+                        truncated,
+                        next_cursor,
+                    }))
                 })
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cursor;
+
+    #[test]
+    fn a_cursor_reads_back_what_it_wrote_and_nothing_else() {
+        let cursor = Cursor {
+            micros: 1_766_256_000_123_456,
+            event_id: "0a1b2c3d-0000-4000-8000-000000000001".to_owned(),
+        };
+        assert_eq!(Cursor::parse(&cursor.to_string()), Some(cursor));
+        for text in [
+            "",
+            "_0a1b2c3d-0000-4000-8000-000000000001",
+            "12_0A1B2C3D-0000-4000-8000-000000000001",
+            "12-0a1b2c3d-0000-4000-8000-000000000001",
+            "12_0a1b2c3d00004000800000000000000001",
+            "x1_0a1b2c3d-0000-4000-8000-000000000001",
+            "99999999999999999999_0a1b2c3d-0000-4000-8000-000000000001",
+            "12_0a1b2c3d-0000-4000-8000-000000000001_",
+        ] {
+            assert_eq!(Cursor::parse(text), None, "{text} is not a cursor");
+        }
     }
 }

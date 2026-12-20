@@ -9,6 +9,7 @@
  */
 
 import type { Look } from '../assets/assets-model.ts';
+import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
 
 export const ACTIVITY_PATH = '/api/assets/v1/activity';
 
@@ -24,11 +25,17 @@ export interface ActivityEvent {
   readonly assetId: string | null;
   readonly fullName: string | null;
   readonly scanId: string | null;
+  /* The record's own id: the same event from one read to the next. */
+  readonly eventId: string;
+  /* For a scan's own steps: the stage the scan had reached (migration 043). */
+  readonly scanStage: string | null;
 }
 
 export interface Activity {
   readonly events: readonly ActivityEvent[];
+  /* Older records remain than were read; nextCursor asks for them. */
   readonly truncated: boolean;
+  readonly nextCursor: string | null;
 }
 
 const DECISIONS: ReadonlySet<string> = new Set(['allow', 'deny', 'record']);
@@ -42,6 +49,9 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 /* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=0a1b2c3d-0000-4000-8000-000000000001%0Aabc */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
+const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME_MAX = 200;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
 export const MAX_EVENTS = 200;
@@ -62,17 +72,48 @@ function readEvent(value: unknown): ActivityEvent | null {
   const assetId = optional(value.assetId, text => ID.test(text));
   const scanId = optional(value.scanId, text => ID.test(text));
   const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
-  if (assetId === undefined || scanId === undefined || fullName === undefined) return null;
-  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId });
+  const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
+  const { eventId } = value;
+  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined) return null;
+  if (typeof eventId !== 'string' || !ID.test(eventId)) return null;
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage });
 }
 
 /* The plane's answer, or null when any part of it is not what the plane sends. */
 export function readActivity(body: unknown): Activity | null {
   if (!isRecord(body) || !Array.isArray(body.events) || typeof body.truncated !== 'boolean') return null;
   if (body.events.length > MAX_EVENTS) return null;
+  const nextCursor = optional(body.nextCursor ?? null, text => CURSOR.test(text));
+  if (nextCursor === undefined) return null;
   const events = body.events.map(readEvent);
   if (events.some(event => event === null)) return null;
-  return Object.freeze({ events: Object.freeze(events as ActivityEvent[]), truncated: body.truncated });
+  return Object.freeze({ events: Object.freeze(events as ActivityEvent[]), truncated: body.truncated, nextCursor });
+}
+
+/* What a page asks for: older than a cursor the plane gave, and only events of a stage, a decision, a repository or a scan. */
+export interface ActivityQuery {
+  readonly before?: string | null;
+  readonly stage?: string | null;
+  readonly decision?: Decision | null;
+  readonly assetId?: string | null;
+  readonly scanId?: string | null;
+}
+const QUERY_KEYS = Object.freeze(['before', 'stage', 'decision', 'assetId', 'scanId'] as const);
+export function activityPath(query: ActivityQuery = {}): string {
+  const params = new URLSearchParams();
+  QUERY_KEYS.forEach(key => {
+    const value = query[key];
+    if (value) params.set(key, value);
+  });
+  const said = params.toString();
+  return said ? `${ACTIVITY_PATH}?${said}` : ACTIVITY_PATH;
+}
+
+/* An older page below what is shown: each event once, by its id, and the older page's word on what remains. */
+export function withOlder(shown: Activity, older: Activity): Activity {
+  const held = new Set(shown.events.map(event => event.eventId));
+  const added = older.events.filter(event => !held.has(event.eventId));
+  return Object.freeze({ events: Object.freeze([...shown.events, ...added]), truncated: older.truncated, nextCursor: older.nextCursor });
 }
 
 const STAGES: Readonly<Record<string, string>> = Object.freeze({
@@ -84,8 +125,11 @@ const STAGES: Readonly<Record<string, string>> = Object.freeze({
   deselect: 'Repository removed',
   admission: 'Scan requested',
   scan: 'Scan',
+  cancel: 'Scan cancellation',
   triage: 'Finding decision'
 });
+/* The stages a filter offers, in the order a repository meets them. */
+export const ACTIVITY_STAGES = Object.freeze(Object.keys(STAGES));
 const REASONS: Readonly<Record<string, string>> = Object.freeze({
   verified: 'verified',
   granted: 'granted',
@@ -96,7 +140,20 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   unmatched: 'no connection matched',
   open: 'reopened',
   accepted_risk: 'accepted as a risk',
-  false_positive: 'marked a false positive'
+  false_positive: 'marked a false positive',
+  attempt_started: 'an attempt started',
+  lease_lapsed: 'an attempt stopped answering',
+  attempts_spent: 'no attempts left',
+  tree_listed: 'files listed',
+  published: 'result published',
+  cancel_requested: 'cancelling asked for',
+  cancelled: 'cancelled',
+  provider_unavailable: 'GitHub could not be asked',
+  publication_invalid: 'result refused as inconsistent',
+  time_budget: 'out of time',
+  budget_exceeded: 'over its budget',
+  engine_error: 'the scanner stopped on an error',
+  source_unavailable: 'files unavailable from GitHub'
 });
 const DECISION_LABELS: Readonly<Record<Decision, string>> = Object.freeze({ allow: 'Allowed', deny: 'Refused', record: 'Recorded' });
 const ACTOR_LABELS: Readonly<Record<Actor, string>> = Object.freeze({ you: 'You', member: 'Another member', service: 'The service' });
@@ -105,6 +162,13 @@ const own = (table: Readonly<Record<string, string>>, key: string): string | und
 export const stageLabel = (stage: string): string => own(STAGES, stage) ?? stage.replaceAll('_', ' ');
 export const reasonLabel = (reason: string): string => own(REASONS, reason) ?? reason.replaceAll('_', ' ');
 export const decisionLabel = (decision: Decision): string => DECISION_LABELS[decision];
+/* Where a scan stood, for a record that says where it stopped or was refused: "at reading files"; null for the rest. */
+const STOPS: ReadonlySet<string> = new Set(['lease_lapsed', 'attempts_spent', 'cancelled', 'cancel_requested']);
+export function stageNote(event: ActivityEvent): string | null {
+  const stage = SCAN_STAGES.find(one => one === event.scanStage);
+  if (!stage || !(event.decision === 'deny' || STOPS.has(event.reason))) return null;
+  return `at ${scanStageWords(stage)}`;
+}
 export const actorLabel = (actor: Actor): string => ACTOR_LABELS[actor];
 
 /* A decision as it is drawn beside its word: a shape for each, so the three differ without their tone. */
@@ -129,22 +193,9 @@ export interface KeyedEvent extends ActivityEvent {
   readonly key: string;
 }
 
-/*
- * Each event with a key that stays the same from one read to the next, so a record already shown keeps its row when
- * newer ones arrive above it. Events alike in every field are told apart by their place among their like, counted
- * from the oldest: records added at the top take the next numbers and leave every key already given as it was.
- * shortcut: when like events at the very bottom of a full window fall out of it as like ones arrive at the top, those
- * arrivals take the numbers the fallen held and are not counted new; upgrade if the plane gives each event an id.
- */
+/* Each event with a key that stays the same from one read to the next: the plane's own id for the record. */
 export function withKeys(events: readonly ActivityEvent[]): readonly KeyedEvent[] {
-  const seen = new Map<string, number>();
-  const oldestFirst = [...events].reverse().map(event => {
-    const like = `${event.at}|${event.stage}|${event.decision}|${event.reason}|${event.actor}|${event.assetId ?? ''}|${event.scanId ?? ''}`;
-    const place = seen.get(like) ?? 0;
-    seen.set(like, place + 1);
-    return Object.freeze({ ...event, key: `${like}#${place}` });
-  });
-  return Object.freeze(oldestFirst.reverse());
+  return Object.freeze(events.map(event => Object.freeze({ ...event, key: event.eventId })));
 }
 
 /* The keys of this read that the read before did not hold. None on the first read, which has nothing to be new against. */

@@ -1193,6 +1193,15 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         ),
         (&json!(scan_id), &json!(commit))
     );
+    // The time every attempt shares: the budget's 600 s from the first
+    // attempt's start, what is left of it now.
+    let remaining = at(&claimed.body, &["remainingSeconds"])
+        .as_u64()
+        .ok_or("the time left")?;
+    assert!(
+        (590..=600).contains(&remaining),
+        "a first attempt has its whole budget: {remaining}"
+    );
     let lease = at(&claimed.body, &["leaseToken"])
         .as_str()
         .ok_or("a lease")?
@@ -1264,6 +1273,105 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .await?;
     assert_eq!(at(&read.body, &["text"]), &json!("# alpha\n"));
 
+    // A heartbeat renews with no body, or with the worker's progress: one of
+    // four stages and bounded counts. Anything else is refused before it
+    // renews anything.
+    let heartbeat = format!("/internal/scans/v1/{scan_id}/heartbeat");
+    for body in [
+        String::new(),
+        json!({ "stage": "reading", "done": 2, "total": 2 }).to_string(),
+        json!({ "stage": "analysing" }).to_string(),
+    ] {
+        let beat = gate.worker("POST", &heartbeat, Some(&lease), &body).await?;
+        assert_eq!(
+            (beat.status, &beat.body),
+            (200, &json!({ "go": true })),
+            "{body}"
+        );
+    }
+    for body in [
+        json!({ "stage": "resolving" }).to_string(),
+        json!({ "stage": "reading", "done": 3, "total": 2 }).to_string(),
+        json!({ "stage": "reading", "path": "src/app.js" }).to_string(),
+    ] {
+        let beat = gate.worker("POST", &heartbeat, Some(&lease), &body).await?;
+        assert_eq!(
+            (beat.status, at(&beat.body, &["code"])),
+            (400, &json!("SCAN_PROGRESS_INVALID")),
+            "{body}"
+        );
+    }
+    let padded = json!({ "stage": "reading", "pad": "x".repeat(2048) }).to_string();
+    assert_eq!(
+        gate.worker("POST", &heartbeat, Some(&lease), &padded)
+            .await?
+            .status,
+        413,
+        "a heartbeat's body is bounded"
+    );
+    assert_eq!(
+        gate.worker("POST", &heartbeat, Some(&wrong_lease), "")
+            .await?
+            .status,
+        409,
+        "and held to its lease"
+    );
+    // What the heartbeats said is kept with the scan, and shown to its owner:
+    // the stage it is at, a new stage without the last one's counts, the
+    // attempt of how many, and when it started and was listed.
+    let running = gate
+        .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))
+        .await?;
+    let field = |key: &str| at(&running.body, &["scan", key]).clone();
+    assert_eq!(
+        (
+            field("state"),
+            field("stage"),
+            field("progress"),
+            field("attempts"),
+            field("maxAttempts"),
+            field("failedStage"),
+            field("retryAt"),
+        ),
+        (
+            json!("running"),
+            json!("analysing"),
+            Value::Null,
+            json!(1),
+            json!(3),
+            Value::Null,
+            Value::Null
+        )
+    );
+    for key in [
+        "startedAt",
+        "listedAt",
+        "stageAt",
+        "lastProgressAt",
+        "observedAt",
+    ] {
+        assert!(field(key).is_string(), "{key} is recorded");
+    }
+    let counted = gate
+        .worker(
+            "POST",
+            &heartbeat,
+            Some(&lease),
+            &json!({ "stage": "scanning", "done": 1, "total": 3 }).to_string(),
+        )
+        .await?;
+    assert_eq!(counted.status, 200);
+    let running = gate
+        .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            at(&running.body, &["scan", "stage"]),
+            at(&running.body, &["scan", "progress"])
+        ),
+        (&json!("scanning"), &json!({ "done": 1, "total": 3 }))
+    );
+
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
@@ -1313,9 +1421,18 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     assert_eq!(
         (
             at(&shown.body, &["scan", "state"]),
-            at(&shown.body, &["scan", "findingCount"])
+            at(&shown.body, &["scan", "findingCount"]),
+            at(&shown.body, &["scan", "stage"]),
+            at(&shown.body, &["scan", "progress"]),
+            at(&shown.body, &["scan", "failedStage"]),
         ),
-        (&json!("succeeded"), &json!(1))
+        (
+            &json!("succeeded"),
+            &json!(1),
+            &json!("finished"),
+            &Value::Null,
+            &Value::Null
+        )
     );
     assert_eq!(
         at(&shown.body, &["findings"]).as_array().map(Vec::len),
@@ -1373,6 +1490,80 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         204,
         "nothing left to claim"
     );
+
+    // The activity, a page at a time: each page older than the cursor the
+    // one before gave, every event once, and only what a filter asks for.
+    // A query out of shape is refused, not read past.
+    let everything = gate
+        .plane("GET", "/api/assets/v1/activity", Some(&alice_cookie))
+        .await?;
+    let all_ids = at(&everything.body, &["events"])
+        .as_array()
+        .ok_or("events")?
+        .iter()
+        .map(|event| at(event, &["eventId"]).clone())
+        .collect::<Vec<_>>();
+    assert!(all_ids.len() > 3, "a few events to page through");
+    let mut paged = Vec::new();
+    let mut before: Option<String> = None;
+    loop {
+        let path = before.as_ref().map_or_else(
+            || "/api/assets/v1/activity?limit=2".to_owned(),
+            |cursor| format!("/api/assets/v1/activity?limit=2&before={cursor}"),
+        );
+        let page = gate.plane("GET", &path, Some(&alice_cookie)).await?;
+        assert_eq!(page.status, 200, "{:?}", page.body);
+        let events = at(&page.body, &["events"]).as_array().ok_or("events")?;
+        assert!(events.len() <= 2);
+        paged.extend(events.iter().map(|event| at(event, &["eventId"]).clone()));
+        match at(&page.body, &["nextCursor"]).as_str() {
+            Some(cursor) => before = Some(cursor.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(paged, all_ids, "the pages, in order, are every event once");
+    let scan_only = gate
+        .plane(
+            "GET",
+            &format!("/api/assets/v1/activity?scanId={scan_id}&stage=scan"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    let steps = at(&scan_only.body, &["events"])
+        .as_array()
+        .ok_or("events")?;
+    assert_ne!(steps.len(), 0, "the scan has steps of its own");
+    assert!(
+        steps
+            .iter()
+            .all(|event| at(event, &["scanId"]) == &json!(scan_id)
+                && at(event, &["stage"]) == &json!("scan")
+                && at(event, &["scanStage"]).is_string())
+    );
+    for query in [
+        "limit=0",
+        "limit=201",
+        "limit=two",
+        "before=yesterday",
+        "decision=maybe",
+        "stage=Scan",
+        "assetId=alpha",
+        "limit=2&limit=3",
+        "page=2",
+    ] {
+        let refused = gate
+            .plane(
+                "GET",
+                &format!("/api/assets/v1/activity?{query}"),
+                Some(&alice_cookie),
+            )
+            .await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (400, &json!("ACTIVITY_REQUEST_INVALID")),
+            "{query}"
+        );
+    }
 
     // A scan whose connection ends mid-way is fenced: no more source, no publication.
     let second = http(

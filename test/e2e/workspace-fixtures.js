@@ -121,18 +121,7 @@ const FINDINGS = [
   }
 ].map(one => ({ ...one, engineVersion: '3.0.0', ruleset: RULESET }));
 
-const STANDING = {
-  tracked: FINDINGS,
-  resolved: [
-    { findingId: 'f-cors', ruleId: 'uranus.access.cors-any', severity: 'serious', title: 'Any origin may read responses', path: 'src/app.ts',
-      assetId: id(1), fullName: `${OWNER}/payments-api`, lastSeen: '2026-12-18T16:06:02Z', latestComplete: true },
-    { findingId: 'f-token-site', ruleId: 'uranus.secrets.api-token', severity: 'serious', title: 'API token in a config file', path: 'config/site.json',
-      assetId: id(2), fullName: `${OWNER}/website`, lastSeen: '2026-12-17T10:00:00Z', latestComplete: false }
-  ],
-  assetsScanned: 2, trackedTruncated: false, resolvedTruncated: false
-};
-
-const EMPTY_STANDING = { tracked: [], resolved: [], assetsScanned: 0, trackedTruncated: false, resolvedTruncated: false };
+const EMPTY_STANDING = { tracked: [], resolved: [], assetsScanned: 0, trackedTruncated: false, resolvedTruncated: false, assets: [], assetsTruncated: false };
 
 const strip = finding => ({ findingId: finding.findingId, ruleId: finding.ruleId, category: finding.category, severity: finding.severity, verdict: finding.verdict,
   title: finding.title, why: finding.why, fix: finding.fix, path: finding.path, line: finding.line, evidence: finding.evidence ?? undefined });
@@ -147,9 +136,42 @@ const DETAILS = {
   [scan(31)]: { scan: SCANS[id(3)][0], findings: [], coverage: null }
 };
 
+/* A scan as the assessment names it (findings.rs ScanRecord), and an asset's latest scan and latest that succeeded with its coverage in brief. */
+const record = one => ({
+  scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
+  rulesetDigest: RULESET, attempts: one.attempts ?? 1, maxAttempts: one.maxAttempts ?? 3, requestedAt: one.requestedAt,
+  startedAt: one.startedAt ?? one.requestedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage ?? null
+});
+const brief = c => ({ complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: null, oversize: c.skipped.oversize ?? 0, unreadable: c.unreadable });
+function assessed(repo) {
+  const scans = SCANS[repo.assetId] ?? [];
+  const succeeded = scans.find(one => one.state === 'succeeded');
+  return {
+    assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected,
+    latestScan: scans[0] ? record(scans[0]) : null,
+    latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage) } : null
+  };
+}
+
+const STANDING = {
+  tracked: FINDINGS,
+  resolved: [
+    { findingId: 'f-cors', ruleId: 'uranus.access.cors-any', severity: 'serious', title: 'Any origin may read responses', path: 'src/app.ts',
+      assetId: id(1), fullName: `${OWNER}/payments-api`, lastSeen: '2026-12-18T16:06:02Z', latestComplete: true },
+    { findingId: 'f-token-site', ruleId: 'uranus.secrets.api-token', severity: 'serious', title: 'API token in a config file', path: 'config/site.json',
+      assetId: id(2), fullName: `${OWNER}/website`, lastSeen: '2026-12-17T10:00:00Z', latestComplete: false }
+  ],
+  assetsScanned: 2, trackedTruncated: false, resolvedTruncated: false,
+  assets: REPOSITORIES.filter(repo => repo.selected || SCANS[repo.assetId]).map(assessed), assetsTruncated: false
+};
+
 const at = minutes => new Date(Date.UTC(2026, 11, 20, 9, 45) - minutes * 60000).toISOString().replace('.000Z', 'Z');
-const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null) =>
-  ({ at: at(minutes), stage, decision, reason, actor, assetId: repo ? repo.assetId : null, fullName: repo ? repo.fullName : null, scanId });
+/* An audit record; its id from its minute, so each is its own and the same on every read. A scan's own step says where the scan was. */
+const SCAN_STAGE_OF = { tree_listed: 'listing', published: 'publishing', source_unavailable: 'reading' };
+const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null) => ({
+  at: at(minutes), stage, decision, reason, actor, assetId: repo ? repo.assetId : null, fullName: repo ? repo.fullName : null, scanId,
+  eventId: `e0a1b2c3-0000-4000-8000-${String(minutes).padStart(12, '0')}`, scanStage: stage === 'scan' ? SCAN_STAGE_OF[reason] ?? null : null
+});
 const [payments, website, mobile] = REPOSITORIES;
 const ACTIVITY = {
   events: [
@@ -168,7 +190,8 @@ const ACTIVITY = {
     event(90, 'verify', 'allow', 'verified', 'you'),
     event(95, 'connect', 'allow', 'verified', 'you')
   ],
-  truncated: false
+  truncated: false,
+  nextCursor: null
 };
 
 /* The features the hosted deployment serves in account mode (apps/api/src/composition/session-routes.ts). */

@@ -14,7 +14,7 @@
  * Each process is given only what it needs. The plane gets the GitHub App's
  * secrets and its two database roles; the server gets everything else but
  * those; the worker gets the broker's address and its secret, and nothing
- * more. Secrets are passed as files, never as values.
+ * more, and a bounded heap. Secrets are passed as files, never as values.
  *
  * Connected assets need the GitHub App: the plane refuses to start with the
  * asset store's role and no App. Until the deployment names that role
@@ -67,6 +67,20 @@ function planeEnvironment(env) {
 /* Whether the deployment connects assets: it names the asset store's role, which the plane accepts only with the GitHub App. */
 function connectsAssets(env) {
   return Boolean(env.NV_NATIVE_ASSETS_DATABASE_URL);
+}
+
+/* What the worker is given: its name and NODE_ENV from the host's environment, the broker's loopback address and its secret's file. */
+function workerEnvironment(env, plane, secretFile) {
+  return { ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: secretFile };
+}
+
+/*
+ * The worker's own heap, bounded: a scan of d7191f85 (600 files, 6 MB) peaks at 22 MiB of heap on the worker's
+ * main thread. The analysis runs on a thread the worker sizes to its own budget (scan-worker.ts, sizeAnalysisThreads).
+ */
+const WORKER_HEAP_MB = 128;
+function workerArguments(root = ROOT) {
+  return [`--max-old-space-size=${WORKER_HEAP_MB}`, path.join(root, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')];
 }
 
 /* What the server is given: everything but the plane's and the host's own, and the plane's address only where assets are connected. */
@@ -190,9 +204,7 @@ async function main(env = process.env) {
   await listening(Number(port), serverProcess, 'the server');
 
   if (assets) {
-    const workerProcess = start('worker', process.execPath, [path.join(ROOT, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')], {
-      ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: workerSecret
-    });
+    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret));
     watch('worker', workerProcess);
   }
   log('host-ready', { port: Number(port), plane: planePort, assets });
@@ -217,4 +229,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment };
+module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, WORKER_HEAP_MB };

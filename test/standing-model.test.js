@@ -34,7 +34,7 @@ const finding = (overrides = {}) => ({
   disposition: null,
   ...overrides
 });
-const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false) => ({ tracked, resolved, assetsScanned, trackedTruncated: truncated, resolvedTruncated: false });
+const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, assets = []) => ({ tracked, resolved, assetsScanned, trackedTruncated: truncated, resolvedTruncated: false, assets, assetsTruncated: false });
 
 /* ---- Reading ------------------------------------------------------------------------- */
 {
@@ -175,6 +175,95 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false) =>
   assert.equal(model.readStanding(answer([finding()], [], 1, true)).trackedTruncated, true);
   const { trackedTruncated, ...flagless } = answer([finding()]);
   assert.equal(model.readStanding(flagless), null, 'an answer that does not say whether it was cut is refused');
+}
+
+/*
+ * ---- Each asset's standing, and what the posture may say (the assessment in the findings answer) ----------------
+ * Failed, cancelled, stopped, partial, zero findings and findings are told apart from the latest scan and the latest
+ * result; a repository no longer selected or listed is reported, not counted; "Nothing is open" is said only when every
+ * counted repository's latest result read it in full, and incomplete coverage is never called clean.
+ */
+{
+  const NOW = new Date('2026-12-20T12:00:00Z');
+  const record = (over = {}) => ({
+    scanId: 'scan-1', state: 'succeeded', reason: 'published', commit: 'c'.repeat(40), engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
+    rulesetDigest: RULESET, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
+    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, ...over
+  });
+  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, ...over });
+  const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
+  const asset = (name, over = {}) => ({
+    assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, latestScan: null, latestSucceeded: null, ...over
+  });
+  const done = (findingCount, coverage = {}) => ({ latestScan: record({ findingCount }), latestSucceeded: succeeded({ findingCount }, coverage) });
+  const assets = [
+    asset('never'),
+    asset('running', { latestScan: record({ state: 'running', reason: 'running', finishedAt: null, findingCount: null }) }),
+    asset('failed', { latestScan: record({ state: 'failed', reason: 'attempts_spent', attempts: 3, findingCount: null, failedStage: 'analysing' }) }),
+    asset('cancelled', { latestScan: record({ state: 'cancelled', reason: 'cancelled', startedAt: null, attempts: 0, findingCount: null, failedStage: 'queued' }) }),
+    asset('fenced', { latestScan: record({ state: 'fenced', reason: 'proof_stale', findingCount: null, failedStage: 'reading' }) }),
+    asset('partial', done(0, { complete: false, read: 19, oversize: 1, limits: ['skipped_oversize', 'dependency_advisories_not_checked'] })),
+    asset('clean', done(0)),
+    asset('found', done(2)),
+    asset('gone', { ...done(0), selected: false })
+  ];
+  const standing = model.readStanding(answer([], [], 4, false, assets));
+  assert.ok(standing, 'an answer with its assessment is read');
+  const statusOf = name => model.assetStanding(standing.assets.find(one => one.fullName === `acme/${name}`), NOW);
+  assert.deepEqual(['never', 'running', 'failed', 'cancelled', 'fenced', 'partial', 'clean', 'found', 'gone'].map(name => statusOf(name).status),
+    ['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings', 'zero_findings']);
+  assert.equal(statusOf('partial').status, 'partial', 'no findings over incomplete coverage is partial, not clean');
+  assert.equal(model.assetStanding(asset('lied', done(0, { complete: true, read: 19 })), NOW).status, 'partial', 'complete is held to its own numbers');
+  assert.equal(model.assetStanding(asset('partly-found', done(3, { complete: false, read: 10 })), NOW).status, 'partial', 'findings over partial coverage: still partial');
+  assert.deepEqual(statusOf('gone'), { asset: standing.assets.at(-1), status: 'zero_findings', counted: false, stale: true, staleReasons: ['not_selected'] });
+  const olderResult = asset('retried', { latestScan: record({ scanId: 'scan-2', state: 'failed', reason: 'engine_error', findingCount: null }), latestSucceeded: succeeded({ findingCount: 1 }) });
+  assert.deepEqual(model.assetStanding(olderResult, NOW).staleReasons, ['newer_scan_unsuccessful'], 'a failed newer scan leaves the older result, marked stale');
+  assert.equal(model.assetStanding(olderResult, NOW).status, 'failed', 'and the status is the latest scan\'s');
+  const aged = asset('aged', done(0));
+  assert.deepEqual(model.assetStanding(aged, new Date('2027-02-20T00:00:00Z')).staleReasons, ['aged']);
+  assert.equal(model.assetStanding(aged, NOW).stale, false);
+  assert.deepEqual(model.assetStanding(asset('removed', { ...done(0), presence: 'removed' }), NOW).staleReasons, ['removed']);
+
+  const assessment = model.assess(standing, NOW);
+  assert.deepEqual(assessment, {
+    counted: 8, withResult: 3, complete: 2, notCounted: 1, truncated: false,
+    byStatus: { not_scanned: 1, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 }
+  });
+  assert.match(model.nothingOpenText(assessment), /^No open findings in what was read, but 6 of 8 repositories have no scan that read it in full, so this is not a clean result\.$/);
+  assert.ok(!/Nothing is open/.test(model.nothingOpenText(assessment)), 'incomplete coverage is never called clean');
+  assert.match(model.coverageCaveat(assessment), /6 of 8 repositories have no scan that read it in full \(1 not scanned, 1 scan in progress, 1 last scan failed, 1 last scan cancelled, 1 last scan stopped, 1 partly read\)/);
+
+  /* The owner's website case: one repository, a result that skipped one oversize file. Not clean. */
+  const website = model.assess(model.readStanding(answer([], [], 1, false, [asset('website', done(0, { complete: false, read: 19, oversize: 1 }))])), NOW);
+  assert.equal(model.nothingOpenText(website), 'No open findings in what was read, but 1 of 1 repository has no scan that read it in full, so this is not a clean result.');
+  /* Every counted repository read in full: then, and only then, nothing is open. A repository not counted does not spoil it. */
+  const whole = model.assess(model.readStanding(answer([], [], 2, false, [asset('clean', done(0)), asset('gone', { ...done(0), selected: false })])), NOW);
+  assert.equal(model.nothingOpenText(whole), 'Nothing is open in 1 repository scanned, each read in full.');
+  assert.equal(model.coverageCaveat(whole), null);
+  const cut = model.assess({ ...model.readStanding(answer([], [], 1, false, [asset('clean', done(0))])), assetsTruncated: true }, NOW);
+  assert.ok(!/Nothing is open/.test(model.nothingOpenText(cut)), 'an assessment cut short is not all of them');
+  /* No result anywhere: what happened instead. */
+  const tried = model.assess(model.readStanding(answer([], [], 0, false, [assets[2], assets[1]])), NOW);
+  assert.equal(model.noResultText(tried), 'No scan has finished with a result yet: 1 scan in progress, 1 last scan failed. That is not a clean result.');
+  assert.equal(model.noResultText(model.assess(model.readStanding(answer([], [], 0)), NOW)),
+    'No repository has been scanned yet, so there is no posture to show. That is not a clean result.');
+
+  /* Counted now: a deselected repository's findings leave the numbers, and the scanned count with them. */
+  const mixed = model.readStanding(answer([finding(), finding({ assetId: 'asset-gone', fullName: 'acme/gone', findingId: 'f2' })], [], 2, false,
+    [asset('one', { ...done(1), assetId: 'asset-1', fullName: 'acme/api' }), asset('gone', { ...done(1), selected: false })]));
+  const current = model.currentStanding(mixed);
+  assert.deepEqual(current.tracked.map(one => one.assetId), [finding().assetId]);
+  assert.equal(current.assetsScanned, 1);
+  assert.equal(model.currentStanding(model.readStanding(answer([finding()]))).tracked.length, 1, 'nothing to leave out, nothing left out');
+
+  /* Read only as the service writes it. */
+  for (const bad of [
+    { ...answer([]), assets: undefined }, { ...answer([]), assetsTruncated: 'no' }, answer([], [], 1, false, [asset('x', { selected: 'yes' })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'maybe' }) })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record(), latestSucceeded: record() })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ failedStage: 'thinking' }) })]),
+    answer([], [], 1, false, [asset('x', done(0, { eligible: -1 }))])
+  ]) assert.equal(model.readStanding(bad), null, `${JSON.stringify(bad).slice(0, 120)} is refused`);
 }
 
 console.log('standing model tests passed');

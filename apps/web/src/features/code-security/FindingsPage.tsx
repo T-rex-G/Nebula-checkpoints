@@ -24,14 +24,21 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, toSarif, trendLabel
+  toEvidenceJson, toSarif, trendLabel, assess, coverageCaveat, currentStanding, noResultText, nothingOpenText
 } from './standing-model.ts';
-import type { Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
+import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
 
-/* The standing, read when the page opens and again after a decision; what is shown stays until the next answer replaces it. */
+/*
+ * The standing, read when the page opens and again after a decision; what is shown stays until the next answer replaces
+ * it. Counted as it stands now: a repository no longer selected or listed is left out of the numbers and the list.
+ */
+const readCurrent = (body: unknown): Standing | null => {
+  const read = readStanding(body);
+  return read ? currentStanding(read) : null;
+};
 function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonly reload: () => void } {
   const [standing, setStanding] = useState<Loaded<Standing>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -39,7 +46,7 @@ function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonl
     let live = true;
     void (async () => {
       const answer = await send('GET', findingsPath());
-      if (live) setStanding(loaded(answer, readStanding, UNREADABLE));
+      if (live) setStanding(loaded(answer, readCurrent, UNREADABLE));
     })();
     return () => { live = false; };
   }, [send, attempt]);
@@ -103,10 +110,10 @@ function Exports({ standing, findings, label }: { readonly standing: Standing; r
  * text equivalent. Every severity is in the legend, a count of none receding; the bar has a part only for a
  * severity that has some, each as wide as its share and no wider.
  */
-function SeveritySplit({ summary, assets }: { readonly summary: Summary; readonly assets: string }): ReactElement {
+function SeveritySplit({ summary, assessment }: { readonly summary: Summary; readonly assessment: Assessment }): ReactElement {
   const caption = useId();
   const parts = severitySplit(summary);
-  if (!parts) return <p className="ws-text ws-muted">Nothing is open in {assets} scanned.</p>;
+  if (!parts) return <p className="ws-text ws-muted">{nothingOpenText(assessment)}</p>;
   return (
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>Open findings by severity</p>
@@ -147,8 +154,10 @@ function NewSince({ summary, comparable }: { readonly summary: Summary; readonly
  * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
  */
 export function Posture({ standing }: { readonly standing: Standing }): ReactElement {
-  if (standing.assetsScanned === 0) return <p className="ws-text">No repository has been scanned yet, so there is no posture to show. That is not a clean result.</p>;
+  const assessment = assess(standing, new Date());
+  if (standing.assetsScanned === 0) return <p className="ws-text">{noResultText(assessment)}</p>;
   const summary = summarise(standing);
+  const caveat = coverageCaveat(assessment);
   const assets = `${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`;
   /* Out of the findings the service returned: the callout under the tiles says when that is not all of them, on every page that shows them. */
   const tracked = `of ${standing.tracked.length} tracked`;
@@ -163,7 +172,13 @@ export function Posture({ standing }: { readonly standing: Standing }): ReactEle
         <Stat label="False positive" detail={tracked}>{summary.falsePositive}</Stat>
         <Stat label="No longer found" detail={notSeen}>{summary.resolved}</Stat>
       </dl>
-      <SeveritySplit summary={summary} assets={assets} />
+      <SeveritySplit summary={summary} assessment={assessment} />
+      {caveat && summary.open > 0 ? <p className="ws-text ws-muted">{caveat}</p> : null}
+      {assessment.notCounted > 0 ? (
+        <p className="ws-text ws-muted">
+          {assessment.notCounted} {assessment.notCounted === 1 ? 'repository is' : 'repositories are'} not counted: no longer selected or no longer listed. Their earlier findings are kept, not counted here.
+        </p>
+      ) : null}
       {standing.trackedTruncated || standing.resolvedTruncated ? (
         <Callout tone="serious">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</Callout>
       ) : null}
@@ -461,7 +476,7 @@ function ScopeSummary({ standing, scope }: { readonly standing: Standing; readon
         <Stat label="Accepted risk" detail={held}>{summary.accepted}</Stat>
         <Stat label="False positive" detail={held}>{summary.falsePositive}</Stat>
       </dl>
-      <SeveritySplit summary={summary} assets={`the ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`} />
+      <SeveritySplit summary={summary} assessment={assess(standing, new Date())} />
     </>
   );
 }
@@ -508,8 +523,8 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   if (value.assetsScanned === 0) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsNoScanTitle">
-        <h2 className="ws-card-title" id="wsNoScanTitle">No repository has been scanned</h2>
-        <p className="ws-text">Findings appear here once a scan of a selected repository finishes. Nothing has been checked yet, which is not the same as a clean result.</p>
+        <h2 className="ws-card-title" id="wsNoScanTitle">No repository has a finished scan</h2>
+        <p className="ws-text">{noResultText(assess(value, new Date()))} Findings appear here once a scan of a selected repository finishes with a result.</p>
         <div className="ws-actions">{link('/workspace/security/code', 'Go to Code review')}</div>
       </section>
     );
@@ -522,7 +537,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
       <section className="ws-card" aria-labelledby="wsPostureTitle">
         <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
         {scope ? <ScopeSummary standing={value} scope={scope} /> : <Posture standing={value} />}
-        {scope ? null : <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>}
+        {scope ? null : <p className="ws-text ws-muted">Each repository counts at its latest scan that finished with a result; a newer scan that failed or was stopped does not replace it. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>}
       </section>
       <div className="ws-investigate" data-open={current ? 'true' : 'false'}>
         <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">

@@ -6,7 +6,8 @@
  * slice (native/slice/vertical-slice.cjs) runs the whole stack through it.
  */
 const assert = require('node:assert/strict');
-const { main, PLANE_ONLY, planeEnvironment, serverEnvironment } = require('../scripts/genesis-host.js');
+const path = require('node:path');
+const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -34,6 +35,34 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
   const connected = serverEnvironment({ ...base, NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1' }, plane);
   assert.deepEqual(Object.keys(connected).sort(), ['DATABASE_URL', 'NODE_ENV', 'NV_NATIVE_ASSETS_URL']);
   assert.equal(connected.NV_NATIVE_ASSETS_URL, plane);
+}
+
+/*
+ * The worker is given its name, NODE_ENV, the broker's loopback address and its secret's file, and nothing else: no
+ * database, no session secret, none of the plane's, the GitHub App's or the snapshot store's, none of the host's own.
+ */
+{
+  const plane = 'http://127.0.0.1:7810';
+  const everything = {
+    PATH: '/usr/bin', HOME: '/home/node', NODE_ENV: 'production', NV_SCAN_WORKER_NAME: 'worker-1', PORT: '10000',
+    DATABASE_URL: 'postgresql://r', SESSION_SECRET: 's', NV_CLERK_ISSUER: 'https://clerk.example', NODE_OPTIONS: '--max-old-space-size=4096',
+    NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_NATIVE_PUSH_MAX_MB: '25',
+    NV_GITHUB_APP_ID: '1', NV_GITHUB_PRIVATE_KEY_FILE: '/run/secrets/key', NV_GITHUB_WEBHOOK_SECRET_FILE: '/run/secrets/hook',
+    NV_SNAPSHOT_BUCKET: 'b', NV_SNAPSHOT_ACCESS_KEY: 'k', NV_PUBLIC_ORIGIN: 'https://nebula.example', NV_SCAN_RULESET_DIGEST: 'd'.repeat(64),
+    NV_SCAN_BROKER_URL: 'http://127.0.0.1:1', NV_SCAN_WORKER_SECRET_FILE: '/elsewhere', NV_HOST_MEASURE_MS: '1000', NV_HOST_PLANE_BINARY: '/bin/plane'
+  };
+  const given = workerEnvironment(everything, plane, '/tmp/nv-host-x/worker-secret');
+  assert.deepEqual(Object.keys(given).sort(), ['HOME', 'NODE_ENV', 'NV_SCAN_BROKER_URL', 'NV_SCAN_WORKER_NAME', 'NV_SCAN_WORKER_SECRET_FILE', 'PATH']);
+  assert.equal(given.NV_SCAN_BROKER_URL, plane, 'the broker is the plane on loopback, whatever the host was given');
+  assert.equal(given.NV_SCAN_WORKER_SECRET_FILE, '/tmp/nv-host-x/worker-secret', 'and the secret is the host\'s file');
+  for (const name of Object.keys(given)) {
+    assert(!/^(DATABASE_URL|SESSION_SECRET|NODE_OPTIONS|NV_NATIVE_|NV_GITHUB_|NV_SNAPSHOT_|NV_HOST_|NV_CLERK_)/.test(name), `${name} never reaches the worker`);
+  }
+  /* A bounded heap for the worker, the scan worker as written as its program. */
+  const [heap, program] = workerArguments();
+  assert.equal(heap, `--max-old-space-size=${WORKER_HEAP_MB}`);
+  assert.equal(WORKER_HEAP_MB, 128);
+  assert.equal(path.relative(path.resolve(__dirname, '..'), program), path.join('apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts'));
 }
 
 (async () => {

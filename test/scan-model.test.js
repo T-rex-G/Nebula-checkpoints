@@ -25,7 +25,9 @@ const {
 const COMMIT = '3f786850e387550fdab836ed7e6dc881de23001b';
 const scan = (over = {}) => ({
   scanId: 's1', assetId: 'a1', fullName: 'acme/api', commit: COMMIT, state: 'succeeded', reason: null,
-  requestedAt: '2026-12-15T09:00:00.000Z', finishedAt: '2026-12-15T09:01:00.000Z', findingCount: 0, ...over
+  requestedAt: '2026-12-15T09:00:00.000Z', startedAt: '2026-12-15T09:00:05.000Z', listedAt: '2026-12-15T09:00:06.000Z',
+  finishedAt: '2026-12-15T09:01:00.000Z', findingCount: 0, attempts: 1, maxAttempts: 3, stage: 'finished', stageAt: '2026-12-15T09:01:00.000Z',
+  progress: null, lastProgressAt: '2026-12-15T09:01:00.000Z', failedStage: null, retryAt: null, observedAt: '2026-12-15T09:02:00.000Z', ...over
 });
 const finding = (over = {}) => ({
   findingId: 'f1', ruleId: 'sql-injection', category: 'code', severity: 'serious', verdict: 'confirmed', title: 'Query built from request input',
@@ -209,18 +211,18 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
 {
   const { scanSteps, STEP_STATES, meterOf, elapsedText } = model;
   for (const state of SCAN_STATES) {
-    const steps = scanSteps(state);
+    const steps = scanSteps(scan({ state }));
     assert.equal(steps.length, 3, `${state} is three steps`);
     assert.ok(steps.every(one => STEP_STATES.includes(one.state) && one.label), `${state}: ${JSON.stringify(steps)}`);
     assert.equal(steps.filter(one => one.state === 'current').length, 1, `${state} is at exactly one step: ${JSON.stringify(steps)}`);
     if (!isActive(state)) assert.deepEqual(steps.at(-1), { label: stateLabel(state), state: 'current' }, `an ended scan is at its result, said as its state: ${state}`);
   }
-  assert.deepEqual(scanSteps('queued').map(one => one.state), ['current', 'next', 'next']);
-  assert.deepEqual(scanSteps('running').map(one => one.state), ['done', 'current', 'next']);
-  assert.deepEqual(scanSteps('succeeded').map(one => `${one.label}:${one.state}`), ['Queued:done', 'Running:done', 'Finished:current']);
-  assert.ok(!scanSteps('succeeded').some(one => one.state === 'unrecorded'), 'a scan that finished ran');
+  assert.deepEqual(scanSteps(scan({ state: 'queued', startedAt: null })).map(one => one.state), ['current', 'next', 'next']);
+  assert.deepEqual(scanSteps(scan({ state: 'running' })).map(one => one.state), ['done', 'current', 'next']);
+  assert.deepEqual(scanSteps(scan()).map(one => `${one.label}:${one.state}`), ['Queued:done', 'Running:done', 'Finished:current']);
   for (const state of ['failed', 'cancelled', 'fenced']) {
-    assert.deepEqual(scanSteps(state)[1], { label: 'Running', state: 'unrecorded' }, `whether a ${state} scan ran is not recorded, so it is not said to have run`);
+    assert.deepEqual(scanSteps(scan({ state }))[1], { label: 'Running', state: 'done' }, `a ${state} scan that a worker took ran: its start is recorded`);
+    assert.deepEqual(scanSteps(scan({ state, startedAt: null }))[1], { label: 'Running', state: 'skipped' }, `a ${state} scan with no start never ran, and is not said to have`);
   }
 
   assert.equal(meterOf(0, 0), null, 'no whole, no meter');
@@ -243,6 +245,48 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(elapsedText(at, later(7_500_000)), '2 h 5 min');
   assert.equal(elapsedText(at, later(7_200_000)), '2 h');
   assert.equal(elapsedText(scan().requestedAt, scan().finishedAt), '1 min');
+}
+
+
+/*
+ * Where a scan is, attempt n of m, and what to do about one that did not succeed (migration 043): the stage and the
+ * worker's own count, never a percentage; a scan that never started is said so; the recovery fits why it ended.
+ */
+{
+  const { stageText, attemptText, retryText, stoppedText, recoveryText, queuedFor, ranFor, stageLabel, SCAN_STAGES } = model;
+  const running = over => scan({ state: 'running', finishedAt: null, findingCount: null, stage: 'reading', progress: { done: 120, total: 600 }, ...over });
+  assert.equal(stageText(running()), 'Reading files: 120 of 600.');
+  assert.equal(stageText(running({ stage: 'analysing', progress: null })), 'Analysing the code.');
+  assert.ok(!/%/.test(stageText(running())), 'no percentage');
+  assert.equal(stageText(scan()), null, 'a finished scan is at its result, not a stage');
+  assert.equal(attemptText(running({ attempts: 2 })), 'Attempt 2 of 3');
+  assert.equal(attemptText(scan({ state: 'queued', attempts: 0 })), null, 'no attempt before a worker takes it');
+  assert.equal(attemptText(scan({ attempts: null, maxAttempts: null })), null, 'nothing said when the service says nothing');
+  assert.equal(retryText(running()), null, 'a running scan answering is not waiting to retry');
+  assert.equal(retryText(running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing' })),
+    'The last attempt stopped answering while analysing the code. It will be tried again if attempts remain.');
+  const failed = over => scan({ state: 'failed', reason: 'attempts_spent', attempts: 3, failedStage: 'analysing', ...over });
+  assert.equal(stoppedText(failed()), 'It stopped while analysing the code.');
+  assert.equal(stoppedText(scan({ state: 'cancelled', reason: 'cancelled', startedAt: null, attempts: 0, failedStage: 'queued' })), 'It never started running.');
+  assert.equal(stoppedText(scan()), null, 'a scan that succeeded did not stop');
+  assert.match(recoveryText(failed()), /^Scan again\. If it stops at the same stage again/);
+  assert.match(recoveryText(failed({ reason: 'source_unavailable' })), /Integrations/);
+  assert.match(recoveryText(scan({ state: 'fenced', reason: 'proof_stale' })), /still selected/);
+  assert.equal(recoveryText(failed({ reason: 'something_new' })), 'Scan again to get a result.', 'a reason with no words here still says what to do');
+  assert.equal(recoveryText(scan()), null);
+  assert.equal(recoveryText(running()), null);
+  assert.equal(queuedFor(scan()), '5 s');
+  assert.equal(ranFor(scan()), '55 s', 'from the start to the finish');
+  assert.equal(ranFor(running({ observedAt: '2026-12-15T09:02:05.000Z' })), '2 min', 'a scan still going, to the service\'s clock');
+  assert.equal(queuedFor(scan({ state: 'queued', startedAt: null })), null);
+  for (const stage of SCAN_STAGES) assert.ok(stageLabel(stage), `${stage} has words`);
+
+  /* Read only as the service writes it: an unknown stage, counts out of order or an attempt that is not a count refuse the scan. */
+  for (const bad of [{ stage: 'thinking' }, { failedStage: 'Reading' }, { progress: { done: 3, total: 2 } }, { progress: { done: 1 } }, { attempts: -1 }, { startedAt: 5 }]) {
+    assert.equal(readScans({ scans: [scan(bad)] }), null, `${JSON.stringify(bad)} is not a scan`);
+  }
+  const { stage, progress, ...older } = running();
+  assert.deepEqual(readScans({ scans: [older] })[0].stage, null, 'a service that does not say the stage: none, not a guess');
 }
 
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

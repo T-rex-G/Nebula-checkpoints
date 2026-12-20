@@ -455,6 +455,19 @@ export interface RunLog {
 }
 const printLog = (line: RunLog): void => { console.log(JSON.stringify(line)); };
 
+/*
+ * How long this attempt may take: what the claim says is left of the scan's time, which every attempt shares from the
+ * first one's start (the plane holds the budget to that clock), or, from a broker that does not say, the budget's
+ * seconds, or the default. A scan whose time is spent has none: the attempt ends at once as over budget.
+ */
+const DEFAULT_SCAN_SECONDS = 600;
+export function deadlineSeconds(claim: Readonly<Record<string, unknown>>): number {
+  const remaining = claim.remainingSeconds;
+  if (typeof remaining === 'number' && Number.isSafeInteger(remaining) && remaining >= 0) return remaining;
+  const budgeted = isObject(claim.budget) ? Number(claim.budget.seconds) : Number.NaN;
+  return budgeted > 0 ? budgeted : DEFAULT_SCAN_SECONDS;
+}
+
 /* Why a scan that failed on this side is ended: out of time, the source, or the engine. */
 function endingOf(aborted: boolean, code: unknown): string {
   if (aborted) return 'budget_exceeded';
@@ -481,7 +494,7 @@ export async function runOnce(deps: {
   const lease = String(claimed.body.leaseToken);
   const commit = String(claimed.body.commit);
   const budget = isObject(claimed.body.budget) ? claimed.body.budget : {};
-  const seconds = Number(budget.seconds) > 0 ? Number(budget.seconds) : 600;
+  const seconds = deadlineSeconds(claimed.body);
   const stop = new AbortController();
   const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null; over: boolean } = { halted: null, code: null, progress: null, over: false };
   const log = deps.log || printLog;

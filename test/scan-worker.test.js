@@ -13,7 +13,7 @@ const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus
 const { analyse } = require('../apps/api/src/modules/uranus/application/audit-engine.ts');
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
-  boundPublication, coverageOf, createBroker, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
+  boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 
@@ -357,6 +357,31 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       const text = JSON.stringify(body);
       assert(!text.includes(secret) && !text.includes(secret.slice(-16)), 'the value is nowhere in the publication');
     }
+  }
+
+  /*
+   * ---- The attempt's deadline is what is left of the scan's time ---------------------------------------
+   * The plane counts a scan's time from its first attempt's start, so a retry has only what is left: the claim
+   * says how much (remainingSeconds). A scan whose time is spent ends at once as over budget, publishing nothing;
+   * a broker that does not say gives the budget's seconds.
+   */
+  {
+    assert.equal(deadlineSeconds({ remainingSeconds: 12, budget: { seconds: 600 } }), 12, 'the time left, not the whole budget');
+    assert.equal(deadlineSeconds({ remainingSeconds: 0, budget: { seconds: 600 } }), 0);
+    assert.equal(deadlineSeconds({ budget: { seconds: 60 } }), 60, 'a broker that does not say: the budget');
+    assert.equal(deadlineSeconds({ remainingSeconds: -1, budget: {} }), 600, 'nothing usable: the default');
+    assert.equal(deadlineSeconds({ remainingSeconds: '30', budget: { seconds: 90 } }), 90, 'only a whole number counts');
+    const plain = broker();
+    const spent = {
+      calls: plain.calls,
+      async call(method, path, lease, body) {
+        const answer = await plain.call(method, path, lease, body);
+        return path.endsWith('/claim') ? { ...answer, body: { ...answer.body, remainingSeconds: 0 } } : answer;
+      }
+    };
+    assert.equal(await runOnce({ broker: spent, worker: 'test-worker', log: () => {} }), 'failed');
+    assert(!plain.calls.some(call => call.path.endsWith('/publish')), 'nothing published');
+    assert.deepEqual(plain.calls.find(call => call.path.endsWith('/end')).body, { reason: 'budget_exceeded' }, 'ended as over its time');
   }
 
   console.log('scan worker tests passed');

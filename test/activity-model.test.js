@@ -9,15 +9,20 @@
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
+  activityPath, withOlder, stageNote, ACTIVITY_STAGES
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
 const SCAN = '0a1b2c3d-0000-4000-8000-000000000002';
+/* Each record its own id, as the plane gives it. */
+let serial = 0;
+const nextId = () => `0a1b2c3d-0000-4000-8000-${String((serial += 1)).padStart(12, '0')}`;
 const event = (overrides = {}) => ({
   at: '2026-12-17T09:30:00Z', stage: 'triage', decision: 'record', reason: 'accepted_risk', actor: 'you',
-  assetId: ASSET, fullName: 'acme/app', scanId: null, ...overrides
+  assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, ...overrides
 });
+const CURSOR = `1766256000123456_${ASSET}`;
 
 /* Reading the plane's answer. */
 {
@@ -25,7 +30,9 @@ const event = (overrides = {}) => ({
   assert.ok(read, 'a well-formed answer is read');
   assert.equal(read.events.length, 2);
   assert.equal(read.events[1].scanId, SCAN);
-  assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false }, 'an empty workspace reads empty');
+  assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false, nextCursor: null }, 'an empty workspace reads empty');
+  assert.equal(readActivity({ events: [event()], truncated: true, nextCursor: CURSOR }).nextCursor, CURSOR, 'where the older page starts');
+  assert.equal(readActivity({ events: [event({ stage: 'scan', scanStage: 'reading' })], truncated: false }).events[0].scanStage, 'reading');
   assert.equal(readActivity({ events: [event({ assetId: null, fullName: null })], truncated: true }).events[0].fullName, null,
     'an event without an asset names no repository');
 }
@@ -43,7 +50,11 @@ for (const [why, body] of [
   ['an asset id that is not a uuid', { events: [event({ assetId: 'abc' })], truncated: false }],
   ['an empty repository name', { events: [event({ fullName: '' })], truncated: false }],
   ['a missing field', { events: [(({ reason, ...rest }) => rest)(event())], truncated: false }],
-  ['more than the plane returns', { events: Array.from({ length: MAX_EVENTS + 1 }, () => event()), truncated: true }]
+  ['more than the plane returns', { events: Array.from({ length: MAX_EVENTS + 1 }, () => event()), truncated: true }],
+  ['no id', { events: [event({ eventId: undefined })], truncated: false }],
+  ['an id that is not a uuid', { events: [event({ eventId: 'e1' })], truncated: false }],
+  ['a scan stage that is not a code', { events: [event({ scanStage: 'Reading!' })], truncated: false }],
+  ['a cursor the plane would not write', { events: [], truncated: true, nextCursor: 'yesterday' }]
 ]) {
   assert.equal(readActivity(body), null, `refused: ${why}`);
 }
@@ -81,19 +92,18 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
   assert.equal(onlyDecision(withKeys(events), 'record').length, counts.record, 'a filter shows as many as its figure says');
 }
 
-/* Keys: alike events are told apart, and a read with newer records above keeps every key the read before gave. */
+/* Keys: each record's own id, so alike events are told apart and a read with newer records above keeps every key the read before gave. */
 {
   const keysOf = events => withKeys(events).map(one => one.key);
   const older = [event({ decision: 'deny', reason: 'not_owner' }), event(), event(), event({ stage: 'scan', actor: 'service', scanId: SCAN, decision: 'allow', reason: 'admitted' })];
   const before = keysOf(older);
   assert.equal(new Set(before).size, before.length, 'two events alike in every field have keys of their own');
-  assert.equal(before[1] === before[2], false);
+  assert.deepEqual(before, older.map(one => one.eventId), 'the key is the record\'s own id');
   const newer = [event({ at: '2026-12-17T09:31:00Z', reason: 'open' }), event(), ...older];
   const after = keysOf(newer);
   assert.deepEqual(after.slice(2), before, 'the records already read keep their keys when newer ones arrive above them');
   assert.equal(new Set(after).size, after.length);
   assert.deepEqual(withKeys(older).map(({ key, ...rest }) => rest), older, 'a keyed event is the event, with its key beside it');
-  assert.equal(after[1].endsWith('#2'), true, 'a third event alike to two read before is numbered after them');
 
   /* Arrivals: none on the first read; on a read again, only what the read before did not hold. */
   assert.equal(arrivals(null, after).size, 0, 'the first read has nothing to be new against');
@@ -113,5 +123,31 @@ assert.equal(shownText(12, 12, false), 'Every record shown.');
 assert.equal(shownText(MAX_EVENTS, MAX_EVENTS, true), `All ${MAX_EVENTS} records read are shown.`, 'a cut-short answer is not every record');
 assert.equal(shownText(3, 12, false), '3 of 12 shown.');
 assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
+
+/* Pages and filters: asked of the plane in a fixed order, older pages added below, each record once. */
+{
+  assert.equal(activityPath(), '/api/assets/v1/activity');
+  assert.equal(activityPath({ stage: 'scan', decision: null, assetId: ASSET, scanId: SCAN, before: CURSOR }),
+    `/api/assets/v1/activity?before=${CURSOR}&stage=scan&assetId=${ASSET}&scanId=${SCAN}`);
+  assert.equal(activityPath({ decision: 'deny' }), '/api/assets/v1/activity?decision=deny');
+  const first = readActivity({ events: [event(), event()], truncated: true, nextCursor: CURSOR });
+  const overlap = first.events[1];
+  const second = readActivity({ events: [overlap, event()], truncated: false, nextCursor: null });
+  const both = withOlder(first, second);
+  assert.deepEqual(both.events.map(one => one.eventId), [first.events[0].eventId, overlap.eventId, second.events[1].eventId], 'each record once, older below');
+  assert.deepEqual([both.truncated, both.nextCursor], [false, null], 'the older page says what remains');
+  assert.ok(ACTIVITY_STAGES.includes('scan') && ACTIVITY_STAGES.includes('cancel'));
+  assert.equal(stageLabel('cancel'), 'Scan cancellation');
+}
+
+/* Where a scan stood, said only where it stopped or was refused. */
+{
+  assert.equal(stageNote(event({ stage: 'scan', reason: 'lease_lapsed', scanStage: 'analysing' })), 'at analysing the code');
+  assert.equal(stageNote(event({ stage: 'scan', decision: 'deny', reason: 'proof_stale', scanStage: 'reading' })), 'at reading files');
+  assert.equal(stageNote(event({ stage: 'scan', reason: 'tree_listed', scanStage: 'listing' })), null, 'a step that went on is not a stop');
+  assert.equal(stageNote(event({ stage: 'scan', reason: 'lease_lapsed', scanStage: 'pondering' })), null, 'a stage with no words here is not said');
+  assert.equal(reasonLabel('attempts_spent'), 'no attempts left');
+  assert.equal(reasonLabel('provider_unavailable'), 'GitHub could not be asked');
+}
 
 console.log('activity model tests passed');

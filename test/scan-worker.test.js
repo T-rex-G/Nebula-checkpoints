@@ -288,6 +288,30 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert(leased.steps.some(step => step.target.endsWith('/publish')), 'the publication landed inside the lease');
     assert.deepEqual(logged.map(line => [line.event, line.outcome]), [['scan-worker-finished', 'published']]);
   }
+  /* A stop while the thread works terminates it: the run ends at the next renewal, not when the analysis would have. */
+  {
+    const exited = [];
+    const thread = path.join(__dirname, 'helpers', 'busy-audit-thread.js');
+    class BusyThread extends Worker {
+      constructor(file, options) {
+        super(thread, { ...options, argv: [file, String(BUSY_MS)] });
+        this.once('exit', () => exited.push(Date.now()));
+      }
+    }
+    const leased = leasedBroker();
+    const stopping = {
+      async call(method, target, lease, body) {
+        if (target.endsWith('/heartbeat') && body && body.stage === 'analysing') return { status: 409, body: { code: 'SCAN_STOPPED', reason: 'cancelled' } };
+        return leased.call(method, target, lease, body);
+      }
+    };
+    const started = Date.now();
+    assert.equal(await runOnce({ broker: stopping, worker: 'test-worker', thread: { spawn: BusyThread }, log: () => {} }), 'stopped');
+    const took = Date.now() - started;
+    assert(took < BUSY_MS, `the run ended before the thread's work would have: ${took} ms`);
+    assert.equal(exited.length, 1, 'and the thread was terminated');
+    assert(!leased.steps.some(step => step.target.endsWith('/publish') || step.target.endsWith('/end')), 'nothing published, nothing ended');
+  }
   {
     const leased = leasedBroker();
     const logged = [];

@@ -9,7 +9,7 @@
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -107,5 +107,11 @@ assert.equal(arrivalsText(1, 12, false), '1 new since the last read.');
 assert.equal(arrivalsText(3, 3, false), '3 new since the last read.', 'every record is new, and the plane returned all it holds');
 assert.equal(arrivalsText(MAX_EVENTS, MAX_EVENTS, true), `${MAX_EVENTS} or more new since the last read.`, 'every record is new and the plane holds more: more may have come');
 assert.equal(arrivalsText(5, MAX_EVENTS, true), '5 new since the last read.', 'a record read before is still there, so nothing newer was left out');
+
+/* How much a filter shows: every record only when the plane returned all it holds, otherwise every record read. */
+assert.equal(shownText(12, 12, false), 'Every record shown.');
+assert.equal(shownText(MAX_EVENTS, MAX_EVENTS, true), `All ${MAX_EVENTS} records read are shown.`, 'a cut-short answer is not every record');
+assert.equal(shownText(3, 12, false), '3 of 12 shown.');
+assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
 
 console.log('activity model tests passed');

@@ -70,6 +70,12 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false) =>
   assert.deepEqual({ ...summary, openBySeverity: { ...summary.openBySeverity } }, {
     assetsScanned: 2, open: 2, openBySeverity: { critical: 1, serious: 0, warning: 1 }, newOpen: 1, accepted: 1, falsePositive: 1, lapsed: 1, notSeen: 1, resolved: 1
   });
+  /* New is said only of what a scan before could have seen: a first sighting is compared with nothing, and a decided finding is not open. */
+  assert.equal(model.comparableOpen(standing), 2, 'both open findings have a scan before');
+  const firsts = model.readStanding(answer([finding({ findingId: 'f1', trend: 'first_scan' }), finding({ findingId: 'f2', trend: 'first_scan' }),
+    finding({ findingId: 'p', trend: 'persisting' }), finding({ findingId: 'x', trend: 'new', disposition: decided('false_positive') })]));
+  assert.equal(model.comparableOpen(firsts), 1, 'first sightings and decided findings are not compared');
+  assert.equal(model.summarise(firsts).open, 3);
   /* The split of what is open: most severe first, no part for a severity with none, and the parts make up the whole. */
   const split = model.severitySplit(summary);
   assert.deepEqual(split, [{ severity: 'critical', count: 1 }, { severity: 'warning', count: 1 }]);

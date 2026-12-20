@@ -285,6 +285,13 @@ export function summarise(standing: Standing): Summary {
   };
 }
 
+/*
+ * Open findings that a scan before could have seen, so whether each is new can be said of it. A first scan's findings
+ * are first sightings, compared with nothing: counted as not new, they would claim a comparison that was never made.
+ */
+export const comparableOpen = (standing: Standing): number =>
+  standing.tracked.filter(one => statusOf(one) === 'open' && one.trend !== 'first_scan').length;
+
 export interface SplitPart { readonly severity: Severity; readonly count: number }
 
 /*

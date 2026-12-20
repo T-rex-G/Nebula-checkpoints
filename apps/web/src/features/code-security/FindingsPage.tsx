@@ -21,7 +21,7 @@ import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verd
 import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
-  filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
+  comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, toSarif, trendLabel
 } from './standing-model.ts';
 import type { Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
@@ -100,10 +100,10 @@ function Exports({ standing, findings, label }: { readonly standing: Standing; r
  * text equivalent. Every severity is in the legend, a count of none receding; the bar has a part only for a
  * severity that has some, each as wide as its share and no wider.
  */
-function SeveritySplit({ summary }: { readonly summary: Summary }): ReactElement {
+function SeveritySplit({ summary, assets }: { readonly summary: Summary; readonly assets: string }): ReactElement {
   const caption = useId();
   const parts = severitySplit(summary);
-  if (!parts) return <p className="ws-text ws-muted">Nothing is open, so there is nothing to split by severity.</p>;
+  if (!parts) return <p className="ws-text ws-muted">Nothing is open in {assets} scanned.</p>;
   return (
     <div className="ws-split-block">
       <p className="ws-caption" id={caption}>Open findings by severity</p>
@@ -124,11 +124,30 @@ function SeveritySplit({ summary }: { readonly summary: Summary }): ReactElement
   );
 }
 
-/* The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity. */
+/*
+ * New since the scan before, out of the open findings a scan before could have seen. When every open finding is a
+ * first sighting nothing was compared, so no figure is given: a 0 there would read as a comparison that found nothing.
+ */
+function NewSince({ summary, comparable }: { readonly summary: Summary; readonly comparable: number }): ReactElement {
+  if (summary.open > 0 && comparable === 0) {
+    return (
+      <Stat label="New since the scan before" detail="First scan, nothing to compare">
+        <span aria-hidden="true">—</span><span className="ws-sr">Not compared</span>
+      </Stat>
+    );
+  }
+  return <Stat label="New since the scan before" detail={summary.open ? `of ${comparable} open with a scan before` : 'Nothing is open'}>{summary.newOpen}</Stat>;
+}
+
+/*
+ * The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity; with no
+ * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
+ */
 function Posture({ standing }: { readonly standing: Standing }): ReactElement {
+  if (standing.assetsScanned === 0) return <p className="ws-text">No repository has been scanned yet, so there is no posture to show. That is not a clean result.</p>;
   const summary = summarise(standing);
   const assets = `${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'}`;
-  /* Out of the findings the service returned: on the Findings page a callout says when that is not all of them. */
+  /* Out of the findings the service returned: the callout under the tiles says when that is not all of them, on every page that shows them. */
   const tracked = `of ${standing.tracked.length} tracked`;
   const lapsed = summary.lapsed ? `; ${summary.lapsed} lapsed, counted open` : '';
   const notSeen = summary.notSeen ? `${summary.notSeen} more not seen by an incomplete scan` : null;
@@ -136,12 +155,15 @@ function Posture({ standing }: { readonly standing: Standing }): ReactElement {
     <>
       <dl className="ws-stats ws-tiles">
         <Stat label="Open findings" detail={`in ${assets} scanned`}>{summary.open}</Stat>
-        <Stat label="New since the scan before" detail={`of ${summary.open} open`}>{summary.newOpen}</Stat>
+        <NewSince summary={summary} comparable={comparableOpen(standing)} />
         <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{summary.accepted}</Stat>
         <Stat label="False positive" detail={tracked}>{summary.falsePositive}</Stat>
         <Stat label="No longer found" detail={notSeen}>{summary.resolved}</Stat>
       </dl>
-      <SeveritySplit summary={summary} />
+      <SeveritySplit summary={summary} assets={assets} />
+      {standing.trackedTruncated || standing.resolvedTruncated ? (
+        <Callout tone="serious">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</Callout>
+      ) : null}
     </>
   );
 }
@@ -436,9 +458,6 @@ export function FindingsPage({ deps, link }: { readonly deps: PageDeps; readonly
         <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
         <Posture standing={value} />
         <p className="ws-text ws-muted">Each repository counts at its latest finished scan. A finding the latest scan did not see, when that scan did not read the whole commit, is counted as not seen, not as fixed.</p>
-        {value.trackedTruncated || value.resolvedTruncated ? (
-          <Callout tone="serious">More findings stand than the service returns at once. The counts and exports here cover the first 5,000, most severe first.</Callout>
-        ) : null}
       </section>
       <section className="ws-block" aria-labelledby="wsFindingsListTitle">
         <div className="ws-block-head">
@@ -496,9 +515,7 @@ export function PostureCard({ deps, link }: { readonly deps: PageDeps; readonly 
       <h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2>
       {standing.kind === 'loading' ? <Reading what="the workspace's findings" /> : null}
       {standing.kind === 'failed' ? <Failed said={standing.said} retry={reload} /> : null}
-      {standing.kind === 'ready' && standing.value.assetsScanned === 0
-        ? <p className="ws-text">No repository has been scanned yet, so there is no posture to show. That is not a clean result.</p> : null}
-      {standing.kind === 'ready' && standing.value.assetsScanned > 0 ? <Posture standing={standing.value} /> : null}
+      {standing.kind === 'ready' ? <Posture standing={standing.value} /> : null}
       <div className="ws-actions">{link('/workspace/findings', 'Open Findings')}</div>
     </section>
   );

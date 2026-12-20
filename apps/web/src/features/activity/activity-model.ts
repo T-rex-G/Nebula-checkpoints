@@ -160,3 +160,9 @@ export function arrivalsText(arrived: number, read: number, truncated: boolean):
   if (arrived === 0) return 'Nothing new since the last read.';
   return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last read.`;
 }
+
+/* How much of what was read a filter shows. Every record read is every record only when the plane did not cut its answer short. */
+export function shownText(shown: number, read: number, truncated: boolean): string {
+  if (shown < read) return `${shown} of ${read} shown.`;
+  return truncated ? `All ${read} records read are shown.` : 'Every record shown.';
+}

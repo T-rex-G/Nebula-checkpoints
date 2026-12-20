@@ -16,7 +16,7 @@ import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import {
   ACTIVITY_PATH, MAX_EVENTS, actorLabel, arrivals, arrivalsText, decisionCounts, decisionLabel, decisionLook, onlyDecision, readActivity,
-  reasonLabel, stageLabel, withKeys
+  reasonLabel, shownText, stageLabel, withKeys
 } from './activity-model.ts';
 import type { Activity, Decision } from './activity-model.ts';
 
@@ -130,7 +130,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button></div>
       </div>
       <p className={everything && news === null ? 'ws-sr' : 'ws-text ws-muted'} role="status">
-        {news ? `${news} ` : null}{everything ? 'Every record shown.' : `${events.length} of ${value.events.length} shown.`}
+        {news ? `${news} ` : null}{shownText(events.length, value.events.length, value.truncated)}
       </p>
       <ol className="ws-activity" aria-label="Recorded activity, newest first">
         {events.map(event => {

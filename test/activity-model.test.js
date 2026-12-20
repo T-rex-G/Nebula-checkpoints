@@ -9,8 +9,8 @@
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
-  activityPath, withOlder, stageNote, ACTIVITY_STAGES
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
+  activityPath, withOlder, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -70,12 +70,48 @@ assert.equal(reasonLabel('proof_stale'), 'proof stale');
 assert.deepEqual(['allow', 'deny', 'record'].map(decisionLabel), ['Allowed', 'Refused', 'Recorded']);
 assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another member', 'The service']);
 
-/* Narrowing by outcome. */
+/* Narrowing what was read: by stage, decision and repository together; each facet's figures are what choosing a value would show. */
 {
-  const events = [event({ decision: 'deny', reason: 'not_owner' }), event(), event({ decision: 'allow', reason: 'granted' })];
-  assert.equal(onlyDecision(events, 'all').length, 3);
-  assert.deepEqual(onlyDecision(events, 'deny').map(item => item.reason), ['not_owner']);
-  assert.deepEqual(onlyDecision([], 'deny'), []);
+  const OTHER = '0a1b2c3d-0000-4000-8000-0000000000ff';
+  const events = [
+    event({ decision: 'deny', reason: 'not_owner', stage: 'admission' }), event(), event({ decision: 'allow', reason: 'granted', stage: 'select' }),
+    event({ stage: 'scan', decision: 'record', reason: 'published', assetId: OTHER, fullName: 'acme/other' }), event({ stage: 'scan', decision: 'deny', reason: 'source_unavailable' })
+  ];
+  assert.equal(narrowed(events, NO_FACETS).length, 5);
+  assert.deepEqual(narrowed(events, { ...NO_FACETS, decision: 'deny' }).map(one => one.reason), ['not_owner', 'source_unavailable']);
+  assert.deepEqual(narrowed(events, { stage: 'scan', decision: 'deny', assetId: ASSET }).map(one => one.reason), ['source_unavailable'], 'facets narrow together');
+  assert.deepEqual(narrowed([], { ...NO_FACETS, decision: 'deny' }), []);
+  /* A stage's figure keeps the other facets: with refusals chosen, scan holds one and select none (absent, not a nought). */
+  assert.deepEqual([...facetCounts(events, { ...NO_FACETS, decision: 'deny' }, 'stage')], [['admission', 1], ['scan', 1]]);
+  assert.deepEqual([...facetCounts(events, { ...NO_FACETS, stage: 'scan' }, 'stage')], [['admission', 1], ['triage', 1], ['select', 1], ['scan', 2]],
+    'a facet\'s own choice does not narrow its own figures');
+  assert.deepEqual([...facetCounts(events, NO_FACETS, 'assetId')], [[ASSET, 4], [OTHER, 1]]);
+  const counts = decisionCounts(narrowed(events, { ...NO_FACETS, stage: 'scan' }));
+  assert.equal(narrowed(events, { ...NO_FACETS, stage: 'scan', decision: 'deny' }).length, counts.deny, 'a decision shows as many as its figure says');
+}
+
+/* By day: each day once, newest first as read, with a heading in words. */
+{
+  const utcDay = at => at.slice(0, 10);
+  const days = byDay([event({ at: '2026-12-20T09:00:00Z' }), event({ at: '2026-12-20T01:00:00Z' }), event({ at: '2026-12-19T23:00:00Z' }), event({ at: '2026-12-17T08:00:00Z' })], utcDay);
+  assert.deepEqual(days.map(one => [one.day, one.events.length]), [['2026-12-20', 2], ['2026-12-19', 1], ['2026-12-17', 1]]);
+  assert.deepEqual(byDay([], utcDay), []);
+  assert.equal(dayHeading('2026-12-20', '2026-12-20', '2026-12-19'), 'Today');
+  assert.equal(dayHeading('2026-12-19', '2026-12-20', '2026-12-19'), 'Yesterday');
+  assert.match(dayHeading('2026-12-17', '2026-12-20', '2026-12-19'), /17/, 'an older day is its date');
+}
+
+/* What a record means and where it leads: a failure says what followed, a refusal that nothing was done; ids only in the address. */
+{
+  assert.match(meaningOf(event({ stage: 'scan', decision: 'record', reason: 'attempts_spent' })), /failed with no result.*still stands, marked not current/);
+  assert.match(meaningOf(event({ stage: 'admission', decision: 'deny', reason: 'provider_unavailable' })), /no scan was started/);
+  assert.equal(meaningOf(event({ stage: 'connect', decision: 'deny', reason: 'some_new_reason' })), 'Refused, so nothing it asked for was done.');
+  assert.equal(meaningOf(event({ stage: 'select', decision: 'allow', reason: 'granted' })), null, 'a reason that says it all gets nothing more');
+  assert.deepEqual(eventLink(event({ stage: 'scan', scanId: SCAN })), { to: `/workspace/security/code?asset=${ASSET}&scan=${SCAN}`, text: 'Open the scan' });
+  assert.deepEqual(eventLink(event({ stage: 'triage' })), { to: `/workspace/findings?repo=${ASSET}&status=all`, text: 'Open its findings' });
+  assert.equal(eventLink(event({ stage: 'select', reason: 'granted' })).to, `/workspace/security/code?asset=${ASSET}`);
+  assert.deepEqual(eventLink(event({ stage: 'verify', assetId: null, fullName: null })), { to: '/workspace/management/integrations', text: 'Open Integrations' });
+  assert.equal(eventLink(event({ stage: 'some_new_stage', assetId: null, fullName: null })), null, 'nowhere to lead, no link');
 }
 
 /* How a decision is drawn beside its word: a refusal is critical, an allowance good, a record only information; each its own shape. */
@@ -89,7 +125,7 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
   assert.deepEqual({ ...decisionCounts([]) }, { all: 0, deny: 0, allow: 0, record: 0 });
   const counts = decisionCounts(events);
   assert.equal(counts.deny + counts.allow + counts.record, counts.all, 'the decisions add up to everything read');
-  assert.equal(onlyDecision(withKeys(events), 'record').length, counts.record, 'a filter shows as many as its figure says');
+  assert.equal(narrowed(withKeys(events), { ...NO_FACETS, decision: 'record' }).length, counts.record, 'a filter shows as many as its figure says');
 }
 
 /* Keys: each record's own id, so alike events are told apart and a read with newer records above keeps every key the read before gave. */

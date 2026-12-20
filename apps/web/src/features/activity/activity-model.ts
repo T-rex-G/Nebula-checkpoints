@@ -179,10 +179,6 @@ const DECISION_LOOKS: Readonly<Record<Decision, Look>> = Object.freeze({
 });
 export const decisionLook = (decision: Decision): Look => DECISION_LOOKS[decision];
 
-/* Events narrowed to one decision, or all of them. */
-export const onlyDecision = <T extends ActivityEvent>(events: readonly T[], decision: Decision | 'all'): readonly T[] =>
-  decision === 'all' ? events : events.filter(event => event.decision === decision);
-
 /* How many of the events read are each decision, and how many there are in all: never a figure for more than was read. */
 export function decisionCounts(events: readonly ActivityEvent[]): Readonly<Record<Decision | 'all', number>> {
   const count = (decision: Decision): number => events.filter(event => event.decision === decision).length;
@@ -216,4 +212,97 @@ export function arrivalsText(arrived: number, read: number, truncated: boolean):
 export function shownText(shown: number, read: number, truncated: boolean): string {
   if (shown < read) return `${shown} of ${read} shown.`;
   return truncated ? `All ${read} records read are shown.` : 'Every record shown.';
+}
+
+/* ---- Narrowing what was read, by facet, with how many each holds ------------------------------------------ */
+
+/* What the reader narrows the records read to: a stage, a decision, a repository, or none of each. */
+export interface Facets {
+  readonly stage: string | null;
+  readonly decision: Decision | null;
+  readonly assetId: string | null;
+}
+export const NO_FACETS: Facets = Object.freeze({ stage: null, decision: null, assetId: null });
+const FACET_KEYS = Object.freeze(['stage', 'decision', 'assetId'] as const);
+type FacetKey = (typeof FACET_KEYS)[number];
+
+const holds = (event: ActivityEvent, facets: Facets, except: FacetKey | null): boolean =>
+  FACET_KEYS.every(key => key === except || facets[key] === null || event[key] === facets[key]);
+
+/* The events every facet lets through, in the order read. */
+export const narrowed = <T extends ActivityEvent>(events: readonly T[], facets: Facets): readonly T[] => events.filter(event => holds(event, facets, null));
+
+/*
+ * How many of the events read each value of one facet would show, the other facets kept: what choosing it would leave.
+ * Never a figure for more than was read.
+ */
+export function facetCounts(events: readonly ActivityEvent[], facets: Facets, key: 'stage' | 'assetId'): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  events.forEach(event => {
+    const value = event[key];
+    if (value !== null && holds(event, facets, key)) out.set(value, (out.get(value) ?? 0) + 1);
+  });
+  return out;
+}
+
+/* ---- By day ------------------------------------------------------------------------------------------------- */
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+/* The day an instant falls on where the reader is, as YYYY-MM-DD. */
+export const localDay = (at: string): string => {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+export interface Day<T> { readonly day: string; readonly events: readonly T[] }
+/* The events, newest first, in a run of days; each day once, in the order its first event was read. */
+export function byDay<T extends ActivityEvent>(events: readonly T[], dayOf: (at: string) => string = localDay): readonly Day<T>[] {
+  const days = new Map<string, T[]>();
+  events.forEach(event => {
+    const day = dayOf(event.at);
+    days.set(day, [...(days.get(day) ?? []), event]);
+  });
+  return [...days].map(([day, held]) => ({ day, events: held }));
+}
+/* A day as its heading says it: today, yesterday, or the date in the reader's own words. */
+export function dayHeading(day: string, today: string, yesterday: string): string {
+  if (day === today) return 'Today';
+  if (day === yesterday) return 'Yesterday';
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year ?? 0, (month ?? 1) - 1, date ?? 1).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+/* ---- What a record means, and where to look ------------------------------------------------------------------ */
+
+/* What followed from a record, where its reason alone does not say; a refusal with no words here changed nothing it asked for. */
+const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
+  attempt_started: 'A worker took the scan up.',
+  lease_lapsed: 'An earlier attempt stopped answering before it finished; the scan was taken up again.',
+  attempts_spent: 'No attempt was left, so the scan failed with no result. An earlier result of the repository, if there is one, still stands, marked not current.',
+  tree_listed: 'The repository\'s files at the scanned commit were listed.',
+  published: 'The scan finished and its result was published.',
+  cancel_requested: 'Cancelling was asked for; the scan stops at its next step.',
+  cancelled: 'The scan stopped with no result.',
+  source_unavailable: 'GitHub did not serve the files, so the scan has no result.',
+  provider_unavailable: 'GitHub could not be asked, so no scan was started.',
+  publication_invalid: 'The result contradicted itself and was refused; nothing was published.',
+  engine_error: 'The scan has no result.',
+  budget_exceeded: 'The scan has no result.',
+  time_budget: 'The scan has no result.',
+  not_owner: 'Only the workspace\'s owner may do this; nothing was changed.',
+  unmatched: 'A delivery from GitHub matched no connection here, so it changed nothing.'
+});
+export function meaningOf(event: ActivityEvent): string | null {
+  const said = own(MEANINGS, event.reason);
+  if (said) return said;
+  return event.decision === 'deny' ? 'Refused, so nothing it asked for was done.' : null;
+}
+
+const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
+/* Where a record leads: its scan, its finding decisions, its repository, or its connection. Ids go only into the address. */
+export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
+  const asset = event.assetId ? encodeURIComponent(event.assetId) : null;
+  if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
+  if (asset && event.stage === 'triage') return { to: `/workspace/findings?repo=${asset}&status=all`, text: 'Open its findings' };
+  if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };
+  return CONNECTION_STAGES.has(event.stage) ? { to: '/workspace/management/integrations', text: 'Open Integrations' } : null;
 }

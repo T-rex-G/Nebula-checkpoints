@@ -1,13 +1,17 @@
 /*
- * Workspace -> Activity: the control plane's own record of this workspace, newest first.
+ * Workspace -> Activity: the control plane's own record of this workspace, newest first, day by day.
  *
- * Each row is one decision the plane took and wrote in the same transaction as the change: a connection, a
- * repository added or removed, a scan requested or refused, a scan's steps, a finding decision. The decision is a
- * word and a shape (allowed, refused, recorded); its tint only adds to them. Nothing here is live: the page reads
- * what was recorded when it was opened and when asked to read again, says when, and marks what a read again found
- * that the read before did not.
+ * Each record is one decision the plane took and wrote in the same transaction as the change: a connection, a
+ * repository added or removed, a scan requested or refused, a scan's steps, a finding decision. Each says what
+ * happened in words, where a scan stood when it stopped or was refused, what followed, who did it, and leads to the
+ * scan, the findings or the connection it is about. The decision is a word and a shape (allowed, refused, recorded);
+ * its tint only adds to them.
+ *
+ * Narrowing is by stage, decision and repository, among the records read, each choice with how many it would show;
+ * older records are read on request, and one scan's whole history is the plane's to narrow to. Nothing here is live:
+ * the page reads what was recorded when it was opened and when asked to read again, says when, and marks what a read
+ * again found that the read before did not.
  */
-
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
@@ -15,10 +19,10 @@ import { Callout, Failed, Reading, StatusChip, StatusMark, ToneIcon, When, loade
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import {
-  ACTIVITY_STAGES, actorLabel, activityPath, arrivals, arrivalsText, decisionCounts, decisionLabel, decisionLook, onlyDecision, readActivity,
-  reasonLabel, shownText, stageLabel, stageNote, withKeys, withOlder
+  ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
+  facetCounts, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, withKeys, withOlder
 } from './activity-model.ts';
-import type { Activity, ActivityQuery, Decision } from './activity-model.ts';
+import type { Activity, ActivityQuery, Decision, Facets, KeyedEvent } from './activity-model.ts';
 
 const UNREADABLE = 'The activity could not be read, so none is shown.';
 
@@ -98,40 +102,74 @@ function useActivity(deps: PageDeps, filter: ActivityQuery): Reads {
   };
 }
 
-const FILTERS: readonly (Decision | 'all')[] = Object.freeze(['all', 'deny', 'allow', 'record']);
-const filterLabel = (filter: Decision | 'all'): string => (filter === 'all' ? 'Everything' : decisionLabel(filter));
+const DECISIONS: readonly Decision[] = Object.freeze(['deny', 'allow', 'record']);
 
 /* Arrived since the read before: a fact about the read, not a verdict on the record, so in ink. */
 const NEW_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
 
-/* Every stage a filter offers, or all of them. */
+/* Every value of a facet, which is no narrowing. */
 const ALL = 'all';
+const DAY_MS = 86_400_000;
+
+/* A choice among the records read, each value with how many it would show; a value chosen that the records no longer hold stays offered, at none. */
+function FacetSelect({ label, value, options, onChange }: {
+  readonly label: string; readonly value: string | null; readonly options: readonly { readonly value: string; readonly label: string; readonly count: number }[];
+  readonly onChange: (value: string | null) => void;
+}): ReactElement {
+  const id = useId();
+  return (
+    <div className="ws-field">
+      <label className="ws-field-label" htmlFor={id}>{label}</label>
+      <select id={id} className="ws-select" value={value ?? ALL} onChange={event => onChange(event.target.value === ALL ? null : event.target.value)}>
+        <option value={ALL}>Any</option>
+        {options.map(option => <option key={option.value} value={option.value}>{option.label} ({option.count})</option>)}
+      </select>
+    </div>
+  );
+}
+
+/* One record: what happened in words, what followed, who, and where it leads. */
+function EventRow({ event, arrived, focusedScan, onScan, link }: {
+  readonly event: KeyedEvent; readonly arrived: boolean; readonly focusedScan: string | null; readonly onScan: (scanId: string) => void; readonly link: PageLinkOf;
+}): ReactElement {
+  const note = stageNote(event);
+  const meaning = meaningOf(event);
+  const to = eventLink(event);
+  return (
+    /* Only a refusal is edged, so what was refused stands out in a column of what went through. */
+    <li className="ws-activity-item" data-tone={event.decision === 'deny' ? decisionLook(event.decision).tone : undefined} data-new={arrived ? 'true' : undefined}>
+      <p className="ws-activity-when"><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time></p>
+      <div className="ws-activity-body">
+        <p className="ws-finding-line">
+          <DecisionMark decision={event.decision} />
+          <span className="ws-activity-what">{stageLabel(event.stage)}: {reasonLabel(event.reason)}{note ? `, ${note}` : ''}</span>
+          {arrived ? <StatusChip look={NEW_LOOK}>New since the last read</StatusChip> : null}
+        </p>
+        {meaning ? <p className="ws-activity-meaning">{meaning}</p> : null}
+        <p className="ws-activity-meta">
+          {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
+          {to ? <> · {link(to.to, to.text, `${to.text}: ${stageLabel(event.stage)}, ${reasonLabel(event.reason)}${event.fullName ? `, ${event.fullName}` : ''}`)}</> : null}
+          {event.scanId && event.scanId !== focusedScan ? (
+            <> · <button type="button" className="ws-link-button" onClick={() => onScan(event.scanId as string)}>Only this scan</button></>
+          ) : null}
+        </p>
+      </div>
+    </li>
+  );
+}
 
 export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
-  const [filter, setFilter] = useState<{ readonly stage: string | null; readonly assetId: string | null; readonly scanId: string | null }>(
-    { stage: null, assetId: null, scanId: null }
-  );
-  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, reload, settle } = useActivity(deps, filter);
-  const [shown, setShown] = useState<Decision | 'all'>('all');
-  const [repositories, setRepositories] = useState<ReadonlyMap<string, string>>(new Map());
-  const filterId = useId();
-  const stageId = useId();
-  const repositoryId = useId();
+  /* The plane narrows to one scan, so its whole history is read; stage, decision and repository narrow what was read. */
+  const [scan, setScan] = useState<ActivityQuery>({ scanId: null });
+  const { activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh, reload, settle } = useActivity(deps, scan);
+  const [facets, setFacets] = useState<Facets>(NO_FACETS);
+  const decisionId = useId();
   const keyed = useMemo(() => (activity.kind === 'ready' ? withKeys(activity.value.events) : []), [activity]);
-  const events = useMemo(() => onlyDecision(keyed, shown), [keyed, shown]);
-  const counts = useMemo(() => decisionCounts(keyed), [keyed]);
-  /* The repositories a filter offers: every one the records read so far name, kept as filters narrow what is read. */
-  useEffect(() => {
-    setRepositories(now => {
-      const named = keyed.filter(event => event.assetId && event.fullName && !now.has(event.assetId));
-      return named.length ? new Map([...now, ...named.map(event => [event.assetId as string, event.fullName as string] as const)]) : now;
-    });
-  }, [keyed]);
+  const events = useMemo(() => narrowed(keyed, facets), [keyed, facets]);
   if (activity.kind === 'loading') return <Reading what="the workspace's activity" />;
   if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
   const { value } = activity;
-  const narrowed = filter.stage !== null || filter.assetId !== null || filter.scanId !== null;
-  if (!value.events.length && !narrowed) {
+  if (!value.events.length && !scan.scanId) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsActivityEmpty">
         <h2 className="ws-card-title" id="wsActivityEmpty">Nothing recorded yet</h2>
@@ -140,92 +178,84 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
       </section>
     );
   }
-  /* A new filter is not a new read: what the last read found stops being marked, so nothing is marked new by a filter. */
-  const show = (decision: Decision | 'all'): void => { if (decision !== shown) { setShown(decision); settle(); } };
-  /* A filter the plane applies is a new read, from the newest record. */
-  const narrow = (next: Partial<typeof filter>): void => { setFilter(now => ({ ...now, ...next })); settle(); };
-  const everything = events.length === value.events.length;
+  /* A new narrowing is not a new read: what the last read found stops being marked, so nothing is marked new by a filter. */
+  const narrow = (next: Partial<Facets>): void => { setFacets(now => ({ ...now, ...next })); settle(); };
+  const focus = (scanId: string | null): void => { setScan({ scanId }); setFacets(NO_FACETS); settle(); };
+  const counts = decisionCounts(narrowed(keyed, { ...facets, decision: null }));
+  const stages = facetCounts(keyed, facets, 'stage');
+  const repositories = facetCounts(keyed, facets, 'assetId');
+  const names = new Map(keyed.filter(event => event.assetId && event.fullName).map(event => [event.assetId as string, event.fullName as string]));
+  const stageOptions = [...new Set([...ACTIVITY_STAGES, ...keyed.map(event => event.stage)])]
+    .filter(stage => stages.has(stage) || stage === facets.stage).map(stage => ({ value: stage, label: stageLabel(stage), count: stages.get(stage) ?? 0 }));
+  const repositoryOptions = [...names].filter(([assetId]) => repositories.has(assetId) || assetId === facets.assetId)
+    .sort((a, b) => a[1].localeCompare(b[1])).map(([assetId, name]) => ({ value: assetId, label: name, count: repositories.get(assetId) ?? 0 }));
   const news = fresh === null ? null : arrivalsText(fresh.size, value.events.length, value.truncated);
-  const scanName = filter.scanId ? keyed.find(event => event.scanId === filter.scanId)?.fullName ?? null : null;
+  const everything = events.length === value.events.length;
+  const scanName = scan.scanId ? keyed.find(event => event.scanId === scan.scanId)?.fullName ?? null : null;
+  const today = localDay(new Date().toISOString());
+  const yesterday = localDay(new Date(Date.now() - DAY_MS).toISOString());
+  const anyFacet = facets.stage !== null || facets.decision !== null || facets.assetId !== null;
   return (
-    <section className="ws-card" aria-labelledby="wsActivityTitle">
-      <h2 className="ws-card-title" id="wsActivityTitle">Recorded activity</h2>
-      <p className="ws-text ws-muted">
-        {value.truncated ? `The newest ${value.events.length} records read; older ones are kept and can be read below.` : `${value.events.length} records, newest first.`}{' '}
-        {readAt ? <>Read <When at={readAt} />.</> : null}
-      </p>
-      {againFailed ? <Callout tone="critical" alert>{againFailed} The records below are from the earlier read.</Callout> : null}
-      <div className="ws-toolbar">
-        <div className="ws-field">
-          <label className="ws-field-label" htmlFor={stageId}>Stage</label>
-          <select id={stageId} className="ws-select" value={filter.stage ?? ALL} onChange={event => narrow({ stage: event.target.value === ALL ? null : event.target.value })}>
-            <option value={ALL}>Every stage</option>
-            {ACTIVITY_STAGES.map(stage => <option key={stage} value={stage}>{stageLabel(stage)}</option>)}
-          </select>
-        </div>
-        <div className="ws-field">
-          <label className="ws-field-label" htmlFor={repositoryId}>Repository</label>
-          <select id={repositoryId} className="ws-select" value={filter.assetId ?? ALL} onChange={event => narrow({ assetId: event.target.value === ALL ? null : event.target.value })}>
-            <option value={ALL}>Every repository</option>
-            {[...repositories].sort((a, b) => a[1].localeCompare(b[1])).map(([assetId, name]) => <option key={assetId} value={assetId}>{name}</option>)}
-          </select>
-        </div>
-      </div>
-      {filter.scanId ? (
-        <p className="ws-text">
-          Showing one scan{scanName ? <> of <span className="ws-mono">{scanName}</span></> : null}.{' '}
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => narrow({ scanId: null })}>Show every scan</button>
+    <section className="ws-card ws-activity-card" aria-labelledby="wsActivityTitle">
+      <div className="ws-block-head">
+        <h2 className="ws-card-title" id="wsActivityTitle">Recorded activity</h2>
+        <p className="ws-text ws-muted">
+          {value.truncated ? `The newest ${value.events.length} records read; older ones are kept and can be read below.` : `${value.events.length} records, newest first.`}{' '}
+          {readAt ? <>Read <When at={readAt} />.</> : null}
         </p>
+      </div>
+      {againFailed ? <Callout tone="critical" alert>{againFailed} The records below are from the earlier read.</Callout> : null}
+      {scan.scanId ? (
+        <div className="ws-activity-focus">
+          <p className="ws-text">Every record of one scan{scanName ? <> of <span className="ws-mono">{scanName}</span></> : null}, as the plane keeps them.</p>
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => focus(null)}>Every scan</button>
+        </div>
       ) : null}
-      {!value.events.length ? <p className="ws-text ws-muted">No record matches these filters.</p> : null}
-      <div className="ws-toolbar">
-        <div className="ws-field">
-          <span className="ws-field-label" id={filterId}>{value.truncated ? `Show, of the ${value.events.length} read` : 'Show'}</span>
-          <div className="ws-toggles" role="group" aria-labelledby={filterId}>
-            {FILTERS.map(filter => {
-              const look = filter === 'all' ? null : decisionLook(filter);
+      <div className="ws-activity-filters" role="group" aria-label="Narrow the records read">
+        <div className="ws-field ws-activity-decisions">
+          <span className="ws-field-label" id={decisionId}>{value.truncated ? `Decision, of the ${value.events.length} read` : 'Decision'}</span>
+          <div className="ws-toggles" role="group" aria-labelledby={decisionId}>
+            <button type="button" className="ws-toggle" aria-pressed={facets.decision === null} onClick={() => narrow({ decision: null })}>
+              Everything <b>{counts.all}</b>
+            </button>
+            {DECISIONS.map(decision => {
+              const look = decisionLook(decision);
               return (
-                <button key={filter} type="button" className="ws-toggle" aria-pressed={filter === shown} data-tone={look?.tone} onClick={() => show(filter)}>
-                  {look ? <ToneIcon glyph={look.glyph} /> : null}{filterLabel(filter)} <b>{counts[filter]}</b>
+                <button key={decision} type="button" className="ws-toggle" aria-pressed={facets.decision === decision} data-tone={look.tone}
+                  onClick={() => narrow({ decision: facets.decision === decision ? null : decision })}>
+                  <ToneIcon glyph={look.glyph} />{decisionLabel(decision)} <b>{counts[decision]}</b>
                 </button>
               );
             })}
           </div>
         </div>
-        <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button></div>
+        <FacetSelect label="Stage" value={facets.stage} options={stageOptions} onChange={stage => narrow({ stage })} />
+        <FacetSelect label="Repository" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
+        <div className="ws-actions ws-activity-tools">
+          {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={() => narrow(NO_FACETS)}>Clear filters</button> : null}
+          <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
+        </div>
       </div>
       <p className={everything && news === null ? 'ws-sr' : 'ws-text ws-muted'} role="status">
         {news ? `${news} ` : null}{shownText(events.length, value.events.length, value.truncated)}
       </p>
-      <ol className="ws-activity" aria-label="Recorded activity, newest first">
-        {events.map(event => {
-          const arrived = fresh?.has(event.key) === true;
-          return (
-            /* Only a refusal is edged, so what was refused stands out in a column of what went through. */
-            <li key={event.key} className="ws-activity-item" data-tone={event.decision === 'deny' ? decisionLook(event.decision).tone : undefined}
-              data-new={arrived ? 'true' : undefined}>
-              <p className="ws-finding-line">
-                <DecisionMark decision={event.decision} />
-                <span>{stageLabel(event.stage)}: {reasonLabel(event.reason)}{stageNote(event) ? `, ${stageNote(event)}` : ''}</span>
-                {arrived ? <StatusChip look={NEW_LOOK}>New since the last read</StatusChip> : null}
-              </p>
-              <p className="ws-activity-when"><When at={event.at} /></p>
-              <p className="ws-activity-meta">
-                {actorLabel(event.actor)}{event.fullName ? <> · <span className="ws-mono">{event.fullName}</span></> : null}
-                {event.scanId && event.scanId !== filter.scanId ? (
-                  <> · <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => narrow({ scanId: event.scanId })}>This scan's history</button></>
-                ) : null}
-              </p>
-            </li>
-          );
-        })}
-      </ol>
+      {!events.length ? <p className="ws-text ws-muted">No record read matches these filters.{value.nextCursor ? ' Older records may: read them below.' : ''}</p> : null}
+      {byDay(events).map(({ day, events: held }) => (
+        <section key={day} className="ws-activity-day" aria-label={`${dayHeading(day, today, yesterday)}, ${held.length} ${held.length === 1 ? 'record' : 'records'}`}>
+          <h3 className="ws-activity-date">{dayHeading(day, today, yesterday)} <span className="ws-muted">{held.length}</span></h3>
+          <ol className="ws-activity">
+            {held.map(event => (
+              <EventRow key={event.key} event={event} arrived={fresh?.has(event.key) === true} focusedScan={scan.scanId ?? null} onScan={focus} link={link} />
+            ))}
+          </ol>
+        </section>
+      ))}
       {olderFailed ? <Callout tone="critical" alert>{olderFailed} The records above are kept.</Callout> : null}
       {value.nextCursor ? (
         <div className="ws-actions">
           <button type="button" className="ws-btn ws-btn-secondary" disabled={loadingOlder} onClick={loadOlder}>{loadingOlder ? 'Reading older records…' : 'Read older records'}</button>
         </div>
-      ) : null}
+      ) : <p className="ws-text ws-muted">{value.events.length ? 'That is the oldest record kept.' : ''}</p>}
     </section>
   );
 }

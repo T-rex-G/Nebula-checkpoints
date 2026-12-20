@@ -447,15 +447,39 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-history-row{display:grid;gap:2px;padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
 
 /* -- Activity (NX-6) -------------------------------------------------------------- */
-/* A ledger: what happened and its outcome, a word and a shape, on the left; when, in a column of its own on the right; who and where under them. */
+/*
+ * A ledger, day by day: each day a heading with how many records it holds; under it each record with its time in a
+ * narrow column of its own, then what happened (a word and a shape), what followed, and who, where and a way there.
+ */
+.ws-activity-card{display:grid;gap:var(--space-4);min-width:0}
+.ws-activity-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3) var(--space-4)}
+.ws-activity-filters .ws-field{flex:1 1 12rem;max-width:20rem}
+.ws-activity-filters .ws-activity-decisions{flex:1 1 100%;max-width:none}
+.ws-activity-tools{margin-left:auto}
+.ws-activity-focus{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3);border:1px solid var(--border-subtle);border-radius:var(--radius-md)}
+.ws-activity-focus .ws-text{margin:0;flex:1 1 16rem}
+.ws-activity-day{display:grid;gap:var(--space-1);min-width:0}
+.ws-activity-date{margin:0;padding-bottom:var(--space-2);border-bottom:1px solid var(--border-default);font-size:var(--font-size-sm);font-weight:600;color:var(--text-primary)}
+.ws-activity-date .ws-muted{font-weight:400;font-variant-numeric:tabular-nums;margin-left:var(--space-1)}
 .ws-activity{list-style:none;margin:0;padding:0;display:grid}
-.ws-activity-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-3) 0 var(--space-3) var(--space-4);
+.ws-activity-item{display:grid;grid-template-columns:4.5rem minmax(0,1fr);align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-3) 0 var(--space-3) var(--space-4);
   border-top:1px solid var(--border-subtle);min-width:0}
 .ws-activity-item:first-child{border-top:0}
-.ws-activity-when{margin:0;text-align:right;white-space:nowrap;font-size:var(--font-size-xs);color:var(--text-tertiary)}
+.ws-activity-body{display:grid;gap:var(--space-1);min-width:0}
+.ws-activity-body p{margin:0}
+.ws-activity-what{overflow-wrap:anywhere}
+.ws-activity-when{margin:0;white-space:nowrap;font-size:var(--font-size-xs);color:var(--text-tertiary)}
+.ws-activity-meaning{font-size:var(--font-size-sm);color:var(--text-secondary);max-width:44rem}
 .ws-activity-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary);overflow-wrap:anywhere}
-/* On a phone one column, the time under what happened. */
-@media (max-width:479.98px){.ws-activity-item{grid-template-columns:minmax(0,1fr)}.ws-activity-when{text-align:left}}
+.ws-activity-meta .ws-link{font-size:inherit}
+.ws-link-button{appearance:none;border:0;padding:0;background:none;font:inherit;color:var(--text-primary);text-decoration:underline;text-underline-offset:3px;
+  text-decoration-color:var(--border-strong);cursor:pointer;border-radius:var(--radius-xs)}
+/* On a phone one column, the time above what happened; the filters each a full row. */
+@media (max-width:479.98px){
+  .ws-activity-item{grid-template-columns:minmax(0,1fr);padding-left:var(--space-3)}
+  .ws-activity-filters .ws-field{flex-basis:100%;max-width:none}
+  .ws-activity-tools{margin-left:0}
+}
 /* A filter as a pressed button with how many records it holds. Pressed is drawn in inverse ink, not by a ground alone, which is too faint to see. */
 .ws-toggles{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .ws-toggle{appearance:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 var(--space-3);border:1px solid var(--border-control);

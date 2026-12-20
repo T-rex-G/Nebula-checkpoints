@@ -1264,6 +1264,50 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .await?;
     assert_eq!(at(&read.body, &["text"]), &json!("# alpha\n"));
 
+    // A heartbeat renews with no body, or with the worker's progress: one of
+    // four stages and bounded counts. Anything else is refused before it
+    // renews anything.
+    let heartbeat = format!("/internal/scans/v1/{scan_id}/heartbeat");
+    for body in [
+        String::new(),
+        json!({ "stage": "reading", "done": 2, "total": 2 }).to_string(),
+        json!({ "stage": "analysing" }).to_string(),
+    ] {
+        let beat = gate.worker("POST", &heartbeat, Some(&lease), &body).await?;
+        assert_eq!(
+            (beat.status, &beat.body),
+            (200, &json!({ "go": true })),
+            "{body}"
+        );
+    }
+    for body in [
+        json!({ "stage": "resolving" }).to_string(),
+        json!({ "stage": "reading", "done": 3, "total": 2 }).to_string(),
+        json!({ "stage": "reading", "path": "src/app.js" }).to_string(),
+    ] {
+        let beat = gate.worker("POST", &heartbeat, Some(&lease), &body).await?;
+        assert_eq!(
+            (beat.status, at(&beat.body, &["code"])),
+            (400, &json!("SCAN_PROGRESS_INVALID")),
+            "{body}"
+        );
+    }
+    let padded = json!({ "stage": "reading", "pad": "x".repeat(2048) }).to_string();
+    assert_eq!(
+        gate.worker("POST", &heartbeat, Some(&lease), &padded)
+            .await?
+            .status,
+        413,
+        "a heartbeat's body is bounded"
+    );
+    assert_eq!(
+        gate.worker("POST", &heartbeat, Some(&wrong_lease), "")
+            .await?
+            .status,
+        409,
+        "and held to its lease"
+    );
+
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });

@@ -49,6 +49,11 @@ const FILE_LIMIT_BYTES: usize = 1024 * 1024;
 /// at most this many findings, and says in its coverage when it held some back.
 const PUBLISH_LIMIT_BYTES: usize = crate::BODY_LIMIT_BYTES;
 const MAX_FINDINGS: usize = 5_000;
+/// A heartbeat's body: a stage and two counts.
+const HEARTBEAT_LIMIT_BYTES: usize = 1024;
+/// The most a count in a heartbeat's progress may be (the worker's
+/// `PROGRESS_COUNT_MAX`, scan-worker.ts).
+const PROGRESS_COUNT_MAX: u64 = 1_000_000;
 
 fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -> Verdict {
     let facts = ScanFacts {
@@ -813,12 +818,61 @@ async fn held_step(
     }
 }
 
+/// What a worker says it is doing, with its heartbeat (an empty body says
+/// nothing): one of four stages and, while it counts files, how many of how
+/// many, both or neither, done no more than total. Nothing else is accepted.
+/// It is held to that shape here and not kept yet.
+fn progress_holds(body: &[u8]) -> bool {
+    if body.is_empty() {
+        return true;
+    }
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let count = |key: &str| match fields.get(key) {
+        None => Some(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|count| *count <= PROGRESS_COUNT_MAX)
+            .map(Some),
+    };
+    let (Some(done), Some(total)) = (count("done"), count("total")) else {
+        return false;
+    };
+    let counted = match (done, total) {
+        (Some(done), Some(total)) => done <= total,
+        (None, None) => true,
+        _ => false,
+    };
+    counted
+        && fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "stage" | "done" | "total"))
+        && matches!(
+            fields.get("stage").and_then(Value::as_str),
+            Some("reading" | "analysing" | "scanning" | "publishing")
+        )
+}
+
 async fn heartbeat(
     State(assets): State<Assets>,
     headers: HeaderMap,
     Path(scan_id): Path<String>,
+    body: Bytes,
 ) -> Response {
     let correlation = mint_correlation_id();
+    if !worker(&assets, &headers) {
+        return not_worker(&correlation);
+    }
+    // Refused before the step: a body that does not hold renews nothing.
+    if !progress_holds(&body) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "SCAN_PROGRESS_INVALID",
+            "Say the stage as reading, analysing, scanning or publishing, and done no more than total.",
+            &correlation,
+        );
+    }
     match held_step(
         &assets,
         &headers,
@@ -1379,7 +1433,7 @@ pub fn routes(assets: Assets) -> Router {
             )
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/heartbeat"),
-                post(heartbeat),
+                post(heartbeat).layer(DefaultBodyLimit::max(HEARTBEAT_LIMIT_BYTES)),
             )
             .route(&format!("{WORKER_PREFIX}/{{scan_id}}/tree"), get(tree))
             .route(
@@ -1410,6 +1464,41 @@ mod tests {
 
     fn evidence(value: Value) -> Option<Evidence> {
         serde_json::from_value(value).ok()
+    }
+
+    #[test]
+    fn a_heartbeat_says_one_of_four_stages_and_bounded_counts() {
+        for body in [
+            "",
+            r#"{"stage":"reading"}"#,
+            r#"{"stage":"reading","done":0,"total":600}"#,
+            r#"{"stage":"reading","done":600,"total":600}"#,
+            r#"{"stage":"analysing"}"#,
+            r#"{"stage":"scanning","done":2,"total":4}"#,
+            r#"{"stage":"publishing"}"#,
+            r#"{"stage":"reading","done":1000000,"total":1000000}"#,
+        ] {
+            assert!(progress_holds(body.as_bytes()), "{body} holds");
+        }
+        for body in [
+            "null",
+            "[]",
+            r#""reading""#,
+            "{}",
+            r#"{"stage":"Reading"}"#,
+            r#"{"stage":"resolving"}"#,
+            r#"{"stage":"reading","path":"src/app.js"}"#,
+            r#"{"stage":"reading","done":5}"#,
+            r#"{"stage":"reading","total":5}"#,
+            r#"{"stage":"reading","done":6,"total":5}"#,
+            r#"{"stage":"reading","done":-1,"total":5}"#,
+            r#"{"stage":"reading","done":1.5,"total":5}"#,
+            r#"{"stage":"reading","done":"1","total":"5"}"#,
+            r#"{"stage":"reading","done":0,"total":1000001}"#,
+            "{\"stage\":\"reading\"",
+        ] {
+            assert!(!progress_holds(body.as_bytes()), "{body} is refused");
+        }
     }
 
     #[test]

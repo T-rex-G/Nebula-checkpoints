@@ -11,7 +11,10 @@
  * engine reads text. What it could not read or check is said in the coverage,
  * never left out: dependency advisories are not looked up here, symbolic
  * links and submodules are not followed, and files past the budget are not
- * read.
+ * read. Past the traced set, files are read a hundred to a request and
+ * checked against the rules alone, within what the scan's budget has left,
+ * until the time the analysis and the publication need: what the time cut
+ * off is said as skipped for time, and the scan publishes what it read.
  *
  * It renews its lease while it works, at least three times a lease, and says
  * with each renewal how far it has got; when the broker says stop (cancelled,
@@ -24,9 +27,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
-import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions } from './audit-worker.ts';
+import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
+import type { AuditTransport } from '../client/advisory-lookup.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
-import { LIMITS, selectFiles } from '../domain/audit-files.ts';
+import { LIMITS, selectFiles, type AuditLimits } from '../domain/audit-files.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { standardsFor } from '../../posture/domain.ts';
 
@@ -365,8 +369,24 @@ const BROKER_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const codeOf = (answer: BrokerAnswer): string =>
   (isObject(answer.body) && typeof answer.body.code === 'string' && BROKER_CODE.test(answer.body.code) ? answer.body.code : `HTTP_${answer.status}`);
 
+/*
+ * Until when the reader asks for files past the traced set, by `now`'s clock: past it, it asks for none, and counts each it
+ * did not ask for in `deferred`, so the analysis and the publication keep the time they need.
+ */
+export interface ReadWindow {
+  readonly until: number;
+  readonly now: () => number;
+  deferred: number;
+}
+/* The most blobs one batched read names: the broker's own bound (nv-control-plane scans.rs, BATCH_BLOBS). */
+export const MAX_TEXTS_PER_QUERY = 100;
+/* The broker's answer to a batch whose blobs carry more than one batch may: nothing was reserved, so ask for fewer. */
+const BATCH_TOO_LARGE = 413;
+
 /* The reader Uranus reads through: the broker, and nothing else. */
-export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed): AuditReader {
+export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed, window?: ReadWindow): AuditReader {
+  /* Each path's blob, as the tree listed it: a batch names blobs, never paths. */
+  const shaOf = new Map<string, string>();
   const failed = (what: string, answer: BrokerAnswer): Error => {
     const halted = answer.status === 409 ? haltOf(answer) : null;
     const code = halted === 'lapsed' ? LAPSED_CODE : STOPPED_CODE;
@@ -380,6 +400,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
       const entries = Array.isArray(answer.body.entries) ? answer.body.entries.filter(isObject).map(entry => ({ path: String(entry.path), sha: entry.sha, size: entry.size })) : [];
       const skipped = Array.isArray(answer.body.skipped) ? answer.body.skipped.filter(isObject).map(entry => ({ path: String(entry.path), reason: String(entry.reason) })) : [];
       for (const entry of skipped) notFollowed[entry.reason] = (notFollowed[entry.reason] || 0) + 1;
+      for (const entry of entries) shaOf.set(entry.path, String(entry.sha));
       if (observed) {
         observed.entries.push(...entries);
         observed.notFollowed += skipped.length;
@@ -392,8 +413,78 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
       if (typeof answer.body.text !== 'string') return {};
       if (observed) observed.released.add(String(sha));
       return { text: answer.body.text };
+    },
+    MAX_TEXTS_PER_QUERY,
+    /*
+     * Files past the traced set, a batch at a time: each path's text, or none where the broker gave none (not text, too
+     * large, unavailable), which auditRepository counts as unreadable. A batch the broker found too large reserved nothing
+     * and is answered as failed, so auditRepository asks again for half as many. Past the window nothing is asked.
+     */
+    async readBlobTexts({ paths }) {
+      const texts: Map<string, { text: string }> & { failed?: boolean } = new Map();
+      if (window && window.now() >= window.until) {
+        window.deferred += paths.length;
+        return texts;
+      }
+      const shas = [...new Set(paths.flatMap(filePath => shaOf.get(filePath) ?? []))];
+      if (!shas.length) return texts;
+      const answer = await broker.call('POST', `/internal/scans/v1/${scanId}/blobs`, lease, { shas });
+      if (answer.status === BATCH_TOO_LARGE) return Object.assign(texts, { failed: true });
+      if (answer.status !== 200 || !isObject(answer.body) || !Array.isArray(answer.body.blobs)) throw failed('files', answer);
+      const given = new Map(answer.body.blobs.filter(isObject).flatMap(blob => (typeof blob.sha === 'string' && typeof blob.text === 'string' ? [[blob.sha, blob.text] as const] : [])));
+      for (const filePath of paths) {
+        const sha = shaOf.get(filePath);
+        const text = sha === undefined ? undefined : given.get(sha);
+        if (sha === undefined || text === undefined) continue;
+        texts.set(filePath, { text });
+        if (observed) observed.released.add(sha);
+      }
+      return texts;
     }
   };
+}
+
+/*
+ * auditRepository reads past the traced set only when it is given a query transport, which it hands to readBlobTexts. The
+ * broker reader asks the broker itself and never uses one: this turns the pass on, and refuses if anything calls it.
+ */
+const BROKER_QUERIES: AuditTransport = async () => { throw new Error('The broker reader asks the broker itself'); };
+
+/*
+ * What this attempt may read: the engine's own limits, within what the scan's budget has left. The broker charges every
+ * attempt's reads to one budget and ends a scan that would pass it, so the claim says what is left (or, from a broker that
+ * does not say, the whole budget). The traced set takes its share first; the files past it get the rest, up to their own
+ * ceiling.
+ */
+export function readLimits(claim: Readonly<Record<string, unknown>>): AuditLimits {
+  const budget = isObject(claim.budget) ? claim.budget : {};
+  const left = (remaining: unknown, whole: unknown, fallback: number): number => {
+    if (typeof remaining === 'number' && Number.isSafeInteger(remaining) && remaining >= 0) return remaining;
+    return Number(whole) > 0 ? Number(whole) : fallback;
+  };
+  const overflowFiles = LIMITS.maxOverflowFiles || 0;
+  const overflowBytes = LIMITS.maxOverflowBytes || 0;
+  const files = left(claim.remainingFiles, budget.files, LIMITS.maxFiles + overflowFiles);
+  const bytes = left(claim.remainingBytes, budget.bytes, LIMITS.maxTotalBytes + overflowBytes);
+  const maxFiles = Math.min(LIMITS.maxFiles, files);
+  const maxTotalBytes = Math.min(LIMITS.maxTotalBytes, bytes);
+  return { ...LIMITS, maxFiles, maxTotalBytes, maxOverflowFiles: Math.min(overflowFiles, files - maxFiles), maxOverflowBytes: Math.min(overflowBytes, bytes - maxTotalBytes) };
+}
+
+/*
+ * The time an attempt keeps back from reading past the traced set: what the last batch of the rules, the analysis and its
+ * rules-only run may each take on the analysis thread, and the publication.
+ */
+const PUBLISH_MS = 30_000;
+export const readingReserveMs = (budget: WorkerBudget = BUDGET): number => budget.rulesMs + budget.hardMs + budget.fallbackMs + PUBLISH_MS;
+
+/* Files the time cut off are skipped for time, not unreadable: the broker was never asked for them. */
+export const TIME_SKIP = 'time_budget';
+export function cutByTime(audit: unknown, deferred: number): unknown {
+  if (!deferred || !isObject(audit) || !isObject(audit.coverage)) return audit;
+  const { coverage } = audit;
+  const skipped = isObject(coverage.skipped) ? coverage.skipped : {};
+  return { ...audit, coverage: { ...coverage, unreadable: Math.max(0, Number(coverage.unreadable) - deferred), skipped: { ...skipped, [TIME_SKIP]: deferred } } };
 }
 
 export type RunOutcome = 'idle' | 'published' | 'stopped' | 'lapsed' | 'failed' | 'refused';
@@ -484,6 +575,8 @@ export async function runOnce(deps: {
   /* How the analysis thread is made and bounded: audit-worker.ts's own, unless a test gives another. */
   readonly thread?: Pick<OffThreadOptions, 'spawn' | 'budget'>;
   readonly log?: (line: RunLog) => void;
+  /* The clock the reading window is kept by: Date.now, unless a test gives another. */
+  readonly now?: () => number;
 }): Promise<RunOutcome> {
   const { broker, worker } = deps;
   const claimed = await broker.call('POST', '/internal/scans/v1/claim', null, { worker, engine: DECLARED });
@@ -493,8 +586,10 @@ export async function runOnce(deps: {
   const scanId = String(claimed.body.scanId);
   const lease = String(claimed.body.leaseToken);
   const commit = String(claimed.body.commit);
-  const budget = isObject(claimed.body.budget) ? claimed.body.budget : {};
   const seconds = deadlineSeconds(claimed.body);
+  const now = deps.now || Date.now;
+  /* Past the traced set, files are read only until the time the analysis and the publication need. */
+  const window: ReadWindow = { until: now() + Math.max(0, seconds * MS_PER_SECOND - readingReserveMs(deps.thread?.budget)), now, deferred: 0 };
   const stop = new AbortController();
   const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null; over: boolean } = { halted: null, code: null, progress: null, over: false };
   const log = deps.log || printLog;
@@ -515,26 +610,23 @@ export async function runOnce(deps: {
   }, heartbeatEvery(claimed.body.leaseSeconds, deps.heartbeatMs || DEFAULT_HEARTBEAT_MS));
   const notFollowed: Record<string, number> = {};
   const observed: Observed = { entries: [], released: new Set(), notFollowed: 0 };
-  const limits = {
-    ...LIMITS,
-    maxFiles: Math.min(LIMITS.maxFiles, Number(budget.files) > 0 ? Number(budget.files) : LIMITS.maxFiles),
-    maxTotalBytes: Math.min(LIMITS.maxTotalBytes, Number(budget.bytes) > 0 ? Number(budget.bytes) : LIMITS.maxTotalBytes)
-  };
-  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(seconds * 1000)]);
+  const limits = readLimits(claimed.body);
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(seconds * MS_PER_SECOND)]);
   const end = (reason: string) => broker.call('POST', `/internal/scans/v1/${scanId}/end`, lease, { reason }).catch(() => null);
   const finished = (outcome: RunOutcome, code: string | null): RunOutcome => { state.over = true; say('scan-worker-finished', outcome, code); return outcome; };
   const heard = (stage: string, detail?: Readonly<Record<string, unknown>>): void => { state.progress = progressOf(stage, detail) || state.progress; };
   const thread = { ...deps.thread, signal };
   try {
     const audit = await (deps.audit || auditRepository)({
-      reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed), scope: scanId, ref: commit, token: null, limits, signal,
+      reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
+      queryTransport: BROKER_QUERIES,
       /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
       analyser: async input => posted(await analyseOffThread(input, { ...thread, onStage: stage => heard(stage) }), isAnalysis),
       scanner: async input => posted(await scanOffThread(input, thread), isScan),
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const coverage = { ...coverageOf(audit, notFollowed), ...classesOf(observed) };
+    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed), ...classesOf(observed) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
     heard('publishing');
     const published = await broker.call('POST', `/internal/scans/v1/${scanId}/publish`, lease, { engine: DECLARED, ...bounded });

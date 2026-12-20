@@ -159,6 +159,9 @@ assert.deepEqual(coverageStatement(partial), {
   headline: 'Incomplete: 15 files were not analysed because 2 were too large to read, 12 were past the scan\'s file budget and 1 could not be read.',
   details: ['65 of 80 eligible files were read, from 120 files in the repository\'s tree.', '40 files were outside what the scanner reads, by its own file rules.', ADVISORIES]
 });
+/* A scan whose time ran short publishes what it read: the rest said as unread for time, never as not followed. */
+assert.equal(coverageStatement(coverage({ read: 70, skipped: { budget: 4, time_budget: 6 }, complete: false, limits: ['skipped_budget', 'skipped_time_budget'] })).headline,
+  'Incomplete: 10 files were not analysed because 4 were past the scan\'s file budget and 6 were left unread when the scan\'s time ran short.');
 const unfollowed = coverage({ skipped: { symlink: 2, submodule: 1 }, complete: false, limits: ['skipped_submodule', 'skipped_symlink'] });
 assert.equal(coverageStatement(unfollowed).headline, 'Incomplete: 2 symbolic links and 1 submodule in the tree were not followed.', 'entries not followed make it incomplete');
 assert.equal(coverageStatement(coverage({ skipped: { unsupported_entry: 1 }, complete: true })).complete, false, 'whatever its flag says');

@@ -503,14 +503,15 @@ const was = (count: number): string => (count === 1 ? 'was' : 'were');
 const joined = (parts: readonly string[]): string => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0] ?? '');
 
 /*
- * Skipped files by the key the service counts them under. Budget and size
- * are eligible files left unread; files left out by the scanner's own rules
- * are not eligible; the rest are tree entries the scan did not follow
+ * Skipped files by the key the service counts them under. Budget, size and
+ * time are eligible files left unread; files left out by the scanner's own
+ * rules are not eligible; the rest are tree entries the scan did not follow
  * (apps/api/src/modules/uranus/application/scan-worker.ts).
  */
 const UNREAD: Readonly<Record<string, (count: number) => string>> = Object.freeze({
   budget: count => `${count} ${was(count)} past the scan's file budget`,
-  oversize: count => `${count} ${was(count)} too large to read`
+  oversize: count => `${count} ${was(count)} too large to read`,
+  time_budget: count => `${count} ${was(count)} left unread when the scan's time ran short`
 });
 const NOT_ELIGIBLE = 'excluded';
 const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object.freeze({

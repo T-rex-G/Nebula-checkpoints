@@ -14,8 +14,10 @@ const { analyse } = require('../apps/api/src/modules/uranus/application/audit-en
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
-  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS
+  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
+const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
+const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
 
 const COMMIT = 'a'.repeat(40);
 const sha = n => String(n).padStart(40, '0');
@@ -382,6 +384,112 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(await runOnce({ broker: spent, worker: 'test-worker', log: () => {} }), 'failed');
     assert(!plain.calls.some(call => call.path.endsWith('/publish')), 'nothing published');
     assert.deepEqual(plain.calls.find(call => call.path.endsWith('/end')).body, { reason: 'budget_exceeded' }, 'ended as over its time');
+  }
+
+  /*
+   * ---- What an attempt may read is what the scan's budget has left ------------------------------------
+   * The broker charges every attempt's reads to one budget and ends a scan that would pass it. The traced set takes its
+   * share first, and the files past it the rest, each up to the engine's own ceiling.
+   */
+  {
+    const MiB = 1024 * 1024;
+    const limitsOf = claim => { const read = readLimits(claim); return [read.maxFiles, read.maxTotalBytes, read.maxOverflowFiles, read.maxOverflowBytes]; };
+    assert.deepEqual(limitsOf({ remainingFiles: 5000, remainingBytes: 64 * MiB, budget: { files: 5000, bytes: 64 * MiB } }), [600, 12 * MiB, 4400, 52 * MiB], 'a first attempt');
+    assert.deepEqual(limitsOf({ remainingFiles: 700, remainingBytes: 20 * MiB, budget: { files: 5000, bytes: 64 * MiB } }), [600, 12 * MiB, 100, 8 * MiB], 'what earlier attempts left');
+    assert.deepEqual(limitsOf({ remainingFiles: 300, remainingBytes: MiB, budget: { files: 5000, bytes: 64 * MiB } }), [300, MiB, 0, 0], 'less than the traced set');
+    assert.deepEqual(limitsOf({ remainingFiles: 0, remainingBytes: 0 }), [0, 0, 0, 0], 'nothing left');
+    assert.deepEqual(limitsOf({ budget: { files: 100, bytes: MiB } }), [100, MiB, 0, 0], 'a broker that does not say: the whole budget');
+    assert.deepEqual(limitsOf({}), [600, 12 * MiB, 6000, 64 * MiB], 'no budget at all: the engine\'s own');
+    assert.deepEqual(limitsOf({ remainingFiles: '9', remainingBytes: -1, budget: { files: 50, bytes: 10 * MiB } }), [50, 10 * MiB, 0, 0], 'only a whole number counts');
+    assert.equal(readLimits({}).readConcurrency, LIMITS.readConcurrency, 'the rest of the engine\'s limits stand');
+    assert.equal(readingReserveMs(), BUDGET.rulesMs + BUDGET.hardMs + BUDGET.fallbackMs + 30_000);
+    assert.equal(MAX_TEXTS_PER_QUERY, 100, 'the broker\'s own bound on a batch');
+    const cut = cutByTime({ findings: [], coverage: { read: 5, unreadable: 3, skipped: { budget: 1 }, complete: false } }, 2);
+    assert.deepEqual(cut.coverage, { read: 5, unreadable: 1, skipped: { budget: 1, time_budget: 2 }, complete: false }, 'files the time cut off are skipped for time');
+    const whole = { coverage: { read: 1, unreadable: 0, skipped: {} } };
+    assert.equal(cutByTime(whole, 0), whole, 'nothing cut off: the audit as it was');
+  }
+
+  /*
+   * ---- Past the traced set: batches through the broker, the time kept for the analysis ----------------------
+   * Thirty files, each listed at 500,000 bytes: the traced set holds 25 (12 MiB), the other five are read in one batch
+   * through the broker and checked against the rules, and a credential in one of them is found. Coverage is complete.
+   * The same scan whose reading window has closed reads the five not at all and publishes what it read, said as
+   * skipped for time, never as complete. A batch the broker found too large is asked again in halves; a lapsed lease
+   * on a batch publishes nothing.
+   */
+  {
+    const many = Array.from({ length: 30 }, (_, n) => ({ sha: (n + 100).toString(16).padStart(40, '0'), path: `src/f${String(n).padStart(2, '0')}.js`, text: `export const n${n} = ${n};\n` }));
+    const credential = 'AKIA' + 'Z7QW3RT5YU8IOP2L';
+    many[29].text = `export const awsKey = '${credential}';\n`;
+    const listed = 500_000;
+    const batchBroker = ({ batchLimit = Infinity, batchStatus = 200, batchBody = null, onTree = () => {} } = {}) => {
+      const calls = [];
+      return {
+        calls,
+        async call(method, path, lease, body) {
+          calls.push({ method, path, lease, body });
+          if (path.endsWith('/claim')) {
+            return { status: 200, body: { scanId: 's2', leaseToken: 'lease-token-0123456789abcdef0123456789', commit: COMMIT, leaseSeconds: 60,
+              budget: { files: 5000, bytes: 64 * 1024 * 1024, seconds: 600, attempts: 3 }, remainingSeconds: 600, remainingFiles: 5000, remainingBytes: 64 * 1024 * 1024 } };
+          }
+          if (path.endsWith('/heartbeat')) return { status: 200, body: { go: true } };
+          if (path.endsWith('/tree')) {
+            onTree();
+            return { status: 200, body: { entries: many.map(file => ({ path: file.path, sha: file.sha, size: listed })), skipped: [], truncated: false } };
+          }
+          const one = path.match(/\/blob\/([0-9a-f]{40})$/);
+          if (one) return { status: 200, body: { text: many.find(file => file.sha === one[1]).text } };
+          if (path.endsWith('/blobs')) {
+            if (batchStatus !== 200) return { status: batchStatus, body: batchBody };
+            if (body.shas.length > batchLimit) return { status: 413, body: { code: 'SCAN_BATCH_TOO_LARGE' } };
+            return { status: 200, body: { blobs: body.shas.map(sha => ({ sha, text: many.find(file => file.sha === sha).text })) } };
+          }
+          if (path.endsWith('/publish')) return { status: 200, body: { state: 'succeeded' } };
+          if (path.endsWith('/end')) return { status: 200, body: null };
+          return { status: 404, body: null };
+        }
+      };
+    };
+    const batches = calls => calls.filter(call => call.path.endsWith('/blobs'));
+    const publicationOf = calls => calls.find(call => call.path.endsWith('/publish')).body;
+
+    const read = batchBroker();
+    assert.equal(await runOnce({ broker: read, worker: 'test-worker', log: () => {} }), 'published');
+    assert.equal(read.calls.filter(call => /\/blob\//.test(call.path)).length, 25, 'the traced set, a file at a time');
+    assert.deepEqual(batches(read.calls).map(call => call.body.shas), [many.slice(25).map(file => file.sha)], 'the other five in one batch, by blob id');
+    assert(batches(read.calls).every(call => call.method === 'POST' && call.lease === 'lease-token-0123456789abcdef0123456789'), 'held to the lease');
+    const published = publicationOf(read.calls);
+    assert.equal(published.coverage.read, 30);
+    assert.equal(published.coverage.eligible, 30);
+    assert.equal(published.coverage.complete, true, `every eligible file read: ${JSON.stringify(published.coverage)}`);
+    assert.deepEqual(published.coverage.skipped, {});
+    assert.deepEqual(published.coverage.classes.application_source, { inTree: 30, released: 30 }, 'the batch\'s files counted as released');
+    assert(published.findings.some(finding => finding.ruleId === 'SCR-001' && finding.path === 'src/f29.js'), `a credential past the traced set is found: ${JSON.stringify(published.findings.map(f => [f.ruleId, f.path]))}`);
+    assert(!JSON.stringify(published).includes(credential), 'its value is not published');
+
+    let clock = 0;
+    const late = batchBroker({ onTree: () => { clock = 1e12; } });
+    assert.equal(await runOnce({ broker: late, worker: 'test-worker', log: () => {}, now: () => clock }), 'published', 'what was read is published');
+    assert.equal(batches(late.calls).length, 0, 'past the window, no batch is asked for');
+    const partial = publicationOf(late.calls).coverage;
+    assert.equal(partial.read, 25);
+    assert.equal(partial.unreadable, 0, 'not unreadable: never asked for');
+    assert.deepEqual(partial.skipped, { time_budget: 5 });
+    assert.equal(partial.complete, false, 'never complete');
+    assert(partial.limits.includes('skipped_time_budget'), `the limit says why: ${partial.limits}`);
+
+    const halved = batchBroker({ batchLimit: 2 });
+    assert.equal(await runOnce({ broker: halved, worker: 'test-worker', log: () => {} }), 'published');
+    assert.deepEqual(batches(halved.calls).map(call => call.body.shas.length), [5, 3, 2, 2, 1], 'too large: asked again in halves');
+    assert.equal(publicationOf(halved.calls).coverage.read, 30);
+
+    const lapsed = batchBroker({ batchStatus: 409, batchBody: { code: 'SCAN_LEASE_LAPSED' } });
+    assert.equal(await runOnce({ broker: lapsed, worker: 'test-worker', log: () => {} }), 'lapsed');
+    assert(!lapsed.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a lapsed lease publishes and ends nothing');
+    const unavailable = batchBroker({ batchStatus: 502 });
+    assert.equal(await runOnce({ broker: unavailable, worker: 'test-worker', log: () => {} }), 'failed');
+    assert.deepEqual(unavailable.calls.find(call => call.path.endsWith('/end')).body, { reason: 'source_unavailable' }, 'a batch GitHub could not serve fails the scan as a file would');
   }
 
   console.log('scan worker tests passed');

@@ -2059,7 +2059,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 - What can be shown locally: request, run, list, read, cancel and fence a scan of a simulated repository, and its findings and coverage in the workspace's Code Security page.
 - What cannot be claimed: GitHub's live tree and blob behaviour, a hosted worker, production throughput, or Uranus's results on customer source.
 - A worker that dies mid-scan costs one lease (60 s) before another may claim the job.
-- A large repository may end `failed` with its budget named rather than partly published.
+- A large repository is read within what its budget has left: past the traced set, a hundred files to a request and checked against the rules alone, until the time the analysis and the publication need (the analysis thread's last rules batch, its traced and rules-only runs, and 30 s). It is published with what was left unread named (`skipped_budget`, `skipped_time_budget`) and never complete; only a worker that reads past the budget ends it `failed` (`budget_exceeded`).
 
 **Held by tests:**
 

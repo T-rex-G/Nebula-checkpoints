@@ -578,9 +578,10 @@ async function main() {
     assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha'),
       `the decision is the owner's own and names its repository: ${JSON.stringify(triaged)}`);
     assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
-    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'fullName', 'reason', 'scanId', 'stage'];
+    /* The record's own id and, for a scan's steps, the stage it had reached (043): neither names a principal or a connection. */
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
-      'an event carries exactly its eight fields: no principal, correlation or connection id leaves the plane');
+      'an event carries exactly its ten fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
     assert.equal(theirActivity.status, 200);
     assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');

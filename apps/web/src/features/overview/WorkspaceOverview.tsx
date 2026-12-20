@@ -267,7 +267,8 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
           {!can.findings ? <p className="ws-text ws-muted">Findings are not available in this workspace, so there is no posture to show. Nothing has been checked here, which is not a clean result.</p> : null}
           {can.findings && standing?.kind === 'loading' ? <Reading what="Reading the workspace's findings…" /> : null}
           {value ? <Posture standing={value} /> : null}
-          {sv && rows ? <CoverageBand counts={coverageCounts(sv, rows)} /> : null}
+          {/* With nothing selected there is nothing to count coverage of: no row of noughts. */}
+          {sv && rows && rows.length ? <CoverageBand counts={coverageCounts(sv, rows)} /> : null}
       </section>
       <div className="ws-overview-mid" data-single={rows && rows.length ? undefined : 'true'}>
         <Steps steps={steps} link={link} />

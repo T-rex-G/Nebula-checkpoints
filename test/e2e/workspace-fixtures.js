@@ -186,7 +186,7 @@ function answer(url, { empty = false } = {}) {
   if (where.pathname === '/api/assets/v1/activity') return ok(empty ? { events: [], truncated: false } : ACTIVITY);
   if (where.pathname === '/api/code-security/v1/scans') return ok({ scans: empty ? [] : SCANS[where.searchParams.get('assetId') ?? ''] ?? [] });
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
-  if (one) return DETAILS[one[1]] ? ok(DETAILS[one[1]]) : { status: 404, body: { code: 'NOT_FOUND' } };
+  if (one) return DETAILS[one[1]] ? ok(DETAILS[one[1]]) : { status: 404, body: {} };
   if (/\/decisions$/.test(where.pathname)) return ok({ decisions: [] });
   return null;
 }

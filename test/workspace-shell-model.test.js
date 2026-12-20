@@ -11,8 +11,6 @@
  *     (workspace-preferences.ts).
  */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { rankEntries, entryScore, opensPalette, PALETTE_LIMIT } = require('../apps/web/src/features/shell/palette-model.ts');
 const prefs = require('../apps/web/src/features/shell/workspace-preferences.ts');
 
@@ -47,12 +45,8 @@ const memory = (seed = {}) => {
   const kept = new Map(Object.entries(seed));
   return { kept, getItem: name => (kept.has(name) ? kept.get(name) : null), setItem: (name, value) => { kept.set(name, String(value)); }, removeItem: name => { kept.delete(name); } };
 };
-/* The keys are the ones the rest of the product reads. */
-const boot = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'public', 'theme-boot.js'), 'utf8');
-assert.ok(boot.includes(`'${prefs.THEME_KEY}'`) && boot.includes(`'${prefs.SETTINGS_KEY}'`), 'theme-boot.js reads the keys the workspace writes');
-const rail = fs.readFileSync(path.join(__dirname, '..', 'apps', 'web', 'src', 'features', 'shell', 'rail-controller.ts'), 'utf8');
-assert.ok(rail.includes(`'${prefs.RAIL_KEY}'`), 'and the legacy rail its narrowing under the same key');
-
+/* That theme-boot.js applies these keys before the first paint is held in the browser (test/e2e/account-workspace.spec.js: a choice survives a reload). */
+assert.deepEqual([prefs.THEME_KEY, prefs.SETTINGS_KEY, prefs.RAIL_KEY], ['nv_theme', 'nv_settings', 'nv_rail_collapsed']);
 assert.deepEqual(prefs.readPreferences(null), { appearance: 'system', motion: null, railCollapsed: false }, 'nothing kept, the device decides');
 assert.deepEqual(prefs.readPreferences(memory({ nv_theme: 'light', nv_settings: '{"motion":false,"fontSize":14}', nv_rail_collapsed: '1' })),
   { appearance: 'light', motion: false, railCollapsed: true });

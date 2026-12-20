@@ -6,9 +6,14 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
+const { analyse } = require('../apps/api/src/modules/uranus/application/audit-engine.ts');
+const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
-  boundPublication, coverageOf, createBroker, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET
+  boundPublication, coverageOf, createBroker, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
+  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 
 const COMMIT = 'a'.repeat(40);
@@ -30,18 +35,18 @@ const FILES = {
 };
 
 /* A broker of the test's own: what it was asked, and what it answers. */
-function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishStatus = 200 } = {}) {
+function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobDelayMs = 0, publishStatus = 200, publishBody = null, files = FILES } = {}) {
   const calls = [];
   const api = {
     calls,
     async call(method, path, lease, body) {
       calls.push({ method, path, lease, body });
       if (path.endsWith('/claim')) return { status: 200, body: { scanId: 's1', leaseToken: 'lease-token-0123456789abcdef0123456789', commit: COMMIT, budget: { files: 100, bytes: 1048576, seconds: 60, attempts: 3 } } };
-      if (path.endsWith('/heartbeat')) return { status: heartbeat, body: null };
+      if (path.endsWith('/heartbeat')) return { status: heartbeat, body: heartbeatBody };
       if (path.endsWith('/tree')) {
         if (treeStatus !== 200) return { status: treeStatus, body: null };
         return { status: 200, body: {
-          entries: Object.entries(FILES).map(([id, file]) => ({ path: file.path, sha: id, size: 100 })),
+          entries: Object.entries(files).map(([id, file]) => ({ path: file.path, sha: id, size: 100 })),
           skipped: [{ path: 'link-to-secrets', reason: 'symlink' }, { path: 'vendor/sub', reason: 'submodule' }],
           truncated: false
         } };
@@ -49,10 +54,10 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
       const blob = path.match(/\/blob\/([0-9a-f]{40})$/);
       if (blob) {
         if (blobDelayMs) await new Promise(resolve => setTimeout(resolve, blobDelayMs));
-        const file = FILES[blob[1]];
+        const file = files[blob[1]];
         return { status: 200, body: file && !file.binary ? { text: file.text } : { binary: true } };
       }
-      if (path.endsWith('/publish')) return { status: publishStatus, body: null };
+      if (path.endsWith('/publish')) return { status: publishStatus, body: publishBody };
       if (path.endsWith('/end')) return { status: 200, body: null };
       return { status: 404, body: null };
     }
@@ -104,6 +109,28 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
   const late = broker({ publishStatus: 409 });
   assert.equal(await runOnce({ broker: late, worker: 'test-worker' }), 'stopped');
   assert(!late.calls.some(call => call.path.endsWith('/end')));
+
+  /*
+   * ---- Lapsed or stopped: the plane's code says which --------------------------------------------
+   * SCAN_LEASE_LAPSED is a lease that ran out; SCAN_STOPPED (or no code) is a scan cancelled, fenced or out of time.
+   * Each is logged once, with the scan, the outcome, the code and the stage, and nothing else.
+   */
+  {
+    const logged = [];
+    const lapsedBeat = broker({ heartbeat: 409, heartbeatBody: { code: 'SCAN_LEASE_LAPSED', message: 'The scan is no longer held by this lease.' }, blobDelayMs: 40 });
+    assert.equal(await runOnce({ broker: lapsedBeat, worker: 'test-worker', heartbeatMs: 5, log: line => logged.push(line) }), 'lapsed');
+    assert(!lapsedBeat.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a lapsed lease publishes and ends nothing');
+    assert.deepEqual(logged.map(line => [line.event, line.outcome, line.code]),
+      [['scan-heartbeat-refused', 'lapsed', 'SCAN_LEASE_LAPSED'], ['scan-worker-finished', 'lapsed', 'SCAN_LEASE_LAPSED']]);
+    assert(logged.every(line => line.scanId === 's1' && PROGRESS_STAGES.includes(line.stage)));
+    assert(logged.every(line => Object.keys(line).sort().join() === 'code,event,outcome,scanId,stage'), 'the log line holds those five and nothing else');
+    const lapsedPublish = broker({ publishStatus: 409, publishBody: { code: 'SCAN_LEASE_LAPSED' } });
+    assert.equal(await runOnce({ broker: lapsedPublish, worker: 'test-worker', log: () => {} }), 'lapsed');
+    const stoppedPublish = broker({ publishStatus: 409, publishBody: { code: 'SCAN_STOPPED', reason: 'cancelled' } });
+    const said = [];
+    assert.equal(await runOnce({ broker: stoppedPublish, worker: 'test-worker', log: line => said.push(line) }), 'stopped');
+    assert.deepEqual(said, [{ event: 'scan-worker-finished', scanId: 's1', outcome: 'stopped', code: 'SCAN_STOPPED', stage: 'publishing' }]);
+  }
 
   /* ---- A scan it cannot finish ends with its reason ------------------------------------------- */
   const unreachable = broker({ treeStatus: 502 });
@@ -177,6 +204,101 @@ function broker({ treeStatus = 200, heartbeat = 200, blobDelayMs = 0, publishSta
     const [row] = findingRows([{ id: 'f-1', severity: 'serious', rule: 'SEC-001', title: 'é'.repeat(300), path: `src/${'é'.repeat(3000)}.js`, line: 3 }]);
     assert.ok(bytes(row.title) <= 300, 'a title is bounded in bytes');
     assert.equal(row.path, null, 'a path past the plane\'s bound is left out, not cut');
+  }
+
+  /*
+   * ---- The heartbeat follows the lease, and says how far the scan has got ------------------------
+   * At least three renewals a lease, never more often than every 100 ms; without a lease, the default.
+   */
+  assert.equal(heartbeatEvery(undefined), DEFAULT_HEARTBEAT_MS);
+  assert.equal(heartbeatEvery(null), DEFAULT_HEARTBEAT_MS);
+  assert.equal(heartbeatEvery('sixty'), DEFAULT_HEARTBEAT_MS);
+  assert.equal(heartbeatEvery(60), 20_000);
+  assert.equal(heartbeatEvery(30), 10_000);
+  assert.equal(heartbeatEvery(300), 20_000, 'a long lease keeps the default');
+  assert.equal(heartbeatEvery(1.5), 500);
+  assert.equal(heartbeatEvery(0.1), 100);
+  assert.equal(heartbeatEvery(60, 5), 5, 'a shorter base stands');
+  assert.deepEqual(progressOf('reading', { done: 3, total: 10 }), { stage: 'reading', done: 3, total: 10 });
+  assert.deepEqual(progressOf('resolving'), { stage: 'reading' });
+  assert.deepEqual(progressOf('rules', { done: 2, total: 4 }), { stage: 'scanning', done: 2, total: 4 });
+  assert.deepEqual(progressOf('patterns', { limit: 'memory' }), { stage: 'scanning' });
+  assert.deepEqual(progressOf('analysing', { files: 600 }), { stage: 'analysing' });
+  assert.deepEqual(progressOf('reading', { done: 11, total: 10 }), { stage: 'reading' }, 'counts that do not hold together are not sent');
+  assert.deepEqual(progressOf('reading', { done: 1, total: 2_000_000 }), { stage: 'reading' }, 'nor counts past the plane\'s bound');
+  assert.equal(progressOf('something-new'), null, 'a stage the four do not name is not sent');
+
+  /*
+   * ---- A CPU-heavy analysis under a short lease ------------------------------------------------
+   * The broker holds the lease 1.5 s and refuses any step after it lapses, as the plane does. The analysis
+   * thread holds its own loop for 4 s before it analyses. Off the event loop, the renewals keep their time
+   * (every 500 ms, a third of the lease) and say the scan is analysing, and the publication lands. The same
+   * 4 s on the worker's own loop, as the worker ran it before, starves the renewals and the lease lapses.
+   */
+  const LEASE_SECONDS = 1.5;
+  const BUSY_MS = 4000;
+  function leasedBroker() {
+    let until = 0;
+    const steps = [];
+    const plain = broker();
+    return {
+      steps,
+      async call(method, target, lease, body) {
+        await new Promise(resolve => setImmediate(resolve));
+        const now = Date.now();
+        if (target.endsWith('/claim')) {
+          until = now + LEASE_SECONDS * 1000;
+          steps.push({ at: now, target, body });
+          const claimed = await plain.call(method, target, lease, body);
+          return { status: 200, body: { ...claimed.body, leaseSeconds: LEASE_SECONDS } };
+        }
+        if (now > until) return { status: 409, body: { code: 'SCAN_LEASE_LAPSED' } };
+        until = now + LEASE_SECONDS * 1000;
+        steps.push({ at: now, target, body });
+        return plain.call(method, target, lease, body);
+      }
+    };
+  }
+  const gapOf = steps => Math.max(...steps.slice(1).map((step, n) => step.at - steps[n].at));
+  {
+    const spawned = [];
+    const thread = path.join(__dirname, 'helpers', 'busy-audit-thread.js');
+    class BusyThread extends Worker {
+      constructor(file, options) {
+        spawned.push({ file, options });
+        super(thread, { ...options, argv: [file, String(BUSY_MS)] });
+      }
+    }
+    const leased = leasedBroker();
+    const logged = [];
+    const started = Date.now();
+    assert.equal(await runOnce({ broker: leased, worker: 'test-worker', thread: { spawn: BusyThread }, log: line => logged.push(line) }), 'published',
+      JSON.stringify(logged));
+    assert(Date.now() - started >= BUSY_MS, 'the analysis took its time');
+    assert.equal(spawned.length, 1, 'one analysis thread');
+    assert.match(spawned[0].file, /audit-worker\.ts$/, 'the engine\'s own thread module');
+    assert.deepEqual(spawned[0].options.env, {}, 'the thread starts with an empty environment');
+    const beats = leased.steps.filter(step => step.target.endsWith('/heartbeat'));
+    assert(beats.length >= 5, `renewals kept coming while the thread worked: ${beats.length}`);
+    assert(gapOf(leased.steps) < LEASE_SECONDS * 1000, `no gap between renewals reached the lease: ${gapOf(leased.steps)} ms`);
+    assert(beats.every(beat => beat.body && PROGRESS_STAGES.includes(beat.body.stage)), 'each renewal says the stage');
+    assert(beats.some(beat => beat.body.stage === 'analysing'), 'and the analysis is said while it runs');
+    assert(beats.every(beat => Object.keys(beat.body).every(key => ['stage', 'done', 'total'].includes(key))), 'stage and counts, nothing else');
+    assert(leased.steps.some(step => step.target.endsWith('/publish')), 'the publication landed inside the lease');
+    assert.deepEqual(logged.map(line => [line.event, line.outcome]), [['scan-worker-finished', 'published']]);
+  }
+  {
+    const leased = leasedBroker();
+    const logged = [];
+    /* The engine on the worker's own loop: the same hold, then the same analysis, with no thread between. */
+    const inProcess = input => auditRepository({ ...input, analyser: analysed => {
+      const until = Date.now() + BUSY_MS;
+      while (Date.now() < until) { /* busy, on the event loop */ }
+      return analyse(analysed);
+    } });
+    assert.equal(await runOnce({ broker: leased, worker: 'test-worker', audit: inProcess, log: line => logged.push(line) }), 'lapsed');
+    assert(!leased.steps.some(step => step.target.endsWith('/publish')), 'nothing is published once the lease has lapsed');
+    assert.deepEqual(logged.at(-1), { event: 'scan-worker-finished', scanId: 's1', outcome: 'lapsed', code: 'SCAN_LEASE_LAPSED', stage: logged.at(-1).stage });
   }
 
   console.log('scan worker tests passed');

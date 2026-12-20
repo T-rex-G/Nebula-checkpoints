@@ -13,13 +13,19 @@
  * links and submodules are not followed, and files past the budget are not
  * read.
  *
- * It renews its lease while it works; when the broker says stop (cancelled,
- * fenced, out of time) it aborts the engine and publishes nothing.
+ * It renews its lease while it works, at least three times a lease, and says
+ * with each renewal how far it has got; when the broker says stop (cancelled,
+ * fenced, out of time) or that the lease lapsed, it aborts the engine and
+ * publishes nothing. The analysis runs on audit-worker.ts's thread, with an
+ * empty environment, so the renewals keep their time while it works.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { auditRepository, type AuditReader } from './audit-repository.ts';
+import { setFlagsFromString } from 'node:v8';
+import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
+import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions } from './audit-worker.ts';
+import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { LIMITS, selectFiles } from '../domain/audit-files.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { standardsFor } from '../../posture/domain.ts';
@@ -316,14 +322,32 @@ export function boundPublication(findings: readonly FindingRow[], coverage: Scan
   return { findings: kept, coverage: held ? { ...coverage, complete: false, limits: [...coverage.limits, 'findings_truncated'] } : coverage };
 }
 
+/*
+ * A 409 from the broker, read: the lease ran out before this step (lapsed), or
+ * the scan was cancelled, fenced or ran out of time (stopped). The plane says
+ * which in the body's code.
+ */
+const LAPSED = 'SCAN_LEASE_LAPSED';
+const STOPPED = 'SCAN_STOPPED';
+type Halt = 'lapsed' | 'stopped';
+const haltOf = (answer: BrokerAnswer): Halt => (isObject(answer.body) && answer.body.code === LAPSED ? 'lapsed' : 'stopped');
+/* A broker's code for the log: an upper-case word it sent ("SCAN_STOPPED"), or the status ("HTTP_502") when it sent none ("Bad gateway"). */
+const BROKER_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const codeOf = (answer: BrokerAnswer): string =>
+  (isObject(answer.body) && typeof answer.body.code === 'string' && BROKER_CODE.test(answer.body.code) ? answer.body.code : `HTTP_${answer.status}`);
+
 /* The reader Uranus reads through: the broker, and nothing else. */
 export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed): AuditReader {
-  const failed = (what: string, status: number): Error => Object.assign(new Error(`The broker refused the ${what} (${status})`), { code: status === 409 ? 'SCAN_STOPPED' : 'SOURCE_UNAVAILABLE' });
+  const failed = (what: string, answer: BrokerAnswer): Error => {
+    const halted = answer.status === 409 ? haltOf(answer) : null;
+    const code = halted === 'lapsed' ? LAPSED : STOPPED;
+    return Object.assign(new Error(`The broker refused the ${what} (${answer.status})`), { code: halted ? code : 'SOURCE_UNAVAILABLE' });
+  };
   return {
     async resolveCommit() { return { ref: commit, commitSha: commit }; },
     async readTree() {
       const answer = await broker.call('GET', `/internal/scans/v1/${scanId}/tree`, lease);
-      if (answer.status !== 200 || !isObject(answer.body)) throw failed('tree', answer.status);
+      if (answer.status !== 200 || !isObject(answer.body)) throw failed('tree', answer);
       const entries = Array.isArray(answer.body.entries) ? answer.body.entries.filter(isObject).map(entry => ({ path: String(entry.path), sha: entry.sha, size: entry.size })) : [];
       const skipped = Array.isArray(answer.body.skipped) ? answer.body.skipped.filter(isObject).map(entry => ({ path: String(entry.path), reason: String(entry.reason) })) : [];
       for (const entry of skipped) notFollowed[entry.reason] = (notFollowed[entry.reason] || 0) + 1;
@@ -335,7 +359,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
     },
     async readBlob({ sha }) {
       const answer = await broker.call('GET', `/internal/scans/v1/${scanId}/blob/${String(sha)}`, lease);
-      if (answer.status !== 200 || !isObject(answer.body)) throw failed('file', answer.status);
+      if (answer.status !== 200 || !isObject(answer.body)) throw failed('file', answer);
       if (typeof answer.body.text !== 'string') return {};
       if (observed) observed.released.add(String(sha));
       return { text: answer.body.text };
@@ -343,10 +367,82 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
   };
 }
 
-export type RunOutcome = 'idle' | 'published' | 'stopped' | 'failed' | 'refused';
+export type RunOutcome = 'idle' | 'published' | 'stopped' | 'lapsed' | 'failed' | 'refused';
 
-/* One scan: claim, read through the broker, analyse, publish or end. */
-export async function runOnce(deps: { readonly broker: Broker; readonly worker: string; readonly heartbeatMs?: number; readonly audit?: typeof auditRepository }): Promise<RunOutcome> {
+/*
+ * What the worker tells the broker with each renewal: one of four stages and,
+ * while it counts files, how many of how many. Numbers and stage names only,
+ * never a path. The engine's own stages and the analysis thread's are named
+ * by the four; a stage the engine adds later is not sent until it is named.
+ */
+export const PROGRESS_STAGES = Object.freeze(['reading', 'analysing', 'scanning', 'publishing'] as const);
+export type ProgressStage = typeof PROGRESS_STAGES[number];
+export interface ScanProgress {
+  readonly stage: ProgressStage;
+  readonly done?: number;
+  readonly total?: number;
+}
+/* The plane's bound on a count (nv-control-plane scans.rs, PROGRESS_COUNT_MAX). */
+export const PROGRESS_COUNT_MAX = 1_000_000;
+const STAGE_OF: Readonly<Record<string, ProgressStage>> = Object.freeze({
+  resolving: 'reading', reading: 'reading', rules: 'scanning', patterns: 'scanning',
+  queued: 'analysing', advisories: 'analysing', intel: 'analysing', analysing: 'analysing', publishing: 'publishing'
+});
+export function progressOf(stage: string, detail: Readonly<Record<string, unknown>> = {}): ScanProgress | null {
+  const named = STAGE_OF[stage];
+  if (!named) return null;
+  const count = (value: unknown): number | null => (Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= PROGRESS_COUNT_MAX ? Number(value) : null);
+  const done = count(detail.done);
+  const total = count(detail.total);
+  return done !== null && total !== null && done <= total ? { stage: named, done, total } : { stage: named };
+}
+
+/*
+ * How often the lease is renewed: the default, or a third of the lease the
+ * claim gave, whichever is sooner, so two renewals can be lost before it
+ * lapses. A lease never asks for more than one every MIN_HEARTBEAT_MS.
+ */
+export const DEFAULT_HEARTBEAT_MS = 20_000;
+const MIN_HEARTBEAT_MS = 100;
+const RENEWALS_PER_LEASE = 3;
+const MS_PER_SECOND = 1000;
+export function heartbeatEvery(leaseSeconds: unknown, base: number = DEFAULT_HEARTBEAT_MS): number {
+  const lease = Number(leaseSeconds);
+  if (!Number.isFinite(lease) || lease <= 0) return base;
+  return Math.min(base, Math.max(MIN_HEARTBEAT_MS, Math.floor((lease * MS_PER_SECOND) / RENEWALS_PER_LEASE)));
+}
+
+/*
+ * One line per thing a run reaches, for whoever runs the worker: the scan,
+ * the outcome, a fixed code and the stage it had reached. Never a path, a
+ * line of source, the lease or a secret.
+ */
+export interface RunLog {
+  readonly event: 'scan-worker-finished' | 'scan-heartbeat-refused' | 'scan-heartbeat-failed';
+  readonly scanId: string;
+  readonly outcome: RunOutcome | null;
+  readonly code: string | null;
+  readonly stage: ProgressStage | null;
+}
+const printLog = (line: RunLog): void => { console.log(JSON.stringify(line)); };
+
+/* Why a scan that failed on this side is ended: out of time, the source, or the engine. */
+function endingOf(aborted: boolean, code: unknown): string {
+  if (aborted) return 'budget_exceeded';
+  if (code === 'SOURCE_UNAVAILABLE') return 'source_unavailable';
+  return 'engine_error';
+}
+
+/* One scan: claim, read through the broker, analyse off the event loop, publish or end. */
+export async function runOnce(deps: {
+  readonly broker: Broker;
+  readonly worker: string;
+  readonly heartbeatMs?: number;
+  readonly audit?: typeof auditRepository;
+  /* How the analysis thread is made and bounded: audit-worker.ts's own, unless a test gives another. */
+  readonly thread?: Pick<OffThreadOptions, 'spawn' | 'budget'>;
+  readonly log?: (line: RunLog) => void;
+}): Promise<RunOutcome> {
   const { broker, worker } = deps;
   const claimed = await broker.call('POST', '/internal/scans/v1/claim', null, { worker, engine: DECLARED });
   if (claimed.status === 204) return 'idle';
@@ -358,12 +454,21 @@ export async function runOnce(deps: { readonly broker: Broker; readonly worker: 
   const budget = isObject(claimed.body.budget) ? claimed.body.budget : {};
   const seconds = Number(budget.seconds) > 0 ? Number(budget.seconds) : 600;
   const stop = new AbortController();
-  let stopped = false;
+  const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null } = { halted: null, code: null, progress: null };
+  const log = deps.log || printLog;
+  const say = (event: RunLog['event'], outcome: RunOutcome | null, code: string | null): void => {
+    try { log({ event, scanId, outcome, code, stage: state.progress ? state.progress.stage : null }); } catch {}
+  };
   const renew = setInterval(() => {
-    broker.call('POST', `/internal/scans/v1/${scanId}/heartbeat`, lease).then(answer => {
-      if (answer.status === 409) { stopped = true; stop.abort(); }
-    }, () => {});
-  }, deps.heartbeatMs || 20000);
+    broker.call('POST', `/internal/scans/v1/${scanId}/heartbeat`, lease, state.progress || undefined).then(answer => {
+      if (answer.status === 409 && !state.halted) {
+        state.halted = haltOf(answer);
+        state.code = codeOf(answer);
+        say('scan-heartbeat-refused', state.halted, state.code);
+        stop.abort();
+      } else if (answer.status !== 200 && answer.status !== 409) say('scan-heartbeat-failed', null, codeOf(answer));
+    }, () => say('scan-heartbeat-failed', null, 'BROKER_UNREACHABLE'));
+  }, heartbeatEvery(claimed.body.leaseSeconds, deps.heartbeatMs));
   const notFollowed: Record<string, number> = {};
   const observed: Observed = { entries: [], released: new Set(), notFollowed: 0 };
   const limits = {
@@ -373,24 +478,49 @@ export async function runOnce(deps: { readonly broker: Broker; readonly worker: 
   };
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(seconds * 1000)]);
   const end = (reason: string) => broker.call('POST', `/internal/scans/v1/${scanId}/end`, lease, { reason }).catch(() => null);
+  const finished = (outcome: RunOutcome, code: string | null): RunOutcome => { say('scan-worker-finished', outcome, code); return outcome; };
+  const heard = (stage: string, detail?: Readonly<Record<string, unknown>>): void => { state.progress = progressOf(stage, detail) || state.progress; };
+  const thread = { ...deps.thread, signal };
   try {
-    const audit = await (deps.audit || auditRepository)({ reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed), scope: scanId, ref: commit, token: null, limits, signal });
-    if (stopped) return 'stopped';
+    const audit = await (deps.audit || auditRepository)({
+      reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed), scope: scanId, ref: commit, token: null, limits, signal,
+      /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
+      analyser: async input => posted(await analyseOffThread(input, { ...thread, onStage: stage => heard(stage) }), isAnalysis),
+      scanner: async input => posted(await scanOffThread(input, thread), isScan),
+      onProgress: (update: AuditProgress) => heard(update.stage, update)
+    });
+    if (state.halted) return finished(state.halted, state.code);
     const coverage = { ...coverageOf(audit, notFollowed), ...classesOf(observed) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
+    heard('publishing');
     const published = await broker.call('POST', `/internal/scans/v1/${scanId}/publish`, lease, { engine: DECLARED, ...bounded });
-    if (published.status === 200) return 'published';
-    if (published.status === 409) return 'stopped';
+    if (published.status === 200) return finished('published', null);
+    if (published.status === 409) return finished(haltOf(published), codeOf(published));
     await end('worker_failed');
-    return 'failed';
+    return finished('failed', 'worker_failed');
   } catch (error) {
+    if (state.halted) return finished(state.halted, state.code);
     const code = isObject(error) ? error.code : undefined;
-    if (stopped || code === 'SCAN_STOPPED') return 'stopped';
-    await end(signal.aborted ? 'budget_exceeded' : code === 'SOURCE_UNAVAILABLE' ? 'source_unavailable' : 'engine_error');
-    return 'failed';
+    if (code === LAPSED) return finished('lapsed', LAPSED);
+    if (code === STOPPED) return finished('stopped', STOPPED);
+    const reason = endingOf(signal.aborted, code);
+    await end(reason);
+    return finished('failed', reason);
   } finally {
     clearInterval(renew);
   }
+}
+
+/*
+ * The analysis thread's heap. Node 26 does not apply a worker's own
+ * maxOldGenerationSizeMb, and V8 sizes each isolate from
+ * --max-old-space-size as it makes it: the host bounds this thread's heap
+ * with that flag (scripts/genesis-host.js), and this sets it, for each
+ * analysis thread made afterwards, to the budget audit-worker.ts also
+ * watches. This thread's own heap keeps the bound it started with.
+ */
+export function sizeAnalysisThreads(heapMb: number = BUDGET.heapMb): void {
+  setFlagsFromString(`--max-old-space-size=${heapMb}`);
 }
 
 /* The process: one scan at a time, until it is told to stop. */
@@ -403,13 +533,13 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const quit = (): void => { running = false; };
   process.once('SIGTERM', quit);
   process.once('SIGINT', quit);
+  sizeAnalysisThreads();
   console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));
   while (running) {
     let outcome: RunOutcome;
     try { outcome = await runOnce({ broker, worker }); } catch { outcome = 'idle'; }
     // A broker that will not run this engine or ruleset will not change its mind: stop, and say so.
     if (outcome === 'refused') throw new Error('The broker refused this engine or ruleset');
-    if (outcome !== 'idle') console.log(JSON.stringify({ event: 'scan-worker-finished', outcome }));
     if (outcome === 'idle' && running) await new Promise(resolve => setTimeout(resolve, 2000));
   }
 }

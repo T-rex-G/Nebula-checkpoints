@@ -14,8 +14,8 @@
  * ruleset the findings were published under and carries no source text,
  * because the answer holds none.
  */
-import type { Finding, Severity } from './scan-model.ts';
-import { SEVERITIES, categoryLabel, locationOf, severityLabel } from './scan-model.ts';
+import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
+import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel } from './scan-model.ts';
 
 export const FINDINGS_PATH = '/api/code-security/v1/findings';
 export const findingsPath = (assetId?: string): string => (assetId ? `${FINDINGS_PATH}?assetId=${encodeURIComponent(assetId)}` : FINDINGS_PATH);
@@ -76,6 +76,25 @@ export interface Resolved {
   readonly assetId: string; readonly fullName: string; readonly lastSeen: string; readonly latestComplete: boolean;
 }
 
+/* One scan of an asset, as the assessment names it (findings.rs ScanRecord). */
+export interface ScanRecord {
+  readonly scanId: string; readonly state: ScanState; readonly reason: string; readonly commit: string; readonly engine: string;
+  readonly engineVersion: string; readonly ruleset: string; readonly rulesetDigest: string | null; readonly attempts: number;
+  readonly maxAttempts: number; readonly requestedAt: string; readonly startedAt: string | null; readonly finishedAt: string | null;
+  readonly findingCount: number | null; readonly failedStage: ScanStage | null;
+}
+/* What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were. */
+export interface CoverageSummary {
+  readonly complete: boolean; readonly limits: readonly string[]; readonly eligible: number; readonly read: number;
+  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number;
+}
+export interface SucceededScan extends ScanRecord { readonly coverage: CoverageSummary }
+/* An asset in scope: selected now or scanned before, with its latest scan whatever its end, and its latest that succeeded. */
+export interface AssetAssessment {
+  readonly assetId: string; readonly fullName: string; readonly defaultBranch: string; readonly presence: string; readonly selected: boolean;
+  readonly latestScan: ScanRecord | null; readonly latestSucceeded: SucceededScan | null;
+}
+
 export interface Standing {
   readonly tracked: readonly Tracked[];
   readonly resolved: readonly Resolved[];
@@ -83,6 +102,9 @@ export interface Standing {
   /* The service returns at most its first 5,000 findings (most severe first) and 1,000 resolved: these say it stopped there. */
   readonly trackedTruncated: boolean;
   readonly resolvedTruncated: boolean;
+  /* Every asset in scope, at most the service's first 1,000 by name; assetsTruncated says it stopped there. */
+  readonly assets: readonly AssetAssessment[];
+  readonly assetsTruncated: boolean;
 }
 
 export interface Decision {
@@ -155,6 +177,42 @@ function readResolved(one: unknown): Resolved | null {
   return { findingId, ruleId, severity, title, path, assetId, fullName, lastSeen, latestComplete };
 }
 
+const textOrNullOk = (value: unknown): value is string | null => value === null || isText(value);
+const countOrNull = (value: unknown): value is number | null => value === null || isCount(value);
+
+function readScanRecord(one: unknown): ScanRecord | null {
+  if (!isRecord(one) || !isText(one.scanId) || !oneOf(SCAN_STATES, one.state) || !isText(one.reason) || !isText(one.commit)) return null;
+  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage } = one;
+  if (!isText(engine) || !isText(engineVersion) || !isText(ruleset) || !textOrNullOk(rulesetDigest) || !isCount(attempts) || !isCount(maxAttempts)) return null;
+  if (!isText(requestedAt) || !textOrNullOk(startedAt) || !textOrNullOk(finishedAt) || !countOrNull(findingCount)) return null;
+  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage))) return null;
+  return {
+    scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts,
+    requestedAt, startedAt, finishedAt, findingCount, failedStage
+  };
+}
+
+function readCoverageSummary(one: unknown): CoverageSummary | null {
+  if (!isRecord(one) || typeof one.complete !== 'boolean' || !Array.isArray(one.limits) || !one.limits.every(isText)) return null;
+  const { eligible, read, unsupported, oversize, unreadable } = one;
+  if (!isCount(eligible) || !isCount(read) || !countOrNull(unsupported) || !isCount(oversize) || !isCount(unreadable)) return null;
+  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable };
+}
+
+function readAssessment(one: unknown): AssetAssessment | null {
+  if (!isRecord(one) || !isText(one.assetId) || !isText(one.fullName) || typeof one.defaultBranch !== 'string' || !isText(one.presence)) return null;
+  if (typeof one.selected !== 'boolean') return null;
+  const latestScan = one.latestScan === null ? null : readScanRecord(one.latestScan);
+  if (one.latestScan !== null && latestScan === null) return null;
+  const succeeded = one.latestSucceeded === null ? null : readScanRecord(one.latestSucceeded);
+  const coverage = isRecord(one.latestSucceeded) ? readCoverageSummary(one.latestSucceeded.coverage) : null;
+  if (one.latestSucceeded !== null && (succeeded === null || coverage === null)) return null;
+  return {
+    assetId: one.assetId, fullName: one.fullName, defaultBranch: one.defaultBranch, presence: one.presence, selected: one.selected,
+    latestScan, latestSucceeded: succeeded && coverage ? { ...succeeded, coverage } : null
+  };
+}
+
 /* The standing, or null when any part of the answer is not what the service writes: a partial answer is never shown as a whole one. */
 export function readStanding(body: unknown): Standing | null {
   if (!isRecord(body) || !Array.isArray(body.tracked) || !Array.isArray(body.resolved) || !isCount(body.assetsScanned)) return null;
@@ -162,7 +220,158 @@ export function readStanding(body: unknown): Standing | null {
   const resolved = body.resolved.map(readResolved);
   if (!tracked.every((one): one is Tracked => one !== null) || !resolved.every((one): one is Resolved => one !== null)) return null;
   if (typeof body.trackedTruncated !== 'boolean' || typeof body.resolvedTruncated !== 'boolean') return null;
-  return { tracked, resolved, assetsScanned: body.assetsScanned, trackedTruncated: body.trackedTruncated, resolvedTruncated: body.resolvedTruncated };
+  if (!Array.isArray(body.assets) || typeof body.assetsTruncated !== 'boolean') return null;
+  const assets = body.assets.map(readAssessment);
+  if (!assets.every((one): one is AssetAssessment => one !== null)) return null;
+  return {
+    tracked, resolved, assetsScanned: body.assetsScanned, trackedTruncated: body.trackedTruncated, resolvedTruncated: body.resolvedTruncated,
+    assets, assetsTruncated: body.assetsTruncated
+  };
+}
+
+/* ---- Each asset's standing ----------------------------------------------------------- */
+
+/*
+ * Where an asset stands, from its latest scan: not scanned; a scan still going; one that failed, was cancelled or was
+ * stopped (fenced); or a result, which is partial when its coverage was not complete, whatever it found, and otherwise
+ * zero findings or findings. Incomplete coverage is never read as clean.
+ */
+export const ASSET_STATUSES = Object.freeze(['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
+export type AssetStatus = (typeof ASSET_STATUSES)[number];
+/*
+ * Why what is shown for an asset may not be current: it is no longer selected or listed, a newer scan did not
+ * succeed or is still going (what is shown is from an older one), or its result is older than STALE_AFTER_DAYS. The
+ * branch's head commit is not stored, so a newer commit is not something this can tell.
+ */
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_in_progress', 'aged'] as const);
+export type StaleReason = (typeof STALE_REASONS)[number];
+export const STALE_AFTER_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+export interface AssetStanding {
+  readonly asset: AssetAssessment;
+  readonly status: AssetStatus;
+  /* Counted in the workspace's current numbers: selected now and still listed by its installation. */
+  readonly counted: boolean;
+  readonly stale: boolean;
+  readonly staleReasons: readonly StaleReason[];
+}
+
+const LISTED = 'listed';
+export const isCounted = (asset: AssetAssessment): boolean => asset.selected && asset.presence === LISTED;
+/* Complete as the coverage says and as its own numbers agree, as isComplete reads a scan's full coverage. */
+export const coverageComplete = (coverage: CoverageSummary): boolean =>
+  coverage.complete && coverage.read >= coverage.eligible && coverage.unreadable === 0;
+const UNSUCCESSFUL: ReadonlySet<ScanState> = new Set(['failed', 'cancelled', 'fenced']);
+const STILL_GOING: ReadonlySet<ScanState> = new Set(['queued', 'running']);
+
+function statusOfAsset(asset: AssetAssessment): AssetStatus {
+  const latest = asset.latestScan;
+  if (!latest) return 'not_scanned';
+  if (STILL_GOING.has(latest.state)) return 'in_progress';
+  if (latest.state !== 'succeeded') return latest.state as AssetStatus;
+  const result = asset.latestSucceeded;
+  if (!result || !coverageComplete(result.coverage)) return 'partial';
+  return (result.findingCount ?? 0) > 0 ? 'findings' : 'zero_findings';
+}
+
+export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding {
+  const latest = asset.latestScan;
+  const result = asset.latestSucceeded;
+  const finished = result?.finishedAt ? Date.parse(result.finishedAt) : Number.NaN;
+  const reasons: [boolean, StaleReason][] = [
+    [!asset.selected, 'not_selected'],
+    [asset.presence !== LISTED, 'removed'],
+    [Boolean(result && latest && UNSUCCESSFUL.has(latest.state)), 'newer_scan_unsuccessful'],
+    [Boolean(result && latest && STILL_GOING.has(latest.state)), 'scan_in_progress'],
+    [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged']
+  ];
+  const staleReasons = reasons.filter(([applies]) => applies).map(([, reason]) => reason);
+  return { asset, status: statusOfAsset(asset), counted: isCounted(asset), stale: staleReasons.length > 0, staleReasons };
+}
+
+const STATUS_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
+  not_scanned: 'Not scanned', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'No findings, read in full', findings: 'Findings'
+});
+export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[status];
+const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
+  not_selected: 'no longer selected', removed: 'no longer listed by its installation', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
+  scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
+});
+export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
+
+/* The workspace's assets counted now, by status, and the rest reported but not counted. */
+export interface Assessment {
+  readonly counted: number;
+  /* Counted assets whose latest succeeded scan there is, and those of them read in full. */
+  readonly withResult: number;
+  readonly complete: number;
+  readonly byStatus: Readonly<Record<AssetStatus, number>>;
+  /* Selected before, or scanned, and no longer selected or listed: shown with their status, not counted. */
+  readonly notCounted: number;
+  readonly truncated: boolean;
+}
+
+export function assess(standing: Standing, now: Date): Assessment {
+  const all = standing.assets.map(asset => assetStanding(asset, now));
+  const counted = all.filter(one => one.counted);
+  const byStatus = Object.fromEntries(ASSET_STATUSES.map(status => [status, counted.filter(one => one.status === status).length])) as Record<AssetStatus, number>;
+  const withResult = counted.filter(one => one.asset.latestSucceeded);
+  return {
+    counted: counted.length, withResult: withResult.length,
+    complete: withResult.filter(one => one.asset.latestSucceeded && coverageComplete(one.asset.latestSucceeded.coverage)).length,
+    byStatus, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
+  };
+}
+
+/*
+ * The standing as it counts now: the findings of assets no longer selected or listed left out of the numbers (their
+ * history is kept by the service, and the assessment still names them), and the scanned count with them.
+ */
+export function currentStanding(standing: Standing): Standing {
+  const excluded = standing.assets.filter(asset => !isCounted(asset));
+  if (!excluded.length) return standing;
+  const out = new Set(excluded.map(asset => asset.assetId));
+  const kept = <T extends { readonly assetId: string }>(rows: readonly T[]): T[] => rows.filter(one => !out.has(one.assetId));
+  return {
+    ...standing, tracked: kept(standing.tracked), resolved: kept(standing.resolved),
+    assetsScanned: Math.max(0, standing.assetsScanned - excluded.filter(asset => asset.latestSucceeded).length)
+  };
+}
+
+const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
+
+/*
+ * What to say when nothing is open: "nothing is open" only when every counted repository's latest result read it in
+ * full (and the list was not cut short); otherwise that nothing open was found in what was read, which is not clean.
+ */
+export function nothingOpenText(assessment: Assessment): string {
+  const { counted, withResult, complete, truncated } = assessment;
+  if (withResult === 0) return 'No repository has a finished scan, so nothing can be called open or clean.';
+  if (!truncated && counted > 0 && complete === counted) return `Nothing is open in ${repositories(counted)} scanned, each read in full.`;
+  const short = counted - complete;
+  return `No open findings in what was read, but ${short} of ${repositories(counted)} ${short === 1 ? 'has' : 'have'} no scan that read it in full, so this is not a clean result.`;
+}
+
+/* What is missing from the numbers, or null when every counted repository was read in full. */
+export function coverageCaveat(assessment: Assessment): string | null {
+  const { byStatus, counted, complete } = assessment;
+  if (counted === complete && !assessment.truncated) return null;
+  const parts = ASSET_STATUSES.filter(status => status !== 'zero_findings' && status !== 'findings' && byStatus[status] > 0)
+    .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
+  const which = parts.length ? ` (${parts.join(', ')})` : '';
+  const cut = assessment.truncated ? ' Only the first 1,000 repositories were assessed.' : '';
+  return `${counted - complete} of ${repositories(counted)} ${counted - complete === 1 ? 'has' : 'have'} no scan that read it in full${which}: findings there may be missing.${cut}`;
+}
+
+/* When no counted repository has a result: what happened instead, so a failed scan never reads as nothing to see. */
+export function noResultText(assessment: Assessment): string {
+  const { byStatus } = assessment;
+  const tried = (['in_progress', 'failed', 'cancelled', 'fenced'] as const).filter(status => byStatus[status] > 0)
+    .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
+  if (!tried.length) return 'No repository has been scanned yet, so there is no posture to show. That is not a clean result.';
+  return `No scan has finished with a result yet: ${tried.join(', ')}. That is not a clean result.`;
 }
 
 function readDecision(one: unknown): Decision | null {
@@ -308,7 +517,6 @@ export function severitySplit(summary: Summary): readonly SplitPart[] | null {
 
 export const REASON_MAX = 1000;
 export const ACCEPT_MAX_DAYS = 366;
-const DAY_MS = 86_400_000;
 /* A day as the plane takes it: matches "2027-01-31", refuses "2027-1-31".
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7D%24&testString=2027-01-31%0A2027-1-31 */
 const DAY = /^\d{4}-\d{2}-\d{2}$/;

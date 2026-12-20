@@ -246,8 +246,10 @@ verifier lists it.
    at boot.
 
 Each process gets only its own configuration. The plane alone gets the
-GitHub App's secret files and its two database roles. The worker gets the
-broker's address and its secret, and nothing else. The host starts them in
+GitHub App's secret files and its two database roles. The worker gets its
+name, `NODE_ENV`, the broker's address and its secret's file, and nothing
+else (`workerEnvironment`, checked key by key in
+`test/genesis-host.test.js`). The host starts them in
 order, each waiting for the one before to listen. If any one exits, the
 host stops the others and exits non-zero. SIGTERM stops them in reverse
 order.
@@ -288,11 +290,17 @@ together they leave little room on a 512 MB instance. The host is a fourth
 Node process, and its own memory is not measured here. The worker also grows
 with the size of the repository it reads, up to its own read budget.
 
-Capping the heaps on the free plan, at about 200 MiB for the server and
-160 MiB for the worker, needs a per-process setting the host does not yet
-pass. Today it keeps `NODE_OPTIONS` from its children. Until that exists and
-is measured on the instance itself, the free plan's 512 MB is not shown to
-be enough.
+The worker's heap is now bounded: the host starts it with
+`--max-old-space-size=128`. Node 26 does not apply a worker thread's own
+`maxOldGenerationSizeMb`, and the flag sizes every isolate the process
+makes, so the worker raises it to the analysis budget (224 MiB, the budget
+`audit-worker.ts` also watches) before it makes its analysis thread
+(`sizeAnalysisThreads` in `scan-worker.ts`); its own heap keeps the bound
+it started with. On a scan of d7191f85 (600 files, 6 MB) the worker's main
+thread peaks at 22 MiB of heap and the analysis thread at 158 MiB. Under
+0.15 CPU and 512 MiB the process peaked at 394 MiB resident. The server's
+heap is still not capped, and the host keeps `NODE_OPTIONS` from its
+children, so the free plan's 512 MB is still not shown to be enough.
 
 ### 5.3 The approval asked for
 

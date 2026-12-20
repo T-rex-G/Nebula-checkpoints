@@ -195,12 +195,20 @@ async function accessible(page, label) {
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
 }
 
-/* The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds. */
+/*
+ * The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds. A whole page is
+ * captured from its top, so the bar along the top is drawn there and not over whatever was scrolled to; a page already
+ * at a phone's width is captured once.
+ */
 async function shoot(page, name) {
   const wide = page.viewportSize();
+  const whole = async file => {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: path.join(SHOTS, file), fullPage: true });
+  };
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
-    await page.screenshot({ path: path.join(SHOTS, `slice-${name}.png`), fullPage: true });
+    await whole(`slice-${name}.png`);
   }
   try {
     /* A phone, then the narrowest screen the design holds: nothing wider than either. */
@@ -208,7 +216,7 @@ async function shoot(page, name) {
       await page.setViewportSize({ width, height: 844 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
-      if (SHOTS && width === 390) await page.screenshot({ path: path.join(SHOTS, `slice-${name}-narrow.png`), fullPage: true });
+      if (SHOTS && width === 390 && wide?.width !== 390) await whole(`slice-${name}-narrow.png`);
     }
   } finally {
     if (wide) await page.setViewportSize(wide);
@@ -359,9 +367,16 @@ async function main() {
     await first.page.goto('/workspace/security/code');
     await first.page.getByRole('button', { name: 'Start a scan' }).click();
     await first.page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/alpha' }).waitFor();
-    /* While the scan is still going its chip may pulse: three times at most, never forever. */
-    const pulses = await first.page.evaluate(() => document.getAnimations().filter(one => one.animationName === 'ws-live').map(one => one.effect.getComputedTiming().iterations));
-    assert(pulses.every(count => count === 3), `the live chip pulses three times and stops: ${JSON.stringify(pulses)}`);
+    /*
+     * While the scan is still going its chip is live and pulses three times, never forever; the scan may already have
+     * finished when its heading appears, and a finished scan's chip is not live and does not pulse.
+     */
+    const chip = await first.page.evaluate(() => ({
+      live: document.querySelector('section[aria-labelledby="wsScanTitle"] .ws-chip[data-live]') !== null,
+      pulses: document.getAnimations().filter(one => one.animationName === 'ws-live').map(one => one.effect.getComputedTiming().iterations)
+    }));
+    assert(chip.live ? chip.pulses.length >= 1 && chip.pulses.every(count => count === 3) : chip.pulses.length === 0,
+      `a live chip pulses three times and stops, and a chip that is not live does not pulse: ${JSON.stringify(chip)}`);
     await first.page.getByRole('heading', { level: 2, name: 'Findings' }).waitFor({ timeout: 90000 });
     await first.page.getByRole('heading', { level: 2, name: 'Coverage' }).waitFor();
     const shown = await first.page.locator('#wsMain').innerText();
@@ -423,12 +438,19 @@ async function main() {
       open: Number(document.querySelector('.ws-tiles .ws-stat dd').textContent),
       parts: [...document.querySelectorAll('.ws-split-part')].map(part => Number(part.style.flexGrow)),
       hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
-      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim())
+      legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
+      fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
+      /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
+      rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
     }));
     assert.equal(posture.tiles, 5, `the posture is five tiles: ${JSON.stringify(posture)}`);
     assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
     assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
+    /* A first scan is compared with nothing, so the tile for what is new gives no figure rather than a 0 that claims a comparison. */
+    assert(posture.fresh.includes('First scan, nothing to compare') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
+    const uneven = posture.rows.filter(([top, figure]) => posture.rows.some(([other, theirs]) => other === top && theirs !== figure));
+    assert.deepEqual(uneven, [], `the figures of tiles in one row stand level: ${JSON.stringify(posture.rows)}`);
     assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
     await first.page.locator('.ws-finding-row').first().click();
     await first.page.getByRole('heading', { level: 3, name: 'How it was found' }).waitFor();

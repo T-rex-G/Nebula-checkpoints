@@ -669,7 +669,8 @@ Where a change can hurt most, and what catches it. Developer feedback runs first
 | Coverage | counts | Also counted by class under a named policy, with why each file was not read; held to the broker's own counts |
 | Findings across scans | the latest scan only | New, persisting or first seen; occurrences; not seen versus resolved; decisions that expire, append-only, audited |
 | Workspace pages | Assets, Integrations, Code Security | Also Findings (list, detail, decide), Reports (SARIF, CSV, JSON), Activity, and the Overview posture with its denominator |
-| Hosting | three processes started by hand | one supervised host with a split environment, measured memory and an image; the approval request in §5.3 |
+| Hosting | three processes started by hand | one supervised host with a split environment and an image pinned by digest; live on Render and Neon in accounts-only mode (§5.5) |
+| Design | flat shell, colour-only states in places | one status language (word, glyph, tone), posture tiles and a severity split, a scan stepper and meters, a counted activity ledger, motion only on real changes (§12) |
 | CI | Node 20 action runtimes, DEP0040 warnings | node24 releases pinned by full SHA; 0 Node 20 annotations, 0 DEP0040 |
 | Benchmark | four labelled Juice Shop sites | 40 markers adjudicated into 17 entries in scope; located, classified and confirmed counts |
 | Legacy | 40 capability rows | Plus 18 parity rows and a concrete prerequisite for every deferral |
@@ -677,9 +678,10 @@ Where a change can hurt most, and what catches it. Developer feedback runs first
 
 ## 11. Continuity
 
-- **Branch:** `claude/genesis-nx6-179747154726538`, draft PR #92. Nothing is merged, deployed or hosted.
-- **Owner decisions waiting:**
-  - the bounded hosting approval (§5.3);
+- **Branch:** `claude/genesis-nx6-179747154726538`, draft PR #92. Nothing is merged. The development deployment of §5.3 is live (§5.5).
+- **Owner actions waiting:**
+  - rotate the deployment secrets from the dashboards (§5.5);
+  - the GitHub step for the hosted deployment (§5.4);
   - the CI proposals (§3.5);
   - any change to the Uranus ruleset (§6), since its digest is pinned;
   - every deferred capability's prerequisite in `NX0_LEDGER.json`, each an authority, data, qualification or resource.
@@ -695,3 +697,66 @@ Where a change can hurt most, and what catches it. Developer feedback runs first
   - The slice: `node native/slice/vertical-slice.cjs` after `cargo build -p nv-control-plane -p nv-github-sim` and `npm run build:web`.
   - The benchmark: `node scripts/uranus-expected-set.js <Juice Shop at 266448a>`.
   - The recall record: `node scripts/assurance-recall-record.js`.
+
+## 12. Design: what the workspace carried over from the legacy interface
+
+A survey of the legacy interface (163 items: tokens, motion, data
+presentation, the neural view and the current workspace) produced a plan
+of seven steps. Each step was committed with its tests, and the vertical
+slice asserts what each shows. Three independent reviews of the whole
+pass raised 17 findings: 7 on correctness, 5 on accessibility and motion,
+and 5 on data truth. All were verified and fixed. A final run then found
+five small layout points, polished in one more commit.
+
+**Carried over.**
+
+1. **Ground rules.** One tone map, captions in the legacy mono signature,
+   tabular numerals, fact grids joined by hairlines, one focus rule, 44 px
+   targets on a coarse pointer. `test/workspace-style.test.js` holds the
+   stylesheet to them.
+2. **One status language.** Every state is a chip or mark with its word, a
+   glyph and its tone; errors and warnings are callouts. A finished scan is
+   neutral, not good: finishing is not a clean result.
+3. **Posture.** Five tiles and a severity split whose parts sum to what is
+   open. Zero counts recede in colour, not opacity. The bar is hidden from
+   screen readers behind a legend in words.
+4. **Investigation.** An opened finding is scrolled into view and its
+   heading focused. The fix, the open question and the check stand apart.
+   Identifiers are set off as identifiers.
+5. **The scan.** A stepper that says "not recorded" where the data does
+   not say whether a scan ran, a meter beside every count it draws, and
+   the time from request to finish.
+6. **Activity.** A ledger with counted filters. A read again marks only
+   what arrived since the last read, never on the first read or on a
+   filter change, and says when the plane's 200-event window cuts it.
+7. **Shell motion.** The menu, a question and an outcome arrive; closing
+   is instant and returns focus.
+
+**Motion.** Every animation and transition sits in one block. It runs only
+when the reader allows motion, both by the system setting and by the
+product's own switch. Each runs a finite number of times, and none
+carries meaning the words do not.
+
+**Waiting for data the workspace does not have.**
+
+- Progress while a scan runs, and its stages.
+- Queue time against run time.
+- Open findings over time.
+- Time to fix.
+- Activity by day.
+
+Each needs a field or an endpoint the plane does not provide yet.
+
+**Left out by rule.** Scores, grades and gauges are not drawn: no such
+data exists, and inventing a metric would mislead. Also left out:
+
+- decorative motion: shimmer, loaders, chart wipes, glow rings, ambient
+  motion;
+- exit animations.
+
+**Next, with the data that exists.**
+
+- Open findings by repository.
+- Severity and trend filters with counts.
+- An appearance switch.
+

@@ -90,7 +90,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* A caption of its own is a paragraph: its block's gap spaces it, not the browser's margins. */
 .ws-caption{margin:0}
 /* Figures that sit in a column or change in place keep their width. */
-:is(.ws-stat dd,.ws-row-meta,.ws-activity-meta,.ws-chip,.ws-sev,.ws-split-legend){font-variant-numeric:tabular-nums}
+:is(.ws-stat dd,.ws-row-meta,.ws-activity-meta,.ws-activity-when,.ws-chip,.ws-sev,.ws-split-legend,.ws-toggle){font-variant-numeric:tabular-nums}
 .ws-coverage{display:grid;gap:var(--space-4)}
 @media (min-width:720px){.ws-coverage{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ws-coverage-group{display:grid;gap:var(--space-2);align-content:start}
@@ -196,10 +196,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-split-part{flex:0 1 0;background:var(--tone)}
 .ws-split-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
 
-/* A finding: a rule at its edge in its severity's tone, its words beside it. One edge, drawn the same for a listed finding and a row. */
+/* A finding: a rule at its edge in its severity's tone, its words beside it. One edge, drawn the same for a listed finding, a row and a refused record. */
 .ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle)}
-.ws-finding,.ws-finding-row{position:relative}
-.ws-finding::before,.ws-finding-row::before{content:"";position:absolute;left:0;top:var(--space-2);bottom:var(--space-2);width:3px;
+.ws-finding,.ws-finding-row,.ws-activity-item{position:relative}
+.ws-finding::before,.ws-finding-row::before,.ws-activity-item[data-tone]::before{content:"";position:absolute;left:0;top:var(--space-2);bottom:var(--space-2);width:3px;
   border-radius:var(--radius-full);background:var(--tone,var(--border-control))}
 .ws-scan-row{display:grid;gap:2px var(--space-4)}
 @media (min-width:640px){.ws-scan-row{grid-template-columns:8rem minmax(0,1fr) 6rem 6rem;align-items:center}}
@@ -267,7 +267,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
 .ws-textarea{min-height:5rem;padding:var(--space-2) var(--space-3);resize:vertical}
 .ws-finding-list{gap:2px}
-.ws-finding-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0}
+.ws-finding-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-3);min-width:0;margin:0}
 /* A finding opened; brought into view below the bar along the top (57px), not under it. */
 .ws-detail{display:grid;gap:var(--space-4);padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);min-width:0;
   scroll-margin-top:calc(57px + var(--space-4));--ws-ground:var(--surface-raised)}
@@ -295,12 +295,23 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-history-row{display:grid;gap:2px;padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
 
 /* -- Activity (NX-6) -------------------------------------------------------------- */
-/* An outcome is a word and a shape; the tint only adds to them. */
+/* A ledger: what happened and its outcome, a word and a shape, on the left; when, in a column of its own on the right; who and where under them. */
 .ws-activity{list-style:none;margin:0;padding:0;display:grid}
-.ws-activity-item{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-3);border-top:1px solid var(--border-subtle);border-left:3px solid transparent;min-width:0}
+.ws-activity-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:var(--space-1) var(--space-3);padding:var(--space-3) 0 var(--space-3) var(--space-4);
+  border-top:1px solid var(--border-subtle);min-width:0}
 .ws-activity-item:first-child{border-top:0}
-.ws-activity-deny{border-left-color:var(--status-critical)}
+.ws-activity-when{margin:0;text-align:right;white-space:nowrap;font-size:var(--font-size-xs);color:var(--text-tertiary)}
 .ws-activity-meta{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary);overflow-wrap:anywhere}
+/* On a phone one column, the time under what happened. */
+@media (max-width:479.98px){.ws-activity-item{grid-template-columns:minmax(0,1fr)}.ws-activity-when{text-align:left}}
+/* A filter as a pressed button with how many records it holds. Pressed is drawn in inverse ink, not by a ground alone, which is too faint to see. */
+.ws-toggles{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.ws-toggle{appearance:none;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 var(--space-3);border:1px solid var(--border-control);
+  border-radius:var(--radius-full);background:transparent;color:var(--text-primary);font:inherit;font-size:var(--font-size-xs);cursor:pointer;white-space:nowrap}
+.ws-toggle:hover{background:var(--surface-hover)}
+.ws-toggle[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--ink-contrast)}
+.ws-toggle[aria-pressed="true"]:hover{background:var(--ink-hover);border-color:var(--ink-hover)}
+.ws-toggle[aria-pressed="true"] .ws-tone-icon{stroke:currentColor}
 
 /* -- The keyboard ------------------------------------------------------------------- */
 /* One ring for whatever takes focus in the workspace; a field is focused on its own edge instead, and the page's heading a little further out. */
@@ -320,7 +331,8 @@ body[data-view="workspace"] .acct-shell{display:none}
   :root:not([data-motion="off"]) .ws-btn{transition:background-color var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease)}
   /* Selection is a ring drawn as a shadow over an edge already there, so a change of state moves nothing. */
   :root:not([data-motion="off"]) .ws-nav-link,:root:not([data-motion="off"]) .ws-row-button,:root:not([data-motion="off"]) .ws-toggle{
-    transition:background-color var(--duration-fast) var(--ease),box-shadow var(--duration-fast) var(--ease),color var(--duration-fast) var(--ease)}
+    transition:background-color var(--duration-fast) var(--ease),border-color var(--duration-fast) var(--ease),box-shadow var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease)}
   /* A part of the split eases to its new share when a decision changes what is open; the first paint has nothing to move from, and the figures change at once. */
   :root:not([data-motion="off"]) .ws-split-part{transition:flex-grow var(--duration-slow) var(--ease)}
   /* A finding opened rises into place, once for each finding: the detail is keyed by it, so a decision's reload does not replay it. */
@@ -336,4 +348,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   :root:not([data-motion="off"]) .ws-chip[data-live]{animation:ws-live calc(var(--duration-slow) * 4) var(--ease) 3}
   @keyframes ws-live{50%{box-shadow:0 0 0 4px color-mix(in oklab,var(--tone) 18%,transparent)}}
   :root:not([data-motion="off"]) .ws-meter-fill{transition:transform var(--duration-slow) var(--ease)}
+  /* A record a read again finds settles in from above, once: rows are keyed by their record, so the rows already shown stay put. */
+  :root:not([data-motion="off"]) .ws-activity-item[data-new]{animation:ws-arrive var(--duration-base) var(--ease) both}
+  @keyframes ws-arrive{from{opacity:0;transform:translateY(-4px)}}
 }

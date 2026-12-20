@@ -116,5 +116,47 @@ const DECISION_LOOKS: Readonly<Record<Decision, Look>> = Object.freeze({
 export const decisionLook = (decision: Decision): Look => DECISION_LOOKS[decision];
 
 /* Events narrowed to one decision, or all of them. */
-export const onlyDecision = (events: readonly ActivityEvent[], decision: Decision | 'all'): readonly ActivityEvent[] =>
+export const onlyDecision = <T extends ActivityEvent>(events: readonly T[], decision: Decision | 'all'): readonly T[] =>
   decision === 'all' ? events : events.filter(event => event.decision === decision);
+
+/* How many of the events read are each decision, and how many there are in all: never a figure for more than was read. */
+export function decisionCounts(events: readonly ActivityEvent[]): Readonly<Record<Decision | 'all', number>> {
+  const count = (decision: Decision): number => events.filter(event => event.decision === decision).length;
+  return Object.freeze({ all: events.length, deny: count('deny'), allow: count('allow'), record: count('record') });
+}
+
+export interface KeyedEvent extends ActivityEvent {
+  readonly key: string;
+}
+
+/*
+ * Each event with a key that stays the same from one read to the next, so a record already shown keeps its row when
+ * newer ones arrive above it. Events alike in every field are told apart by their place among their like, counted
+ * from the oldest: records added at the top take the next numbers and leave every key already given as it was.
+ * shortcut: when like events at the very bottom of a full window fall out of it as like ones arrive at the top, those
+ * arrivals take the numbers the fallen held and are not counted new; upgrade if the plane gives each event an id.
+ */
+export function withKeys(events: readonly ActivityEvent[]): readonly KeyedEvent[] {
+  const seen = new Map<string, number>();
+  const oldestFirst = [...events].reverse().map(event => {
+    const like = `${event.at}|${event.stage}|${event.decision}|${event.reason}|${event.actor}|${event.assetId ?? ''}|${event.scanId ?? ''}`;
+    const place = seen.get(like) ?? 0;
+    seen.set(like, place + 1);
+    return Object.freeze({ ...event, key: `${like}#${place}` });
+  });
+  return Object.freeze(oldestFirst.reverse());
+}
+
+/* The keys of this read that the read before did not hold. None on the first read, which has nothing to be new against. */
+export function arrivals(before: ReadonlySet<string> | null, keys: readonly string[]): ReadonlySet<string> {
+  return new Set(before === null ? [] : keys.filter(key => !before.has(key)));
+}
+
+/*
+ * What a read again found. Arrivals come in at the top, so only when every record read is new and the plane held more
+ * than it returned can more have arrived than were read; then that is said, not a figure that claims to be all of them.
+ */
+export function arrivalsText(arrived: number, read: number, truncated: boolean): string {
+  if (arrived === 0) return 'Nothing new since the last read.';
+  return `${arrived}${truncated && arrived === read ? ' or more' : ''} new since the last read.`;
+}

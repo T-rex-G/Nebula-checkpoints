@@ -3,12 +3,13 @@
 /*
  * Workspace activity, as the page reads it: the plane's answer is taken whole or refused whole, at most its own
  * bound; every stage and reason reads as words, and one the page does not know is spelt out rather than hidden;
- * no event names a person.
+ * no event names a person. Each event keeps its key from one read to the next, so a read again marks as new only
+ * what the read before did not hold, and the figures beside the filters count no more than was read.
  */
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -69,5 +70,42 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
 /* How a decision is drawn beside its word: a refusal is critical, an allowance good, a record only information; each its own shape. */
 assert.deepEqual(['deny', 'allow', 'record'].map(decision => decisionLook(decision).tone), ['critical', 'good', 'info']);
 assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(decision).glyph)).size, 3, 'the three differ without their tone');
+
+/* The figures beside the filters: each decision's share of the events read, and all of them; never more than was read. */
+{
+  const events = [event({ decision: 'deny', reason: 'not_owner' }), event(), event(), event({ decision: 'allow', reason: 'granted' })];
+  assert.deepEqual({ ...decisionCounts(events) }, { all: 4, deny: 1, allow: 1, record: 2 });
+  assert.deepEqual({ ...decisionCounts([]) }, { all: 0, deny: 0, allow: 0, record: 0 });
+  const counts = decisionCounts(events);
+  assert.equal(counts.deny + counts.allow + counts.record, counts.all, 'the decisions add up to everything read');
+  assert.equal(onlyDecision(withKeys(events), 'record').length, counts.record, 'a filter shows as many as its figure says');
+}
+
+/* Keys: alike events are told apart, and a read with newer records above keeps every key the read before gave. */
+{
+  const keysOf = events => withKeys(events).map(one => one.key);
+  const older = [event({ decision: 'deny', reason: 'not_owner' }), event(), event(), event({ stage: 'scan', actor: 'service', scanId: SCAN, decision: 'allow', reason: 'admitted' })];
+  const before = keysOf(older);
+  assert.equal(new Set(before).size, before.length, 'two events alike in every field have keys of their own');
+  assert.equal(before[1] === before[2], false);
+  const newer = [event({ at: '2026-12-17T09:31:00Z', reason: 'open' }), event(), ...older];
+  const after = keysOf(newer);
+  assert.deepEqual(after.slice(2), before, 'the records already read keep their keys when newer ones arrive above them');
+  assert.equal(new Set(after).size, after.length);
+  assert.deepEqual(withKeys(older).map(({ key, ...rest }) => rest), older, 'a keyed event is the event, with its key beside it');
+  assert.equal(after[1].endsWith('#2'), true, 'a third event alike to two read before is numbered after them');
+
+  /* Arrivals: none on the first read; on a read again, only what the read before did not hold. */
+  assert.equal(arrivals(null, after).size, 0, 'the first read has nothing to be new against');
+  assert.deepEqual([...arrivals(new Set(before), after)], after.slice(0, 2));
+  assert.equal(arrivals(new Set(after), after).size, 0, 'a read that finds nothing more marks nothing');
+}
+
+/* What a read again says it found: a figure for no more than was read. */
+assert.equal(arrivalsText(0, 12, false), 'Nothing new since the last read.');
+assert.equal(arrivalsText(1, 12, false), '1 new since the last read.');
+assert.equal(arrivalsText(3, 3, false), '3 new since the last read.', 'every record is new, and the plane returned all it holds');
+assert.equal(arrivalsText(MAX_EVENTS, MAX_EVENTS, true), `${MAX_EVENTS} or more new since the last read.`, 'every record is new and the plane holds more: more may have come');
+assert.equal(arrivalsText(5, MAX_EVENTS, true), '5 new since the last read.', 'a record read before is still there, so nothing newer was left out');
 
 console.log('activity model tests passed');

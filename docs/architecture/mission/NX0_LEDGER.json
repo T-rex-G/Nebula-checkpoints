@@ -6612,7 +6612,7 @@
       "area": "shared",
       "behaviour": "Motion stops when the reader asks for reduced motion.",
       "legacy": "apps/web/src/features/overview/PulseCharts.tsx:32",
-      "genesis": "apps/web/src/styles/workspace.css:319",
+      "genesis": "apps/web/src/styles/workspace.css:330",
       "status": "delivered",
       "value": "Readers sensitive to motion can use the workspace.",
       "proof": "test/workspace-style.test.js holds every transition and animation inside the no-preference block and behind the product's own motion switch"
@@ -6634,7 +6634,7 @@
       "area": "Pulsar",
       "behaviour": "What happened in the workspace: connections, repositories, scans and decisions, newest first, each the reader's own, another member's or the service's, with what was refused.",
       "legacy": "apps/api/src/modules/pulsar/http/activity-routes.ts:72",
-      "genesis": "apps/web/src/features/activity/ActivityPage.tsx:60",
+      "genesis": "apps/web/src/features/activity/ActivityPage.tsx:85",
       "status": "delivered",
       "value": "Answers what changed and who decided it.",
       "proof": "native test activity_reads_the_newest_events_up_to_its_bound and the decisions scenario; test/activity-model.test.js; the slice reads the API and the page, and checks another workspace reads none of it"

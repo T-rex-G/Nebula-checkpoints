@@ -514,9 +514,35 @@ async function main() {
     await first.page.getByRole('heading', { level: 2, name: 'Recorded activity' }).waitFor();
     const recorded = await first.page.locator('#wsMain').innerText();
     assert(recorded.includes('Finding decision: accepted as a risk') && recorded.includes('The service'), `the page says what happened and who:\n${recorded}`);
-    await first.page.getByLabel('Show').selectOption('deny');
+    /* The filters are buttons, pressed while shown, each with how many of the records read it holds; a first read marks nothing new. */
+    const refusedOnly = first.page.getByRole('button', { name: /^Refused \d+$/ });
+    await refusedOnly.click();
+    assert.equal(await refusedOnly.getAttribute('aria-pressed'), 'true', 'the filter shown is pressed');
+    const refusedCount = Number((await refusedOnly.innerText()).match(/\d+$/)[0]);
+    assert.equal(await first.page.locator('.ws-activity-item').count(), refusedCount, 'a filter shows as many records as its figure says');
+    assert.equal(await first.page.locator('[data-new]').count(), 0, 'a first read marks nothing new');
     await accessible(first.page, 'Activity');
-    await first.page.getByLabel('Show').selectOption('all');
+    const everything = first.page.getByRole('button', { name: /^Everything \d+$/ });
+    await everything.click();
+    assert.equal(await everything.getAttribute('aria-pressed'), 'true');
+    const rowsBefore = await first.page.locator('.ws-activity-item').count();
+    /* A decision recorded since: a read again finds it, keeps every row it had, and marks only the new one. */
+    const reopened = await ask(decisionPath, { method: 'POST', cookie: owner.cookie, headers: { 'idempotency-key': 'slice-decision-0002' },
+      body: { disposition: 'open', reason: 'Synthetic fixture: reopened in the slice.' } });
+    assert.equal(reopened.status, 201, JSON.stringify(reopened.body));
+    await first.page.getByRole('button', { name: 'Read again' }).click();
+    await first.page.getByText('1 new since the last read.').waitFor();
+    const found = await first.page.evaluate(() => ({
+      rows: document.querySelectorAll('.ws-activity-item').length,
+      marked: [...document.querySelectorAll('.ws-activity-item[data-new]')].map(one => one.innerText),
+      moving: document.getAnimations().map(one => ({ name: one.animationName, iterations: one.effect.getComputedTiming().iterations }))
+    }));
+    assert.equal(found.rows, rowsBefore + 1, 'the read again adds the one record made since');
+    assert(found.marked.length === 1 && found.marked[0].includes('Finding decision: reopened') && found.marked[0].includes('New since the last read'),
+      `only the record made since is marked new: ${JSON.stringify(found.marked)}`);
+    assert(found.moving.every(one => Number.isFinite(one.iterations)), `nothing repeats: ${JSON.stringify(found.moving)}`);
+    await first.page.evaluate(() => Promise.all(document.getAnimations().map(one => one.finished.catch(() => null))));
+    await accessible(first.page, 'Activity, read again');
     await shoot(first.page, 'activity');
 
     /* 5. Neither the signed-out nor the other account reads it. */

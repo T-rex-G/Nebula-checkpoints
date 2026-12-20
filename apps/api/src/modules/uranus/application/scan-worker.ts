@@ -356,10 +356,10 @@ export function boundPublication(findings: readonly FindingRow[], coverage: Scan
  * the scan was cancelled, fenced or ran out of time (stopped). The plane says
  * which in the body's code.
  */
-const LAPSED = 'SCAN_LEASE_LAPSED';
-const STOPPED = 'SCAN_STOPPED';
+const LAPSED_CODE = 'SCAN_LEASE_LAPSED';
+const STOPPED_CODE = 'SCAN_STOPPED';
 type Halt = 'lapsed' | 'stopped';
-const haltOf = (answer: BrokerAnswer): Halt => (isObject(answer.body) && answer.body.code === LAPSED ? 'lapsed' : 'stopped');
+const haltOf = (answer: BrokerAnswer): Halt => (isObject(answer.body) && answer.body.code === LAPSED_CODE ? 'lapsed' : 'stopped');
 /* A broker's code for the log: an upper-case word it sent ("SCAN_STOPPED"), or the status ("HTTP_502") when it sent none ("Bad gateway"). */
 const BROKER_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const codeOf = (answer: BrokerAnswer): string =>
@@ -369,7 +369,7 @@ const codeOf = (answer: BrokerAnswer): string =>
 export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed): AuditReader {
   const failed = (what: string, answer: BrokerAnswer): Error => {
     const halted = answer.status === 409 ? haltOf(answer) : null;
-    const code = halted === 'lapsed' ? LAPSED : STOPPED;
+    const code = halted === 'lapsed' ? LAPSED_CODE : STOPPED_CODE;
     return Object.assign(new Error(`The broker refused the ${what} (${answer.status})`), { code: halted ? code : 'SOURCE_UNAVAILABLE' });
   };
   return {
@@ -483,21 +483,23 @@ export async function runOnce(deps: {
   const budget = isObject(claimed.body.budget) ? claimed.body.budget : {};
   const seconds = Number(budget.seconds) > 0 ? Number(budget.seconds) : 600;
   const stop = new AbortController();
-  const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null } = { halted: null, code: null, progress: null };
+  const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null; over: boolean } = { halted: null, code: null, progress: null, over: false };
   const log = deps.log || printLog;
   const say = (event: RunLog['event'], outcome: RunOutcome | null, code: string | null): void => {
     try { log({ event, scanId, outcome, code, stage: state.progress ? state.progress.stage : null }); } catch {}
   };
   const renew = setInterval(() => {
     broker.call('POST', `/internal/scans/v1/${scanId}/heartbeat`, lease, state.progress || undefined).then(answer => {
+      /* A renewal still in flight when the run ended says nothing: the scan it renewed is over. */
+      if (state.over) return;
       if (answer.status === 409 && !state.halted) {
         state.halted = haltOf(answer);
         state.code = codeOf(answer);
         say('scan-heartbeat-refused', state.halted, state.code);
         stop.abort();
       } else if (answer.status !== 200 && answer.status !== 409) say('scan-heartbeat-failed', null, codeOf(answer));
-    }, () => say('scan-heartbeat-failed', null, 'BROKER_UNREACHABLE'));
-  }, heartbeatEvery(claimed.body.leaseSeconds, deps.heartbeatMs));
+    }, () => { if (!state.over) say('scan-heartbeat-failed', null, 'BROKER_UNREACHABLE'); });
+  }, heartbeatEvery(claimed.body.leaseSeconds, deps.heartbeatMs || DEFAULT_HEARTBEAT_MS));
   const notFollowed: Record<string, number> = {};
   const observed: Observed = { entries: [], released: new Set(), notFollowed: 0 };
   const limits = {
@@ -507,7 +509,7 @@ export async function runOnce(deps: {
   };
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(seconds * 1000)]);
   const end = (reason: string) => broker.call('POST', `/internal/scans/v1/${scanId}/end`, lease, { reason }).catch(() => null);
-  const finished = (outcome: RunOutcome, code: string | null): RunOutcome => { say('scan-worker-finished', outcome, code); return outcome; };
+  const finished = (outcome: RunOutcome, code: string | null): RunOutcome => { state.over = true; say('scan-worker-finished', outcome, code); return outcome; };
   const heard = (stage: string, detail?: Readonly<Record<string, unknown>>): void => { state.progress = progressOf(stage, detail) || state.progress; };
   const thread = { ...deps.thread, signal };
   try {
@@ -530,8 +532,8 @@ export async function runOnce(deps: {
   } catch (error) {
     if (state.halted) return finished(state.halted, state.code);
     const code = isObject(error) ? error.code : undefined;
-    if (code === LAPSED) return finished('lapsed', LAPSED);
-    if (code === STOPPED) return finished('stopped', STOPPED);
+    if (code === LAPSED_CODE) return finished('lapsed', LAPSED_CODE);
+    if (code === STOPPED_CODE) return finished('stopped', STOPPED_CODE);
     const reason = endingOf(signal.aborted, code);
     await end(reason);
     return finished('failed', reason);

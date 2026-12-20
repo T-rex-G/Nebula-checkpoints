@@ -143,10 +143,11 @@ assert.deepEqual(bare.closed.map(one => one.label), ['Assets', 'Findings', 'Acti
 assert.ok(bare.closed.every(one => one.said === 'Not available'), 'each closed page says its state');
 assert.ok(!bare.closed.some(one => one.page.part), 'a part of a closed capability is not listed apart from it');
 /* As the hosted deployment serves it: the workspace's results, Code Security's four areas, and Integrations are open. */
-const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports'] }))));
+const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'] }))));
 assert.deepEqual(hosted.sections.map(section => section.group), ['workspace', 'code', 'management']);
 assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
-assert.deepEqual(hosted.closed.map(one => one.label), ['Neural', 'Security Assessments', 'Cyber Defense', 'Agent Center', 'AI Providers', 'Tools & Skills', 'Policies & approvals', 'Audit']);
+assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label), ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.deepEqual(hosted.closed.map(one => one.label), ['Security Assessments', 'Cyber Defense', 'Agent Center', 'AI Providers', 'Tools & Skills', 'Policies & approvals', 'Audit']);
 /* Agents only when qualified: offered, Agent Center takes its own group. */
 const agents = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['agent-center'] }))));
 assert.deepEqual(agents.sections.find(section => section.group === 'agents').entries.map(entry => entry.page.label), ['Agent Center']);

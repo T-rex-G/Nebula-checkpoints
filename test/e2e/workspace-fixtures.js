@@ -162,7 +162,8 @@ const FINDINGS = [
     fix: 'Use SHA-256 or an HMAC.', path: 'src/util/etag.ts', line: 9,
     assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 2, firstSeen: '2026-12-18T16:06:02Z',
     evidence: null,
-    disposition: { state: 'false_positive', reason: 'An HTTP cache tag, not a secret.', expiresAt: null, decidedAt: '2026-12-19T11:05:00Z', lapsed: false }
+    /* Decided at the moment the activity's triage record says (event(2) below), so the two can be matched. */
+    disposition: { state: 'false_positive', reason: 'An HTTP cache tag, not a secret.', expiresAt: null, decidedAt: '2026-12-20T09:43:00Z', lapsed: false }
   }
 ].map(one => ({ ...one, engineVersion: '3.0.0', ruleset: RULESET }));
 
@@ -261,7 +262,7 @@ const ACTIVITY = {
 };
 
 /* The features the hosted deployment serves in account mode (apps/api/src/composition/session-routes.ts). */
-const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports'];
+const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'];
 
 /*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that

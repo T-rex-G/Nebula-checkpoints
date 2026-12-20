@@ -44,6 +44,7 @@ import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
 import { ScanHistoryPage } from '../features/code-security/ScanHistoryPage.tsx';
 import { DependenciesPage } from '../features/code-security/DependenciesPage.tsx';
 import { ActivityPage } from '../features/activity/ActivityPage.tsx';
+import { NeuralPage } from '../features/neural/NeuralPage.tsx';
 import { WorkspaceOverview } from '../features/overview/WorkspaceOverview.tsx';
 import { WorkspaceRail } from '../features/shell/WorkspaceRail.tsx';
 import type { RailFoot } from '../features/shell/WorkspaceRail.tsx';
@@ -208,6 +209,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
     '/workspace/findings': () => <FindingsPage deps={deps} link={link} />,
     '/workspace/activity': () => <ActivityPage deps={deps} link={link} />,
     '/workspace/reports': () => <ReportsPage deps={deps} link={link} workspaceId={contract.workspace.id} />,
+    '/workspace/neural': () => <NeuralPage deps={deps} link={link} />,
     '/workspace/security/code': () => <CodeSecurityPage deps={deps} link={link} />,
     '/workspace/security/code/exposure': () => <FindingsPage deps={deps} link={link} scope={SECRETS} />,
     '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} />,

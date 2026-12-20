@@ -299,7 +299,7 @@ const subjectValue = (value: string | boolean): string => {
 };
 
 /* A place in the code, with a control that copies it: a reader takes it to their editor, not a link into source the service does not keep. */
-function CopyText({ text, label }: { readonly text: string; readonly label: string }): ReactElement {
+export function CopyText({ text, label }: { readonly text: string; readonly label: string }): ReactElement {
   const [copied, setCopied] = useState(false);
   const copy = async (): Promise<void> => {
     try {

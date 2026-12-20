@@ -682,6 +682,58 @@ body[data-view="workspace"] .acct-shell{display:none}
   .ws-rail-head-button{min-height:44px}
 }
 
+/* -- Neural (NX-6) -------------------------------------------------------------------- */
+/*
+ * How a workspace's records relate: the filters, then the map or the list, with the detail of the node in focus beside
+ * them on a wide screen and under them on a narrow one. A node on the map is a card with a bar in its tone and its words;
+ * a solid line is observed, a dashed one inferred. Nothing is drawn that is not a record.
+ */
+.ws-neural{display:grid;gap:var(--space-4);min-width:0}
+.ws-neural-controls{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
+.ws-neural-controls .ws-field{flex:1 1 9rem;min-width:0}
+.ws-neural-controls .ws-field-grow{flex:2 1 16rem;max-width:none}
+.ws-neural-bar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3)}
+.ws-neural-bar .ws-field{max-width:none}
+.ws-neural-focus{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3);border:1px solid var(--border-subtle);border-radius:var(--radius-md)}
+.ws-neural-focus .ws-text{margin:0;flex:1 1 16rem}
+.ws-neural-body{display:grid;gap:var(--space-4);min-width:0}
+@media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}}
+.ws-neural-stage{position:relative;height:clamp(17rem,68vh,40rem);min-width:0;border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-sunken);overflow:hidden;touch-action:none;cursor:grab}
+.ws-neural-stage[data-dragging]{cursor:grabbing}
+.ws-neural-tools{position:absolute;top:var(--space-2);right:var(--space-2);z-index:1;display:flex;gap:var(--space-1)}
+.ws-neural-svg{display:block}
+.ws-neural-head{font-size:12px;font-weight:600;fill:var(--text-secondary)}
+.ws-neural-edge{fill:none;stroke:var(--border-strong);stroke-width:1.25}
+.ws-neural-edge[data-basis="inferred"]{stroke-dasharray:5 4}
+.ws-neural-edge[data-dim]{opacity:.15}
+.ws-neural-node{cursor:pointer}
+.ws-neural-box{fill:var(--surface-raised);stroke:var(--border-default);stroke-width:1}
+.ws-neural-tone{fill:var(--tone,var(--border-control))}
+.ws-neural-label{font-size:12px;font-weight:500;fill:var(--text-primary)}
+.ws-neural-sub{font-size:11px;fill:var(--text-secondary)}
+.ws-neural-node:hover .ws-neural-box{stroke:var(--border-control)}
+.ws-neural-node[data-match] .ws-neural-box{stroke:var(--text-primary);stroke-width:1.5;stroke-dasharray:3 2}
+.ws-neural-node[data-selected] .ws-neural-box{stroke:var(--text-primary);stroke-width:2.5;stroke-dasharray:none}
+.ws-neural-node[data-dim]{opacity:.3}
+.ws-neural-list{display:grid;gap:var(--space-4);min-width:0}
+.ws-neural-group{display:grid;gap:var(--space-1);min-width:0}
+.ws-neural-row{position:relative;padding-left:var(--space-4)}
+.ws-neural-row::before{content:"";position:absolute;left:var(--space-1);top:var(--space-2);bottom:var(--space-2);width:3px;border-radius:var(--radius-full);background:var(--tone,var(--border-control))}
+/* A name or a title is read whole, on as many lines as it needs. */
+.ws-neural .ws-sev{white-space:normal;min-width:0;overflow-wrap:anywhere}
+.ws-neural-row[aria-pressed="true"]{background:var(--surface-selected);box-shadow:inset 0 0 0 1px var(--border-control)}
+.ws-neural-detail{display:grid;gap:var(--space-3);align-content:start;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-md);
+  background:var(--surface-raised);min-width:0}
+.ws-neural-detail h3:focus{outline:none}
+.ws-neural-detail h3:focus-visible{outline:2px solid var(--border-control);outline-offset:2px}
+.ws-neural-relations,.ws-neural-path{margin:0;padding-left:var(--space-4);display:grid;gap:var(--space-2);font-size:var(--font-size-sm);overflow-wrap:anywhere}
+.ws-neural-relation{color:var(--text-secondary)}
+.ws-neural-path li{display:grid;gap:2px;justify-items:start}
+.ws-neural-key{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4)}
+.ws-neural-key-line{display:inline-block;width:28px;margin-right:var(--space-1);vertical-align:middle;border-top:2px solid var(--border-strong)}
+.ws-neural-key-line[data-basis="inferred"]{border-top-style:dashed}
+
 /* -- Forced colours ------------------------------------------------------------------ */
 /*
  * A high-contrast theme paints grounds and edges in its own colours and draws no shadow, so a state marked by a ground,
@@ -693,6 +745,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-rail-item[aria-current="page"],.ws-tab[aria-current="page"],.ws-palette-option[aria-selected="true"]{outline:2px solid Highlight;outline-offset:-2px}
   .ws-step[data-state="done"] .ws-step-dot,.ws-stepper-step[data-state="done"] .ws-stepper-mark{forced-color-adjust:none;background:CanvasText;border-color:CanvasText;color:Canvas}
   .ws-step[data-state="current"] .ws-step-dot{outline:1px solid CanvasText;outline-offset:2px}
+  .ws-neural-row[aria-pressed="true"]{outline:2px solid Highlight;outline-offset:-2px}
 }
 
 /* -- Motion ---------------------------------------------------------------------- */
@@ -760,6 +813,8 @@ body[data-view="workspace"] .acct-shell{display:none}
   @keyframes ws-dialog{from{opacity:0;transform:translateY(6px) scale(.97)}}
   /* An outcome rises into place, so a new one is seen to replace the last: it is keyed by what it says. A callout stays put. */
   :root:not([data-motion="off"]) .ws-notice:not([data-tone]){animation:ws-rise var(--duration-base) var(--ease) both}
+  /* The map's view glides to where a zoom or a fit sends it; under a dragging hand it follows at once. */
+  :root:not([data-motion="off"]) .ws-neural-stage:not([data-dragging]) .ws-neural-camera{transition:transform var(--duration-base) var(--ease)}
   /* A disclosure's caret turns as it opens and closes. */
   :root:not([data-motion="off"]) .ws-commit summary::before{transition:transform var(--duration-fast) var(--ease)}
 }

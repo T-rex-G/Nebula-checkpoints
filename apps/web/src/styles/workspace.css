@@ -329,9 +329,9 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
 /* What is open, split by severity: each part as wide as its share and no wider, so a small share is not overstated. The legend says the figures. */
 .ws-split-block{display:grid;gap:var(--space-2);min-width:0}
-.ws-split{display:flex;gap:2px;height:8px;border-radius:var(--radius-full);overflow:hidden;background:var(--chart-track)}
-.ws-split-part{flex:0 1 0;background:var(--tone)}
-.ws-split-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
+.ws-split,.ws-cover-bar{display:flex;gap:2px;height:8px;border-radius:var(--radius-full);overflow:hidden;background:var(--chart-track)}
+.ws-split-part,.ws-cover-part{flex:0 1 0;background:var(--tone)}
+.ws-split-legend,.ws-cover-legend{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
 
 /* A finding: a rule at its edge in its severity's tone, its words beside it. One edge, drawn the same for a listed finding, a row and a refused record. */
 .ws-finding{display:grid;gap:var(--space-1);padding:var(--space-3) 0 var(--space-3) var(--space-4);border-top:1px solid var(--border-subtle)}
@@ -593,12 +593,68 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* Whatever takes focus on the page is brought into view below the bar along the top, not under it, Shift+Tab included. */
 .ws-main :is(a,button,input,select,textarea,summary,[tabindex]){scroll-margin-top:calc(var(--ws-bar) + var(--space-2))}
 
+/* The findings page as one column of parts; on a narrow screen a finding opened is the whole page, its back button the way to the list. */
+.ws-findings{display:grid;gap:var(--space-5);min-width:0}
+@media (max-width:1199.98px){.ws-findings[data-open="true"]>:not(.ws-investigate),.ws-findings[data-open="true"] .ws-investigate-list{display:none}}
+@media (min-width:1200px){.ws-detail-back{display:none}}
+.ws-detail-marks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.ws-confidence{max-width:52rem}
+.ws-trace-place{font-size:var(--font-size-xs)}
+.ws-trace-note{flex-basis:100%;color:var(--text-secondary);font-size:var(--font-size-xs)}
+.ws-copy{appearance:none;min-height:28px;padding:0 var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-sm);background:transparent;
+  color:var(--text-secondary);font:inherit;font-size:var(--font-size-2xs);cursor:pointer}
+.ws-copy:hover{color:var(--text-primary);border-color:var(--border-strong)}
+.ws-ids summary{cursor:pointer;font-size:var(--font-size-sm);color:var(--text-secondary);width:max-content;max-width:100%}
+.ws-ids[open] summary{margin-bottom:var(--space-3)}
+.ws-id-full{font-size:var(--font-size-xs);overflow-wrap:anywhere}
+/* Coverage: the selected repositories by where the latest scan left them; a part with none recedes in the legend. */
+.ws-coverage-block{display:grid;gap:var(--space-4);min-width:0}
+.ws-cover-legend{font-size:var(--font-size-xs);font-variant-numeric:tabular-nums}
+.ws-cover-legend li[data-zero] .ws-sev{color:var(--text-tertiary)}
+.ws-cover-legend li[data-zero] .ws-tone-icon{stroke:var(--text-tertiary)}
+.ws-stale{color:var(--text-secondary)}
+.ws-coverage .ws-table td,.ws-coverage .ws-table th{vertical-align:top}
+/* Scan history: each repository a card of its scans, each scan a line that opens on its stages and times. */
+.ws-history-bar{align-items:end}
+.ws-card-action{margin-left:auto}
+.ws-scan-list{list-style:none;margin:0;padding:0;display:grid}
+.ws-scan-entry{border-top:1px solid var(--border-subtle)}
+.ws-scan-entry:first-child{border-top:0}
+.ws-scan-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:2px var(--space-3);padding:var(--space-3) 0 var(--space-3) var(--space-5);cursor:pointer;list-style:none;
+  position:relative;border-radius:var(--radius-xs)}
+.ws-scan-summary::-webkit-details-marker{display:none}
+.ws-scan-summary::before{content:"";position:absolute;left:var(--space-1);top:calc(var(--space-3) + 6px);width:6px;height:6px;border-right:1.5px solid currentColor;
+  border-bottom:1.5px solid currentColor;transform:rotate(-45deg);color:var(--text-secondary)}
+.ws-scan-entry details[open]>.ws-scan-summary::before{transform:rotate(45deg)}
+@media (min-width:720px){.ws-scan-summary{grid-template-columns:9rem 11rem minmax(0,1fr);align-items:baseline}}
+.ws-scan-when{font-size:var(--font-size-sm);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-scan-facts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3);font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.ws-scan-body{display:grid;gap:var(--space-3);padding:0 0 var(--space-4) var(--space-5);min-width:0}
+.ws-scan-times{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-8)}
+.ws-scan-times .ws-fact{display:grid;grid-template-columns:none;gap:2px}
+.ws-recovery{padding:var(--space-2) var(--space-3);border-left:2px solid var(--status-serious);background:color-mix(in oklab,var(--status-serious) 5%,transparent);
+  border-radius:0 var(--radius-sm) var(--radius-sm) 0}
+.ws-history-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4)}
+/* A scan's stages in order: done filled, the one it is at ringed, where it stopped in its state's tone, what it never reached dashed. */
+.ws-timeline{list-style:none;margin:0;padding:0;display:grid;gap:0;max-width:40rem}
+.ws-timeline-step{position:relative;display:grid;grid-template-columns:1rem 11rem minmax(0,1fr);align-items:baseline;gap:var(--space-1) var(--space-3);
+  padding:var(--space-1) 0;font-size:var(--font-size-sm)}
+.ws-timeline-step::after{content:"";position:absolute;left:calc(.5rem - .5px);top:calc(var(--space-1) + 14px);bottom:calc(-1 * var(--space-1) + 2px);width:1px;background:var(--border-strong)}
+.ws-timeline-step:last-child::after{display:none}
+.ws-timeline-dot{width:10px;height:10px;margin-left:3px;border-radius:50%;border:1.5px solid var(--border-strong);background:var(--surface-raised);align-self:center}
+.ws-timeline-step[data-state="done"] .ws-timeline-dot{background:var(--text-secondary);border-color:var(--text-secondary)}
+.ws-timeline-step[data-state="current"] .ws-timeline-dot{border-color:var(--status-info);box-shadow:0 0 0 3px color-mix(in oklab,var(--status-info) 22%,transparent)}
+.ws-timeline-step[data-state="stopped"] .ws-timeline-dot{background:var(--tone,var(--status-critical));border-color:var(--tone,var(--status-critical))}
+.ws-timeline-step:is([data-state="skipped"],[data-state="unrecorded"],[data-state="next"]) .ws-timeline-dot{border-style:dashed}
+.ws-timeline-step:is([data-state="skipped"],[data-state="unrecorded"],[data-state="next"]) .ws-timeline-name{color:var(--text-secondary)}
+.ws-timeline-when{font-size:var(--font-size-xs);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+@media (max-width:479.98px){.ws-timeline-step{grid-template-columns:1rem minmax(0,1fr)}.ws-timeline-when{grid-column:2}}
 /* A finger needs a larger target than a pointer: 44px each way for a control, and for a link that stands alone, not one in a sentence. */
 @media (pointer:coarse){
   .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option{min-height:44px}
   :is(.ws-actions,.ws-card,.ws-block,.ws-card-head,.ws-stepper-action)>.ws-link{display:inline-flex;align-items:center;min-height:44px}
   .ws-menu,.ws-search{min-width:44px;justify-content:center}
-  .ws-rail-collapse,.ws-rail-close,.ws-copy-button{min-width:44px;min-height:44px}
+  .ws-rail-collapse,.ws-rail-close,.ws-copy-button,.ws-copy{min-width:44px;min-height:44px}
   .ws-rail-head-button{min-height:44px}
 }
 
@@ -609,6 +665,7 @@ body[data-view="workspace"] .acct-shell{display:none}
  */
 @media (forced-colors:active){
   .ws-toggle[aria-pressed="true"],.ws-segment[aria-checked="true"],.ws-switch[aria-checked="true"]{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}
+  .ws-timeline-step[data-state="done"] .ws-timeline-dot,.ws-timeline-step[data-state="stopped"] .ws-timeline-dot{forced-color-adjust:none;background:CanvasText;border-color:CanvasText}
   .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-rail-item[aria-current="page"],.ws-tab[aria-current="page"],.ws-palette-option[aria-selected="true"]{outline:2px solid Highlight;outline-offset:-2px}
   .ws-step[data-state="done"] .ws-step-dot,.ws-stepper-step[data-state="done"] .ws-stepper-mark{forced-color-adjust:none;background:CanvasText;border-color:CanvasText;color:Canvas}
   .ws-step[data-state="current"] .ws-step-dot{outline:1px solid CanvasText;outline-offset:2px}
@@ -637,7 +694,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   :root:not([data-motion="off"]) .ws-card::after{transition:opacity var(--duration-slow) var(--ease)}
   :root:not([data-motion="off"]) .ws-switch-knob{transition:transform var(--duration-base) var(--ease-settle),background-color var(--duration-base) var(--ease)}
   /* A part of the split eases to its new share when a decision changes what is open; the first paint has nothing to move from, and the figures change at once. */
-  :root:not([data-motion="off"]) .ws-split-part{transition:flex-grow var(--duration-slow) var(--ease)}
+  :root:not([data-motion="off"]) :is(.ws-split-part,.ws-cover-part){transition:flex-grow var(--duration-slow) var(--ease)}
   /* A finding opened rises into place, once for each finding: the detail is keyed by it, so a decision's reload does not replay it. */
   :root:not([data-motion="off"]) .ws-detail{animation:ws-rise var(--duration-base) var(--ease) both}
   @keyframes ws-rise{from{opacity:0;transform:translateY(6px)}}

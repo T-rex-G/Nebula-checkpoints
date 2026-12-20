@@ -138,7 +138,7 @@ assert.equal(locationOf(findings[1]), 'src/db.js:12');
 assert.equal(locationOf(findings[3]), 'b.js');
 assert.equal(locationOf(findings[4]), null);
 assert.equal(severityLabel('serious'), 'Serious');
-assert.equal(verdictLabel('needs-validation'), 'To confirm');
+assert.equal(verdictLabel('needs-validation'), 'Needs validation');
 assert.equal(verdictLabel('confirmed'), 'Confirmed');
 assert.equal(categoryLabel('supply-chain'), 'Supply chain');
 assert.equal(categoryLabel('new-category'), 'new-category');
@@ -287,6 +287,43 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   }
   const { stage, progress, ...older } = running();
   assert.deepEqual(readScans({ scans: [older] })[0].stage, null, 'a service that does not say the stage: none, not a guess');
+}
+
+
+/* ---- A scan's stages, as a timeline: what was done, where it is or stopped, what it never reached ---- */
+{
+  const { stageTimeline, stageTitle, timelineWord, earlierAttemptText, limitShort, TIMELINE_STATES } = model;
+  const states = one => stageTimeline(one).map(step => `${step.stage}:${step.state}`).join(' ');
+  const at = (one, stage) => stageTimeline(one).find(step => step.stage === stage).at;
+  const done = scan();
+  assert.equal(states(done), 'queued:done claimed:done listing:done reading:done analysing:done scanning:done publishing:done finished:done');
+  assert.deepEqual([at(done, 'queued'), at(done, 'claimed'), at(done, 'listing'), at(done, 'finished')],
+    [done.requestedAt, done.startedAt, done.listedAt, done.finishedAt], 'each stage keeps the time the store recorded for it');
+  assert.equal(at(done, 'reading'), null, 'and none is made up where none was recorded');
+  const going = scan({ state: 'running', finishedAt: null, stage: 'analysing', stageAt: '2026-12-15T09:00:40.000Z' });
+  assert.equal(states(going), 'queued:done claimed:done listing:done reading:done analysing:current scanning:next publishing:next finished:next');
+  assert.equal(at(going, 'analysing'), '2026-12-15T09:00:40.000Z', 'the stage it is at, from when it got there');
+  assert.equal(states(scan({ state: 'queued', startedAt: null, listedAt: null, finishedAt: null, stage: 'queued' })),
+    'queued:current claimed:next listing:next reading:next analysing:next scanning:next publishing:next finished:next');
+  assert.equal(states(scan({ state: 'running', stage: null, finishedAt: null })).split(' ')[1], 'claimed:current', 'a service that does not say the stage: claimed, from when it started');
+  /* Ended without a result: where it stopped, what it never reached; never "done" past the stop. */
+  const spent = scan({ state: 'failed', reason: 'attempts_spent', failedStage: 'analysing', findingCount: null });
+  assert.equal(states(spent), 'queued:done claimed:done listing:done reading:done analysing:stopped scanning:skipped publishing:skipped finished:stopped');
+  assert.equal(states(scan({ state: 'fenced', startedAt: null, listedAt: null, failedStage: null, findingCount: null })),
+    'queued:stopped claimed:skipped listing:skipped reading:skipped analysing:skipped scanning:skipped publishing:skipped finished:stopped', 'stopped before it started');
+  assert.equal(states(scan({ state: 'cancelled', failedStage: null, findingCount: null })),
+    'queued:done claimed:done listing:unrecorded reading:unrecorded analysing:unrecorded scanning:unrecorded publishing:unrecorded finished:stopped',
+    'where it stopped was not recorded: said so, not guessed');
+  assert.ok(TIMELINE_STATES.every(state => timelineWord(state)) && model.SCAN_STAGES.every(stage => stageTitle(stage)));
+  /* An earlier attempt that stopped, said once a later attempt runs; while it waits to retry, retryText says it. */
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 2, failedStage: 'reading' })),
+    'An earlier attempt stopped while reading files; this is attempt 2 of 3.');
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 2, failedStage: 'reading', retryAt: '2026-12-15T09:03:00.000Z' })), null);
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 1, failedStage: 'reading' })), null);
+  assert.equal(earlierAttemptText(spent), null, 'an ended scan says where it stopped instead');
+  assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
+  assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
+  assert.match(model.scanReasonText('authority_changed'), /^Access to the repository changed/);
 }
 
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

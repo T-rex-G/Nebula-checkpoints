@@ -377,6 +377,72 @@ export function recoveryText(scan: Scan): string | null {
   return (scan.reason ? RECOVERIES[scan.reason] : undefined) ?? 'Scan again to get a result.';
 }
 
+/*
+ * A scan's way through its stages, each with the time the store recorded for it where it kept one: the request
+ * (queued), the first claim (claimed), the tree listed (listing), the stage it is at now (stageAt), and the end. A scan
+ * that did not succeed stops at the stage its latest attempt reached; the stages after it were not reached, and when
+ * that stage was not recorded the rest is said to be unrecorded, never done.
+ */
+export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded'] as const);
+export type TimelineState = (typeof TIMELINE_STATES)[number];
+export interface TimelineStage { readonly stage: ScanStage; readonly state: TimelineState; readonly at: string | null }
+const END = 'finished';
+const WORK = SCAN_STAGES.filter(stage => stage !== END);
+
+function recordedAt(scan: Scan, stage: ScanStage): string | null {
+  if (stage === 'queued') return scan.requestedAt;
+  if (stage === 'claimed') return scan.startedAt;
+  if (stage === 'listing') return scan.listedAt;
+  if (stage === END) return scan.finishedAt;
+  return stage === scan.stage ? scan.stageAt : null;
+}
+
+function reachedAt(scan: Scan): number {
+  if (isActive(scan.state)) {
+    const fallback = scan.startedAt ? 'claimed' : 'queued';
+    return WORK.indexOf(scan.stage && scan.stage !== END ? scan.stage : fallback);
+  }
+  if (scan.failedStage && scan.failedStage !== END) return WORK.indexOf(scan.failedStage);
+  return scan.startedAt ? -1 : 0;
+}
+
+export function stageTimeline(scan: Scan): readonly TimelineStage[] {
+  const at = (stage: ScanStage, state: TimelineState): TimelineStage => Object.freeze({ stage, state, at: recordedAt(scan, stage) });
+  if (scan.state === 'succeeded') return [...WORK.map(stage => at(stage, 'done')), at(END, 'done')];
+  const reached = reachedAt(scan);
+  if (isActive(scan.state)) {
+    return [...WORK.map((stage, index) => {
+      if (index < reached) return at(stage, 'done');
+      return at(stage, index === reached ? 'current' : 'next');
+    }), at(END, 'next')];
+  }
+  /* Ended without a result: where it stopped, if recorded, and what it never reached; the end is the stop. */
+  if (reached < 0) {
+    const claimed = WORK.indexOf('claimed');
+    return [...WORK.map((stage, index) => at(stage, index <= claimed ? 'done' : 'unrecorded')), at(END, 'stopped')];
+  }
+  return [...WORK.map((stage, index) => {
+    if (index < reached) return at(stage, 'done');
+    return at(stage, index === reached ? 'stopped' : 'skipped');
+  }), at(END, 'stopped')];
+}
+
+const TIMELINE_WORDS: Readonly<Record<TimelineState, string>> = Object.freeze({
+  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded'
+});
+export const timelineWord = (state: TimelineState): string => TIMELINE_WORDS[state];
+const STAGE_TITLES: Readonly<Record<ScanStage, string>> = Object.freeze({
+  queued: 'Queued', claimed: 'Claimed by a worker', listing: 'Files listed', reading: 'Files read', analysing: 'Code analysed',
+  scanning: 'Rules checked', publishing: 'Result published', finished: 'Ended'
+});
+export const stageTitle = (stage: ScanStage): string => STAGE_TITLES[stage];
+
+/* An earlier attempt of a scan still going stopped somewhere: said once a later attempt runs, and not while it waits to retry (retryText says that). */
+export function earlierAttemptText(scan: Scan): string | null {
+  if (!isActive(scan.state) || scan.retryAt || !scan.failedStage || (scan.attempts ?? 0) < 2) return null;
+  return `An earlier attempt stopped while ${stageLabel(scan.failedStage)}; this is attempt ${scan.attempts}${scan.maxAttempts ? ` of ${scan.maxAttempts}` : ''}.`;
+}
+
 /* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going. */
 export function queuedFor(scan: Scan): string | null {
   return elapsedText(scan.requestedAt, scan.startedAt);
@@ -426,7 +492,10 @@ const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
   source_unavailable: 'The repository\'s files could not be read from GitHub.',
   worker_failed: 'The worker running it failed.',
   cancel_requested: 'Cancelling it was asked for.',
-  proof_stale: 'Its connection was last verified more than a day ago.'
+  proof_stale: 'Its connection was last verified more than a day ago.',
+  requester_not_member: 'The person who asked for it is no longer a member of this workspace.',
+  no_authority: 'The workspace no longer has access to the repository.',
+  authority_changed: 'Access to the repository changed while it waited or ran.'
 });
 export function scanReasonText(reason: string | null): string | null {
   if (!reason || ECHOES.has(reason)) return null;
@@ -475,7 +544,7 @@ export const categoryLabel = (category: string): string => CATEGORY_LABELS[categ
 
 export function verdictLabel(verdict: string): string {
   if (verdict === 'confirmed') return 'Confirmed';
-  if (verdict === 'needs-validation') return 'To confirm';
+  if (verdict === 'needs-validation') return 'Needs validation';
   return verdict || 'Not stated';
 }
 
@@ -530,6 +599,12 @@ const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   findings_truncated: 'Not every finding could be published: the least severe were held back.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+/* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */
+const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
+  skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
+  unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked', findings_truncated: 'least severe findings held back'
+});
+export const limitShort = (limit: string): string => LIMIT_SHORT[limit] ?? limit.replaceAll('_', ' ');
 
 /* The engine's selection classes, by what they hold; a class with no label here is shown as named. */
 const CLASS_LABELS: Readonly<Record<string, string>> = Object.freeze({

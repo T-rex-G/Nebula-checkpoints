@@ -2,17 +2,17 @@
  * Findings' filters and the finding opened, kept in the address (NX-6), so a reload, a bookmark or a link shared
  * opens the same view. No DOM here.
  *
- * The address is untrusted: each value is read only as what it may be -- a severity, status or "since" the page
+ * The address is untrusted: each value is read only as what it may be -- a severity, verdict, status or "since" the page
  * knows, a repository or finding id of the shape the plane mints, a category of the shape Uranus names them, a
  * search of bounded length -- and anything else is dropped, leaving that filter at its default. A value at its
  * default is not written, so the plain address is the default view.
  */
 import { SEVERITIES } from './scan-model.ts';
-import { DISPOSITIONS, NO_FILTERS, TRENDS } from './standing-model.ts';
+import { DISPOSITIONS, NO_FILTERS, TRENDS, VERDICTS } from './standing-model.ts';
 import type { Filters } from './standing-model.ts';
 
 /* The parameters, by filter. */
-const NAMES = Object.freeze({ query: 'q', severity: 'severity', status: 'status', trend: 'since', assetId: 'repo', category: 'category' } as const);
+const NAMES = Object.freeze({ query: 'q', severity: 'severity', verdict: 'verdict', status: 'status', trend: 'since', assetId: 'repo', category: 'category' } as const);
 const FINDING = 'finding';
 export const QUERY_MAX = 200;
 /* An id as the plane mints a finding's or an asset's: "5a1b2c3d-0000-4000-8000-000000000001" and "f-sql-orders" match; "a b" and "" do not.
@@ -43,6 +43,7 @@ export function addressFilters(search: string, base: Filters = NO_FILTERS): Find
   const filters: Filters = {
     query: query === null ? base.query : query.slice(0, QUERY_MAX),
     severity: anyOr(SEVERITIES, params.get(NAMES.severity), base.severity),
+    verdict: anyOr(VERDICTS, params.get(NAMES.verdict), base.verdict),
     status: anyOr(DISPOSITIONS, params.get(NAMES.status), base.status),
     trend: anyOr(TRENDS, params.get(NAMES.trend), base.trend),
     assetId: params.get(NAMES.assetId) === 'all' ? 'all' : idOr(params.get(NAMES.assetId), base.assetId),

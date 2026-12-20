@@ -1,90 +1,50 @@
 /*
  * The workspace Overview's figures (NX-6): the next steps, each one's state read from the workspace's own data; where
- * each selected repository stands, from its latest scan and what that scan read; open findings by repository; and the
- * most recent scans. No DOM here.
+ * each selected repository stands, from the per-asset assessment the findings answer carries (standing-model.ts);
+ * open findings by repository; coverage counted out of what it could be; and each repository's latest scan. No DOM here.
  *
- * Nothing is called clean that was not read in full. A repository whose latest scan failed, stopped, or read only part
- * of the tree says so, and the findings counted for it stay those of its latest finished scan (the standing's own
- * rule, standing-model.ts): a failed scan does not wipe out what an earlier one found, and a finding the latest scan
- * did not see is not counted as fixed. Every count is given with what it is out of.
- *
- * Where each repository stands is read here from its latest scan (scan-model.ts). The standing may later carry each
- * asset's status itself; `latestFrom` is then the one place that changes, and the rows read the same.
+ * Nothing is called clean that was not read in full. A repository whose latest scan failed, stopped, is still going,
+ * or read only part of the tree says so, and the findings counted for it stay those of its latest scan that finished
+ * with a result (the standing's own rule): a failed scan does not wipe out what an earlier one found, and a finding the
+ * latest scan did not see is not counted as fixed. Every count is given with what it is out of.
  */
-import { isActive, isComplete } from '../code-security/scan-model.ts';
-import type { Scan, ScanDetail, Severity } from '../code-security/scan-model.ts';
-import { statusOf } from '../code-security/standing-model.ts';
-import type { Standing } from '../code-security/standing-model.ts';
-import type { Look, Overview, Repository } from '../assets/assets-model.ts';
+import type { Severity } from '../code-security/scan-model.ts';
+import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
+import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
+import type { Overview } from '../assets/assets-model.ts';
 
-/* At most this many selected repositories are asked about for the Overview: one list and one scan each. */
-export const OVERVIEW_REPOSITORIES = 12;
 export const RECENT_SCANS = 5;
 export const RECENT_EVENTS = 6;
 
 /* ---- Where each selected repository stands ---------------------------------------- */
 
-export const REPOSITORY_STATES = Object.freeze(['complete', 'incomplete', 'finished', 'running', 'failed', 'stopped', 'never'] as const);
-export type RepositoryState = (typeof REPOSITORY_STATES)[number];
-
-/* A repository's latest scan, and what it read when it finished (null when that was not reported or not read). */
-export interface Latest { readonly scan: Scan | null; readonly detail: ScanDetail | null }
-
-export function repositoryState(latest: Latest | undefined): RepositoryState {
-  const scan = latest?.scan ?? null;
-  if (!scan) return 'never';
-  if (isActive(scan.state)) return 'running';
-  if (scan.state === 'failed') return 'failed';
-  if (scan.state !== 'succeeded') return 'stopped';
-  const coverage = latest?.detail?.scan.scanId === scan.scanId ? latest.detail.coverage : undefined;
-  if (coverage === undefined) return 'finished';
-  return coverage && isComplete(coverage) ? 'complete' : 'incomplete';
-}
-
-const STATE_WORDS: Readonly<Record<RepositoryState, string>> = Object.freeze({
-  complete: 'Complete scan', incomplete: 'Incomplete scan', finished: 'Scan finished', running: 'Scanning', failed: 'Last scan failed',
-  stopped: 'Last scan stopped', never: 'Not scanned yet'
-});
-const STATE_LOOKS: Readonly<Record<RepositoryState, Look>> = Object.freeze({
-  complete: { tone: 'good', glyph: 'check' }, incomplete: { tone: 'serious', glyph: 'alert' }, finished: { tone: 'neutral', glyph: 'dash' },
-  running: { tone: 'info', glyph: 'dot' }, failed: { tone: 'critical', glyph: 'cross' }, stopped: { tone: 'serious', glyph: 'stop' }, never: { tone: 'pending', glyph: 'ring' }
-});
-export const repositoryStateWord = (state: RepositoryState): string => STATE_WORDS[state];
-export const repositoryStateLook = (state: RepositoryState): Look => STATE_LOOKS[state];
-
 export interface RepositoryRow {
   readonly assetId: string;
   readonly fullName: string;
-  readonly state: RepositoryState;
-  readonly scan: Scan | null;
-  /* Open findings at the repository's latest finished scan, by severity; null when it has no finished scan. */
+  readonly status: AssetStatus;
+  /* Why what is shown may not be current; empty when it is. */
+  readonly stale: readonly StaleReason[];
+  readonly latest: ScanRecord | null;
+  /* The latest scan that finished with a result, which the counts are from; null when there is none. */
+  readonly result: SucceededScan | null;
+  readonly complete: boolean;
+  /* Open findings at that result, by severity; null when there is no result and nothing is tracked. */
   readonly open: Readonly<Record<Severity, number>> | null;
   readonly openTotal: number;
 }
 
-/*
- * Each repository's latest scan, from its list of scans (newest first, as the service lists them), with the detail
- * read for that scan when there is one.
- */
-export function latestFrom(lists: ReadonlyMap<string, readonly Scan[]>, details: ReadonlyMap<string, ScanDetail>): ReadonlyMap<string, Latest> {
-  return new Map([...lists].map(([assetId, scans]) => {
-    const scan = scans[0] ?? null;
-    return [assetId, { scan, detail: scan ? details.get(scan.scanId) ?? null : null }];
-  }));
-}
-
-/* The selected repositories, each with where it stands; most open first, then by name. */
-export function repositoryRows(selected: readonly Repository[], standing: Standing | null, latest: ReadonlyMap<string, Latest>): readonly RepositoryRow[] {
-  return selected.map(repository => {
-    const tracked = standing ? standing.tracked.filter(one => one.assetId === repository.assetId) : [];
+/* The repositories counted now (selected, and still listed by their installation), each with where it stands; most open first, then by name. */
+export function repositoryRows(standing: Standing, now: Date): readonly RepositoryRow[] {
+  return standing.assets.filter(isCounted).map(asset => {
+    const { status, staleReasons } = assetStanding(asset, now);
+    const tracked = standing.tracked.filter(one => one.assetId === asset.assetId);
     const open = tracked.filter(one => statusOf(one) === 'open');
     const counts = { critical: 0, serious: 0, warning: 0 };
     open.forEach(one => { counts[one.severity] += 1; });
-    const state = repositoryState(latest.get(repository.assetId));
-    const finished = tracked.length > 0 || state === 'complete' || state === 'incomplete' || state === 'finished';
+    const result = asset.latestSucceeded;
     return {
-      assetId: repository.assetId, fullName: repository.fullName, state, scan: latest.get(repository.assetId)?.scan ?? null,
-      open: finished ? counts : null, openTotal: open.length
+      assetId: asset.assetId, fullName: asset.fullName, status, stale: staleReasons, latest: asset.latestScan, result,
+      complete: Boolean(result && coverageComplete(result.coverage)), open: result || tracked.length ? counts : null, openTotal: open.length
     };
   }).sort((a, b) => b.openTotal - a.openTotal || a.fullName.localeCompare(b.fullName));
 }
@@ -92,29 +52,60 @@ export function repositoryRows(selected: readonly Repository[], standing: Standi
 /* ---- Coverage, counted ------------------------------------------------------------------- */
 
 export interface CoverageCounts {
-  /* Repositories listed by a verified connection: what could be selected. */
-  readonly listed: number;
+  /* Repositories listed by a verified connection: what could be selected. Null when the connections were not read. */
+  readonly listed: number | null;
   readonly selected: number;
-  /* Selected repositories with a finished scan. */
+  /* Selected repositories with a scan that finished with a result, and of those, the ones read in full and in part. */
   readonly scanned: number;
   readonly complete: number;
-  readonly incomplete: number;
-  readonly failed: number;
-  readonly never: number;
+  readonly partial: number;
+  /* Selected repositories whose latest scan failed, was cancelled or was stopped. */
+  readonly unsuccessful: number;
+  readonly inProgress: number;
+  readonly neverScanned: number;
+  /* Selected repositories whose shown result may not be current (a newer scan did not finish, or is going, or it is old). */
+  readonly stale: number;
+  /* Selected or scanned before, no longer selected or listed: kept, not counted. */
+  readonly notCounted: number;
 }
 
-export function coverageCounts(overview: Overview, rows: readonly RepositoryRow[]): CoverageCounts {
-  const verified = new Set(overview.connections.filter(one => one.state === 'verified').map(one => one.connectionId));
-  const count = (...states: readonly RepositoryState[]): number => rows.filter(one => states.includes(one.state)).length;
+export function coverageCounts(overview: Overview | null, standing: Standing, now: Date): CoverageCounts {
+  const verified = new Set((overview?.connections ?? []).filter(one => one.state === 'verified').map(one => one.connectionId));
+  const assessment = assess(standing, now);
+  const { byStatus } = assessment;
+  const stale = standing.assets.filter(isCounted).filter(asset => assetStanding(asset, now).stale).length;
   return {
-    listed: overview.repositories.filter(one => one.presence === 'listed' && verified.has(one.connectionId)).length,
-    selected: rows.length,
-    scanned: rows.filter(one => one.open !== null).length,
-    complete: count('complete'),
-    incomplete: count('incomplete'),
-    failed: count('failed', 'stopped'),
-    never: count('never')
+    listed: overview ? overview.repositories.filter(one => one.presence === 'listed' && verified.has(one.connectionId)).length : null,
+    selected: assessment.counted,
+    scanned: assessment.withResult,
+    complete: assessment.complete,
+    partial: assessment.withResult - assessment.complete,
+    unsuccessful: byStatus.failed + byStatus.cancelled + byStatus.fenced,
+    inProgress: byStatus.in_progress,
+    neverScanned: byStatus.not_scanned,
+    stale,
+    notCounted: assessment.notCounted
   };
+}
+
+/*
+ * The selected repositories by where their latest scan left them, for a bar and its legend: read in full, read in part,
+ * a last scan that did not finish, a scan going, never scanned. Each repository is in exactly one part, so the parts sum
+ * to the selected count; a part with none is left out of the bar and kept in the legend.
+ */
+export const COVERAGE_PARTS = Object.freeze(['complete', 'partial', 'unsuccessful', 'running', 'never'] as const);
+export type CoveragePart = (typeof COVERAGE_PARTS)[number];
+const UNSUCCESSFUL: ReadonlySet<AssetStatus> = new Set(['failed', 'cancelled', 'fenced']);
+export function coveragePart(row: RepositoryRow): CoveragePart {
+  if (row.status === 'in_progress') return 'running';
+  if (row.status === 'not_scanned') return 'never';
+  if (UNSUCCESSFUL.has(row.status)) return 'unsuccessful';
+  return row.complete ? 'complete' : 'partial';
+}
+export function coverageSplit(rows: readonly RepositoryRow[]): Readonly<Record<CoveragePart, number>> {
+  const counts = { complete: 0, partial: 0, unsuccessful: 0, running: 0, never: 0 };
+  rows.forEach(row => { counts[coveragePart(row)] += 1; });
+  return counts;
 }
 
 /* ---- The next steps ---------------------------------------------------------------------- */
@@ -170,16 +161,19 @@ function scanStep(input: StepInputs): Draft {
   const base = { id: 'scan' as const, title: 'Run a first scan', to: '/workspace/security/code' };
   if (!input.open.code) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
   const rows = input.rows ?? [];
-  const scanned = rows.filter(one => one.open !== null).length;
-  const failed = rows.filter(one => one.state === 'failed' || one.state === 'stopped').length;
+  const split = coverageSplit(rows);
+  const scanned = rows.filter(one => one.result).length;
+  const partly = rows.filter(one => one.result && !one.complete).length;
   if (scanned) {
-    const partly = rows.filter(one => one.state === 'incomplete').length;
     const said = `${scanned} of ${plural(rows.length, 'selected repository', 'selected repositories')} scanned`;
-    const caveats = [partly ? `${partly} incomplete` : '', failed ? `${failed} with a failed last scan` : ''].filter(Boolean);
+    const caveats = [
+      partly ? `${partly} read in part` : '', split.unsuccessful ? `${split.unsuccessful} with a last scan that did not finish` : '',
+      split.running ? `${split.running} scanning` : '', split.never ? `${split.never} never scanned` : ''
+    ].filter(Boolean);
     return { ...base, state: caveats.length ? 'attention' : 'done', detail: caveats.length ? `${said}; ${caveats.join(', ')}.` : `${said}, every eligible file read.`, action: 'Open Code review' };
   }
-  if (failed) return { ...base, state: 'attention', detail: `The last scan of ${plural(failed, 'repository', 'repositories')} failed, so nothing has been assessed.`, action: 'See why' };
-  if (rows.some(one => one.state === 'running')) return { ...base, state: 'todo', detail: 'A scan is running.', action: 'Follow it' };
+  if (split.unsuccessful) return { ...base, state: 'attention', detail: `The last scan of ${plural(split.unsuccessful, 'repository', 'repositories')} did not finish, so nothing has been assessed.`, action: 'See why' };
+  if (split.running) return { ...base, state: 'todo', detail: 'A scan is running.', action: 'Follow it' };
   return { ...base, state: 'todo', detail: 'Nothing has been scanned, so nothing has been assessed yet.', action: 'Start a scan' };
 }
 
@@ -191,7 +185,7 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   const open = standing.tracked.filter(one => statusOf(one) === 'open').length;
   const decided = standing.tracked.length - open;
   if (open) return { ...base, state: 'todo', detail: `${plural(open, 'open finding', 'open findings')} to decide on; ${decided} decided.`, action: 'Review findings' };
-  const partly = (input.rows ?? []).some(one => one.state !== 'complete');
+  const partly = (input.rows ?? []).some(one => !one.complete);
   return {
     ...base, state: partly ? 'attention' : 'done', action: 'Open Findings',
     detail: partly ? 'Nothing open in what was read; not every repository was read in full.' : `Nothing open at the latest scans; ${decided} decided.`
@@ -205,7 +199,7 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
 export function nextSteps(input: StepInputs): readonly NextStep[] {
   const drafts = [connectStep(input), chooseStep(input)];
   const scan = scanStep(input);
-  const review = reviewStep(input, (input.rows ?? []).some(one => one.open !== null));
+  const review = reviewStep(input, (input.rows ?? []).some(one => one.result !== null));
   const all = [...drafts, scan, review];
   const at = all.findIndex(one => one.state === 'todo');
   return all.map((one, index): NextStep => {
@@ -214,9 +208,12 @@ export function nextSteps(input: StepInputs): readonly NextStep[] {
   });
 }
 
-/* ---- Recent scans ------------------------------------------------------------------------- */
+/* ---- Each repository's latest scan ------------------------------------------------------- */
 
-/* Every scan of the lists given, newest first, at most `limit`. */
-export function recentScans(lists: readonly (readonly Scan[])[], limit: number = RECENT_SCANS): readonly Scan[] {
-  return lists.flat().sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt) || a.fullName.localeCompare(b.fullName)).slice(0, limit);
+export interface RecentScan { readonly assetId: string; readonly fullName: string; readonly scan: ScanRecord }
+
+/* Each repository's latest scan, newest first, at most `limit`. */
+export function recentScans(rows: readonly RepositoryRow[], limit: number = RECENT_SCANS): readonly RecentScan[] {
+  return rows.flatMap(row => (row.latest ? [{ assetId: row.assetId, fullName: row.fullName, scan: row.latest }] : []))
+    .sort((a, b) => Date.parse(b.scan.requestedAt) - Date.parse(a.scan.requestedAt) || a.fullName.localeCompare(b.fullName)).slice(0, limit);
 }

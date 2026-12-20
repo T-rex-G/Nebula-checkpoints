@@ -42,6 +42,7 @@ import { CodeSecurityPage } from '../features/code-security/CodeSecurityPage.tsx
 import { FindingsPage, ReportsPage } from '../features/code-security/FindingsPage.tsx';
 import type { FindingsScope } from '../features/code-security/FindingsPage.tsx';
 import { ScanHistoryPage } from '../features/code-security/ScanHistoryPage.tsx';
+import { DependenciesPage } from '../features/code-security/DependenciesPage.tsx';
 import { ActivityPage } from '../features/activity/ActivityPage.tsx';
 import { WorkspaceOverview } from '../features/overview/WorkspaceOverview.tsx';
 import { WorkspaceRail } from '../features/shell/WorkspaceRail.tsx';
@@ -150,12 +151,17 @@ function ClosedPage({ target, contract, onGo }: { readonly target: WorkspacePage
 
 const SECRETS: FindingsScope = Object.freeze({
   categories: Object.freeze(['secrets']),
-  lead: <p className="ws-text">Secrets and credentials Uranus found in the files a scan read, at the commit it read. Earlier commits are not searched, and no secret is tried against its service to see whether it still works.</p>,
+  lead: (
+    <>
+      <p className="ws-text">Secrets and credentials Uranus found in the files a scan read, at the commit it read: the kind of credential, the file and line, and what was decided about each.</p>
+      <p className="ws-text ws-muted">Evidence is redacted: no credential's value is kept or shown. Earlier commits are not searched, and no secret is tried against its service to see whether it still works.</p>
+    </>
+  ),
   none: 'No secret was found in the files the latest scans read. Code review says how much of each repository that was.'
 });
 const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),
-  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines. The packages a scan lists are not yet checked against any advisory database, so a known vulnerability in a package is not reported here.</p>,
+  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines: install steps, pinning and licences, from the files themselves. Packages are not checked against advisories, as said above.</p>,
   none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Packages were not checked against advisories.'
 });
 
@@ -204,7 +210,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
     '/workspace/reports': () => <ReportsPage deps={deps} link={link} />,
     '/workspace/security/code': () => <CodeSecurityPage deps={deps} link={link} />,
     '/workspace/security/code/exposure': () => <FindingsPage deps={deps} link={link} scope={SECRETS} />,
-    '/workspace/security/code/dependencies': () => <FindingsPage deps={deps} link={link} scope={DEPENDENCIES} />,
+    '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} />,
     '/workspace/security/code/scans': () => <ScanHistoryPage deps={deps} link={link} />,
     '/workspace/management/integrations': () => <IntegrationsPage deps={deps} />,
     '/workspace/management/workspace': () => <WorkspaceAdminPage contract={contract} link={link} />,

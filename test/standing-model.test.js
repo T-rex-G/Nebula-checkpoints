@@ -266,4 +266,23 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   ]) assert.equal(model.readStanding(bad), null, `${JSON.stringify(bad).slice(0, 120)} is refused`);
 }
 
+
+/* ---- Confidence apart from severity, and the engine's guard wording made honest ---- */
+{
+  const lead = finding({ findingId: 'lead', verdict: 'needs-validation' });
+  const proved = finding({ findingId: 'proved', verdict: 'confirmed' });
+  const only = verdict => model.filterFindings([lead, proved], { ...model.NO_FILTERS, verdict }).map(one => one.findingId);
+  assert.deepEqual([only('all'), only('confirmed'), only('needs-validation')], [['lead', 'proved'], ['proved'], ['lead']]);
+  assert.deepEqual(model.VERDICTS, ['confirmed', 'needs-validation']);
+  const guard = 'A test on the value runs first (src/files/download.ts:21); whether it rejects every unsafe value decides this.';
+  assert.match(model.blockerText(guard), /^A check on line 21 \(src\/files\/download\.ts\) may guard this — validate it\./);
+  assert.doesNotMatch(model.blockerText(guard), /runs first/);
+  const other = 'The receiver could not be identified as an object that interprets HTML.';
+  assert.equal(model.blockerText(other), other, 'any other reason is the engine\'s own words');
+  assert.equal(model.blockerText('A test on the value runs first (x); whether it rejects every unsafe value decides this.'), 'A test on the value runs first (x); whether it rejects every unsafe value decides this.', 'no line, no rewording');
+  /* An asset's state for a coverage list: a full read is said as such, never good for less. */
+  for (const status of model.ASSET_STATUSES) assert.ok(model.assetCoverageWord(status) && model.assetStatusLook(status).tone);
+  assert.ok(model.ASSET_STATUSES.filter(status => model.assetStatusLook(status).tone === 'good').every(status => status === 'findings' || status === 'zero_findings'));
+}
+
 console.log('standing model tests passed');

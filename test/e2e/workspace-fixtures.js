@@ -3,9 +3,10 @@
 
 /*
  * A populated workspace, synthetic from end to end, for the workspace shell's browser tests and its screenshots:
- * one verified GitHub connection, five repositories of which three are selected, a finished scan with complete
- * coverage, a finished scan that read only part of its repository, a scan that failed, findings in every severity
- * and status, and the plane's activity. Every answer is in the form the native control plane writes it, so the
+ * one verified GitHub connection, five repositories of which four are selected, a finished scan with complete
+ * coverage, a finished scan that read only part of its repository followed by one that ran out of attempts, a scan
+ * GitHub could not serve after one that was cancelled, a scan waiting to retry after its worker stopped answering after
+ * one stopped before it started, findings in every severity, verdict and status, and the plane's activity. Every answer is in the form the native control plane writes it, so the
  * page's own readers (assets-model, scan-model, standing-model, activity-model) accept it. No name, id or
  * installation here is a real one.
  */
@@ -14,14 +15,17 @@ const OWNER = 'octo-owner';
 const CONNECTION = '0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01';
 const id = n => `5a1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
 const scan = n => `9c1b2c3d-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
-const COMMIT = { payments: '3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70', website: 'b71e04d9a2c6f8e135a7c9d0e2f4b6a8c1d3e5f7', mobile: '0c4d6e8fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9' };
+const COMMIT = {
+  payments: '3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70', website: 'b71e04d9a2c6f8e135a7c9d0e2f4b6a8c1d3e5f7', mobile: '0c4d6e8fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9',
+  infra: 'd2e4f6a8b0c1d3e5f7a9b1c3d5e7f9a0b2c4d6e8'
+};
 const RULESET = '5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a';
 
 const REPOSITORIES = [
   { assetId: id(1), fullName: `${OWNER}/payments-api`, defaultBranch: 'main', private: true, selected: true },
   { assetId: id(2), fullName: `${OWNER}/website`, defaultBranch: 'main', private: false, selected: true },
   { assetId: id(3), fullName: `${OWNER}/mobile-app`, defaultBranch: 'develop', private: true, selected: true },
-  { assetId: id(4), fullName: `${OWNER}/infra`, defaultBranch: 'main', private: true, selected: false },
+  { assetId: id(4), fullName: `${OWNER}/infra`, defaultBranch: 'main', private: true, selected: true },
   { assetId: id(5), fullName: `${OWNER}/docs`, defaultBranch: 'main', private: false, selected: false }
 ].map(one => ({ ...one, connectionId: CONNECTION, presence: 'listed', authorityId: null }));
 
@@ -36,25 +40,47 @@ const OVERVIEW = {
 
 const EMPTY_OVERVIEW = { provider: { name: 'github', app: 'nebulavisory-fixture-app' }, connections: [], repositories: [] };
 
+/* The plane's time when it answered: what a running scan's times are measured against. */
+const OBSERVED = '2026-12-20T09:45:00Z';
+/* A scan as the plane lists it (ScanView): attempts, the stage it is at and when, and where an attempt that did not succeed stopped. */
+const view = (n, repo, commit, over) => ({
+  scanId: scan(n), assetId: repo.assetId, fullName: repo.fullName, commit, findingCount: null, finishedAt: null, startedAt: null, listedAt: null,
+  attempts: 1, maxAttempts: 3, stage: 'finished', progress: null, lastProgressAt: null, failedStage: null, retryAt: null, observedAt: OBSERVED, ...over,
+  stageAt: over.stageAt ?? over.finishedAt ?? null
+});
 const SCANS = {
   [id(1)]: [
-    { scanId: scan(11), assetId: id(1), fullName: `${OWNER}/payments-api`, commit: COMMIT.payments, state: 'succeeded', reason: 'published',
-      requestedAt: '2026-12-20T09:40:00Z', finishedAt: '2026-12-20T09:41:12Z', findingCount: 5 },
-    { scanId: scan(10), assetId: id(1), fullName: `${OWNER}/payments-api`, commit: '7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70', state: 'succeeded', reason: 'published',
-      requestedAt: '2026-12-18T16:05:00Z', finishedAt: '2026-12-18T16:06:02Z', findingCount: 4 }
+    view(11, { assetId: id(1), fullName: `${OWNER}/payments-api` }, COMMIT.payments, { state: 'succeeded', reason: 'published', requestedAt: '2026-12-20T09:40:00Z',
+      startedAt: '2026-12-20T09:40:04Z', listedAt: '2026-12-20T09:40:06Z', finishedAt: '2026-12-20T09:41:12Z', findingCount: 6 }),
+    view(10, { assetId: id(1), fullName: `${OWNER}/payments-api` }, '7e1d3c5b9a0f2e4d6c8b0a1f3e5d7c9b1a3f5e70', { state: 'succeeded', reason: 'published',
+      requestedAt: '2026-12-18T16:05:00Z', startedAt: '2026-12-18T16:05:03Z', listedAt: '2026-12-18T16:05:05Z', finishedAt: '2026-12-18T16:06:02Z', findingCount: 4 })
   ],
   [id(2)]: [
-    { scanId: scan(21), assetId: id(2), fullName: `${OWNER}/website`, commit: COMMIT.website, state: 'succeeded', reason: 'published',
-      requestedAt: '2026-12-20T09:20:00Z', finishedAt: '2026-12-20T09:24:31Z', findingCount: 1 }
+    /* Out of attempts: each of three stopped answering while the code was analysed. The partial result before it still stands. */
+    view(22, { assetId: id(2), fullName: `${OWNER}/website` }, COMMIT.website, { state: 'failed', reason: 'attempts_spent', requestedAt: '2026-12-20T09:28:00Z',
+      startedAt: '2026-12-20T09:28:05Z', listedAt: '2026-12-20T09:28:09Z', finishedAt: '2026-12-20T09:44:02Z', attempts: 3, failedStage: 'analysing' }),
+    view(21, { assetId: id(2), fullName: `${OWNER}/website` }, COMMIT.website, { state: 'succeeded', reason: 'published', requestedAt: '2026-12-20T09:20:00Z',
+      startedAt: '2026-12-20T09:20:02Z', listedAt: '2026-12-20T09:20:07Z', finishedAt: '2026-12-20T09:24:31Z', findingCount: 1 })
   ],
   [id(3)]: [
-    { scanId: scan(31), assetId: id(3), fullName: `${OWNER}/mobile-app`, commit: COMMIT.mobile, state: 'failed', reason: 'source_unavailable',
-      requestedAt: '2026-12-20T09:05:00Z', finishedAt: '2026-12-20T09:07:40Z', findingCount: null }
+    view(31, { assetId: id(3), fullName: `${OWNER}/mobile-app` }, COMMIT.mobile, { state: 'failed', reason: 'source_unavailable', requestedAt: '2026-12-20T09:05:00Z',
+      startedAt: '2026-12-20T09:05:02Z', listedAt: '2026-12-20T09:05:06Z', finishedAt: '2026-12-20T09:07:40Z', failedStage: 'reading' }),
+    view(30, { assetId: id(3), fullName: `${OWNER}/mobile-app` }, COMMIT.mobile, { state: 'cancelled', reason: 'cancelled', requestedAt: '2026-12-19T15:12:00Z',
+      startedAt: '2026-12-19T15:12:03Z', listedAt: '2026-12-19T15:12:08Z', finishedAt: '2026-12-19T15:13:30Z', failedStage: 'reading' })
+  ],
+  [id(4)]: [
+    /* Its first attempt stopped answering while analysing; it may be claimed again once its backoff is over. */
+    view(41, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'running', reason: 'running', requestedAt: '2026-12-20T09:31:00Z',
+      startedAt: '2026-12-20T09:31:04Z', listedAt: '2026-12-20T09:31:09Z', stage: 'analysing', stageAt: '2026-12-20T09:33:40Z', failedStage: 'analysing',
+      retryAt: '2026-12-20T09:45:30Z', lastProgressAt: '2026-12-20T09:34:10Z' }),
+    /* Stopped before it started: the repository's access changed while it waited. */
+    view(40, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'fenced', reason: 'authority_changed', requestedAt: '2026-12-19T10:00:00Z',
+      finishedAt: '2026-12-19T10:00:41Z' })
   ]
 };
 
-const coverage = ({ inTree, eligible, read, skipped = {}, complete, limits = [] }) => ({
-  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits,
+const coverage = ({ inTree, eligible, read, skipped = {}, complete, limits = [], classes, ineligible }) => ({
+  filesInTree: inTree, eligible, read, unreadable: 0, skipped, treeTruncated: false, complete, limits, ...(classes ? { classes, ineligible } : {}),
   broker: {
     filesListed: inTree, entriesNotFollowed: 0, filesReserved: read, filesReleased: read, filesWithheld: 0, filesNotText: 0, filesUnavailable: 0,
     filesUnanswered: 0, bytesReserved: read * 4096, bytesReleased: read * 4096, findingsWithoutReleasedText: 0, treeTruncated: false, rulesetDigest: RULESET
@@ -84,7 +110,26 @@ const FINDINGS = [
     title: 'Private key committed to the repository', why: 'A PEM private key is in the tree at this commit. Anyone who can read the repository can read it.',
     fix: 'Revoke the key, issue a new one, and keep it in the deployment\'s secret store rather than the repository.', path: 'deploy/tls/site.pem', line: 1,
     assetId: id(2), fullName: `${OWNER}/website`, scanId: scan(21), commit: COMMIT.website, trend: 'first_scan', occurrences: 1, firstSeen: '2026-12-20T09:24:31Z',
-    evidence: { v: 1, kind: 'fact', trace: [], standards: { cwe: 'CWE-798', cweName: 'Use of Hard-coded Credentials', owasp: 'A07:2021', owaspName: 'Identification and Authentication Failures', top25: 18 } },
+    evidence: { v: 1, kind: 'fact', trace: [], subject: { credential: 'PEM private key' }, standards: { cwe: 'CWE-798', cweName: 'Use of Hard-coded Credentials', owasp: 'A07:2021', owaspName: 'Identification and Authentication Failures', top25: 18 } },
+    disposition: null
+  },
+  {
+    findingId: 'f-path-download', ruleId: 'SEC-022', category: 'code', severity: 'serious', verdict: 'needs-validation',
+    title: 'A file path is taken from the request', why: 'The file name from the query string is joined into the path that is read and sent back.',
+    fix: 'Resolve the path against the download folder and refuse any result outside it.', path: 'src/files/download.ts', line: 27,
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'new', occurrences: 1, firstSeen: '2026-12-20T09:41:12Z',
+    evidence: {
+      v: 1, kind: 'traced', origin: 'query string', traceTruncated: false,
+      trace: [
+        { path: 'src/routes/files.ts', line: 11, role: 'entrypoint', note: 'req.query.name is read' },
+        { path: 'src/files/download.ts', line: 21, role: 'propagation', note: 'compared with an empty string' },
+        { path: 'src/files/download.ts', line: 27, role: 'sink', note: 'used in a file path' }
+      ],
+      reach: { method: 'GET', route: '/files/:name', auth: 'guarded', framework: 'express' },
+      blocker: 'A test on the value runs first (src/files/download.ts:21); whether it rejects every unsafe value decides this.',
+      check: 'Read the test at src/files/download.ts:21. It should accept only a fixed set of values, or refuse anything outside one.',
+      standards: { cwe: 'CWE-22', cweName: 'Path Traversal', owasp: 'A01:2021', owaspName: 'Broken Access Control', top25: 5 }
+    },
     disposition: null
   },
   {
@@ -128,21 +173,34 @@ const strip = finding => ({ findingId: finding.findingId, ruleId: finding.ruleId
 
 const DETAILS = {
   [scan(11)]: { scan: SCANS[id(1)][0], findings: FINDINGS.filter(one => one.scanId === scan(11)).map(strip),
-    coverage: coverage({ inTree: 412, eligible: 236, read: 236, skipped: { excluded: 176 }, complete: true, limits: ['dependency_advisories_not_checked'] }) },
+    coverage: coverage({ inTree: 412, eligible: 236, read: 236, skipped: { excluded: 176 }, complete: true, limits: ['dependency_advisories_not_checked'],
+      classes: { manifests: { inTree: 6, released: 6 }, locks_and_pipelines: { inTree: 9, released: 9 }, application_source: { inTree: 168, released: 168 },
+        supporting_source: { inTree: 41, released: 41 }, scripts_and_config: { inTree: 12, released: 12 } },
+      ineligible: { excluded: 151, unsupported: 25 } }) },
   [scan(10)]: { scan: SCANS[id(1)][1], findings: FINDINGS.filter(one => one.firstSeen.startsWith('2026-12-18')).map(strip),
     coverage: coverage({ inTree: 405, eligible: 230, read: 230, skipped: { excluded: 175 }, complete: true, limits: ['dependency_advisories_not_checked'] }) },
   [scan(21)]: { scan: SCANS[id(2)][0], findings: FINDINGS.filter(one => one.scanId === scan(21)).map(strip),
-    coverage: coverage({ inTree: 2840, eligible: 1904, read: 1200, skipped: { budget: 704, excluded: 936 }, complete: false, limits: ['skipped_budget'] }) },
-  [scan(31)]: { scan: SCANS[id(3)][0], findings: [], coverage: null }
+    coverage: coverage({ inTree: 2840, eligible: 1904, read: 1200, skipped: { budget: 704, excluded: 936 }, complete: false, limits: ['skipped_budget', 'dependency_advisories_not_checked'],
+      classes: { manifests: { inTree: 4, released: 4 }, locks_and_pipelines: { inTree: 7, released: 7 }, application_source: { inTree: 1611, released: 907 },
+        supporting_source: { inTree: 230, released: 230 }, scripts_and_config: { inTree: 52, released: 52 } },
+      ineligible: { excluded: 880, unsupported: 56 } }) },
+  [scan(22)]: { scan: SCANS[id(2)][0], findings: [], coverage: null },
+  [scan(31)]: { scan: SCANS[id(3)][0], findings: [], coverage: null },
+  [scan(30)]: { scan: SCANS[id(3)][1], findings: [], coverage: null },
+  [scan(41)]: { scan: SCANS[id(4)][0], findings: [], coverage: null },
+  [scan(40)]: { scan: SCANS[id(4)][1], findings: [], coverage: null }
 };
 
 /* A scan as the assessment names it (findings.rs ScanRecord), and an asset's latest scan and latest that succeeded with its coverage in brief. */
 const record = one => ({
   scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
   rulesetDigest: RULESET, attempts: one.attempts ?? 1, maxAttempts: one.maxAttempts ?? 3, requestedAt: one.requestedAt,
-  startedAt: one.startedAt ?? one.requestedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage ?? null
+  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage
 });
-const brief = c => ({ complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: null, oversize: c.skipped.oversize ?? 0, unreadable: c.unreadable });
+const brief = c => ({
+  complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
+  unreadable: c.unreadable
+});
 function assessed(repo) {
   const scans = SCANS[repo.assetId] ?? [];
   const succeeded = scans.find(one => one.state === 'succeeded');
@@ -167,22 +225,30 @@ const STANDING = {
 
 const at = minutes => new Date(Date.UTC(2026, 11, 20, 9, 45) - minutes * 60000).toISOString().replace('.000Z', 'Z');
 /* An audit record; its id from its minute, so each is its own and the same on every read. A scan's own step says where the scan was. */
-const SCAN_STAGE_OF = { tree_listed: 'listing', published: 'publishing', source_unavailable: 'reading' };
+const SCAN_STAGE_OF = { tree_listed: 'listing', published: 'publishing', source_unavailable: 'reading', attempt_started: 'claimed', lease_lapsed: 'analysing',
+  attempts_spent: 'analysing', cancelled: 'reading' };
 const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null) => ({
   at: at(minutes), stage, decision, reason, actor, assetId: repo ? repo.assetId : null, fullName: repo ? repo.fullName : null, scanId,
   eventId: `e0a1b2c3-0000-4000-8000-${String(minutes).padStart(12, '0')}`, scanStage: stage === 'scan' ? SCAN_STAGE_OF[reason] ?? null : null
 });
-const [payments, website, mobile] = REPOSITORIES;
+const [payments, website, mobile, infra] = REPOSITORIES;
 const ACTIVITY = {
   events: [
+    event(1, 'scan', 'record', 'attempts_spent', 'service', website, scan(22)),
     event(2, 'triage', 'record', 'false_positive', 'you', payments),
+    event(3, 'scan', 'record', 'lease_lapsed', 'service', infra, scan(41)),
     event(4, 'scan', 'record', 'published', 'service', payments, scan(11)),
     event(5, 'scan', 'record', 'tree_listed', 'service', payments, scan(11)),
     event(6, 'admission', 'allow', 'admitted', 'you', payments, scan(11)),
+    event(9, 'scan', 'record', 'lease_lapsed', 'service', website, scan(22)),
+    event(14, 'scan', 'record', 'attempt_started', 'service', infra, scan(41)),
+    event(15, 'admission', 'allow', 'admitted', 'you', infra, scan(41)),
+    event(17, 'scan', 'record', 'attempt_started', 'service', website, scan(22)),
     event(20, 'scan', 'record', 'published', 'service', website, scan(21)),
     event(25, 'admission', 'allow', 'admitted', 'you', website, scan(21)),
     event(38, 'scan', 'deny', 'source_unavailable', 'service', mobile, scan(31)),
     event(40, 'admission', 'allow', 'admitted', 'you', mobile, scan(31)),
+    event(51, 'select', 'allow', 'granted', 'you', infra),
     event(52, 'select', 'allow', 'granted', 'you', mobile),
     event(53, 'select', 'allow', 'granted', 'you', website),
     event(54, 'select', 'allow', 'granted', 'you', payments),

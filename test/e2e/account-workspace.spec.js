@@ -169,15 +169,21 @@ test('the overview leads with posture and next steps, and keeps identifiers out 
   const posture = page.getByRole('region', { name: 'Security posture' });
   await expect(posture).toContainText('Open findings');
   await expect(posture).toContainText('in 2 repositories scanned');
-  await expect(posture.getByText('1 critical of 4 open')).toBeVisible();
+  await expect(posture.getByText('1 critical of 5 open')).toBeVisible();
+  await expect(posture).toContainText('2 are confirmed and 3 need validation');
   await expect(posture).toContainText('of 5 listed');
   const steps = page.getByRole('region', { name: 'Next steps' });
   await expect(steps).toContainText('2 of 4 done');
   await expect(steps.locator('[aria-current="step"]')).toContainText('Review findings');
-  await expect(steps).toContainText('1 incomplete, 1 with a failed last scan');
+  await expect(steps).toContainText('1 read in part, 2 with a last scan that did not finish, 1 scanning');
   const repositories = page.getByRole('region', { name: 'Open findings by repository' });
-  await expect(repositories).toContainText('Incomplete scan');
+  await expect(repositories).toContainText('Counted from an earlier scan: a newer scan did not finish with a result');
   await expect(repositories).toContainText('Last scan failed');
+  await expect(repositories).toContainText('Scanning');
+  /* Coverage counted once per repository, and advisories said as not checked. */
+  await expect(posture).toContainText('1 read in full');
+  await expect(posture).toContainText('2 last scan did not finish');
+  await expect(posture.getByText('Not checked')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Recent scans' })).toContainText('octo-owner/mobile-app');
   await expect(page.getByRole('region', { name: 'Recent activity' })).toContainText('Finding decision');
   /* Not the workspace's id, not the session's times, not a capability inventory, not a score. */
@@ -251,15 +257,16 @@ test('findings keep their filters and the finding opened in the address', async 
   await page.getByRole('combobox', { name: 'Severity' }).selectOption('serious');
   if (isPhone(info)) await expect(more).toHaveText('Filters (1)');
   await expect(page).toHaveURL(/[?&]severity=serious/);
-  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 2 of 6');
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 3 of 7');
   await page.locator('.ws-finding-row').filter({ hasText: 'Private key committed' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
   await expect(page).toHaveURL(/[?&]finding=5a1b2c3d-0000-4000-8000-000000000002%2Ff-key-website/);
   await page.reload();
   await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
-  if (isPhone(info)) await more.click();
-  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('serious');
   await shoot(page, info, 'findings');
+  /* On a phone the finding opened is the whole page; back to the list, its filters are as they were. */
+  if (isPhone(info)) { await page.getByRole('button', { name: 'Back to the list' }).click(); await more.click(); }
+  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('serious');
   /* An address naming what is not there opens the default view. */
   await page.goto('/workspace/findings?severity=catastrophic&finding=%3Cscript%3E%2Fx');
   if (isPhone(info)) await more.click();
@@ -272,9 +279,9 @@ test('findings keep their filters and the finding opened in the address', async 
   await expect(page.getByRole('main')).toContainText('no secret is tried against its service');
   /* Scan history: every scan, the failed one with no result rather than a nought. */
   await page.goto('/workspace/security/code/scans');
-  const scans = page.getByRole('region', { name: 'Scans, newest first' });
-  await expect(scans).toContainText('4 scans');
-  await expect(scans.getByText('No result').filter({ visible: true }).first()).toBeVisible();
+  const scans = page.getByRole('region', { name: 'octo-owner/mobile-app' });
+  await expect(scans).toContainText('Showing 2 of 2');
+  await expect(scans.getByText('No result', { exact: true }).first()).toBeVisible();
   await noGraveViolation(page);
 });
 
@@ -507,3 +514,4 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await page.keyboard.press('Escape');
   await shoot(page, info, '320');
 });
+

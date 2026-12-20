@@ -24,8 +24,13 @@ import {
   stateLabel, stateSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
+import { limitShort } from './scan-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLabel } from './standing-model.ts';
+import { RepoName } from './AssetCoverage.tsx';
+import { repositoryRows } from '../overview/workspace-overview.ts';
+import type { RepositoryRow } from '../overview/workspace-overview.ts';
 
-function useVisible(): boolean {
+export function useVisible(): boolean {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   useEffect(() => {
     const changed = (): void => setVisible(document.visibilityState === 'visible');
@@ -216,6 +221,76 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
   );
 }
 
+/*
+ * Each selected repository at a glance: where its latest scan left it, the result its findings are counted from with
+ * how much was read and the limits it recorded, and the engine and ruleset that result was published under. Choosing
+ * one shows its scans below.
+ */
+function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void }): ReactElement {
+  const engineOf = (row: RepositoryRow): ReactElement | string => {
+    const scan = row.result ?? row.latest;
+    if (!scan) return 'Not scanned';
+    return (
+      <span className="ws-cell-stack">
+        <span>{scan.engine === 'uranus' ? 'Uranus' : scan.engine} {scan.engineVersion}</span>
+        {scan.rulesetDigest ? <span className="ws-row-meta">ruleset <span className="ws-mono ws-id" title={scan.rulesetDigest}>{shortDigest(scan.rulesetDigest)}</span></span> : null}
+      </span>
+    );
+  };
+  const resultOf = (row: RepositoryRow): ReactElement => {
+    if (!row.result) return <span className="ws-muted">No result yet</span>;
+    const { coverage } = row.result;
+    return (
+      <span className="ws-cell-stack">
+        <span>{coverage.read.toLocaleString()} of {coverage.eligible.toLocaleString()} eligible files<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></span>
+        {coverage.limits.length ? <span className="ws-row-meta">Limits: {coverage.limits.map(limitShort).join(', ')}</span> : null}
+      </span>
+    );
+  };
+  const latestOf = (row: RepositoryRow): ReactElement => (
+    <span className="ws-cell-stack">
+      <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
+      {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} />{row.latest.attempts > 1 ? ` · attempt ${row.latest.attempts} of ${row.latest.maxAttempts}` : ''}</span> : null}
+      {row.stale.length ? <span className="ws-row-meta ws-stale">Result from an earlier scan: {row.stale.map(staleLabel).join('; ')}</span> : null}
+    </span>
+  );
+  const show = (row: RepositoryRow): ReactElement => (
+    <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-pressed={row.assetId === chosen} onClick={() => onChoose(row.assetId)}
+      aria-label={`Show the scans of ${row.fullName}`}>{row.assetId === chosen ? 'Shown below' : 'Show scans'}</button>
+  );
+  return (
+    <section className="ws-block" aria-labelledby="wsCodeReposTitle">
+      <div className="ws-block-head">
+        <h2 className="ws-section-title" id="wsCodeReposTitle">Repositories</h2>
+        <p className="ws-row-meta">Each one's latest scan, and the result its findings are counted from</p>
+      </div>
+      <table className="ws-table ws-only-wide">
+        <caption className="ws-sr">Each selected repository's latest scan, its counted result and the engine that produced it</caption>
+        <thead><tr><th scope="col">Repository</th><th scope="col">Latest scan</th><th scope="col">Counted result</th><th scope="col">Engine</th><th scope="col"><span className="ws-sr">Scans</span></th></tr></thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.assetId} aria-current={row.assetId === chosen ? 'true' : undefined}>
+              <th scope="row"><RepoName name={row.fullName} /></th>
+              <td>{latestOf(row)}</td><td>{resultOf(row)}</td><td>{engineOf(row)}</td><td className="ws-cell-end">{show(row)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ul className="ws-cards ws-only-narrow" aria-label="Selected repositories">
+        {rows.map(row => (
+          <li key={row.assetId} className="ws-mini" aria-current={row.assetId === chosen ? 'true' : undefined}>
+            <p className="ws-row-title"><RepoName name={row.fullName} /></p>
+            {latestOf(row)}
+            <p className="ws-row-meta">{resultOf(row)}</p>
+            <p className="ws-row-meta">{engineOf(row)}</p>
+            <div>{show(row)}</div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /* A value read from one path, asked again when `again` moves; what was shown stays while the same thing is asked again. */
 function useLoaded<T>(send: Send, path: string | null, again: number, read: (body: unknown) => T | null, unreadable: string) {
   const [standing, setStanding] = useState<{ readonly path: string | null; readonly loaded: Loaded<T> }>({ path: null, loaded: { kind: 'loading' } });
@@ -273,6 +348,9 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   const ids = repositories.map(one => one.assetId).join(' ');
   const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
+  /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The page works without it. */
+  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, '');
+  const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
 
   /* The repository chosen stays chosen while it is selected; otherwise the first selected one is. */
@@ -353,10 +431,13 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
       </section>
     );
   }
-  const history = link('/workspace/security/code/scans', 'Scan history');
+  const history = link(chosen ? `/workspace/security/code/scans?repo=${chosen}` : '/workspace/security/code/scans', 'Scan history');
   return (
     <>
       <Outcome said={said} />
+      {summaryRows && summaryRows.length ? (
+        <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
+      ) : null}
       <section className="ws-block" aria-labelledby="wsScanStartTitle">
         <h2 className="ws-sr" id="wsScanStartTitle">Start a scan</h2>
         <div className="ws-toolbar">

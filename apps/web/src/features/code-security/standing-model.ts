@@ -14,6 +14,7 @@
  * ruleset the findings were published under and carries no source text,
  * because the answer holds none.
  */
+import type { Look } from '../assets/assets-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
 import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel } from './scan-model.ts';
 
@@ -295,6 +296,21 @@ const STATUS_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
   fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'No findings, read in full', findings: 'Findings'
 });
 export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[status];
+/*
+ * An asset's state as a coverage list says it: what the latest scan came to, with a result read in full said as such
+ * whatever it found (the counts say what), and a look that is never good for less than a full read.
+ */
+const COVERAGE_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
+  not_scanned: 'Not scanned', in_progress: 'Scanning', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'Read in full', findings: 'Read in full'
+});
+export const assetCoverageWord = (status: AssetStatus): string => COVERAGE_WORDS[status];
+const ASSET_LOOKS: Readonly<Record<AssetStatus, Look>> = Object.freeze({
+  not_scanned: { tone: 'pending', glyph: 'ring' }, in_progress: { tone: 'info', glyph: 'dot' }, failed: { tone: 'critical', glyph: 'cross' },
+  cancelled: { tone: 'neutral', glyph: 'dash' }, fenced: { tone: 'serious', glyph: 'stop' }, partial: { tone: 'serious', glyph: 'alert' },
+  zero_findings: { tone: 'good', glyph: 'check' }, findings: { tone: 'good', glyph: 'check' }
+});
+export const assetStatusLook = (status: AssetStatus): Look => ASSET_LOOKS[status];
 const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed by its installation', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
   scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
@@ -415,6 +431,20 @@ const KIND_SENTENCES: Readonly<Record<EvidenceKind, string>> = Object.freeze({
   surface: 'An endpoint: the surface map found a route and how it is guarded.'
 });
 export const kindSentence = (kind: EvidenceKind): string => KIND_SENTENCES[kind];
+/*
+ * What stops a lead being confirmed, as the engine wrote it, with one wording made honest. The tracer counts any earlier
+ * test that mentions the value as a guard, whichever branch it takes (an equality, includes, startsWith...), so the
+ * line it names may be no security check at all: the page says a check there may guard this, to be validated.
+ * GUARDED: "A test on the value runs first (src/files.ts:12); whether it rejects every unsafe value decides this."
+ * matches; "A guard may cover this from src/app.ts" does not.
+ * https://regex101.com/?flavor=javascript&regex=%5EA%20test%20on%20the%20value%20runs%20first%20%5C((.%2B)%3A(%5Cd%2B)%5C)%3B%20whether%20it%20rejects%20every%20unsafe%20value%20decides%20this%5C.%24&testString=A%20test%20on%20the%20value%20runs%20first%20(src%2Ffiles.ts%3A12)%3B%20whether%20it%20rejects%20every%20unsafe%20value%20decides%20this.
+ */
+const GUARDED = /^A test on the value runs first \((.+):(\d+)\); whether it rejects every unsafe value decides this\.$/;
+export function blockerText(blocker: string): string {
+  const guard = GUARDED.exec(blocker);
+  if (!guard) return blocker;
+  return `A check on line ${guard[2]} (${guard[1]}) may guard this — validate it. Any earlier test that mentions the value counts here, whichever branch it takes, so that line may not be a security check at all.`;
+}
 const ROLE_LABELS: Readonly<Record<StepRole, string>> = Object.freeze({ entrypoint: 'Enters', propagation: 'Passes', sink: 'Used' });
 export const roleLabel = (role: StepRole): string => ROLE_LABELS[role];
 const AUTH_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -430,15 +460,23 @@ export function cweUrl(cwe: string): string | null {
   return number ? `https://cwe.mitre.org/data/definitions/${number}.html` : null;
 }
 
+/*
+ * How sure the engine is, apart from how severe: a confirmed finding was proved from what the scan read; one that
+ * needs validation is a lead the engine could not settle, whatever its severity.
+ */
+export const VERDICTS = Object.freeze(['confirmed', 'needs-validation'] as const);
+export type Verdict = (typeof VERDICTS)[number];
+
 export interface Filters {
   readonly query: string;
   readonly severity: Severity | 'all';
+  readonly verdict: Verdict | 'all';
   readonly status: Status | 'all';
   readonly trend: Trend | 'all';
   readonly assetId: string | 'all';
   readonly category: string | 'all';
 }
-export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
+export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', verdict: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
 
 /* The findings the filters let through, in the service's order (most severe first). */
 export function filterFindings(findings: readonly Tracked[], filters: Filters): readonly Tracked[] {
@@ -446,6 +484,7 @@ export function filterFindings(findings: readonly Tracked[], filters: Filters): 
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return findings.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
+    && (filters.verdict === 'all' || one.verdict === filters.verdict)
     && (filters.status === 'all' || statusOf(one) === filters.status)
     && (filters.trend === 'all' || one.trend === filters.trend)
     && (filters.assetId === 'all' || one.assetId === filters.assetId)

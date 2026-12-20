@@ -16,9 +16,18 @@ export const SCANS_PATH = '/api/code-security/v1/scans';
 
 export const SCAN_STATES = Object.freeze(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'fenced'] as const);
 export type ScanState = (typeof SCAN_STATES)[number];
+/* Where a scan is, as the store records it with each step (migration 043): admitted, claimed by a worker, its tree listed, files read, then the worker's own analysis, and the end. */
+export const SCAN_STAGES = Object.freeze(['queued', 'claimed', 'listing', 'reading', 'analysing', 'scanning', 'publishing', 'finished'] as const);
+export type ScanStage = (typeof SCAN_STAGES)[number];
 /* Uranus 3.0.0's severities, most severe first (apps/api/src/modules/uranus/domain/audit-catalog.ts). */
 export const SEVERITIES = Object.freeze(['critical', 'serious', 'warning'] as const);
 export type Severity = (typeof SEVERITIES)[number];
+
+/* How many of how many the worker says it has done in its stage: counts, never a percentage. */
+export interface ScanProgress {
+  readonly done: number;
+  readonly total: number;
+}
 
 export interface Scan {
   readonly scanId: string;
@@ -29,8 +38,25 @@ export interface Scan {
   readonly state: ScanState;
   readonly reason: string | null;
   readonly requestedAt: string;
+  /* When a worker first took it; null while it has only queued, or if it never started. */
+  readonly startedAt: string | null;
+  /* When the broker recorded the commit's tree. */
+  readonly listedAt: string | null;
   readonly finishedAt: string | null;
   readonly findingCount: number | null;
+  /* Attempts made of the most it may have; null from a service that does not say. */
+  readonly attempts: number | null;
+  readonly maxAttempts: number | null;
+  readonly stage: ScanStage | null;
+  readonly stageAt: string | null;
+  readonly progress: ScanProgress | null;
+  readonly lastProgressAt: string | null;
+  /* The stage the latest attempt that did not succeed had reached. */
+  readonly failedStage: ScanStage | null;
+  /* For a running scan whose last attempt stopped answering: when it may be tried again. */
+  readonly retryAt: string | null;
+  /* The service's clock when it answered, which times are measured against. */
+  readonly observedAt: string | null;
 }
 
 export interface Finding {
@@ -109,6 +135,15 @@ const isCount = (value: unknown): value is number => typeof value === 'number' &
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
 const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
 
+/* A value the service may leave out, as null; undefined when it is there and not what the service writes, which refuses the scan. */
+function maybe<T>(value: unknown, valid: (one: unknown) => one is T): T | null | undefined {
+  if (value === null || value === undefined) return null;
+  return valid(value) ? value : undefined;
+}
+const isStage = (value: unknown): value is ScanStage => oneOf(SCAN_STAGES, value);
+const isProgress = (value: unknown): value is ScanProgress =>
+  isRecord(value) && isCount(value.done) && isCount(value.total) && value.done <= value.total;
+
 function readScan(one: unknown): Scan | null {
   if (!isRecord(one)) return null;
   const { scanId, assetId, fullName, commit, state, reason, requestedAt, finishedAt, findingCount } = one;
@@ -117,7 +152,23 @@ function readScan(one: unknown): Scan | null {
   const commitOrNull = commit === undefined || commit === '' ? null : commit;
   if (!textOrNull(commitOrNull) || !textOrNull(said) || !(finishedAt === null || finishedAt === undefined || isText(finishedAt))) return null;
   if (!(findingCount === null || findingCount === undefined || isCount(findingCount))) return null;
-  return { scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null };
+  const times = {
+    startedAt: maybe(one.startedAt, isText), listedAt: maybe(one.listedAt, isText), stageAt: maybe(one.stageAt, isText),
+    lastProgressAt: maybe(one.lastProgressAt, isText), retryAt: maybe(one.retryAt, isText), observedAt: maybe(one.observedAt, isText)
+  };
+  const attempts = maybe(one.attempts, isCount);
+  const maxAttempts = maybe(one.maxAttempts, isCount);
+  const stage = maybe(one.stage, isStage);
+  const failedStage = maybe(one.failedStage, isStage);
+  const progress = maybe(one.progress, isProgress);
+  const read = [...Object.values(times), attempts, maxAttempts, stage, failedStage, progress];
+  if (read.some(value => value === undefined)) return null;
+  return {
+    scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null,
+    startedAt: times.startedAt ?? null, listedAt: times.listedAt ?? null, stageAt: times.stageAt ?? null, lastProgressAt: times.lastProgressAt ?? null,
+    retryAt: times.retryAt ?? null, observedAt: times.observedAt ?? null, attempts: attempts ?? null, maxAttempts: maxAttempts ?? null,
+    stage: stage ?? null, failedStage: failedStage ?? null, progress: progress ? { done: progress.done, total: progress.total } : null
+  };
 }
 
 function readFinding(one: unknown): Finding | null {
@@ -251,12 +302,12 @@ export const scanLook = (state: ScanState): Look => SCAN_LOOKS[state];
 /* ---- Where a scan stands ------------------------------------------------------ */
 
 /*
- * A scan's way through queued, running and its result, as three steps. A scan
- * records when it was requested and when it finished, never when it started
- * running, so a scan that failed, was cancelled or was stopped may never have
- * run: that step is unrecorded, not done.
+ * A scan's way through queued, running and its result, as three steps. The
+ * store records when a worker first took the scan (startedAt): a scan that
+ * failed, was cancelled or was stopped ran if it has one, and never ran if it
+ * has none, which is said as not reached, never as done.
  */
-export const STEP_STATES = Object.freeze(['done', 'current', 'next', 'unrecorded'] as const);
+export const STEP_STATES = Object.freeze(['done', 'current', 'next', 'skipped'] as const);
 export type StepState = (typeof STEP_STATES)[number];
 export interface ScanStep {
   readonly label: string;
@@ -264,11 +315,74 @@ export interface ScanStep {
 }
 const step = (label: string, state: StepState): ScanStep => Object.freeze({ label, state });
 const RESULT = 'Result';
-export function scanSteps(state: ScanState): readonly ScanStep[] {
+export function scanSteps(scan: Pick<Scan, 'state' | 'startedAt'>): readonly ScanStep[] {
+  const { state } = scan;
   if (state === 'queued') return [step('Queued', 'current'), step('Running', 'next'), step(RESULT, 'next')];
   if (state === 'running') return [step('Queued', 'done'), step('Running', 'current'), step(RESULT, 'next')];
   if (state === 'succeeded') return [step('Queued', 'done'), step('Running', 'done'), step(stateLabel(state), 'current')];
-  return [step('Queued', 'done'), step('Running', 'unrecorded'), step(stateLabel(state), 'current')];
+  return [step('Queued', 'done'), step('Running', scan.startedAt ? 'done' : 'skipped'), step(stateLabel(state), 'current')];
+}
+
+/* ---- Stage, attempts and what to do next ---------------------------------------- */
+
+const STAGE_LABELS: Readonly<Record<ScanStage, string>> = Object.freeze({
+  queued: 'waiting in the queue', claimed: 'starting', listing: 'listing the repository\'s files', reading: 'reading files',
+  analysing: 'analysing the code', scanning: 'checking the rules', publishing: 'publishing the result', finished: 'finished'
+});
+export const stageLabel = (stage: ScanStage): string => STAGE_LABELS[stage];
+
+/* Where a scan still going is, with the worker's own count when it gave one: "Reading files: 120 of 600." Never a percentage. */
+export function stageText(scan: Scan): string | null {
+  if (!isActive(scan.state) || !scan.stage) return null;
+  const words = stageLabel(scan.stage);
+  const said = `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+  return scan.progress ? `${said}: ${scan.progress.done} of ${scan.progress.total}.` : `${said}.`;
+}
+
+/* "Attempt 2 of 3", once a worker has taken the scan; null before, or from a service that does not say. */
+export function attemptText(scan: Scan): string | null {
+  if (scan.attempts === null || scan.maxAttempts === null || scan.attempts < 1) return null;
+  return `Attempt ${scan.attempts} of ${scan.maxAttempts}`;
+}
+
+/* A running scan whose last attempt stopped answering; when it will be tried again is scan.retryAt. */
+export function retryText(scan: Scan): string | null {
+  if (scan.state !== 'running' || !scan.retryAt) return null;
+  const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
+  return `The last attempt stopped answering${where}. It will be tried again if attempts remain.`;
+}
+
+/* Where a scan that did not succeed stopped; null when it succeeded, is still going, or the stage was not recorded. */
+export function stoppedText(scan: Scan): string | null {
+  if (scan.state === 'succeeded' || isActive(scan.state)) return null;
+  if (!scan.startedAt) return 'It never started running.';
+  return scan.failedStage ? `It stopped while ${stageLabel(scan.failedStage)}.` : null;
+}
+
+/* What the owner can do about a scan that did not succeed, by why it ended; null otherwise. */
+const RECOVERIES: Readonly<Record<string, string>> = Object.freeze({
+  attempts_spent: 'Scan again. If it stops at the same stage again, the repository may need more time or memory than the scanner has, and the files it did read are not a result.',
+  time_budget: 'Scan again for a new time budget. If it runs out again, the repository needs more time than a scan is given.',
+  budget_exceeded: 'Scan again. If it goes past its budget again, the repository is larger than a scan may read.',
+  source_unavailable: 'Check the GitHub connection on Integrations, then scan again.',
+  engine_error: 'Scan again. If it fails the same way, report it with the scan\'s id.',
+  worker_failed: 'Scan again. If it fails the same way, report it with the scan\'s id.',
+  publication_invalid: 'Scan again. If it fails the same way, report it with the scan\'s id.',
+  cancelled: 'Scan again when you want a result.'
+});
+const FENCED_RECOVERY = 'Check that the repository is still selected and its connection verified on Integrations, then scan again.';
+export function recoveryText(scan: Scan): string | null {
+  if (scan.state === 'succeeded' || isActive(scan.state)) return null;
+  if (scan.state === 'fenced') return FENCED_RECOVERY;
+  return (scan.reason ? RECOVERIES[scan.reason] : undefined) ?? 'Scan again to get a result.';
+}
+
+/* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going. */
+export function queuedFor(scan: Scan): string | null {
+  return elapsedText(scan.requestedAt, scan.startedAt);
+}
+export function ranFor(scan: Scan): string | null {
+  return scan.startedAt ? elapsedText(scan.startedAt, scan.finishedAt ?? scan.observedAt) : null;
 }
 
 /* How much of a whole a part is, from 0 to 1, for a meter drawn beside its numbers; null when there is no whole to draw. */

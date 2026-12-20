@@ -21,7 +21,7 @@ import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
-  stateLabel, stateSentence, verdictLabel
+  stateLabel, stateSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 
@@ -62,11 +62,12 @@ function FindingItem({ finding }: { readonly finding: Finding }): ReactElement {
 }
 
 /*
- * Where a scan stands, as three steps: done, the one it is at, what is still to come, and what was never recorded. The
+ * Where a scan stands, as three steps: done, the one it is at, what is still to come, and what it never reached. The
  * steps keep their places as the state moves, so a step's change of state eases in place.
  */
-function ScanSteps({ state }: { readonly state: ScanState }): ReactElement {
-  const steps = scanSteps(state);
+function ScanSteps({ scan }: { readonly scan: Scan }): ReactElement {
+  const { state } = scan;
+  const steps = scanSteps(scan);
   const look = scanLook(state);
   const ended = !isActive(state);
   return (
@@ -77,7 +78,7 @@ function ScanSteps({ state }: { readonly state: ScanState }): ReactElement {
         return (
           <li key={at} className="ws-step" data-state={one.state} data-tone={result ? look.tone : undefined} aria-current={one.state === 'current' ? 'step' : undefined}>
             {result ? <ToneIcon glyph={look.glyph} /> : <span className="ws-step-dot" aria-hidden="true" />}
-            <span className="ws-step-label">{one.label}{one.state === 'unrecorded' ? <span className="ws-sr">, not recorded</span> : null}</span>
+            <span className="ws-step-label">{one.label}{one.state === 'skipped' ? <span className="ws-sr">, not reached</span> : null}</span>
           </li>
         );
       })}
@@ -94,7 +95,13 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
   const statement = coverage ? coverageStatement(coverage) : null;
   const groups = groupFindings(findings);
   const took = elapsedText(scan.requestedAt, scan.finishedAt);
-  const unrecorded = scanSteps(scan.state).some(one => one.state === 'unrecorded');
+  const attempt = attemptText(scan);
+  const where = stageText(scan);
+  const retry = retryText(scan);
+  const stopped = stoppedText(scan);
+  const recovery = recoveryText(scan);
+  const waited = queuedFor(scan);
+  const ran = ranFor(scan);
   return (
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
@@ -106,14 +113,21 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
             */}
           <StatusChip key={scan.scanId} look={scanLook(scan.state)} live={isActive(scan.state) && visible}>{stateLabel(scan.state)}</StatusChip>
         </div>
-        <ScanSteps state={scan.state} />
+        <ScanSteps scan={scan} />
+        {where ? <p className="ws-text">{where}</p> : null}
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>
           <Stat label="Requested"><When at={scan.requestedAt} /></Stat>
+          {scan.startedAt ? <Stat label="Started"><When at={scan.startedAt} /></Stat> : null}
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
-          {/* From the request, not from the start: the time in the queue is in it, and when the scan started is not recorded. */}
+          {attempt ? <Stat label="Attempt">{attempt}</Stat> : null}
+          {waited ? <Stat label="Queued for">{waited}</Stat> : null}
+          {ran ? <Stat label={scan.finishedAt ? 'Ran for' : 'Running for'}>{ran}</Stat> : null}
+          {/* From the request: the time in the queue is in it. */}
           {took ? <Stat label="Request to finish">{took}</Stat> : null}
+          {isActive(scan.state) && scan.lastProgressAt ? <Stat label="Last progress"><When at={scan.lastProgressAt} /></Stat> : null}
+          {retry && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
           {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
           {broker ? (
             <Stat label="Ruleset">
@@ -125,8 +139,10 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           ) : null}
         </dl>
         {scan.state !== 'succeeded' || why ? (
-          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{unrecorded ? ' Whether it started running is not recorded.' : ''}</p>
+          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
         ) : null}
+        {retry ? <p className="ws-text ws-muted">{retry}</p> : null}
+        {recovery ? <p className="ws-text">{recovery}</p> : null}
         {isActive(scan.state) ? (
           <>
             <p className="ws-text ws-muted">This page asks about the scan again every two seconds while it is open.</p>

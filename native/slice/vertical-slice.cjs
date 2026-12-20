@@ -195,17 +195,51 @@ async function accessible(page, label) {
   assert.deepEqual(grave.map(violation => `${violation.id}: ${violation.nodes.map(node => node.target.join(' ')).join(', ')}`), [], `${label}: no critical or serious axe violation`);
 }
 
+/* The facts of a band whose value does not stand level with the values of the others in its row, by caption. */
+async function unevenFacts(page) {
+  return page.evaluate(() => [...document.querySelectorAll('.ws-stats')].flatMap(band => {
+    const facts = [...band.querySelectorAll(':scope > .ws-stat')].map(fact => ({
+      caption: fact.querySelector('dt').textContent, top: fact.getBoundingClientRect().top, value: fact.querySelector('dd').getBoundingClientRect().top
+    }));
+    return facts.filter(one => facts.some(other => other.top === one.top && other.value !== one.value)).map(one => one.caption);
+  }));
+}
+
+/* The fields shown whose placeholder is cut off: what it says is wider than the room inside the field's padding. */
+async function clippedPlaceholders(page) {
+  return page.evaluate(() => {
+    const pen = document.createElement('canvas').getContext('2d');
+    return [...document.querySelectorAll('#wsMain input[placeholder]')].filter(field => field.offsetParent !== null).filter(field => {
+      const style = getComputedStyle(field);
+      pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return pen.measureText(field.placeholder).width > field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }).map(field => field.placeholder);
+  });
+}
+
 /*
- * The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds. A whole page is
- * captured from its top, so the bar along the top is drawn there and not over whatever was scrolled to; a page already
- * at a phone's width is captured once.
+ * The page as captured, and at a phone's width: nothing wider than the screen, whatever it holds, every band's values
+ * level in their rows and no placeholder cut off. A whole page is captured from its top, so the bar along the top is
+ * drawn there and not over whatever was scrolled to; a page already at a phone's width is captured once.
  */
 async function shoot(page, name) {
   const wide = page.viewportSize();
   const whole = async file => {
-    await page.evaluate(() => window.scrollTo(0, 0));
+    /* To the end and back first, two frames each way: what lies below the fold at a phone's width is painted before it is captured. */
+    await page.evaluate(async () => {
+      const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+      await painted();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      await painted();
+    });
     await page.screenshot({ path: path.join(SHOTS, file), fullPage: true });
   };
+  const laidOut = async width => {
+    assert.deepEqual(await unevenFacts(page), [], `${name}: at ${width} px a fact's value does not stand level with the others in its row`);
+    assert.deepEqual(await clippedPlaceholders(page), [], `${name}: at ${width} px a field's placeholder is cut off`);
+  };
+  await laidOut(wide?.width);
   if (SHOTS) {
     fs.mkdirSync(SHOTS, { recursive: true });
     await whole(`slice-${name}.png`);
@@ -216,6 +250,7 @@ async function shoot(page, name) {
       await page.setViewportSize({ width, height: 844 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
+      await laidOut(width);
       if (SHOTS && width === 390 && wide?.width !== 390) await whole(`slice-${name}-narrow.png`);
     }
   } finally {
@@ -490,6 +525,12 @@ async function main() {
     await first.page.goto('/workspace');
     await first.page.getByRole('heading', { level: 2, name: 'Security posture' }).waitFor();
     await first.page.getByText('in 1 repository scanned').waitFor();
+    /* The page's heading took focus from the page, so a screen reader says it, and draws no ring; the next control, reached by a key, does. */
+    const heading = await first.page.evaluate(() => ({ heading: document.activeElement.matches('h1.ws-title:focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
+    assert.deepEqual(heading, { heading: true, ring: 'none' }, 'the page\'s heading has focus and draws no ring');
+    await first.page.keyboard.press('Tab');
+    const next = await first.page.evaluate(() => ({ control: document.activeElement.matches('.ws :focus-visible'), ring: getComputedStyle(document.activeElement).outlineStyle }));
+    assert.deepEqual(next, { control: true, ring: 'solid' }, 'the control after the heading is ringed');
     await shoot(first.page, 'overview');
     /* The menu on a phone: it slides in once and stops, holds contrast while open, and Escape closes it with focus back on its button. */
     const desk = first.page.viewportSize();

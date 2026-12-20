@@ -142,9 +142,17 @@ check('no selector is given the same property twice at the top level', () => {
   assert.deepEqual([...seen].filter(([, count]) => count > 1).map(([key]) => key), [], 'a later rule for the same selector can quietly undo an earlier one');
 });
 
+/* An outline that draws nothing. Example: "none", "0"; not "2px solid var(--focus-ring)" or "none 2px". */
+const NO_OUTLINE = /^(none|0)$/i;
+/* The one focus that draws no ring: the page's heading, focused by the page (apps/web/src/account/WorkspaceShell.tsx). */
+const HEADING_FOCUS = '.ws-title:focus-visible';
 check('the keyboard\'s ring reaches the whole workspace, and a selected or current row is ringed in the control edge', () => {
+  assert.ok(NO_OUTLINE.test('none') && NO_OUTLINE.test('0') && !NO_OUTLINE.test('') && !NO_OUTLINE.test('2px solid var(--focus-ring)') && !NO_OUTLINE.test('none 2px'));
   const ring = topRules.find(rule => rule.selectors.map(tidy).includes('.ws :focus-visible'));
   assert.ok(ring && /var\(--focus-ring\)/.test(ring.decl.outline || ''), 'no ring is drawn for whatever takes focus in the workspace');
+  /* The page's heading is focused by the page so a screen reader says it, not by a key: it alone is let off the ring. */
+  const unringed = topRules.filter(rule => NO_OUTLINE.test((rule.decl.outline || '').trim())).flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
+  assert.deepEqual(unringed, [HEADING_FOCUS],'the page\'s heading draws a ring, or something else that takes focus is let off it');
   const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-nav-link[aria-current="page"]'];
   SELECTED.forEach(selector => {
     const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));

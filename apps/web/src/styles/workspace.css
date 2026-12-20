@@ -181,18 +181,21 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-cell-stack{display:grid;gap:2px;min-width:0}
 .ws-cell-action{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-3)}
 
-/* Facts in one band joined by hairlines: the rule between two cells is the band's own ground showing through a 1px gap.
-   Facts of a full row are as wide as each other; the last of a row grows to take the rest of it, so no empty cell shows the rule's colour. */
-.ws-stats{margin:0;display:flex;flex-wrap:wrap;gap:1px;background:var(--border-subtle);
-  border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden}
-.ws-stat{flex:1 1 8.5rem;display:grid;gap:2px;align-content:start;min-width:0;padding:var(--space-2) var(--space-3);background:var(--ws-ground)}
+/* Facts in one band joined by hairlines, the facts of a row as wide as each other. Each fact takes three rows of the band, its caption,
+   its value and what it is out of, so the values of a row stand level however many lines a caption takes. The rule between two facts
+   is drawn around each into a 1px gap; the last draws none, so the empty cells after it read as its own and no cell stands empty. */
+.ws-stats{margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(var(--ws-stat-min),100%),1fr));gap:1px;
+  border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden;--ws-stat-min:8.5rem}
+.ws-stat{grid-row:span 3;display:grid;grid-template-rows:subgrid;gap:2px;min-width:0;padding:var(--space-2) var(--space-3);
+  box-shadow:0 0 0 1px var(--border-subtle)}
+.ws-stat:last-child{box-shadow:none}
 .ws-stat dd{margin:0;font-size:var(--font-size-sm);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+/* A time stays on one line where it fits; where it does not, its lines are as even as they can be, so no word of it stands alone. */
+.ws time{display:inline-block;text-wrap-style:balance}
 /* What a fact is out of, or since when, under it. */
 .ws-stat .ws-stat-detail{font-size:var(--font-size-xs);font-weight:var(--font-weight-regular);color:var(--text-secondary)}
 /* Facts as tiles: the figure large and in ink, never tinted, what it is out of under it; two columns in a phone's card at 320px. */
-.ws-tiles .ws-stat{flex-basis:7.5rem}
-/* A caption may take two lines, so every tile keeps room for two: the figures of a row stand level. */
-.ws-tiles .ws-stat>dt{min-height:2lh}
+.ws-tiles{--ws-stat-min:7.5rem}
 .ws-tiles .ws-stat>dd:first-of-type{font-family:var(--font-display);font-size:var(--font-size-3xl);font-weight:var(--font-weight-semibold);line-height:1.1;letter-spacing:-.02em}
 @media (max-width:479.98px){.ws-tiles .ws-stat>dd:first-of-type{font-size:var(--font-size-2xl)}}
 /* What is open, split by severity: each part as wide as its share and no wider, so a small share is not overstated. The legend says the figures. */
@@ -272,7 +275,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-sev[data-zero="true"] .ws-sev-icon{fill:none;stroke:var(--text-tertiary);stroke-width:1.5}
 .ws-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
 .ws-filters .ws-field{flex:1 1 10rem;min-width:0}
-.ws-field-grow{flex:2 1 16rem}
+/* The search is the widest of the filters: what it searches is said in full in its field. */
+.ws-filters .ws-field-grow{flex:2 1 16rem}
 .ws-field-label{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary)}
 .ws-input{min-height:40px;width:100%;max-width:100%;padding:0 var(--space-3);border:1px solid var(--border-control);border-radius:var(--radius-md);
   background:var(--surface-field);color:var(--text-primary);font:inherit;font-size:var(--font-size-sm)}
@@ -325,10 +329,11 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-toggle[aria-pressed="true"] .ws-tone-icon{stroke:currentColor}
 
 /* -- The keyboard ------------------------------------------------------------------- */
-/* One ring for whatever takes focus in the workspace; a field is focused on its own edge instead, and the page's heading a little further out. */
+/* One ring for whatever takes focus in the workspace; a field is focused on its own edge instead. */
 .ws :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 .ws-input:focus-visible,.ws-select:focus-visible{outline:1px solid var(--focus-ring);outline-offset:0;border-color:var(--focus-ring);box-shadow:0 0 0 4px var(--focus-halo)}
-.ws-title:focus-visible{outline:2px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-sm)}
+/* The page's heading is focused by the page, not by a key, so a screen reader says where the person is: it is not a control, and draws no ring. */
+.ws-title:focus-visible{outline:none}
 /* Whatever takes focus on the page is brought into view below the bar along the top (57px), not under it, Shift+Tab included. */
 .ws-main :is(a,button,input,select,textarea,summary,[tabindex]){scroll-margin-top:calc(57px + var(--space-2))}
 

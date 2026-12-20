@@ -67,7 +67,7 @@ body[data-view="workspace"] .acct-shell{display:none}
   font-family:var(--font-display);font-size:var(--font-size-sm);font-weight:var(--font-weight-semibold)}
 .ws-avatar-large{width:40px;height:40px;font-size:var(--font-size-lg)}
 .ws-account-email{max-width:14rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary)}
-@media (max-width:899.98px){.ws-account-email{display:none}}
+@media (max-width:1179.98px){.ws-account-email{display:none}}
 .ws-account-chev{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;color:var(--text-secondary)}
 .ws-account-panel{position:absolute;right:0;top:calc(100% + var(--space-2));z-index:8;width:min(18rem,calc(100vw - 2 * var(--space-4)));display:grid;gap:var(--space-1);
   padding:var(--space-2);background:var(--surface-overlay);border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-overlay);transform-origin:top right}
@@ -279,6 +279,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-section-body{display:grid;gap:var(--space-4);min-width:0;align-content:start}
 /* A full-width block: its heading above what it holds, ruled off from the one before. */
 .ws-block{display:grid;gap:var(--space-3);padding-top:var(--space-5);border-top:1px solid var(--border-default);min-width:0}
+/* A block that stands on the page itself takes the card's material, so every page reads as cards on its ground. */
+.ws-page>.ws-block,.ws-investigate>.ws-block{padding:var(--space-5);background:var(--surface-raised);border:1px solid var(--border-default);border-radius:var(--radius-lg);
+  box-shadow:var(--shadow-raised);--ws-ground:var(--surface-raised)}
+@media (max-width:479.98px){.ws-page>.ws-block,.ws-investigate>.ws-block{padding:var(--space-4)}}
 .ws-block-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .ws-block-head .ws-row-meta{flex-basis:100%}
 /* Actions on what a block holds sit at the end of its heading's row, and wrap under it on a narrow screen. */
@@ -400,6 +404,14 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-sev[data-zero="true"] .ws-sev-icon{fill:none;stroke:var(--text-tertiary);stroke-width:1.5}
 .ws-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
 .ws-filters .ws-field{flex:1 1 10rem;min-width:0}
+/* The filters past the search stand in the bar; on a narrow screen they wait behind a button that says how many are set. */
+.ws-filters-more{display:contents}
+.ws-filters-toggle{display:none}
+@media (max-width:719.98px){
+  .ws-filters-toggle{display:inline-flex;flex:none}
+  .ws-filters-more{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:var(--space-3);flex:1 1 100%}
+  .ws-filters-more[data-open="false"]{display:none}
+}
 /* The search is the widest of the filters: what it searches is said in full in its field. */
 .ws-filters .ws-field-grow{flex:2 1 16rem}
 .ws-field-label{margin:0;font-size:var(--font-size-xs);color:var(--text-tertiary)}
@@ -489,6 +501,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-feed-when{font-size:var(--font-size-xs);color:var(--text-secondary);text-align:right;white-space:nowrap}
 @media (max-width:539.98px){.ws-feed-item{grid-template-columns:minmax(0,1fr)}.ws-feed-when{text-align:left}}
 .ws-repo{font-weight:var(--font-weight-medium)}
+/* A repository's name breaks only between its owner and its name, never inside either. */
+.ws-repo-part{display:inline-block;white-space:nowrap}
 /* A compact table where there is room for it; the same rows as short cards where there is not. One is drawn, never both. */
 .ws-only-narrow{display:none}
 @media (max-width:719.98px){.ws-only-wide{display:none}.ws-only-narrow{display:grid}}

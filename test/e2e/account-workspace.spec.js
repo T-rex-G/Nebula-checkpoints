@@ -245,18 +245,24 @@ test('a direct address, links, refresh, back and forward land on the page they n
 test('findings keep their filters and the finding opened in the address', async ({ page }, info) => {
   await openPopulated(page, '/workspace/findings');
   await expect(page.getByRole('heading', { level: 2, name: 'Where things stand' })).toBeVisible();
+  /* On a phone the filters past the search wait behind a button that says how many are set. */
+  const more = page.getByRole('button', { name: /^Filters/ });
+  if (isPhone(info)) { await expect(page.getByRole('combobox', { name: 'Severity' })).toBeHidden(); await more.click(); } else await expect(more).toBeHidden();
   await page.getByRole('combobox', { name: 'Severity' }).selectOption('serious');
+  if (isPhone(info)) await expect(more).toHaveText('Filters (1)');
   await expect(page).toHaveURL(/[?&]severity=serious/);
   await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 2 of 6');
   await page.locator('.ws-finding-row').filter({ hasText: 'Private key committed' }).click();
   await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
   await expect(page).toHaveURL(/[?&]finding=5a1b2c3d-0000-4000-8000-000000000002%2Ff-key-website/);
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('serious');
   await expect(page.getByRole('heading', { level: 2, name: 'Private key committed to the repository' })).toBeFocused();
+  if (isPhone(info)) await more.click();
+  await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('serious');
   await shoot(page, info, 'findings');
   /* An address naming what is not there opens the default view. */
   await page.goto('/workspace/findings?severity=catastrophic&finding=%3Cscript%3E%2Fx');
+  if (isPhone(info)) await more.click();
   await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('all');
   await expect(page.locator('#wsFindingDetail')).toHaveCount(0);
   /* Secrets & Exposure is the same view, narrowed to its area. */

@@ -119,6 +119,13 @@ function CoverageBand({ counts }: { readonly counts: CoverageCounts }): ReactEle
   );
 }
 
+/* A repository's full name, breaking only between owner and name. */
+export function RepoName({ name }: { readonly name: string }): ReactElement {
+  const at = name.indexOf('/');
+  if (at < 0) return <span className="ws-mono ws-repo">{name}</span>;
+  return <span className="ws-mono ws-repo"><span className="ws-repo-part">{name.slice(0, at + 1)}</span><span className="ws-repo-part">{name.slice(at + 1)}</span></span>;
+}
+
 /* Open counts by severity in a row of a table; a repository with no finished scan has no counts, not noughts. */
 function Counts({ row }: { readonly row: RepositoryRow }): ReactElement {
   if (!row.open) return <td colSpan={SEVERITIES.length + 1} className="ws-muted">No finished scan</td>;
@@ -150,9 +157,9 @@ function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow
         <tbody>
           {rows.map(row => (
             <tr key={row.assetId}>
-              <th scope="row"><span className="ws-mono ws-repo">{row.fullName}</span></th>
-              <td><StatusMark look={repositoryStateLook(row.state)}>{repositoryStateWord(row.state)}</StatusMark>
-                {row.scan ? <span className="ws-row-meta"> · <When at={row.scan.requestedAt} /></span> : null}</td>
+              <th scope="row"><RepoName name={row.fullName} /></th>
+              <td><span className="ws-cell-stack"><StatusMark look={repositoryStateLook(row.state)}>{repositoryStateWord(row.state)}</StatusMark>
+                {row.scan ? <span className="ws-row-meta"><When at={row.scan.requestedAt} /></span> : null}</span></td>
               <Counts row={row} />
             </tr>
           ))}
@@ -161,7 +168,7 @@ function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow
       <ul className="ws-cards ws-only-narrow" aria-label="Open findings by repository">
         {rows.map(row => (
           <li key={row.assetId} className="ws-mini">
-            <p className="ws-row-title ws-mono">{row.fullName}</p>
+            <p className="ws-row-title"><RepoName name={row.fullName} /></p>
             <p className="ws-row-meta"><StatusMark look={repositoryStateLook(row.state)}>{repositoryStateWord(row.state)}</StatusMark>
               {row.scan ? <> · <When at={row.scan.requestedAt} /></> : null}</p>
             {row.open ? (
@@ -189,7 +196,7 @@ function RecentScans({ scans, link }: { readonly scans: readonly Scan[]; readonl
           {scans.map(scan => (
             <li key={scan.scanId} className="ws-feed-item">
               <span className="ws-feed-main">
-                <span className="ws-feed-line"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark><span className="ws-mono ws-repo">{scan.fullName}</span></span>
+                <span className="ws-feed-line"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark><RepoName name={scan.fullName} /></span>
                 <span className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'}
                   {scan.findingCount === null ? ' · no result' : ` · ${scan.findingCount} ${scan.findingCount === 1 ? 'finding' : 'findings'}`}</span>
               </span>

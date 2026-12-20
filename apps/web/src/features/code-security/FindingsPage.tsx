@@ -189,7 +189,11 @@ function FilterBar({ filters, setFilters, standing }: {
   readonly filters: Filters; readonly setFilters: (next: Filters) => void; readonly standing: Standing;
 }): ReactElement {
   const search = useId();
+  const more = useId();
+  const [open, setOpen] = useState(false);
   const set = <K extends keyof Filters>(key: K) => (value: Filters[K]): void => setFilters({ ...filters, [key]: value });
+  /* How many filters differ from the default view, said on the narrow screen's button that shows them. */
+  const changed = (['status', 'severity', 'trend', 'assetId', 'category'] as const).filter(key => filters[key] !== NO_FILTERS[key]).length;
   return (
     <div className="ws-filters" role="search" aria-label="Filter findings">
       <div className="ws-field ws-field-grow">
@@ -197,6 +201,10 @@ function FilterBar({ filters, setFilters, standing }: {
         <input id={search} className="ws-input" type="search" value={filters.query} placeholder="Title, rule, file, CWE or OWASP"
           onChange={event => setFilters({ ...filters, query: event.target.value })} />
       </div>
+      <button type="button" className="ws-btn ws-btn-secondary ws-filters-toggle" aria-expanded={open} aria-controls={more} onClick={() => setOpen(now => !now)}>
+        Filters{changed ? ` (${changed})` : ''}
+      </button>
+      <div className="ws-filters-more" id={more} data-open={open ? 'true' : 'false'}>
       <Select label="Status" value={filters.status} onChange={set('status')}
         options={[{ value: 'all', label: 'Any status' }, ...DISPOSITIONS.map(state => ({ value: state, label: statusLabel(state) }))]} />
       <Select label="Severity" value={filters.severity} onChange={set('severity')}
@@ -207,6 +215,7 @@ function FilterBar({ filters, setFilters, standing }: {
         options={[{ value: 'all', label: 'All repositories' }, ...assetChoices(standing.tracked).map(one => ({ value: one.assetId, label: one.fullName }))]} />
       <Select label="Category" value={filters.category} onChange={set('category')}
         options={[{ value: 'all', label: 'All categories' }, ...categoryChoices(standing.tracked).map(one => ({ value: one.category, label: one.label }))]} />
+      </div>
     </div>
   );
 }

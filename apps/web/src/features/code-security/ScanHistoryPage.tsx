@@ -14,6 +14,7 @@ import type { PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { elapsedText, readScans, scanLook, scansPath, shortCommit, stateLabel } from './scan-model.ts';
 import type { Scan } from './scan-model.ts';
 import { OVERVIEW_REPOSITORIES } from '../overview/workspace-overview.ts';
+import { RepoName } from '../overview/WorkspaceOverview.tsx';
 
 const STATES_WITHOUT_RESULT = new Set(['failed', 'cancelled', 'fenced']);
 const findingsText = (scan: Scan): string => {
@@ -66,7 +67,7 @@ export function ScanHistoryPage({ deps, link }: { readonly deps: PageDeps; reado
             <tbody>
               {scans.list.map(scan => (
                 <tr key={scan.scanId}>
-                  <th scope="row"><span className="ws-mono ws-repo">{scan.fullName}</span></th>
+                  <th scope="row"><RepoName name={scan.fullName} /></th>
                   <td><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark></td>
                   <td>{scan.commit ? <span className="ws-mono ws-id">{shortCommit(scan.commit)}</span> : 'Not fixed yet'}</td>
                   <td><When at={scan.requestedAt} /></td>
@@ -80,7 +81,7 @@ export function ScanHistoryPage({ deps, link }: { readonly deps: PageDeps; reado
           <ul className="ws-cards ws-only-narrow" aria-label="Every scan of the selected repositories, newest first">
             {scans.list.map(scan => (
               <li key={scan.scanId} className="ws-mini">
-                <p className="ws-row-title ws-mono">{scan.fullName}</p>
+                <p className="ws-row-title"><RepoName name={scan.fullName} /></p>
                 <p className="ws-row-meta"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark> · {findingsText(scan)}</p>
                 <p className="ws-row-meta">{scan.commit ? <span className="ws-mono">{shortCommit(scan.commit)}</span> : 'No commit yet'} · <When at={scan.requestedAt} /></p>
                 {link(scanAddress(scan), 'Open this scan', `Open this scan, of ${scan.fullName} requested ${new Date(scan.requestedAt).toLocaleString()}`)}

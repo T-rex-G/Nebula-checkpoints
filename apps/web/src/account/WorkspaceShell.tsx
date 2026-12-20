@@ -378,8 +378,8 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
           <span className="ws-word">{PRODUCT_NAME}</span>
         </PageLink>
         <p className="ws-crumbs">
-          <span className="ws-crumb">{personal ? GROUP_LABELS.personal : kind}</span>
-          {target ? <><span className="ws-crumb-sep" aria-hidden="true">/</span><span className="ws-crumb ws-crumb-here">{target.group === 'personal' || target.group === 'workspace' ? target.label : `${GROUP_LABELS[target.group]} · ${target.label}`}</span></> : null}
+          <span className="ws-crumb">{!target || target.group === 'workspace' ? kind : GROUP_LABELS[target.group]}</span>
+          {target ? <><span className="ws-crumb-sep" aria-hidden="true">/</span><span className="ws-crumb ws-crumb-here">{target.label}</span></> : null}
         </p>
         <button type="button" className="ws-search" onClick={() => setPalette(true)} aria-keyshortcuts="Control+K Meta+K" aria-label="Search the workspace">
           <svg className="ws-search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4.2a6.8 6.8 0 1 0 0 13.6 6.8 6.8 0 0 0 0-13.6zM15.9 15.9l4.4 4.4" /></svg>

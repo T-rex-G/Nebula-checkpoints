@@ -210,14 +210,24 @@ export function advisoryVerdict(d: Dependencies): string {
   return 'No advisory was found in the answers OSV gave, but not every package was checked, so this is not a clean result.';
 }
 
-/* The lookups' answers: how many the service's cache still holds as given. */
+/*
+ * The lookups' answers: how many the service's cache still holds as given. Only a lookup with an answer was ever held
+ * (lookups.rs keeps an answer's body); one that got none -- unavailable, rate limited, still asking -- is said so.
+ */
 export function lookupsLine(lookups: readonly (Lookup | null)[]): string | null {
   if (!lookups.length) return null;
   const known = lookups.filter((one): one is Lookup => one !== null);
-  const fresh = known.filter(one => one.fresh).length;
+  const answered = known.filter(one => one.answerSha256 !== null);
+  const fresh = answered.filter(one => one.fresh).length;
+  const unanswered = known.length - answered.length;
   const unread = lookups.length - known.length;
-  return `${fresh} of ${plural(lookups.length, 'lookup', 'lookups')} behind these answers ${fresh === 1 ? 'is' : 'are'} still fresh in the service's cache; `
-    + `the rest have expired or are no longer held${unread ? `, and ${unread} had a status this page does not recognise` : ''}.`;
+  const said = [
+    ...(answered.length ? [`${fresh} of ${plural(answered.length, 'answered lookup', 'answered lookups')} behind these answers ${fresh === 1 ? 'is' : 'are'} `
+      + `still fresh in the service's cache${fresh < answered.length ? ', the rest expired or no longer held' : ''}`] : []),
+    ...(unanswered ? [`${plural(unanswered, 'lookup', 'lookups')} got no answer, so none was held`] : []),
+    ...(unread ? [`${plural(unread, 'lookup', 'lookups')} had a status this page does not recognise`] : [])
+  ].join('; ');
+  return `${said}.`;
 }
 
 /* What a grant sends: the sources chosen, in the plane's order, each once; null when nothing is chosen, which the plane refuses. */

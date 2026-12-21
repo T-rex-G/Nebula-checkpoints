@@ -127,7 +127,14 @@ assert.equal(checkLook(null).tone, 'warning');
 assert.equal(advisoryLook(read.components[0]).tone, 'serious', 'a package with an advisory is marked as found');
 assert.equal(kindLabel(component({ direct: false, dev: true })), 'Indirect, development only');
 assert.equal(lookupsLine([]), null);
-assert.match(lookupsLine([lookup(), lookup({ fresh: false, expiresAt: null }), null]), /^1 of 3 lookups .* still fresh.*, and 1 had a status this page does not recognise\.$/);
+assert.equal(lookupsLine([lookup(), lookup({ fresh: false, expiresAt: null }), null]),
+  '1 of 2 answered lookups behind these answers is still fresh in the service\'s cache, the rest expired or no longer held; '
+  + '1 lookup had a status this page does not recognise.');
+/* A lookup that got no answer (unavailable, rate limited, still asking) never had one held: not said to have expired. */
+const unanswered = lookup({ status: 'unavailable', httpStatus: 503, fetchedAt: null, answerSha256: null, expiresAt: null, fresh: false });
+assert.equal(lookupsLine([unanswered, unanswered, unanswered]), '3 lookups got no answer, so none was held.');
+assert.equal(lookupsLine([lookup(), unanswered]),
+  '1 of 1 answered lookup behind these answers is still fresh in the service\'s cache; 1 lookup got no answer, so none was held.');
 
 /* ---- Consent ---- */
 assert.deepEqual(consentBody(['kev', 'osv'], false), { sources: ['osv', 'kev'], registry: false }, 'in the plane\'s order');

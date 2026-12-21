@@ -154,9 +154,18 @@ impl Lookups {
     /// The platform's roots cannot be read, or `base` is not a loopback http origin.
     pub fn new(base: Option<&str>) -> Result<Self, String> {
         if let Some(base) = base {
-            let host = base.strip_prefix("http://").unwrap_or_default();
-            let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-            if !matches!(name, "127.0.0.1" | "localhost" | "[::1]") || host.contains('/') {
+            // Read as a URI reads it: `http://127.0.0.1:1@example.com` is example.com.
+            let uri = base.parse::<axum::http::Uri>().ok();
+            let loopback = uri
+                .as_ref()
+                .and_then(axum::http::Uri::authority)
+                .is_some_and(|origin| {
+                    base == format!("http://{origin}")
+                        && !origin.as_str().contains('@')
+                        && origin.port_u16().is_some()
+                        && matches!(origin.host(), "127.0.0.1" | "localhost" | "[::1]")
+                });
+            if !loopback {
                 return Err("the lookup base must be a loopback http origin".to_owned());
             }
         }
@@ -822,8 +831,18 @@ mod tests {
             "https://127.0.0.1:9",
             "http://example.com",
             "http://127.0.0.1:9/x",
+            "http://127.0.0.1:1@example.com",
+            "http://user@127.0.0.1:9",
+            "http://127.0.0.1",
+            "http://127.0.0.1:9/",
+            "http://127.0.0.1:9?x",
+            "http://localhost:9#x",
+            "HTTP://127.0.0.1:9",
         ] {
             assert!(Lookups::new(Some(base)).is_err(), "{base}");
+        }
+        for base in ["http://localhost:9", "http://[::1]:9"] {
+            assert!(Lookups::new(Some(base)).is_ok(), "{base}");
         }
         Ok(())
     }

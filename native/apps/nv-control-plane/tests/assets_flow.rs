@@ -1752,7 +1752,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
     let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
-        "limits": ["dependency_advisories_not_checked"] });
+        "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 60 } });
     let wrong =
         json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
@@ -1766,6 +1766,23 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .await?
         .status,
         400
+    );
+    // A clock of more than a year is no clock the repository could set.
+    let unset = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+        "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 366 } });
+    let unset = json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": unset })
+        .to_string();
+    assert_eq!(
+        gate.worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &unset
+        )
+        .await?
+        .status,
+        400,
+        "an SLA outside 1 to 365 days is refused"
     );
     let publication =
         json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
@@ -1820,6 +1837,25 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         Some(1)
     );
     assert_eq!(at(&shown.body, &["coverage", "complete"]), &json!(true));
+    // The findings answer carries the repository's clock, and no time to try
+    // again for a scan that ended.
+    let standing = gate
+        .plane("GET", "/api/code-security/v1/findings", Some(&alice_cookie))
+        .await?;
+    assert_eq!(standing.status, 200, "{:?}", standing.body);
+    let assessed = at(&standing.body, &["assets"])
+        .as_array()
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find(|asset| at(asset, &["latestSucceeded", "scanId"]) == &json!(scan_id))
+        })
+        .ok_or("the scanned asset is assessed")?;
+    assert_eq!(
+        at(assessed, &["latestSucceeded", "coverage", "sla"]),
+        &json!({ "critical": 3, "serious": 14, "warning": 60 })
+    );
+    assert_eq!(at(assessed, &["latestScan", "retryAt"]), &json!(null));
     // The broker's own count beside the worker's claim: both files released,
     // nothing withheld or unanswered, and their bytes twice: read one at a
     // time, then again in one batch, each read charged, each file once.

@@ -15,7 +15,7 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
@@ -103,6 +103,24 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
   assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
   assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
+  /* No .nebulaverse/audit.json: no clock of the repository's own is published, and the defaults apply. */
+  assert.equal(Object.hasOwn(published.coverage, 'sla'), false);
+  /* The repository's own clock (Kepler): its days by severity, an alias read as the severity it names. */
+  const clocked = broker({ files: { ...FILES, [sha(9)]: { path: '.nebulaverse/audit.json', text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
+  assert.equal(await runOnce({ broker: clocked, worker: 'test-worker' }), 'published');
+  assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60 });
+  assert.deepEqual(repositorySla({ policy: { source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } } }), { sla: { critical: 1, serious: 365, warning: 90 } });
+  for (const policy of [
+    { source: 'default', sla: { critical: 7, serious: 30, warning: 90 } },
+    { source: 'invalid', sla: { critical: 7, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 0, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 7, serious: 366, warning: 90 } },
+    { source: 'repository', sla: { critical: 7.5, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 7, serious: 30 } },
+    { source: 'repository' },
+    null
+  ]) assert.deepEqual(repositorySla({ policy }), {}, JSON.stringify(policy));
+  assert.deepEqual(repositorySla(null), {});
   /* Coverage by class, under the engine's own selection, named by its ruleset. */
   assert.deepEqual(published.coverage.policy, { name: 'uranus-selection', ruleset: RULESET_DIGEST });
   assert.deepEqual(published.coverage.classes.application_source, { inTree: 2, released: 1 }, 'two source files listed, one released as text');

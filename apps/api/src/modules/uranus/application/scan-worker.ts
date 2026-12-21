@@ -35,6 +35,7 @@ import { componentInventory } from './scan-inventory.ts';
 import { LIMITS, selectFiles, type AuditLimits } from '../domain/audit-files.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { standardsFor } from '../../posture/domain.ts';
+import { slaOf, type Sla } from '../../kepler/domain.ts';
 
 /* What a broker call answers: its status and its JSON (or null). */
 export interface BrokerAnswer {
@@ -280,6 +281,8 @@ export interface ScanCoverage {
   readonly ineligible?: Readonly<Record<string, number>>;
   /* How far the trace went: the files it followed, by language, and the files it cut, truncated or failed on. */
   readonly analysis?: AnalysisCounts;
+  /* The SLA clock in effect under the repository's own .nebulaverse/audit.json (Kepler); absent when it has none. */
+  readonly sla?: Sla;
 }
 export interface AnalysisCounts {
   readonly traced: Readonly<Record<(typeof TRACED_LANGUAGES)[number], number>>;
@@ -376,6 +379,16 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
     limits,
     ...(trace && { analysis: trace.counts })
   };
+}
+
+/*
+ * The repository's own SLA clock: the days by severity its .nebulaverse/audit.json set, a value the file got wrong
+ * read as the default, as Kepler reads it. Without such a file nothing is published and the defaults apply.
+ */
+export function repositorySla(audit: unknown): Pick<ScanCoverage, 'sla'> {
+  const policy = isObject(audit) && isObject(audit.policy) && audit.policy.source === 'repository' ? audit.policy : null;
+  const sla = slaOf(policy);
+  return sla ? { sla } : {};
 }
 
 /* The engine this worker runs, as it declares it at claim and at publication: the broker refuses any other. */
@@ -703,7 +716,7 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories), ...classesOf(observed) };
+    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories), ...classesOf(observed), ...repositorySla(audit) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
     heard('publishing');
     /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */

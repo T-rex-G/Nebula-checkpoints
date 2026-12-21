@@ -552,6 +552,8 @@ async function main() {
     assert(standing.body.tracked.length >= 1 && standing.body.tracked.every(one => one.trend === 'first_scan' && one.occurrences === 1),
       `a first scan's findings are first sightings: ${JSON.stringify(standing.body.tracked.map(one => [one.trend, one.occurrences]))}`);
     assert.equal(standing.body.assetsScanned, 1);
+    /* A scan that ended waits for no other attempt: the bridge carries the plane's retryAt as it is, null. */
+    assert(standing.body.assets.every(one => one.latestScan && one.latestScan.retryAt === null), JSON.stringify(standing.body.assets));
     const target = standing.body.tracked[0];
     const until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const decisionPath = `/api/code-security/v1/assets/${alpha[1]}/findings/${target.findingId}/decisions`;
@@ -582,7 +584,7 @@ async function main() {
     /* The record's own id, for a scan's steps the stage it had reached (043), for a decision its finding (045): none names a principal or a connection. */
     const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
-      'an event carries exactly its ten fields: no principal, correlation or connection id leaves the plane');
+      'an event carries exactly its eleven fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
     assert.equal(theirActivity.status, 200);
     assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');

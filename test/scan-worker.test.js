@@ -121,6 +121,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   const clocked = broker({ files: { ...FILES, [sha(9)]: { path: POLICY_PATH, text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
   assert.equal(await runOnce({ broker: clocked, worker: 'test-worker' }), 'published');
   assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60 });
+  /* The policy file is counted in the class the engine selects it in: first, with the manifests. */
+  const clockedClasses = clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.classes;
+  assert.deepEqual(clockedClasses.manifests, { inTree: 2, released: 2 }, 'the audit policy file counts with the manifests');
+  assert.deepEqual(clockedClasses.scripts_and_config, published.coverage.classes.scripts_and_config, 'and not with the scripts and config');
   assert.deepEqual(repositorySla({ policy: { source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } } }), { sla: { critical: 1, serious: 365, warning: 90 } });
   for (const policy of [
     { source: 'default', sla: { critical: 7, serious: 30, warning: 90 } },

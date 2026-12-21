@@ -369,20 +369,29 @@ async fn by_key(
 }
 
 /// The decision in the asset audit, in its transaction: workspace,
-/// disposition, correlation, deciding principal and asset, in that order.
+/// disposition, correlation, deciding principal, asset and finding (045),
+/// in that order.
 async fn audit_triage(
     c: &mut sqlx::PgConnection,
-    [workspace, disposition, correlation, principal, asset]: [&str; 5],
+    [
+        workspace,
+        disposition,
+        correlation,
+        principal,
+        asset,
+        finding,
+    ]: [&str; 6],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id)
-         VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id, finding_id)
+         VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid, $6)",
     )
     .bind(workspace)
     .bind(disposition)
     .bind(correlation)
     .bind(principal)
     .bind(asset)
+    .bind(finding)
     .execute(&mut *c)
     .await
     .map(|_| ())
@@ -713,7 +722,7 @@ impl AssetStore {
                         None => Err(sqlx::Error::RowNotFound),
                     };
                 };
-                audit_triage(c, [&w, &disposition, &k, &p, &a]).await?;
+                audit_triage(c, [&w, &disposition, &k, &p, &a, &finding]).await?;
                 let row = sqlx::query(sqlx::AssertSqlSafe(decisions_query(
                     "d.decision_id = $3::uuid",
                 )))

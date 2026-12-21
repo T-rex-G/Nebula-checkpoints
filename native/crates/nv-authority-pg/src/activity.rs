@@ -52,6 +52,9 @@ pub struct Event {
     pub event_id: String,
     /// For a scan's own steps (043): the stage the scan had reached.
     pub scan_stage: Option<String>,
+    /// For a triage decision (045): the finding it concerns. None for a
+    /// decision recorded before the audit kept it.
+    pub finding_id: Option<String>,
 }
 
 /// A page of events, newest first, and whether older ones were left out.
@@ -128,6 +131,7 @@ fn event_of(row: &PgRow) -> Result<Event, sqlx::Error> {
         scan_id: row.try_get("scan_id")?,
         event_id: row.try_get("event_id")?,
         scan_stage: row.try_get("scan_stage")?,
+        finding_id: row.try_get("finding_id")?,
     })
 }
 
@@ -174,7 +178,7 @@ impl AssetStore {
                                      WHEN a.actor_principal_id = $2::uuid THEN '{you}'
                                      ELSE '{member}' END AS actor,
                                 a.asset_id::text AS asset_id, r.full_name, a.job_id::text AS scan_id,
-                                a.audit_id::text AS event_id, a.scan_stage,
+                                a.audit_id::text AS event_id, a.scan_stage, a.finding_id,
                                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
                            FROM nv_asset_audit a
                            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid

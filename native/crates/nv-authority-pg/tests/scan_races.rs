@@ -3107,3 +3107,262 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
     }
     scratch.drop().await
 }
+
+/// An asset's dependencies as its owner reads them (ADR-114 §2, §4, §6):
+/// nothing before a scan succeeded; then the latest succeeded scan's
+/// inventory, each component with the status its latest lookup of each kind
+/// ended in (an incomplete answer and an answer no longer held say so, a
+/// spent quota is told apart from a question never asked), the advisories
+/// OSV's kept answer named for it, and every lookup's provenance and
+/// freshness. A consent is the owner's alone, given or withdrawn, audited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
+    use nv_authority_pg::assets::Refused;
+    use nv_authority_pg::dependencies::Quotas;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2600).await?;
+    let (alice, asset) = (&first.owner, first.asset.as_str());
+    let quotas = Quotas {
+        osv_query: 2,
+        licence: 600,
+        registry: 120,
+    };
+    let read = || {
+        let store = store.clone();
+        async move {
+            store
+                .dependencies(&alice.principal, &alice.workspace, asset, quotas)
+                .await
+                .map_err(fail)
+        }
+    };
+    let before = read().await?.map_err(|r| format!("{r:?}"))?;
+    if before.consent.is_some() || before.scan.is_some() || !before.components.is_empty() {
+        return Err(format!("nothing before a scan succeeded: {before:?}").into());
+    }
+    let consent = |sources: &[&str], registry: bool| {
+        let (store, sources) = (
+            store.clone(),
+            sources.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        );
+        async move {
+            store
+                .consent_dependencies(
+                    &alice.principal,
+                    &alice.workspace,
+                    asset,
+                    (sources, registry),
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    let given = consent(&["osv", "kev"], false)
+        .await?
+        .map_err(|r| format!("{r:?}"))?;
+    if (given.sources.as_slice(), given.registry, given.by_you)
+        != (&["osv".to_owned(), "kev".to_owned()][..], false, true)
+    {
+        return Err(format!("the consent as given: {given:?}").into());
+    }
+    let nowhere = store
+        .consent_dependencies(
+            &alice.principal,
+            &alice.workspace,
+            "00000000-0000-4000-8000-000000000000",
+            (vec!["osv".to_owned()], false),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let bob = account(&mut owner).await?;
+    let stranger = store
+        .consent_dependencies(
+            &bob.principal,
+            &alice.workspace,
+            asset,
+            (vec!["osv".to_owned()], true),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if (nowhere, stranger) != (Err(Refused::Unknown), Err(Refused::NotOwner)) {
+        return Err("an unknown asset and a stranger are refused".into());
+    }
+    // The scan succeeds over a complete coverage with an inventory of four,
+    // and its worker asked three questions.
+    let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{"vulns":[{"id":"GHSA-xvch-5gv4-984h"}]}]}"#;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
+                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
+         SELECT scan_id, workspace_id, 1, 4, 4 FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
+         SELECT scan_id, workspace_id, 1, c.ordinal, c.ecosystem, c.name, c.version, c.purl, c.source, c.direct, c.dev, 'package-lock.json'
+           FROM nv_code_scans, (VALUES (0, 'npm', 'lodash', '4.17.20', 'pkg:npm/lodash@4.17.20', 'lock', true, false),
+                                       (1, 'npm', 'minimist', '1.2.5', NULL, 'lock', false, true),
+                                       (2, 'pypi', 'Foo_Bar', '1.0', NULL, 'pin', true, false),
+                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false))
+                AS c(ordinal, ecosystem, name, version, purl, source, direct, dev)
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+         SELECT workspace_id, 'osv', repeat('a', 64), now(), now() + interval '6 hours', 200, '{body}',
+                encode(sha256(convert_to('{body}', 'UTF8')), 'hex')
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, from_cache,
+                                          fetched_at, http_status, body_sha256, incomplete, asked_at)
+         SELECT gen_random_uuid(), scan_id, workspace_id, q.kind, q.source, q.request_key, q.subjects, q.status, q.from_cache,
+                now(), q.http_status, q.sha, q.incomplete, now() + q.after * interval '1 second'
+           FROM nv_code_scans,
+                (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'checked', false, 200,
+                         encode(sha256(convert_to('{body}', 'UTF8')), 'hex'), ARRAY['npm/minimist@1.2.5'], 0),
+                        ('osv_query', 'osv', repeat('b', 64), ARRAY['pypi/Foo_Bar@1.0'], 'unavailable', false, NULL, NULL, ARRAY[]::text[], 1),
+                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2))
+                AS q(kind, source, request_key, subjects, status, from_cache, http_status, sha, incomplete, after)
+          WHERE scan_id = '{scan}';",
+        scan = first.scan
+    )))
+    .execute(&mut owner)
+    .await?;
+    let read_back = read().await?.map_err(|r| format!("{r:?}"))?;
+    let scan = read_back.scan.as_ref().ok_or("the succeeded scan")?;
+    if (
+        scan.scan_id.as_str(),
+        scan.commit_sha.as_str(),
+        scan.coverage_complete,
+        scan.inventory,
+        scan.listed,
+        scan.kept,
+    ) != (first.scan.as_str(), COMMIT, true, true, 4, 4)
+    {
+        return Err(format!("the scan as read: {scan:?}").into());
+    }
+    let seen: Vec<_> = read_back
+        .components
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.advisory.status,
+                c.advisory.complete,
+                c.advisories.clone(),
+                c.licence.status,
+                c.registry.status,
+            )
+        })
+        .collect();
+    let ghsa = |id: &str| vec![id.to_owned()];
+    let expected = vec![
+        (
+            "lodash",
+            "checked",
+            true,
+            ghsa("GHSA-35jh-r3h4-6jhm"),
+            "not_asked",
+            "not_asked",
+        ),
+        (
+            "minimist",
+            "checked",
+            false,
+            ghsa("GHSA-xvch-5gv4-984h"),
+            "not_asked",
+            "not_asked",
+        ),
+        (
+            "Foo_Bar",
+            "unavailable",
+            false,
+            Vec::new(),
+            "checked",
+            "not_asked",
+        ),
+        (
+            "express",
+            "quota_exhausted",
+            false,
+            Vec::new(),
+            "not_asked",
+            "not_asked",
+        ),
+    ];
+    if seen != expected {
+        return Err(format!("each component's checks: {seen:?}").into());
+    }
+    let mut coverage: Vec<_> = read_back.coverage.iter().map(|(k, v)| (*k, *v)).collect();
+    coverage.sort_unstable();
+    if coverage
+        != [
+            ("checked", 2),
+            ("incomplete", 1),
+            ("quota_exhausted", 1),
+            ("unavailable", 1),
+        ]
+    {
+        return Err(format!("the advisory coverage: {coverage:?}").into());
+    }
+    let provenance: Vec<_> = read_back
+        .lookups
+        .iter()
+        .map(|l| {
+            (
+                l.kind.as_str(),
+                l.status.as_str(),
+                l.fresh,
+                l.expires_at.is_some(),
+                l.subjects,
+            )
+        })
+        .collect();
+    if provenance
+        != [
+            ("osv_query", "checked", true, true, 2),
+            ("osv_query", "unavailable", false, false, 1),
+            ("licence", "checked", false, false, 1),
+        ]
+    {
+        return Err(format!("each lookup's provenance: {provenance:?}").into());
+    }
+    let lodash = read_back.components.first().ok_or("lodash")?;
+    if lodash.advisory.lookup_id.as_ref() != read_back.lookups.first().map(|l| &l.lookup_id) {
+        return Err("a check names the lookup that answered it".into());
+    }
+    // The cache replaced with another answer: the kept one is gone, so the
+    // advisories are not read from it, and the lookup is no longer fresh.
+    sqlx::query("UPDATE nv_dependency_lookup_cache SET body = '{}', body_sha256 = repeat('e', 64)")
+        .execute(&mut owner)
+        .await?;
+    let replaced = read().await?.map_err(|r| format!("{r:?}"))?;
+    let lodash = replaced.components.first().ok_or("lodash")?;
+    if (
+        lodash.advisory.status,
+        lodash.advisory.complete,
+        lodash.advisories.is_empty(),
+        replaced.lookups.first().map(|l| l.fresh),
+    ) != ("checked", false, true, Some(false))
+    {
+        return Err(format!("an answer no longer held: {lodash:?}").into());
+    }
+    let withdrawn = consent(&[], false).await?.map_err(|r| format!("{r:?}"))?;
+    let latest = read().await?.map_err(|r| format!("{r:?}"))?.consent;
+    if !withdrawn.sources.is_empty() || latest != Some(withdrawn) {
+        return Err("a withdrawal is the asset's latest consent".into());
+    }
+    let audited: Vec<(String, String)> = sqlx::query_as(
+        "SELECT decision, reason FROM nv_asset_audit WHERE stage = 'dependency_consent' AND asset_id = $1::uuid ORDER BY at, reason",
+    )
+    .bind(asset)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    let row = |reason: &str| ("record".to_owned(), reason.to_owned());
+    if audited != [row("granted"), row("withdrawn")] {
+        return Err(format!("each consent audited, refusals not: {audited:?}").into());
+    }
+    scratch.drop().await
+}

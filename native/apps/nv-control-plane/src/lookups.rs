@@ -23,6 +23,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use nv_authority::asset::{Action, Stage};
+use nv_authority_pg::dependencies::pypi_name;
 use nv_authority_pg::lookups::{Answer, Asked, Question};
 use nv_authority_pg::scans::Step;
 use nv_github::codec::sha256_hex;
@@ -110,6 +111,22 @@ const KINDS: [Kind; 6] = [
         ttl_seconds: 24 * HOUR,
     },
 ];
+
+/// The scan's quotas for the kinds a component is named by, for the owner's reads.
+#[must_use]
+pub fn quotas() -> nv_authority_pg::dependencies::Quotas {
+    let quota = |name: &str| {
+        KINDS
+            .iter()
+            .find(|kind| kind.name == name)
+            .map_or(0, |kind| kind.quota)
+    };
+    nv_authority_pg::dependencies::Quotas {
+        osv_query: quota("osv_query"),
+        licence: quota("licence"),
+        registry: quota("registry"),
+    }
+}
 
 /// The outbound client: one per deployment that allows lookups.
 #[derive(Clone)]
@@ -308,20 +325,6 @@ fn osv_ecosystem(ecosystem: &str) -> Option<&'static str> {
         "nuget" => "NuGet",
         _ => return None,
     })
-}
-
-fn pypi_name(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.to_ascii_lowercase().chars() {
-        if matches!(c, '-' | '_' | '.') {
-            if !out.ends_with('-') {
-                out.push('-');
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// A package version an exact version names: no range, no inner space.

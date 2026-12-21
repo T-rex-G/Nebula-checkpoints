@@ -1568,16 +1568,50 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     let asked_nothing = gate.outbound.lock().map_err(|_| "poisoned")?.is_empty();
     assert!(asked_nothing, "without consent nothing leaves the plane");
-    let mut owner = gate.scratch.owner().await?;
-    sqlx::query(
-        "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by)
-         SELECT gen_random_uuid(), workspace_id, asset_id, ARRAY['osv', 'deps_dev', 'epss', 'kev'], false, requested_by
-           FROM nv_code_scans WHERE scan_id = $1::uuid",
-    )
-    .bind(&scan_id)
-    .execute(&mut owner)
-    .await?;
-    owner.close().await?;
+    // The owner consents through the plane (ADR-114 §2): only to known
+    // sources, only the asset's owner, and the consent is read back.
+    let consent_path = format!("/api/code-security/v1/assets/{alpha}/dependencies/consent");
+    let give = |cookie: &str, body: &str| {
+        let (consent_path, cookie, body) =
+            (consent_path.clone(), cookie.to_owned(), body.to_owned());
+        async move {
+            http(
+                gate.plane,
+                "POST",
+                &consent_path,
+                Some(&cookie),
+                &[json_type],
+                &body,
+            )
+            .await
+        }
+    };
+    let everything = r#"{"sources":["kev","epss","deps_dev","osv"],"registry":false}"#;
+    assert_eq!(
+        give(&bob_cookie, everything).await?.status,
+        404,
+        "another workspace's asset is not found"
+    );
+    let unnamed = give(&alice_cookie, r#"{"sources":["npm"],"registry":false}"#).await?;
+    assert_eq!(
+        (unnamed.status, at(&unnamed.body, &["code"])),
+        (400, &json!("DEPENDENCY_CONSENT_INVALID"))
+    );
+    let given = give(&alice_cookie, everything).await?;
+    assert_eq!(
+        (
+            given.status,
+            at(&given.body, &["consent", "sources"]),
+            at(&given.body, &["consent", "byYou"])
+        ),
+        (
+            201,
+            &json!(["osv", "deps_dev", "epss", "kev"]),
+            &json!(true)
+        ),
+        "{:?}",
+        given.body
+    );
     let first = ask(packages.clone()).await?;
     assert_eq!(
         (
@@ -1796,6 +1830,100 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 68, "bytesReleased": 68,
             "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
         })
+    );
+    // The asset's dependencies, from what the store holds (ADR-114 §4, §6):
+    // the inventory of the succeeded scan, express never asked about, and
+    // every question the worker asked with its provenance.
+    let dependencies = format!("/api/code-security/v1/assets/{alpha}/dependencies");
+    let read = gate
+        .plane("GET", &dependencies, Some(&alice_cookie))
+        .await?;
+    let first = |value: &Value, list: &str| {
+        value
+            .get(list)
+            .and_then(|items| items.get(0))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let express_read = first(&read.body, "components");
+    assert_eq!(
+        (
+            read.status,
+            at(&read.body, &["scan", "scanId"]),
+            at(&read.body, &["scan", "commitSha"]),
+            at(&read.body, &["scan", "coverageComplete"]),
+            at(&read.body, &["consent", "sources"]),
+            at(&express_read, &["name"]),
+            at(&express_read, &["advisory", "status"]),
+            at(&read.body, &["coverage"]),
+        ),
+        (
+            200,
+            &json!(scan_id),
+            &json!(commit),
+            &json!(true),
+            &json!(["osv", "deps_dev", "epss", "kev"]),
+            &json!("express"),
+            &json!("not_asked"),
+            &json!({ "not_asked": 1 }),
+        ),
+        "{:?}",
+        read.body
+    );
+    assert_eq!(
+        at(&read.body, &["lookups"]).as_array().map(Vec::len),
+        Some(charged.len()),
+        "every question asked, with its provenance"
+    );
+    assert_eq!(
+        gate.plane("GET", &dependencies, Some(&bob_cookie))
+            .await?
+            .status,
+        404
+    );
+    let sbom = gate
+        .plane("GET", &format!("{dependencies}/sbom"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            sbom.status,
+            at(&sbom.body, &["bomFormat"]),
+            at(&sbom.body, &["specVersion"]),
+            at(&sbom.body, &["serialNumber"]),
+            at(&sbom.body, &["metadata", "component", "version"]),
+            at(&first(&sbom.body, "components"), &["purl"]),
+            at(&first(&sbom.body, "compositions"), &["aggregate"]),
+            at(&sbom.body, &["vulnerabilities"]),
+        ),
+        (
+            200,
+            &json!("CycloneDX"),
+            &json!("1.5"),
+            &json!(format!("urn:uuid:{scan_id}")),
+            &json!(commit),
+            &json!("pkg:npm/express@4.17.1"),
+            &json!("complete"),
+            &json!([]),
+        ),
+        "{:?}",
+        sbom.body
+    );
+    let withdrawn = http(
+        gate.plane,
+        "DELETE",
+        &consent_path,
+        Some(&alice_cookie),
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        (
+            withdrawn.status,
+            at(&withdrawn.body, &["consent", "sources"]),
+            at(&withdrawn.body, &["consent", "registry"])
+        ),
+        (200, &json!([]), &json!(false))
     );
     let listed = gate
         .plane(

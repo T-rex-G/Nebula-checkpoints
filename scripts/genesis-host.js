@@ -70,8 +70,34 @@ function connectsAssets(env) {
 }
 
 /* What the worker is given: its name and NODE_ENV from the host's environment, the broker's loopback address and its secret's file. */
-function workerEnvironment(env, plane, secretFile) {
-  return { ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: secretFile };
+function workerEnvironment(env, plane, secretFile, memoryBytes = null) {
+  return {
+    ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: secretFile,
+    /* The memory the whole host may use, when the machine says: the worker sizes how far a scan may trace by it. */
+    ...(memoryBytes && { NV_SCAN_MEMORY_BYTES: String(memoryBytes) })
+  };
+}
+
+/*
+ * The memory limit of the cgroup this host runs in, in bytes, or null when there is none (cgroup v2's "max", v1's
+ * near-2^63 default, or no cgroup file at all). v2 is read at /sys/fs/cgroup/memory.max; v1 at the memory controller's
+ * path from /proc/self/cgroup, then at the controller's root.
+ */
+const UNLIMITED_BYTES = 2 ** 60;
+function memoryLimitBytes(read = file => fs.readFileSync(file, 'utf8')) {
+  const bytes = text => {
+    const value = Number(String(text).trim());
+    return Number.isSafeInteger(value) && value > 0 && value < UNLIMITED_BYTES ? value : null;
+  };
+  const attempt = file => { try { return read(file); } catch { return null; } };
+  const v2 = attempt('/sys/fs/cgroup/memory.max');
+  if (v2 !== null) return bytes(v2);
+  const own = attempt('/proc/self/cgroup') || '';
+  /* A v1 line names its controllers then its path: "7:memory:/nv-a" matches; "0::/" (v2) does not. https://regex101.com/r/placeholder */
+  const line = own.split('\n').find(entry => /^\d+:([^:]*,)?memory(,[^:]*)?:/.test(entry));
+  const where = line ? line.slice(line.lastIndexOf(':') + 1) : '';
+  const v1 = attempt(`/sys/fs/cgroup/memory${where === '/' ? '' : where}/memory.limit_in_bytes`) ?? attempt('/sys/fs/cgroup/memory/memory.limit_in_bytes');
+  return v1 === null ? null : bytes(v1);
 }
 
 /*
@@ -204,7 +230,7 @@ async function main(env = process.env) {
   await listening(Number(port), serverProcess, 'the server');
 
   if (assets) {
-    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret));
+    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, memoryLimitBytes()));
     watch('worker', workerProcess);
   }
   log('host-ready', { port: Number(port), plane: planePort, assets });
@@ -229,4 +255,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, WORKER_HEAP_MB };
+module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, WORKER_HEAP_MB };

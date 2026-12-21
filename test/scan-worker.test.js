@@ -14,7 +14,8 @@ const { analyse } = require('../apps/api/src/modules/uranus/application/audit-en
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
-  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE
+  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
@@ -455,6 +456,14 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual([roomy.heapMb, roomy.youngMb, roomy.fallbackMs, roomy.rulesMs, roomy.queue], [BUDGET.heapMb, BUDGET.youngMb, BUDGET.fallbackMs, BUDGET.rulesMs, BUDGET.queue]);
     assert.equal(scanBudget(readingReserveMs() - BUDGET.rulesMs).traceMs, BUDGET.traceMs, 'once the reading window closes, the interactive audit\'s trace time is left');
     assert.equal(scanBudget(margin - 1).traceMs, 0, 'no time to trace: nothing is traced');
+    /* A small host (the cgroup the host runs in says 640 MiB or less) traces a smaller share of the heap; unknown is not small. */
+    assert.equal(traceHeapShareFor(512 * 1024 * 1024), SMALL_HOST_TRACE_HEAP_SHARE);
+    assert.equal(traceHeapShareFor(SMALL_HOST_BYTES), SMALL_HOST_TRACE_HEAP_SHARE);
+    assert.equal(traceHeapShareFor(SMALL_HOST_BYTES + 1), SCAN_TRACE_HEAP_SHARE);
+    assert.equal(traceHeapShareFor(null), SCAN_TRACE_HEAP_SHARE);
+    assert.equal(scanBudget(570_000, BUDGET, 512 * 1024 * 1024).traceHeapShare, Math.min(BUDGET.traceHeapShare, SMALL_HOST_TRACE_HEAP_SHARE));
+    assert.deepEqual([memoryOf({ NV_SCAN_MEMORY_BYTES: '536870912' }), memoryOf({}), memoryOf({ NV_SCAN_MEMORY_BYTES: 'lots' }), memoryOf({ NV_SCAN_MEMORY_BYTES: '-1' })],
+      [536870912, null, null, null]);
     assert.equal(scanBudget(-5).hardMs, afterTrace);
     assert.equal(BUDGET.traceMs, 45_000, 'the interactive audit keeps its own');
     assert.equal(MAX_TEXTS_PER_QUERY, 100, 'the broker\'s own bound on a batch');

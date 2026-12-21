@@ -517,10 +517,25 @@ export const readingReserveMs = (budget: WorkerBudget = BUDGET): number => budge
  * host at 0.15 CPU and 512 MiB, see docs. Either stop is the engine's, and the coverage names it (ANALYSIS_LIMITS).
  */
 export const SCAN_TRACE_HEAP_SHARE = 0.7;
-export function scanBudget(leftMs: number, base: WorkerBudget = BUDGET): WorkerBudget {
+/*
+ * On a small host the share is lower. Measured on the whole host (plane, server, worker) scanning d7191f85: at 512 MiB a
+ * share of 0.6 or 0.7 was killed for memory at 0.5 CPU, while 0.35 published at 0.15 and 0.5 CPU with the trace stopped for
+ * memory and said so; at 1 GiB, 0.7 traced every file at a peak of 594 MiB. Unknown memory is taken as not small.
+ */
+export const SMALL_HOST_TRACE_HEAP_SHARE = 0.35;
+export const SMALL_HOST_BYTES = 640 * 1024 * 1024;
+export function traceHeapShareFor(memoryBytes: number | null): number {
+  return memoryBytes !== null && memoryBytes <= SMALL_HOST_BYTES ? SMALL_HOST_TRACE_HEAP_SHARE : SCAN_TRACE_HEAP_SHARE;
+}
+export function scanBudget(leftMs: number, base: WorkerBudget = BUDGET, memoryBytes: number | null = null): WorkerBudget {
   const afterTrace = base.hardMs - base.traceMs;
   const traceMs = Math.max(0, Math.floor(leftMs) - afterTrace - base.fallbackMs - PUBLISH_MS);
-  return Object.freeze({ ...base, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, SCAN_TRACE_HEAP_SHARE) });
+  return Object.freeze({ ...base, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, traceHeapShareFor(memoryBytes)) });
+}
+/* The host's memory, from the variable the host sets, or null. */
+export function memoryOf(env: NodeJS.ProcessEnv): number | null {
+  const value = Number(env.NV_SCAN_MEMORY_BYTES);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 /* Files the time cut off are skipped for time, not unreadable: the broker was never asked for them. */
@@ -622,6 +637,8 @@ export async function runOnce(deps: {
   readonly log?: (line: RunLog) => void;
   /* The clock the reading window is kept by: Date.now, unless a test gives another. */
   readonly now?: () => number;
+  /* The host's memory in bytes, when known: a small host traces a smaller share of the thread's heap. */
+  readonly memoryBytes?: number | null;
 }): Promise<RunOutcome> {
   const { broker, worker } = deps;
   const claimed = await broker.call('POST', '/internal/scans/v1/claim', null, { worker, engine: DECLARED });
@@ -668,7 +685,7 @@ export async function runOnce(deps: {
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
       /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
-      analyser: async input => posted(await analyseOffThread(input, { ...thread, budget: scanBudget(ends - now(), deps.thread?.budget), onStage: stage => heard(stage) }), isAnalysis),
+      analyser: async input => posted(await analyseOffThread(input, { ...thread, budget: scanBudget(ends - now(), deps.thread?.budget, deps.memoryBytes ?? null), onStage: stage => heard(stage) }), isAnalysis),
       scanner: async input => posted(await scanOffThread(input, thread), isScan),
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
@@ -720,7 +737,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));
   while (running) {
     let outcome: RunOutcome;
-    try { outcome = await runOnce({ broker, worker }); } catch { outcome = 'idle'; }
+    try { outcome = await runOnce({ broker, worker, memoryBytes: memoryOf(env) }); } catch { outcome = 'idle'; }
     // A broker that will not run this engine or ruleset will not change its mind: stop, and say so.
     if (outcome === 'refused') throw new Error('The broker refused this engine or ruleset');
     if (outcome === 'idle' && running) await new Promise(resolve => setTimeout(resolve, 2000));

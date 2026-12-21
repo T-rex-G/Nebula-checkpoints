@@ -7,7 +7,7 @@
  */
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
+const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -58,6 +58,17 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
   for (const name of Object.keys(given)) {
     assert(!/^(DATABASE_URL|SESSION_SECRET|NODE_OPTIONS|NV_NATIVE_|NV_GITHUB_|NV_SNAPSHOT_|NV_HOST_|NV_CLERK_)/.test(name), `${name} never reaches the worker`);
   }
+  /* The machine's memory, when known, is the one more thing the worker is told. */
+  const sized = workerEnvironment(everything, plane, '/tmp/nv-host-x/worker-secret', 536870912);
+  assert.deepEqual(Object.keys(sized).sort(), ['HOME', 'NODE_ENV', 'NV_SCAN_BROKER_URL', 'NV_SCAN_MEMORY_BYTES', 'NV_SCAN_WORKER_NAME', 'NV_SCAN_WORKER_SECRET_FILE', 'PATH']);
+  assert.equal(sized.NV_SCAN_MEMORY_BYTES, '536870912');
+  /* Read from cgroup v2, else v1 by the memory controller's path; "max" and v1's unlimited default are no limit. */
+  const files = map => file => { if (Object.hasOwn(map, file)) return map[file]; throw new Error('ENOENT'); };
+  assert.equal(memoryLimitBytes(files({ '/sys/fs/cgroup/memory.max': '536870912\n' })), 536870912);
+  assert.equal(memoryLimitBytes(files({ '/sys/fs/cgroup/memory.max': 'max\n' })), null);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': '9:cpu:/x\n7:memory:/nv-a\n', '/sys/fs/cgroup/memory/nv-a/memory.limit_in_bytes': '1073741824' })), 1073741824);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': '7:memory:/\n', '/sys/fs/cgroup/memory/memory.limit_in_bytes': '9223372036854771712' })), null);
+  assert.equal(memoryLimitBytes(files({})), null, 'no cgroup at all: no limit');
   /* A bounded heap for the worker, the scan worker as written as its program. */
   const [heap, program] = workerArguments();
   assert.equal(heap, `--max-old-space-size=${WORKER_HEAP_MB}`);

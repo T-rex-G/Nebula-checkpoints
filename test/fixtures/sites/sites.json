@@ -1,0 +1,69 @@
+{
+  "sites": [
+    {
+      "assetId": "7d1b2c3d-0000-4000-8000-000000000101",
+      "kind": "domain",
+      "target": "example-fixture.com",
+      "state": "verified",
+      "verifiedMethod": "dns_txt",
+      "verifiedAt": "2026-12-20T08:10:00Z",
+      "verifiedUntil": "2026-12-27T08:10:00Z",
+      "epoch": 2,
+      "registeredAt": "2026-12-20T08:00:00Z",
+      "policy": {
+        "policyId": "8e1b2c3d-0000-4000-8000-000000000201",
+        "classes": ["tls_certificate", "dns_email_policy", "security_headers"],
+        "intervalSeconds": 86400,
+        "dailyBudget": 3,
+        "approvedAt": "2026-12-20T08:20:00Z",
+        "expiresAt": "2027-01-19T08:20:00Z",
+        "expired": false
+      },
+      "observations": [
+        {
+          "class": "dns_email_policy",
+          "observedAt": "2026-12-20T09:01:00Z",
+          "result": { "spf": [], "dmarc": ["v=DMARC1; p=none"] }
+        },
+        {
+          "class": "security_headers",
+          "observedAt": "2026-12-20T09:02:00Z",
+          "result": { "status": 200, "headers": { "strict-transport-security": "max-age=300", "x-content-type-options": "nosniff" } }
+        },
+        {
+          "class": "tls_certificate",
+          "observedAt": "2026-12-20T09:00:00Z",
+          "result": {
+            "subject": "CN=example-fixture.com",
+            "issuer": "CN=Fixture CA",
+            "notBefore": "2026-10-01T00:00:00Z",
+            "notAfter": "2026-12-29T00:00:00Z",
+            "names": ["example-fixture.com", "www.example-fixture.com"]
+          }
+        }
+      ],
+      "findings": [
+        { "rule": "certificate_expiring", "class": "tls_certificate", "severity": "medium", "evidence": "notAfter 2026-12-29T00:00:00Z", "observedAt": "2026-12-20T09:00:00Z" },
+        { "rule": "spf_missing", "class": "dns_email_policy", "severity": "medium", "evidence": "no SPF record", "observedAt": "2026-12-20T09:01:00Z" },
+        { "rule": "csp_missing", "class": "security_headers", "severity": "low", "evidence": "no content-security-policy header", "observedAt": "2026-12-20T09:02:00Z" },
+        { "rule": "dmarc_monitor_only", "class": "dns_email_policy", "severity": "low", "evidence": "v=DMARC1; p=none", "observedAt": "2026-12-20T09:01:00Z" },
+        { "rule": "framing_unrestricted", "class": "security_headers", "severity": "low", "evidence": "no x-frame-options header and no frame-ancestors directive", "observedAt": "2026-12-20T09:02:00Z" },
+        { "rule": "hsts_short", "class": "security_headers", "severity": "low", "evidence": "strict-transport-security: max-age=300", "observedAt": "2026-12-20T09:02:00Z" }
+      ]
+    },
+    {
+      "assetId": "7d1b2c3d-0000-4000-8000-000000000102",
+      "kind": "host",
+      "target": "shop.example-fixture.com",
+      "state": "pending",
+      "verifiedMethod": null,
+      "verifiedAt": null,
+      "verifiedUntil": null,
+      "epoch": 1,
+      "registeredAt": "2026-12-20T08:05:00Z",
+      "policy": null,
+      "observations": [],
+      "findings": []
+    }
+  ]
+}

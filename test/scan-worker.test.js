@@ -75,7 +75,18 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
 (async () => {
   /* ---- A scan: read through the broker only, real findings, honest coverage ------------------ */
   const plain = broker();
-  assert.equal(await runOnce({ broker: plain, worker: 'test-worker' }), 'published');
+  /* No egress of its own: every outbound path of this thread throws while the scan runs, and none is taken. */
+  const egress = [];
+  const outbound = [[globalThis, 'fetch'], ...['request', 'get'].flatMap(name => [[require('node:http'), name], [require('node:https'), name]]),
+    [require('node:net'), 'connect'], [require('node:net'), 'createConnection'], [require('node:tls'), 'connect']];
+  const originals = outbound.map(([owner, name]) => owner[name]);
+  for (const [owner, name] of outbound) owner[name] = () => { egress.push(name); throw new Error(`egress: ${name}`); };
+  try {
+    assert.equal(await runOnce({ broker: plain, worker: 'test-worker' }), 'published');
+  } finally {
+    outbound.forEach(([owner, name], index) => { owner[name] = originals[index]; });
+  }
+  assert.deepEqual(egress, [], 'the scan reaches nothing but the broker it was given');
   assert(plain.calls.every(call => call.path.startsWith('/internal/scans/v1/')), 'the broker is the only thing asked');
   assert(plain.calls.filter(call => !call.path.endsWith('/claim')).every(call => call.lease === 'lease-token-0123456789abcdef0123456789'), 'every step carries the lease');
   const published = plain.calls.find(call => call.path.endsWith('/publish')).body;

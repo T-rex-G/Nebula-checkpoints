@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::assets::{Assets, finish, refuse, unavailable};
 use crate::mint_correlation_id;
-use crate::scans::{LEASE_SECONDS, lapsed, stopped, verdict, worker_lease};
+use crate::scans::{LEASE_SECONDS, held_step, lapsed, stopped, verdict, worker_lease};
 
 /// The only hosts the plane asks (ADR-114 §3); the registries only under their own consent.
 pub const HOSTS: [&str; 6] = [
@@ -602,9 +602,13 @@ pub(crate) async fn lookups(
             &correlation,
         );
     };
-    // A deployment that did not allow lookups asks no one (ADR-114 status).
+    // A deployment that did not allow lookups asks no one (ADR-114 status),
+    // but still answers only a lease it holds, judged as a heartbeat is.
     let Some(client) = assets.lookups.clone() else {
-        return plain("not_asked", &correlation);
+        return match held_step(&assets, &headers, &scan_id, None, &correlation).await {
+            Ok(_) => plain("not_asked", &correlation),
+            Err(response) => response,
+        };
     };
     let issuer = assets.issuer.to_string();
     let judge = move |step: &Step| verdict(step, Stage::PreAction, Action::RunAnalysis, &issuer);

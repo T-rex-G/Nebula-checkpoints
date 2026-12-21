@@ -47,6 +47,10 @@ export function CommandPalette({ open, items, onClose, fallback }: {
       (held ?? fallback?.())?.focus();
     }
   }, [open]);
+  /* The list scrolls; the browser does not follow the active descendant, so the entry marked is brought into view. */
+  useEffect(() => {
+    if (open) document.getElementById(`${listId}-${selected}`)?.scrollIntoView({ block: 'nearest' });
+  }, [open, selected, shown, listId]);
 
   const choose = (item: PaletteItem | undefined): void => {
     if (!item) return;

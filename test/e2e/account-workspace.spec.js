@@ -352,6 +352,13 @@ test('the command palette goes where it is told, and gives focus back', async ({
   await expect(search).toBeFocused();
   await page.keyboard.press('Control+k');
   await expect(box).toBeFocused();
+  /* The entry the arrows mark is scrolled into the list's view, never chosen unseen. */
+  const options = dialog.getByRole('option');
+  for (let at = 1; at < await options.count(); at += 1) {
+    await page.keyboard.press('ArrowDown');
+    await expect(options.nth(at)).toHaveAttribute('aria-selected', 'true');
+    await expect(options.nth(at)).toBeInViewport();
+  }
   await box.fill('scan hist');
   await expect(dialog.getByRole('option').first()).toContainText('Scan history');
   await expect(dialog.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');

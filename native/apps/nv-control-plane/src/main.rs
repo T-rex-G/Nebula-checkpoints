@@ -27,6 +27,11 @@
 //! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
 //! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
 //! that declares that Uranus ruleset.
+//!
+//! The asset store's database must be at the schema this build was made for
+//! (`nv_authority_pg::assets::SCHEMA`, the newest migration applied), with no
+//! migration running, or the service refuses to start. A claim that finds the
+//! schema moved since stops the service, which then exits failed.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -127,6 +132,12 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         .verify_role()
         .await
         .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
+    store.verify_schema().await.map_err(|error| {
+        format!(
+            "the database's schema is not this build's ({}): {error:?}",
+            nv_authority_pg::assets::SCHEMA
+        )
+    })?;
     let loopback = variable("NV_GITHUB_ALLOW_LOOPBACK_HTTP")?.as_deref() == Some("1");
     if loopback && production() {
         return Err("NV_GITHUB_ALLOW_LOOPBACK_HTTP is refused in production".to_owned());
@@ -253,6 +264,7 @@ async fn main() -> ExitCode {
     };
     let reads_database = sessions.is_some();
     let connects_assets = assets.is_some();
+    let schema_moved = assets.as_ref().map(Assets::schema_moved);
     let authority = sessions.map(|store| Authority::new(store, production()));
     let listener = match nv_control_plane::listen(address, &nv_control_plane::Limits::DEFAULT) {
         Ok(listener) => listener,
@@ -266,9 +278,31 @@ async fn main() -> ExitCode {
         listener,
         nv_control_plane::router_for(authority, assets),
         &nv_control_plane::Limits::DEFAULT,
-        shutdown_signal(),
+        stop(schema_moved.clone()),
     )
     .await;
+    // A claim found the schema moved: exit failed, so the orchestrator starts
+    // the plane again into the start's refusal rather than serving on.
+    if schema_moved.is_some_and(|moved| *moved.borrow()) {
+        tracing::error!("nv-control-plane stopped: the database's schema is not this build's");
+        return ExitCode::FAILURE;
+    }
     tracing::info!("nv-control-plane stopped");
     ExitCode::SUCCESS
+}
+
+/// Stops on a signal, or once a claim finds the schema moved.
+async fn stop(schema_moved: Option<tokio::sync::watch::Receiver<bool>>) {
+    let moved = async {
+        if let Some(mut moved) = schema_moved
+            && moved.wait_for(|moved| *moved).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = shutdown_signal() => {},
+        () = moved => {},
+    }
 }

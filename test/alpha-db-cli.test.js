@@ -269,7 +269,10 @@ function ownershipDependencies(overrides = {}) {
     }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
     connectDatabaseImpl,
-    runMigrationsImpl: async () => ({ applied: [] }),
+    runMigrationsImpl: async (_client, options) => {
+      assert.strictEqual(options.allowActiveWriters, false, 'migrate refuses an active plane unless the operator says otherwise');
+      return { applied: [] };
+    },
     verifyMigrationsImpl: async () => ({ ok: true, expectedLatest: '015_alpha_privacy' }),
     printResultImpl() {}
   });

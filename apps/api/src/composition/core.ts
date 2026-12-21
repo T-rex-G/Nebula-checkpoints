@@ -35,6 +35,7 @@ import { fetchWithDeadline } from '../platform/network/timed-fetch.ts';
 import { createDatabaseLifecycle } from '../platform/persistence/database-lifecycle.ts';
 import { createDatabasePool, databaseTransport } from '../platform/persistence/database-pool.ts';
 import { loadMigrations, runMigrations, verifyMigrations } from '../platform/persistence/migrations.ts';
+import { readRuntimeStanding, runtimeDifferences } from '../platform/persistence/role-grants.ts';
 import { readSessionSettings, settingDifferences } from '../platform/persistence/role-settings.ts';
 import { createDurableStores } from '../platform/rate-limit/durable-stores.ts';
 import { APP_VERSION, PRODUCT_NAME } from '../platform/release/version.ts';
@@ -55,10 +56,13 @@ export function composeCore(release: Release, settings: Settings, later: Later) 
   /* The request pool and the background pool, the store's readiness and its upkeep; once the store is ready, the alpha's privacy retention starts. */
   const database = createDatabaseLifecycle({
     databaseUrl: env.databaseUrl, migrationMode: secrets.databaseMigrationMode, migrationsDirectory: path.join(release.root, 'db', 'migrations'),
+    allowActiveWriters: secrets.databaseMigrationAllowActiveWriters,
     productName: PRODUCT_NAME, eventRetentionDays: env.eventRetentionDays, sessionRetentionDays: env.sessionRetentionDays,
     openPool: createDatabasePool, migrations: { load: loadMigrations, run: runMigrations, verify: verifyMigrations },
     onReady: () => alphaPrivacyRetention.start(),
     sessionDifferences: async client => settingDifferences(await readSessionSettings(client)),
+    privilegeDifferences: async client => runtimeDifferences(await readRuntimeStanding(client)),
+    enforceRoleStanding: process.env.NODE_ENV === 'production',
     transport: client => databaseTransport(client)
   });
   const { pool, background, ready } = database;

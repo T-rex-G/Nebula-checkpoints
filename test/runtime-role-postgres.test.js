@@ -34,7 +34,7 @@ const { Client, Pool } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
-const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_RESTRICTED_TABLES } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
@@ -304,7 +304,8 @@ async function main() {
     const third = (await owner.query(`SELECT principal_id FROM nv_external_identities WHERE subject='4303'`)).rows[0].principal_id;
     await asOperator.revokeSessions({ principalId: third, ...decided });
     assert.equal((await ask('/api/me', { cookie })).status, 401, 'the owner\'s decision signs the person out of the service that could not have made it');
-    assert.equal(Object.keys(RUNTIME_RESTRICTED_TABLES).length, 27);
+    assert.deepEqual(Object.keys(RUNTIME_TABLES).filter(table => /^nv_(asset_|code_scan|code_finding|dependency_)/.test(table)), [],
+      'the list names no table of the native asset store');
     await assert.rejects(runtime.query('SELECT 1 FROM nv_asset_connections LIMIT 1'), /permission denied/, 'the runtime role reads no connected asset');
     await assert.rejects(runtime.query('SELECT 1 FROM nv_code_scan_components LIMIT 1'), /permission denied/, 'nor a scan\'s component inventory (044)');
 

@@ -35,6 +35,8 @@ export interface ServerSecrets {
   readonly secret: string;
   readonly hostingProfile: 'local' | 'hosted-alpha';
   readonly databaseMigrationMode: 'apply' | 'verify';
+  /* Applying migrations while the native plane is at work, which the runner otherwise refuses. */
+  readonly databaseMigrationAllowActiveWriters: boolean;
   readonly keys: {
     readonly sessionContent: Buffer;
     readonly offlineCacheScope: Buffer;
@@ -95,6 +97,14 @@ export function loadServerSecrets(env: Environment): ServerSecrets {
   if (hostingProfile === 'hosted-alpha' && production && databaseMigrationMode !== 'verify') {
     throw new Error('hosted-alpha production requires NV_DATABASE_MIGRATION_MODE=verify');
   }
+  const allowActiveWriters = String(env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS || '').trim();
+  if (allowActiveWriters !== '' && allowActiveWriters !== '1') {
+    throw new Error('NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS must be 1 when set');
+  }
+  const databaseMigrationAllowActiveWriters = allowActiveWriters === '1';
+  if (databaseMigrationAllowActiveWriters && hostingProfile === 'hosted-alpha' && production) {
+    throw new Error('hosted-alpha production refuses NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: stop the native plane before migrating');
+  }
   if (production && secret === DEVELOPMENT_SECRET) {
     throw new Error(
       'SESSION_SECRET must be configured in production. Set it in the Render dashboard under Environment, ' +
@@ -109,7 +119,7 @@ export function loadServerSecrets(env: Environment): ServerSecrets {
     );
   }
   return Object.freeze({
-    port, secret, hostingProfile, databaseMigrationMode,
+    port, secret, hostingProfile, databaseMigrationMode, databaseMigrationAllowActiveWriters,
     keys: Object.freeze({
       sessionContent: deriveKey(secret, KEY_PURPOSES.SESSION_CONTENT),
       offlineCacheScope: deriveKey(secret, KEY_PURPOSES.OFFLINE_CACHE_SCOPE),

@@ -58,6 +58,10 @@ const readinessCases = [
   [{ required: true, connected: false, waking: false, migrationMatch: true, quotaWarning: false },
     { state: 'unavailable', ok: false, retryable: true, message: 'Database is unavailable.' }],
   [{ required: true, connected: true, waking: false, migrationMatch: false, quotaWarning: false },
+    { state: 'migration-mismatch', ok: false, retryable: false, message: 'Database migration state does not match this release.' }],
+  [{ required: true, connected: true, waking: false, migrationMatch: true, roleExcess: true, quotaWarning: false },
+    { state: 'role-excess', ok: false, retryable: false, message: 'Database role holds privileges beyond the runtime role\'s.' }],
+  [{ required: true, connected: true, waking: false, migrationMatch: false, roleExcess: true, quotaWarning: false },
     { state: 'migration-mismatch', ok: false, retryable: false, message: 'Database migration state does not match this release.' }]
 ];
 

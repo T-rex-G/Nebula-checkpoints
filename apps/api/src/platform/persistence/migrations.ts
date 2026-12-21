@@ -24,6 +24,8 @@ export interface Migration {
 export interface MigrationOptions {
   readonly directory: string;
   readonly logger?: { readonly info?: (message: string) => void } | null;
+  /* Apply even while the native plane is at work (NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS). */
+  readonly allowActiveWriters?: boolean;
 }
 
 export interface MigrationVerification {
@@ -58,6 +60,30 @@ function appliedChecksums(rows: readonly Record<string, unknown>[] | undefined):
   return new Map((rows || []).map(row => [row.migration_id, row.checksum]));
 }
 
+/*
+ * A migration changes what the native plane reads and writes, and a plane
+ * built before it may write rows it refuses: under 043, a plane built before
+ * it fails every scan end it records, and its claim sweeps fail with them, so
+ * the queue stalls. A plane built with the schema gate stops claiming once
+ * the schema moves; one built before it cannot be reached from here. So
+ * pending migrations are not applied while the plane is at work -- a scan
+ * holding a live lease, or a session of the plane -- unless the operator
+ * says so. Counts that cannot be read refuse, as counts above zero do.
+ */
+async function refuseActiveWriters(client: Queryable): Promise<void> {
+  const scans = await client.query(`SELECT to_regclass('nv_code_scans') IS NOT NULL AS present`);
+  if (scans.rows?.[0]?.present === false) return;
+  const result = await client.query(`SELECT
+      (SELECT count(*) FROM nv_code_scans WHERE state = 'running' AND lease_expires_at > now())::int AS leased,
+      (SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = 'nv-native-authority'
+          AND pid <> pg_backend_pid())::int AS sessions`);
+  const { leased, sessions } = result.rows?.[0] || {};
+  if (leased === 0 && sessions === 0) return;
+  throw new Error(`Native writers are active (${String(leased)} leased scans, ${String(sessions)} plane sessions): ` +
+    'stop the native plane before migrating, or set NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1');
+}
+
 function migrationsDirectory(options: unknown): string {
   const directory = options && typeof options === 'object' && !Array.isArray(options)
     ? (options as { readonly directory?: unknown }).directory
@@ -82,6 +108,9 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
     )`);
     const existingResult = await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id');
     const existing = appliedChecksums(existingResult.rows);
+    if (options.allowActiveWriters !== true && migrations.some(migration => !existing.has(migration.id))) {
+      await refuseActiveWriters(client);
+    }
 
     for (const migration of migrations) {
       const previous = existing.get(migration.id);

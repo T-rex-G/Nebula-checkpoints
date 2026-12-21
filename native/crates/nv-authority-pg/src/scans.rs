@@ -16,7 +16,9 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::StoreError;
-use crate::assets::{AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised};
+use crate::assets::{
+    AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised, schema_problem,
+};
 
 /// What a scan may spend, and how often it may be tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -879,9 +881,13 @@ impl AssetStore {
     /// started, is an audit row with the stage the scan had reached. `None`
     /// when there is nothing to do.
     ///
+    /// Nothing is claimed or swept while a migration runs, or once the
+    /// schema is not [`crate::assets::SCHEMA`]: a plane built for another
+    /// schema could write what that one refuses.
+    ///
     /// # Errors
     ///
-    /// Any [`StoreError`].
+    /// [`StoreError::Migrating`], [`StoreError::Schema`], or any other [`StoreError`].
     #[allow(clippy::too_many_lines)] // one claim's sweeps and its record, in the order they run
     pub async fn claim_scan(
         &self,
@@ -899,6 +905,9 @@ impl AssetStore {
         );
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
+                if let Some(problem) = schema_problem(c).await? {
+                    return Ok(Ok(Err(problem)));
+                }
                 // What its owner asked for is what a lapsed scan ends as: cancelled
                 // first, then failed for want of attempts.
                 for (reason, ending) in [
@@ -957,7 +966,7 @@ impl AssetStore {
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some(row) = row else {
-                    return Ok(Ok(None));
+                    return Ok(Ok(Ok(None)));
                 };
                 let scan: String = row.try_get("scan_id")?;
                 let lapsed: bool = row.try_get("lapsed")?;
@@ -985,7 +994,7 @@ impl AssetStore {
                     .execute(&mut *c)
                     .await?;
                 }
-                Ok(Ok(Some(Claimed {
+                Ok(Ok(Ok(Some(Claimed {
                     scan_id: scan,
                     lease_token: token.clone(),
                     commit_sha: row.try_get("commit_sha")?,
@@ -993,11 +1002,11 @@ impl AssetStore {
                     remaining_seconds: u32::try_from(row.try_get::<i64, _>("remaining")?).unwrap_or(u32::MAX),
                     remaining_files: count_of(&row, "remaining_files")?,
                     remaining_bytes: count_of(&row, "remaining_bytes")?,
-                })))
+                }))))
             })
         })
         .await?
-        .map_err(|_| StoreError::Unavailable)
+        .map_err(|_| StoreError::Unavailable)?
     }
 
     /// A worker's step: the scan held to its lease, judged by `judge` with its

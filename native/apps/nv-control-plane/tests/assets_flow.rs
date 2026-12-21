@@ -138,6 +138,8 @@ struct Gate {
     routes: axum::Router,
     /// What the plane asked the dependency sources' stand-in, in order.
     outbound: Arc<Mutex<Vec<String>>>,
+    /// Whether a claim found the schema moved, and the plane is to stop.
+    schema_moved: tokio::sync::watch::Receiver<bool>,
 }
 
 /// The recorded answers of the four sources (test/fixtures/dependency-lookups),
@@ -343,6 +345,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
         .await;
     });
     let assets = assets.with_lookups(Lookups::new(Some(&fixture_base))?);
+    let schema_moved = assets.schema_moved();
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     let served = routes.clone();
     tokio::spawn(async move {
@@ -365,6 +368,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
             dark,
             routes,
             outbound,
+            schema_moved,
         },
         alice,
         alice_value,
@@ -2901,5 +2905,45 @@ async fn an_overreaching_token_serves_nothing() -> Outcome {
     owner.close().await?;
     assert_eq!((scans, files), (0, 0), "no scan, no source");
     only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
+/// A claim while a migration runs is refused and the plane serves on; a
+/// claim that finds the schema moved from this build's is refused and stops
+/// the plane, which then exits failed (`main`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_schema_stops_the_plane() -> Outcome {
+    let (gate, ..) = start().await?;
+    let body = claim_body();
+    let claim = || gate.worker("POST", "/internal/scans/v1/claim", None, &body);
+    assert_eq!(claim().await?.status, 204, "nothing queued");
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::query("SELECT pg_advisory_lock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    let migrating = claim().await?;
+    assert_eq!(
+        (migrating.status, at(&migrating.body, &["code"])),
+        (503, &json!("ASSETS_UNAVAILABLE"))
+    );
+    assert!(
+        !*gate.schema_moved.borrow(),
+        "a migration running stops nothing"
+    );
+    sqlx::query("SELECT pg_advisory_unlock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    sqlx::query(
+        "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
+    )
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    let moved = claim().await?;
+    assert_eq!(
+        (moved.status, at(&moved.body, &["code"])),
+        (503, &json!("ASSETS_UNAVAILABLE"))
+    );
+    assert!(*gate.schema_moved.borrow(), "the plane is told to stop");
     gate.scratch.drop().await
 }

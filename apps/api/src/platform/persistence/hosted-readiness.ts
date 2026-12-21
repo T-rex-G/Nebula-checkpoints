@@ -74,13 +74,15 @@ export function hostedAlphaLimitBounds(): readonly HostedAlphaLimitBound[] {
     Object.freeze({ property, key, fallback, minimum: 1, maximum })));
 }
 
-export type DatabaseState = 'connected' | 'waking' | 'quota-warning' | 'unavailable' | 'migration-mismatch';
+export type DatabaseState = 'connected' | 'waking' | 'quota-warning' | 'unavailable' | 'migration-mismatch' | 'role-excess';
 
 export interface DatabaseReadinessInput {
   readonly required?: boolean;
   readonly connected?: boolean;
   readonly waking?: boolean;
   readonly migrationMatch?: boolean;
+  /* The session's role may do more than the runtime role's (role-grants.ts). */
+  readonly roleExcess?: boolean;
   readonly quotaWarning?: boolean;
 }
 
@@ -88,6 +90,8 @@ export function databaseReadiness(input: DatabaseReadinessInput = {}): Readonly<
   let state: DatabaseState = 'connected';
   if (input.required && input.connected && input.migrationMatch === false) {
     state = 'migration-mismatch';
+  } else if (input.required && input.connected && input.roleExcess) {
+    state = 'role-excess';
   } else if (input.required && !input.connected && input.waking) {
     state = 'waking';
   } else if (input.required && !input.connected) {
@@ -105,7 +109,8 @@ export function databaseReadiness(input: DatabaseReadinessInput = {}): Readonly<
       ok: false,
       retryable: false,
       message: 'Database migration state does not match this release.'
-    }
+    },
+    'role-excess': { ok: false, retryable: false, message: 'Database role holds privileges beyond the runtime role\'s.' }
   };
   return Object.freeze({ state, ...states[state] });
 }

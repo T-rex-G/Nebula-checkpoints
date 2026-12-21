@@ -25,8 +25,10 @@ use axum::{Json, Router};
 use nv_authority::asset::{Action, Stage};
 use nv_authority::connection::{ScanFacts, ScanVerdict, judge_scan};
 use nv_authority::session::is_lower_uuid;
+use nv_authority_pg::StoreError;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
+use nv_authority_pg::assets::SCHEMA;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried, MAX_COMPONENTS};
 use nv_authority_pg::scans::{
@@ -810,6 +812,15 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
             &correlation,
         ),
         Ok(None) => finish(StatusCode::NO_CONTENT.into_response(), &correlation),
+        Err(StoreError::Schema(found)) => {
+            tracing::error!(
+                ?found,
+                expected = SCHEMA,
+                "the schema moved from this build's: the plane stops"
+            );
+            assets.schema_moved.send_replace(true);
+            unavailable(&correlation)
+        }
         Err(_) => unavailable(&correlation),
     }
 }

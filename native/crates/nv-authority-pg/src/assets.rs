@@ -137,8 +137,44 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        TableGrant {
+            // Read only: which migration the schema is at ([`AssetStore::verify_schema`]).
+            table: "nv_schema_migrations",
+            writes: READ,
+            row_security: false,
+        },
     ],
 };
+
+/// The schema this build reads and writes: the newest file in `db/migrations`
+/// when it was built. Any other newest migration, older or newer, is refused,
+/// as the server's own verification refuses one it does not know.
+pub const SCHEMA: &str = "045_audit_finding";
+
+/// The lock the migration runner holds while it applies migrations
+/// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).
+const MIGRATION_LOCK: i64 = 562_935_221;
+
+/// Why the schema is not this build's to work on, if it is not: a migration
+/// running, or a newest migration other than [`SCHEMA`]. The runner holds its
+/// lock exclusively, so this transaction's shared hold is refused while a
+/// migration runs, and holds the next one off until this transaction ends.
+pub(crate) async fn schema_problem(
+    connection: &mut sqlx::PgConnection,
+) -> Result<Option<StoreError>, sqlx::Error> {
+    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
+        .bind(MIGRATION_LOCK)
+        .fetch_one(&mut *connection)
+        .await?;
+    if !free {
+        return Ok(Some(StoreError::Migrating));
+    }
+    let newest: Option<String> =
+        sqlx::query_scalar("SELECT max(migration_id) FROM nv_schema_migrations")
+            .fetch_one(&mut *connection)
+            .await?;
+    Ok((newest.as_deref() != Some(SCHEMA)).then_some(StoreError::Schema(newest)))
+}
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -390,6 +426,22 @@ impl AssetStore {
     /// [`StoreError::Role`] with every problem found.
     pub async fn verify_role(&self) -> Result<(), StoreError> {
         verify(&self.options, &ASSET_WRITER, &self.schema).await
+    }
+
+    /// Whether the database is at [`SCHEMA`], with no migration running.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Migrating`] or [`StoreError::Schema`]; any other
+    /// [`StoreError`] when it could not be read.
+    pub async fn verify_schema(&self) -> Result<(), StoreError> {
+        let problem = self
+            .transact(Scope::System, |c| {
+                Box::pin(async move { Ok(Ok(schema_problem(c).await?)) })
+            })
+            .await?
+            .map_err(|_| StoreError::Unavailable)?;
+        problem.map_or(Ok(()), Err)
     }
 
     /// Runs `work` in one transaction for `scope`, under the store's bounds.

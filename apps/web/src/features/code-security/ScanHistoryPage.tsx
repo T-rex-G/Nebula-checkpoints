@@ -20,7 +20,7 @@ import { RepoName } from './AssetCoverage.tsx';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
   SCANS_PATH, attemptText, cancelPath, earlierAttemptText, isActive, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
-  scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, stateSentence, stoppedText, timelineWord
+  scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
 
@@ -98,7 +98,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           <span className="ws-sr">, show its stages and times</span>
         </summary>
         <div className="ws-scan-body">
-          <p className="ws-text">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
+          <p className="ws-text">{scanSentence(scan)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
           {retry ? <Callout tone="info"><p className="ws-text">{retry}{scan.retryAt ? <> Next try from <When at={scan.retryAt} />.</> : null}</p></Callout> : null}
           {earlier ? <p className="ws-text ws-muted">{earlier}</p> : null}
           <StageTimeline scan={scan} />

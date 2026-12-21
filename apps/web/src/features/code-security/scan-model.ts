@@ -274,7 +274,7 @@ const STATE_LABELS: Readonly<Record<ScanState, string>> = Object.freeze({
 
 const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
   queued: 'Waiting to start.',
-  running: 'Reading the repository at this commit.',
+  running: 'Scanning the repository at this commit.',
   succeeded: 'The scan finished.',
   failed: 'The scan failed, so it has no result.',
   cancelled: 'The scan was cancelled, so it has no result.',
@@ -283,6 +283,9 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
+/* A scan's sentence: a running scan whose last attempt stopped answering is waiting to try again, not scanning. */
+export const scanSentence = (scan: Pick<Scan, 'state' | 'retryAt'>): string =>
+  (scan.state === 'running' && scan.retryAt ? 'Waiting to try again.' : STATE_SENTENCES[scan.state]);
 
 /*
  * A scan's state as it is drawn beside its word. A finished scan is neutral,
@@ -411,9 +414,11 @@ export function stageTimeline(scan: Scan): readonly TimelineStage[] {
   if (scan.state === 'succeeded') return [...WORK.map(stage => at(stage, 'done')), at(END, 'done')];
   const reached = reachedAt(scan);
   if (isActive(scan.state)) {
+    /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress until the next attempt. */
+    const reachedState: TimelineState = scan.state === 'running' && scan.retryAt ? 'stopped' : 'current';
     return [...WORK.map((stage, index) => {
       if (index < reached) return at(stage, 'done');
-      return at(stage, index === reached ? 'current' : 'next');
+      return at(stage, index === reached ? reachedState : 'next');
     }), at(END, 'next')];
   }
   /* Ended without a result: where it stopped, if recorded, and what it never reached; the end is the stop. */

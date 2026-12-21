@@ -21,7 +21,7 @@ import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
-  stateLabel, stateSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
+  stateLabel, scanSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
@@ -144,7 +144,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           ) : null}
         </dl>
         {scan.state !== 'succeeded' || why ? (
-          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
+          <p className="ws-text ws-muted">{scanSentence(scan)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
         ) : null}
         {retry ? <p className="ws-text ws-muted">{retry}</p> : null}
         {recovery ? <p className="ws-text">{recovery}</p> : null}
@@ -382,7 +382,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const before = was.current;
     was.current = { id: shown.scan.scanId, state: shown.scan.state };
     if (!before || before.id !== shown.scan.scanId || !isActive(before.state) || isActive(shown.scan.state)) return;
-    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? stateSentence(shown.scan.state)}`);
+    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? scanSentence(shown.scan)}`);
     setScansAgain(n => n + 1);
   }, [shown]);
 

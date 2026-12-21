@@ -306,6 +306,12 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   const going = scan({ state: 'running', finishedAt: null, stage: 'analysing', stageAt: '2026-12-15T09:00:40.000Z' });
   assert.equal(states(going), 'queued:done claimed:done listing:done reading:done analysing:current scanning:next publishing:next finished:next');
   assert.equal(at(going, 'analysing'), '2026-12-15T09:00:40.000Z', 'the stage it is at, from when it got there');
+  /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress, and the sentence says it waits. */
+  const waiting = scan({ state: 'running', finishedAt: null, stage: 'analysing', failedStage: 'analysing', retryAt: '2026-12-15T09:03:00.000Z' });
+  assert.equal(states(waiting), 'queued:done claimed:done listing:done reading:done analysing:stopped scanning:next publishing:next finished:next');
+  assert.equal(model.scanSentence(waiting), 'Waiting to try again.');
+  assert.equal(model.scanSentence(going), 'Scanning the repository at this commit.', 'a running scan is not said to be reading when it analyses');
+  assert.equal(model.scanSentence(scan()), model.stateSentence('succeeded'));
   assert.equal(states(scan({ state: 'queued', startedAt: null, listedAt: null, finishedAt: null, stage: 'queued' })),
     'queued:current claimed:next listing:next reading:next analysing:next scanning:next publishing:next finished:next');
   assert.equal(states(scan({ state: 'running', stage: null, finishedAt: null })).split(' ')[1], 'claimed:current', 'a service that does not say the stage: claimed, from when it started');

@@ -283,9 +283,24 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
-/* A scan's sentence: a running scan whose last attempt stopped answering is waiting to try again, not scanning. */
-export const scanSentence = (scan: Pick<Scan, 'state' | 'retryAt'>): string =>
-  (scan.state === 'running' && scan.retryAt ? 'Waiting to try again.' : STATE_SENTENCES[scan.state]);
+/*
+ * A running scan whose last attempt stopped answering, which the service says by giving retryAt: waiting to try again
+ * while attempts remain, or with none left (the scans answer still gives the time, the findings answer gives none)
+ * spent, and it will end with no result -- never "waiting". Null for any other scan, a running one the service did not
+ * say has lapsed included.
+ */
+type Lapsed = Pick<Scan, 'state' | 'retryAt'> & { readonly attempts: number | null; readonly maxAttempts: number | null };
+export function lapseOf(scan: Lapsed): 'waiting' | 'spent' | null {
+  if (scan.state !== 'running' || !scan.retryAt) return null;
+  return scan.attempts !== null && scan.maxAttempts !== null && scan.attempts >= scan.maxAttempts ? 'spent' : 'waiting';
+}
+const SPENT_SENTENCE = 'No attempt is left, so the scan will end with no result.';
+/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or spent; not scanning. */
+export function scanSentence(scan: Lapsed, time: (at: string) => string): string {
+  const lapse = lapseOf(scan);
+  if (lapse === 'spent') return SPENT_SENTENCE;
+  return lapse === 'waiting' && scan.retryAt ? `Waiting to try again, from ${time(scan.retryAt)}.` : STATE_SENTENCES[scan.state];
+}
 
 /*
  * A scan's state as it is drawn beside its word. A finished scan is neutral,
@@ -348,11 +363,14 @@ export function attemptText(scan: Scan): string | null {
   return `Attempt ${scan.attempts} of ${scan.maxAttempts}`;
 }
 
-/* A running scan whose last attempt stopped answering; when it will be tried again is scan.retryAt. */
+/* A running scan whose last attempt stopped answering: tried again from scan.retryAt while attempts remain (scanSentence says when), or none is left. */
 export function retryText(scan: Scan): string | null {
-  if (scan.state !== 'running' || !scan.retryAt) return null;
+  const lapse = lapseOf(scan);
+  if (!lapse) return null;
   const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
-  return `The last attempt stopped answering${where}. It will be tried again if attempts remain.`;
+  return lapse === 'spent'
+    ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}. ${SPENT_SENTENCE}`
+    : `The last attempt stopped answering${where}. It will be tried again.`;
 }
 
 /* Where a scan that did not succeed stopped; null when it succeeded, is still going, or the stage was not recorded. */

@@ -12,11 +12,11 @@ import { useId } from 'react';
 import type { ReactElement } from 'react';
 
 import type { Look } from '../assets/assets-model.ts';
-import { Meter, StatusMark, When } from '../assets/AssetPages.tsx';
+import { Meter, StatusMark, When, formatInstant } from '../assets/AssetPages.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
 import { COVERAGE_PARTS, advisoryCounts, advisorySentence, coveragePart, coverageSplit, repositoryRows } from '../overview/workspace-overview.ts';
 import type { CoveragePart, RepositoryRow } from '../overview/workspace-overview.ts';
-import { meterOf } from './scan-model.ts';
+import { lapseOf, meterOf, scanSentence } from './scan-model.ts';
 import { assetCoverageWord, assetStatusLook, isCounted, staleLabel } from './standing-model.ts';
 import type { Standing } from './standing-model.ts';
 
@@ -86,6 +86,7 @@ function LatestScan({ row }: { readonly row: RepositoryRow }): ReactElement {
     <span className="ws-cell-stack">
       <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
       {row.latest ? <span className="ws-row-meta">Latest scan <When at={row.latest.requestedAt} /></span> : null}
+      {row.latest && lapseOf(row.latest) ? <span className="ws-row-meta">{scanSentence(row.latest, formatInstant)}</span> : null}
       <StaleLine row={row} />
     </span>
   );

@@ -16,6 +16,9 @@
  */
 const assert = require('node:assert/strict');
 const model = require('../apps/web/src/features/code-security/standing-model.ts');
+const scanModel = require('../apps/web/src/features/code-security/scan-model.ts');
+/* Kepler's default days, which the page duplicates because it may not import the server. */
+const kepler = require('../apps/api/src/modules/kepler/domain/code-audit-policy.ts');
 
 const RULESET = 'a'.repeat(64);
 const finding = (overrides = {}) => ({
@@ -169,9 +172,9 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const record = (over = {}) => ({
     scanId: 'scan-1', state: 'succeeded', reason: 'published', commit: 'c'.repeat(40), engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
     rulesetDigest: RULESET, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
-    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, ...over
+    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, ...over
   });
-  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, ...over });
+  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
   const asset = (name, over = {}) => ({
     assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, latestScan: null, latestSucceeded: null, ...over
@@ -260,8 +263,54 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'maybe' }) })]),
     answer([], [], 1, false, [asset('x', { latestScan: record(), latestSucceeded: record() })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ failedStage: 'thinking' }) })]),
-    answer([], [], 1, false, [asset('x', done(0, { eligible: -1 }))])
+    answer([], [], 1, false, [asset('x', done(0, { eligible: -1 }))]),
+    /* When a lapsed scan may be tried again: the plane's UTC instant or null, and always said. */
+    answer([], [], 1, false, [asset('x', { latestScan: { ...record(), retryAt: undefined } })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: 'soon' }) })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20 10:05' }) })]),
+    /* A repository's days: three whole numbers from 1 to 365, or null, and always said. */
+    answer([], [], 1, false, [asset('x', done(0, { sla: undefined }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 0, serious: 30, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 366, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7.5, serious: 30, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: [7, 30, 90] }))])
   ]) assert.equal(model.readStanding(bad), null, `${JSON.stringify(bad).slice(0, 120)} is refused`);
+  const lapsed = model.readStanding(answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20T10:05:30Z' }) })]));
+  assert.equal(lapsed.assets[0].latestScan.retryAt, '2026-12-20T10:05:30Z', 'when a lapsed scan may be tried again is kept');
+  assert.equal(scanModel.scanSentence(lapsed.assets[0].latestScan, at => at), 'Waiting to try again, from 2026-12-20T10:05:30Z.');
+  /* The findings answer gives no time once the attempts are spent: the scan is not said to wait. */
+  assert.equal(scanModel.lapseOf(record({ state: 'running', attempts: 3, retryAt: null })), null);
+
+  /* ---- Days to act: from first seen, on the repository's own days or Kepler's defaults, never a day not known ---- */
+  assert.deepEqual(model.DEFAULT_SLA, kepler.DEFAULT_SLA, "the page's default days are Kepler's");
+  const own = { critical: 2, serious: 10, warning: 40 };
+  const seen = '2026-12-10T00:00:00Z';
+  const slaStanding = model.readStanding(answer([
+    finding({ findingId: 'f-own', assetId: 'asset-own', severity: 'critical', firstSeen: seen }),
+    finding({ findingId: 'f-own-late', assetId: 'asset-own', severity: 'warning', firstSeen: seen }),
+    finding({ findingId: 'f-default', assetId: 'asset-default', severity: 'serious', firstSeen: seen }),
+    finding({ findingId: 'f-unknown', assetId: 'asset-elsewhere', severity: 'critical', firstSeen: seen }),
+    finding({ findingId: 'f-accepted', assetId: 'asset-own', severity: 'critical', firstSeen: seen,
+      disposition: { state: 'accepted_risk', reason: 'Tracked elsewhere.', expiresAt: null, decidedAt: seen, lapsed: false } })
+  ], [], 2, false, [asset('own', done(5, { sla: own })), asset('default', done(1))]));
+  assert.ok(slaStanding, 'an answer with a repository\'s days and one with none is read');
+  const at = id => slaStanding.tracked.find(one => one.findingId === id);
+  assert.deepEqual(model.clockOf(slaStanding, 'asset-own'), { sla: own, source: 'repository' });
+  assert.deepEqual(model.clockOf(slaStanding, 'asset-default'), { sla: model.DEFAULT_SLA, source: 'default' }, 'no days set: the defaults');
+  assert.equal(model.clockOf(slaStanding, 'asset-elsewhere'), null, 'no result of the repository here: its days are not known');
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, days: 2, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, days: 40, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-default'), NOW), { dueAt: '2027-01-09T00:00:00.000Z', overdue: false, days: 30, source: 'default' });
+  assert.equal(model.dueOf(slaStanding, at('f-unknown'), NOW), null, 'a day not known is not made up');
+  assert.equal(model.dueOf(slaStanding, at('f-accepted'), NOW), null, 'only an open finding is due');
+  assert.equal(model.dueOf(slaStanding, at('f-default'), new Date('2027-01-09T00:00:00Z')).overdue, false, 'due on the day is not yet overdue');
+  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 1, unknown: 1, sources: ['repository', 'default'] }, 'a day not known is not counted on time');
+  assert.equal(model.clocksText(['repository', 'default']), "on each repository's audit policy file, or the default days where it has none");
+  assert.equal(model.clocksText(['default']), 'on the default days (critical 7, serious 30, warning 90)');
+  assert.equal(model.clocksText(['repository']), "on the repositories' audit policy files");
+  assert.equal(model.clockText(model.clockOf(slaStanding, 'asset-own')), "the repository's audit policy file: critical 2, serious 10, warning 40 days");
+  assert.equal(model.clockText(model.clockOf(slaStanding, 'asset-default')), 'the default days: critical 7, serious 30, warning 90');
 }
 
 

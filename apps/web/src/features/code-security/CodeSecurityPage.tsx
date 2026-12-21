@@ -14,13 +14,13 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
-  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, loaded, succeeded, useOverview, useSend
+  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
-  readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
+  lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
   stateLabel, scanSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
@@ -132,7 +132,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           {/* From the request: the time in the queue is in it. */}
           {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {isActive(scan.state) && scan.lastProgressAt ? <Stat label="Last progress"><When at={scan.lastProgressAt} /></Stat> : null}
-          {retry && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
+          {lapseOf(scan) === 'waiting' && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
           {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
           {broker ? (
             <Stat label="Ruleset">
@@ -144,7 +144,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           ) : null}
         </dl>
         {scan.state !== 'succeeded' || why ? (
-          <p className="ws-text ws-muted">{scanSentence(scan)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
+          <p className="ws-text ws-muted">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
         ) : null}
         {retry ? <p className="ws-text ws-muted">{retry}</p> : null}
         {recovery ? <p className="ws-text">{recovery}</p> : null}
@@ -384,7 +384,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const before = was.current;
     was.current = { id: shown.scan.scanId, state: shown.scan.state };
     if (!before || before.id !== shown.scan.scanId || !isActive(before.state) || isActive(shown.scan.state)) return;
-    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? scanSentence(shown.scan)}`);
+    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? scanSentence(shown.scan, formatInstant)}`);
     setScansAgain(n => n + 1);
   }, [shown]);
 

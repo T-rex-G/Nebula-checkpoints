@@ -10,6 +10,8 @@
 
 import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
+import { filtersSearch } from '../code-security/findings-address.ts';
+import { NO_FILTERS } from '../code-security/standing-model.ts';
 
 export const ACTIVITY_PATH = '/api/assets/v1/activity';
 
@@ -29,6 +31,8 @@ export interface ActivityEvent {
   readonly eventId: string;
   /* For a scan's own steps: the stage the scan had reached (migration 043). */
   readonly scanStage: string | null;
+  /* For a triage decision recorded since migration 045: the finding it was about. Null on other stages and earlier rows. */
+  readonly findingId: string | null;
 }
 
 export interface Activity {
@@ -51,6 +55,9 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
+/* A finding id as migration 045 checks it: "f-sql-orders" matches; "f sql" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B1%2C128%7D%24&testString=f-sql-orders%0Af%20sql */
+const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME_MAX = 200;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
@@ -73,10 +80,11 @@ function readEvent(value: unknown): ActivityEvent | null {
   const scanId = optional(value.scanId, text => ID.test(text));
   const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
   const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
+  const findingId = optional(value.findingId, text => FINDING_ID.test(text));
   const { eventId } = value;
-  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined) return null;
+  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;
   if (typeof eventId !== 'string' || !ID.test(eventId)) return null;
-  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage });
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId });
 }
 
 /* The plane's answer, or null when any part of it is not what the plane sends. */
@@ -302,12 +310,19 @@ export function meaningOf(event: ActivityEvent): string | null {
   return event.decision === 'deny' ? 'Refused, so nothing it asked for was done.' : null;
 }
 
+const FINDINGS_PAGE = '/workspace/findings';
 const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
-/* Where a record leads: its scan, its finding decisions, its repository, or its connection. Ids go only into the address. */
+/*
+ * Where a record leads: its scan, the finding a triage decision named (opened, whatever its status), its repository's
+ * finding decisions when it named none, its repository, or its connection. Ids go only into the address.
+ */
 export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
   const asset = event.assetId ? encodeURIComponent(event.assetId) : null;
+  if (event.assetId && event.stage === 'triage' && event.findingId) {
+    return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
+  }
   if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
-  if (asset && event.stage === 'triage') return { to: `/workspace/findings?repo=${asset}&status=all`, text: 'Open its findings' };
+  if (asset && event.stage === 'triage') return { to: `${FINDINGS_PAGE}?repo=${asset}&status=all`, text: 'Open its findings' };
   if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };
   return CONNECTION_STAGES.has(event.stage) ? { to: '/workspace/management/integrations', text: 'Open Integrations' } : null;
 }

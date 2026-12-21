@@ -24,12 +24,12 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText
+  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
-import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, FindingsExportScope, Standing, Summary, Tracked } from './standing-model.ts';
+import type { Assessment, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, Standing, Summary, Tracked } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
@@ -156,6 +156,15 @@ function NewSince({ summary, comparable }: { readonly summary: Summary; readonly
   return <Stat label="New since the scan before" detail={summary.open ? `of ${comparable} open with a scan before` : 'Nothing is open'}>{summary.newOpen}</Stat>;
 }
 
+/* Open findings past their day, out of those whose day is known and on whose days; never a 0 for days not known. */
+function PastDue({ standing, open }: { readonly standing: Standing; readonly open: number }): ReactElement | null {
+  if (!open) return null;
+  const due = overdueOf(standing, new Date());
+  if (due.unknown === open) return <Stat label="Past due" detail="The days to act are not known">Not known</Stat>;
+  const unknown = due.unknown ? `; ${due.unknown} more with no day known` : '';
+  return <Stat label="Past due" detail={`of ${open - due.unknown} open, ${clocksText(due.sources)}${unknown}`}>{due.overdue}</Stat>;
+}
+
 /*
  * The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity; with no
  * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
@@ -175,6 +184,7 @@ export function Posture({ standing }: { readonly standing: Standing }): ReactEle
       <dl className="ws-stats ws-tiles">
         <Stat label="Open findings" detail={`in ${assets} scanned`}>{summary.open}</Stat>
         <NewSince summary={summary} comparable={comparableOpen(standing)} />
+        <PastDue standing={standing} open={summary.open} />
         <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{summary.accepted}</Stat>
         <Stat label="False positive" detail={tracked}>{summary.falsePositive}</Stat>
         <Stat label="No longer found" detail={notSeen}>{summary.resolved}</Stat>
@@ -473,8 +483,12 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
 const LAPSED_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 
 /* A finding opened. Its heading takes focus when it opens, so it is said; the fix and the identifiers are set apart. */
-function Detail({ finding, send, onDecided, onBack }: { readonly finding: Tracked; readonly send: Send; readonly onDecided: () => void; readonly onBack: () => void }): ReactElement {
+function Detail({ finding, standing, send, onDecided, onBack }: {
+  readonly finding: Tracked; readonly standing: Standing; readonly send: Send; readonly onDecided: () => void; readonly onBack: () => void;
+}): ReactElement {
   const status = statusOf(finding);
+  const due = dueOf(standing, finding, new Date());
+  const clock = clockOf(standing, finding.assetId);
   return (
     <section className="ws-detail" id="wsFindingDetail" aria-labelledby="wsFindingTitle">
       <button type="button" className="ws-btn ws-btn-secondary ws-btn-small ws-detail-back" onClick={onBack}>
@@ -498,6 +512,11 @@ function Detail({ finding, send, onDecided, onBack }: { readonly finding: Tracke
       <dl className="ws-stats">
         <Stat label="Category">{categoryLabel(finding.category)}</Stat>
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
+        {status === 'open' ? (
+          <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={clock ? `${due ? `${due.days} days from first seen, on ` : 'On '}${clockText(clock)}` : 'Its repository has no result here'}>
+            {due ? <When at={due.dueAt} /> : 'Not known'}
+          </Stat>
+        ) : null}
         <Stat label="Found in">{finding.occurrences} {finding.occurrences === 1 ? 'scan' : 'scans'}</Stat>
         <Stat label="Commit"><span className="ws-mono ws-id">{shortCommit(finding.commit)}</span></Stat>
         <Stat label="Rule"><span className="ws-mono ws-id">{finding.ruleId}</span></Stat>
@@ -524,7 +543,10 @@ function Detail({ finding, send, onDecided, onBack }: { readonly finding: Tracke
 const NEW_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
 
 /* A finding in the list: its severity edge, mark and title, a chip when it is new, then where it is and since when. */
-function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked; readonly selected: boolean; readonly onSelect: () => void }): ReactElement {
+const OVERDUE_LOOK: Look = Object.freeze({ tone: 'critical', glyph: 'alert' });
+function FindingRow({ finding, due, selected, onSelect }: {
+  readonly finding: Tracked; readonly due: Due | null; readonly selected: boolean; readonly onSelect: () => void;
+}): ReactElement {
   const status = statusOf(finding);
   return (
     <li>
@@ -540,6 +562,7 @@ function FindingRow({ finding, selected, onSelect }: { readonly finding: Tracked
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
           {finding.trend === 'new' ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
           {status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
+          {due ? <><span aria-hidden="true"> · </span>{due.overdue ? <StatusMark look={OVERDUE_LOOK}>Overdue since <When at={due.dueAt} /></StatusMark> : <>Due <When at={due.dueAt} /></>}</> : null}
           <span aria-hidden="true"> · </span><StatusMark look={verdictLook(finding.verdict)}>{verdictLabel(finding.verdict)}</StatusMark>
           {typeof finding.evidence?.subject?.credential === 'string' ? <><span aria-hidden="true"> · </span>{finding.evidence.subject.credential}</> : null}
           {finding.evidence?.standards ? <><span aria-hidden="true"> · </span><span className="ws-mono">{finding.evidence.standards.cwe}</span></> : null}
@@ -568,6 +591,7 @@ function ScopeSummary({ standing, scope }: { readonly standing: Standing; readon
       <div className="ws-scope-lead">{scope.lead}</div>
       <dl className="ws-stats ws-tiles">
         <Stat label="Open" detail={`in ${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'} scanned`}>{summary.open}</Stat>
+        <PastDue standing={standing} open={summary.open} />
         <Stat label="Accepted risk" detail={held}>{summary.accepted}</Stat>
         <Stat label="False positive" detail={held}>{summary.falsePositive}</Stat>
       </dl>
@@ -632,6 +656,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
     );
   }
   const shown = filterFindings(value.tracked, filters);
+  const now = new Date();
   /* The finding opened stays open after a decision moves it out of the filters, so its outcome and focus are kept. */
   const current = value.tracked.find(one => keyOf(one) === selected) ?? null;
   return (
@@ -653,14 +678,14 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
           {shown.length ? (
             <ul className="ws-rows ws-finding-list">
               {shown.map(one => (
-                <FindingRow key={keyOf(one)} finding={one} selected={current === one}
+                <FindingRow key={keyOf(one)} finding={one} due={dueOf(value, one, now)} selected={current === one}
                   onSelect={() => setSelected(now => (now === keyOf(one) ? null : keyOf(one)))} />
               ))}
             </ul>
           ) : <p className="ws-text ws-muted">{value.tracked.length || !scope ? 'No finding matches these filters.' : scope.none}</p>}
         </section>
         {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
-        {current ? <Detail key={keyOf(current)} finding={current} send={send} onDecided={reload} onBack={back} /> : null}
+        {current ? <Detail key={keyOf(current)} finding={current} standing={value} send={send} onDecided={reload} onBack={back} /> : null}
       </div>
     </div>
   );

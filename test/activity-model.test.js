@@ -12,6 +12,7 @@ const {
   MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
   activityPath, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
+const { addressFilters } = require('../apps/web/src/features/code-security/findings-address.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
 const SCAN = '0a1b2c3d-0000-4000-8000-000000000002';
@@ -20,7 +21,7 @@ let serial = 0;
 const nextId = () => `0a1b2c3d-0000-4000-8000-${String((serial += 1)).padStart(12, '0')}`;
 const event = (overrides = {}) => ({
   at: '2026-12-17T09:30:00Z', stage: 'triage', decision: 'record', reason: 'accepted_risk', actor: 'you',
-  assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, ...overrides
+  assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, findingId: null, ...overrides
 });
 const CURSOR = `1766256000123456_${ASSET}`;
 
@@ -33,6 +34,9 @@ const CURSOR = `1766256000123456_${ASSET}`;
   assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false, nextCursor: null }, 'an empty workspace reads empty');
   assert.equal(readActivity({ events: [event()], truncated: true, nextCursor: CURSOR }).nextCursor, CURSOR, 'where the older page starts');
   assert.equal(readActivity({ events: [event({ stage: 'scan', scanStage: 'reading' })], truncated: false }).events[0].scanStage, 'reading');
+  assert.equal(readActivity({ events: [event({ stage: 'triage', findingId: 'f-sql_orders' })], truncated: false }).events[0].findingId, 'f-sql_orders',
+    'the finding a triage decision was about');
+  assert.equal(readActivity({ events: [event({ stage: 'triage' })], truncated: false }).events[0].findingId, null, 'an earlier triage row names none');
   assert.equal(readActivity({ events: [event({ assetId: null, fullName: null })], truncated: true }).events[0].fullName, null,
     'an event without an asset names no repository');
 }
@@ -54,6 +58,10 @@ for (const [why, body] of [
   ['no id', { events: [event({ eventId: undefined })], truncated: false }],
   ['an id that is not a uuid', { events: [event({ eventId: 'e1' })], truncated: false }],
   ['a scan stage that is not a code', { events: [event({ scanStage: 'Reading!' })], truncated: false }],
+  ['no finding id said', { events: [event({ findingId: undefined })], truncated: false }],
+  ['a finding id migration 045 refuses', { events: [event({ stage: 'triage', findingId: 'f sql' })], truncated: false }],
+  ['an empty finding id', { events: [event({ stage: 'triage', findingId: '' })], truncated: false }],
+  ['a finding id too long', { events: [event({ stage: 'triage', findingId: 'f'.repeat(129) })], truncated: false }],
   ['a cursor the plane would not write', { events: [], truncated: true, nextCursor: 'yesterday' }]
 ]) {
   assert.equal(readActivity(body), null, `refused: ${why}`);
@@ -108,7 +116,13 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
   assert.equal(meaningOf(event({ stage: 'connect', decision: 'deny', reason: 'some_new_reason' })), 'Refused, so nothing it asked for was done.');
   assert.equal(meaningOf(event({ stage: 'select', decision: 'allow', reason: 'granted' })), null, 'a reason that says it all gets nothing more');
   assert.deepEqual(eventLink(event({ stage: 'scan', scanId: SCAN })), { to: `/workspace/security/code?asset=${ASSET}&scan=${SCAN}`, text: 'Open the scan' });
-  assert.deepEqual(eventLink(event({ stage: 'triage' })), { to: `/workspace/findings?repo=${ASSET}&status=all`, text: 'Open its findings' });
+  assert.deepEqual(eventLink(event({ stage: 'triage' })), { to: `/workspace/findings?repo=${ASSET}&status=all`, text: 'Open its findings' },
+    'a triage row that names no finding leads to its repository\'s decisions, never to a finding');
+  /* A triage decision that names its finding opens that finding, by the address the findings page reads, whatever its status. */
+  const decided = eventLink(event({ stage: 'triage', findingId: 'f-md5-token' }));
+  assert.deepEqual(decided, { to: `/workspace/findings?status=all&repo=${ASSET}&finding=${ASSET}%2Ff-md5-token`, text: 'Open the finding' });
+  assert.equal(addressFilters(decided.to.slice(decided.to.indexOf('?'))).finding, `${ASSET}/f-md5-token`, 'the findings page opens it');
+  assert.equal(eventLink(event({ stage: 'triage', findingId: 'f-1', assetId: null, fullName: null })), null, 'no repository, no address for the finding');
   assert.equal(eventLink(event({ stage: 'select', reason: 'granted' })).to, `/workspace/security/code?asset=${ASSET}`);
   assert.deepEqual(eventLink(event({ stage: 'verify', assetId: null, fullName: null })), { to: '/workspace/management/integrations', text: 'Open Integrations' });
   assert.equal(eventLink(event({ stage: 'some_new_stage', assetId: null, fullName: null })), null, 'nowhere to lead, no link');

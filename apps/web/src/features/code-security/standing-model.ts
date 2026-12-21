@@ -84,11 +84,18 @@ export interface ScanRecord {
   readonly engineVersion: string; readonly ruleset: string; readonly rulesetDigest: string | null; readonly attempts: number;
   readonly maxAttempts: number; readonly requestedAt: string; readonly startedAt: string | null; readonly finishedAt: string | null;
   readonly findingCount: number | null; readonly failedStage: ScanStage | null;
+  /* For a running scan whose last attempt stopped answering with attempts left: when it may be tried again. Else null. */
+  readonly retryAt: string | null;
 }
-/* What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were. */
+/* Days to act on an open finding, by severity: a repository's own (its policy file), each a whole number from 1 to 365. */
+export type Sla = Readonly<Record<Severity, number>>;
+/*
+ * What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were;
+ * sla is null when the repository set no days, or the scan was published before they were kept.
+ */
 export interface CoverageSummary {
   readonly complete: boolean; readonly limits: readonly string[]; readonly eligible: number; readonly read: number;
-  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number;
+  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number; readonly sla: Sla | null;
 }
 export interface SucceededScan extends ScanRecord { readonly coverage: CoverageSummary }
 /* An asset in scope: selected now or scanned before, with its latest scan whatever its end, and its latest that succeeded. */
@@ -181,24 +188,40 @@ function readResolved(one: unknown): Resolved | null {
 
 const textOrNullOk = (value: unknown): value is string | null => value === null || isText(value);
 const countOrNull = (value: unknown): value is number | null => value === null || isCount(value);
+/* The plane's UTC instant: "2026-12-20T09:45:30Z" matches; "2026-12-20 09:45" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-20T09%3A45%3A30Z%0A2026-12-20%2009%3A45 */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const instantOrNull = (value: unknown): value is string | null => value === null || (typeof value === 'string' && INSTANT.test(value));
+const SLA_MAX_DAYS = 365;
+const isSlaDays = (value: unknown): value is number => isCount(value) && value >= 1 && value <= SLA_MAX_DAYS;
 
 function readScanRecord(one: unknown): ScanRecord | null {
   if (!isRecord(one) || !isText(one.scanId) || !oneOf(SCAN_STATES, one.state) || !isText(one.reason) || !isText(one.commit)) return null;
-  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage } = one;
+  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt } = one;
   if (!isText(engine) || !isText(engineVersion) || !isText(ruleset) || !textOrNullOk(rulesetDigest) || !isCount(attempts) || !isCount(maxAttempts)) return null;
   if (!isText(requestedAt) || !textOrNullOk(startedAt) || !textOrNullOk(finishedAt) || !countOrNull(findingCount)) return null;
-  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage))) return null;
+  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage)) || !instantOrNull(retryAt)) return null;
   return {
     scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts,
-    requestedAt, startedAt, finishedAt, findingCount, failedStage
+    requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt
   };
+}
+
+/* A repository's days, null when it set none, or undefined when they are not what the plane writes, which refuses the answer. */
+function readSla(one: unknown): Sla | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { critical, serious, warning } = one;
+  return isSlaDays(critical) && isSlaDays(serious) && isSlaDays(warning) ? { critical, serious, warning } : undefined;
 }
 
 function readCoverageSummary(one: unknown): CoverageSummary | null {
   if (!isRecord(one) || typeof one.complete !== 'boolean' || !Array.isArray(one.limits) || !one.limits.every(isText)) return null;
   const { eligible, read, unsupported, oversize, unreadable } = one;
   if (!isCount(eligible) || !isCount(read) || !countOrNull(unsupported) || !isCount(oversize) || !isCount(unreadable)) return null;
-  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable };
+  const sla = readSla(one.sla);
+  if (sla === undefined) return null;
+  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable, sla };
 }
 
 function readAssessment(one: unknown): AssetAssessment | null {
@@ -568,6 +591,54 @@ export interface SplitPart { readonly severity: Severity; readonly count: number
 export function severitySplit(summary: Summary): readonly SplitPart[] | null {
   if (summary.open === 0) return null;
   return SEVERITIES.map(severity => ({ severity, count: summary.openBySeverity[severity] })).filter(part => part.count > 0);
+}
+
+/* ---- Days to act ------------------------------------------------------------------ */
+
+/*
+ * Kepler's days (DEFAULT_SLA, apps/api/src/modules/kepler/domain/code-audit-policy.ts), which apply to a repository whose
+ * result names none. The page may not import the server, so test/standing-model.test.js pins the two equal.
+ */
+export const DEFAULT_SLA: Sla = Object.freeze({ critical: 7, serious: 30, warning: 90 });
+export type ClockSource = 'repository' | 'default';
+export interface Clock { readonly sla: Sla; readonly source: ClockSource }
+
+/* The days a repository's open findings run on, from its latest result; null when the answer holds no result of it, so they are not known. */
+export function clockOf(standing: Standing, assetId: string): Clock | null {
+  const sla = standing.assets.find(one => one.assetId === assetId)?.latestSucceeded?.coverage.sla;
+  if (sla === undefined) return null;
+  return sla ? { sla, source: 'repository' } : { sla: DEFAULT_SLA, source: 'default' };
+}
+
+export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number; readonly source: ClockSource }
+/* When an open finding is due: when it was first seen, plus its severity's days. Null when it is not open, or its days or first sighting are not known. */
+export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | null {
+  const clock = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId) : null;
+  const seen = Date.parse(finding.firstSeen);
+  if (!clock || !Number.isFinite(seen)) return null;
+  const days = clock.sla[finding.severity];
+  const due = seen + days * DAY_MS;
+  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days, source: clock.source };
+}
+
+/* Open findings past their day, those whose day is not known (never counted as on time), and whose days they ran on. */
+export interface Overdue { readonly overdue: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
+export function overdueOf(standing: Standing, now: Date): Overdue {
+  const dues = standing.tracked.filter(one => statusOf(one) === 'open').map(one => dueOf(standing, one, now));
+  const known = dues.filter((one): one is Due => one !== null);
+  const sources = (['repository', 'default'] as const).filter(source => known.some(one => one.source === source));
+  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length, sources };
+}
+
+const daysText = (sla: Sla): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
+/* Whose days a due date is on: the repository's audit policy file, or the defaults, with the days. */
+export function clockText(clock: Clock): string {
+  return clock.source === 'repository' ? `the repository's audit policy file: ${daysText(clock.sla)} days` : `the default days: ${daysText(clock.sla)}`;
+}
+/* Whose days an overdue count is on, said with it. */
+export function clocksText(sources: readonly ClockSource[]): string {
+  if (sources.length > 1) return "on each repository's audit policy file, or the default days where it has none";
+  return sources[0] === 'repository' ? "on the repositories' audit policy files" : `on the default days (${daysText(DEFAULT_SLA)})`;
 }
 
 /* ---- Decisions ------------------------------------------------------------------- */

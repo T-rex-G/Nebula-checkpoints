@@ -196,11 +196,13 @@ const DETAILS = {
 const record = one => ({
   scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
   rulesetDigest: RULESET, attempts: one.attempts ?? 1, maxAttempts: one.maxAttempts ?? 3, requestedAt: one.requestedAt,
-  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage
+  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage, retryAt: one.retryAt
 });
-const brief = c => ({
+/* The days payments-api's audit policy file sets; every other repository sets none, so the defaults apply to it. */
+const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60 } };
+const brief = (c, assetId) => ({
   complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
-  unreadable: c.unreadable
+  unreadable: c.unreadable, sla: SLA[assetId] ?? null
 });
 function assessed(repo) {
   const scans = SCANS[repo.assetId] ?? [];
@@ -208,7 +210,7 @@ function assessed(repo) {
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected,
     latestScan: scans[0] ? record(scans[0]) : null,
-    latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage) } : null
+    latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
 
@@ -228,15 +230,15 @@ const at = minutes => new Date(Date.UTC(2026, 11, 20, 9, 45) - minutes * 60000).
 /* An audit record; its id from its minute, so each is its own and the same on every read. A scan's own step says where the scan was. */
 const SCAN_STAGE_OF = { tree_listed: 'listing', published: 'publishing', source_unavailable: 'reading', attempt_started: 'claimed', lease_lapsed: 'analysing',
   attempts_spent: 'analysing', cancelled: 'reading' };
-const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null) => ({
+const event = (minutes, stage, decision, reason, actor, repo = null, scanId = null, findingId = null) => ({
   at: at(minutes), stage, decision, reason, actor, assetId: repo ? repo.assetId : null, fullName: repo ? repo.fullName : null, scanId,
-  eventId: `e0a1b2c3-0000-4000-8000-${String(minutes).padStart(12, '0')}`, scanStage: stage === 'scan' ? SCAN_STAGE_OF[reason] ?? null : null
+  eventId: `e0a1b2c3-0000-4000-8000-${String(minutes).padStart(12, '0')}`, scanStage: stage === 'scan' ? SCAN_STAGE_OF[reason] ?? null : null, findingId
 });
 const [payments, website, mobile, infra] = REPOSITORIES;
 const ACTIVITY = {
   events: [
     event(1, 'scan', 'record', 'attempts_spent', 'service', website, scan(22)),
-    event(2, 'triage', 'record', 'false_positive', 'you', payments),
+    event(2, 'triage', 'record', 'false_positive', 'you', payments, null, 'f-md5-token'),
     event(3, 'scan', 'record', 'lease_lapsed', 'service', infra, scan(41)),
     event(4, 'scan', 'record', 'published', 'service', payments, scan(11)),
     event(5, 'scan', 'record', 'tree_listed', 'service', payments, scan(11)),

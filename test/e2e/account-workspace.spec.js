@@ -603,6 +603,19 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(coverage).toContainText('Not current: a newer scan did not finish with a result.');
   await expect(coverage).toContainText('Dependency advisories, at the latest result of 2 repositories: checked in full for 0, in part for 1, not checked for 1.');
   await expect(coverage.getByText('No result yet').filter({ visible: true })).toHaveCount(2);
+  /* infra's latest scan stopped answering with attempts left: when it may be tried again, from the findings answer. */
+  await expect(coverage.getByText(/^Waiting to try again, from /).filter({ visible: true })).toHaveCount(1);
+  /* Each open finding's day: first seen plus its severity's days, payments-api's from its audit policy file, the rest the defaults. */
+  const standing = page.getByRole('region', { name: 'Where things stand' });
+  await expect(standing).toContainText('Past due');
+  await expect(standing).toContainText("on each repository's audit policy file, or the default days where it has none");
+  await expect(page.locator('[data-finding$="/f-sql-orders"] time[datetime="2026-12-23T09:41:12.000Z"]')).toHaveCount(1);
+  await expect(page.locator('[data-finding$="/f-key-website"] time[datetime="2027-01-19T09:24:31.000Z"]')).toHaveCount(1);
+  await expect(page.locator('[data-finding$="/f-install-script"]')).toContainText('Overdue since');
+  await page.locator('[data-finding$="/f-install-script"]').click();
+  const detail = page.locator('#wsFindingDetail');
+  await expect(detail).toContainText('Overdue since');
+  await expect(detail).toContainText("2 days from first seen, on the repository's audit policy file: critical 3, serious 2, warning 60 days");
   await noGraveViolation(page);
   await page.goto('/workspace/reports');
   const report = page.getByRole('region', { name: 'What the report covers' });
@@ -655,6 +668,7 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   const lapsed = infra.locator('.ws-scan-entry').first();
   await expect(lapsed.locator('details')).toHaveAttribute('open', '');
   await expect(lapsed).toContainText('The last attempt stopped answering while analysing the code.');
+  await expect(lapsed).toContainText('Waiting to try again, from ');
   /* Waiting to try again, nothing is in progress: the stage its last attempt reached is where it stopped (0d365cf0). */
   await expect(lapsed.locator('[data-state="current"]')).toHaveCount(0);
   await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Code analysed');
@@ -869,6 +883,11 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await card.getByRole('button', { name: 'Every scan' }).click();
   await expect(items).toHaveCount(PAGE);
   await expect(card.getByRole('heading', { name: 'Recorded activity' })).toBeFocused();
+  /* A decision that names its finding leads to that finding, opened, whatever its status. */
+  const toFinding = card.getByRole('link', { name: /^Open the finding: Finding decision, marked a false positive, octo-owner\/payments-api$/ });
+  await expect(toFinding).toHaveAttribute('href', /\/workspace\/findings\?status=all&repo=5a1b2c3d-0000-4000-8000-000000000001&finding=5a1b2c3d-0000-4000-8000-000000000001%2Ff-md5-token$/);
+  await toFinding.click();
+  await expect(page.getByRole('heading', { name: 'Weak hash used for a token' })).toBeVisible();
 });
 
 test('neural relates the workspace\'s records, and the list is a way through them by keyboard alone', async ({ page }, info) => {

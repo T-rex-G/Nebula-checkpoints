@@ -14,12 +14,12 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import type { Repository } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, StatusChip, StatusMark, When, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
-  SCANS_PATH, attemptText, cancelPath, earlierAttemptText, isActive, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
+  SCANS_PATH, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
@@ -100,8 +100,8 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           <span className="ws-sr">, show its stages and times</span>
         </summary>
         <div className="ws-scan-body">
-          <p className="ws-text">{scanSentence(scan)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
-          {retry ? <Callout tone="info"><p className="ws-text">{retry}{scan.retryAt ? <> Next try from <When at={scan.retryAt} />.</> : null}</p></Callout> : null}
+          <p className="ws-text">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
+          {retry ? <Callout tone={lapseOf(scan) === 'spent' ? 'serious' : 'info'}><p className="ws-text">{retry}</p></Callout> : null}
           {earlier ? <p className="ws-text ws-muted">{earlier}</p> : null}
           <StageTimeline scan={scan} />
           <dl className="ws-facts ws-scan-times">

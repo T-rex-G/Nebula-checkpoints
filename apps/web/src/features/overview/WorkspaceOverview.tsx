@@ -16,7 +16,7 @@ import type { WorkspaceContract } from '../../../../../packages/contracts/src/wo
 import { capabilityOf } from '../../account/workspace-routes.ts';
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
-import { Failed, Meter, Reading, Stat, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Failed, Meter, Reading, Stat, StatusMark, When, formatInstant, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, meterOf, severityLabel, shortCommit } from '../code-security/scan-model.ts';
 import { assetCoverageWord, assetStatusLook, findingsPath, readCurrentStanding, staleLine } from '../code-security/standing-model.ts';
@@ -24,7 +24,7 @@ import type { Standing } from '../code-security/standing-model.ts';
 import type { ScanState } from '../code-security/scan-model.ts';
 import { Posture, SeverityMark } from '../code-security/FindingsPage.tsx';
 import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
-import { scanLook, stateLabel } from '../code-security/scan-model.ts';
+import { lapseOf, scanLook, scanSentence, stateLabel } from '../code-security/scan-model.ts';
 import { ACTIVITY_PATH, actorLabel, decisionLabel, decisionLook, readActivity, reasonLabel, stageLabel, withKeys } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
 import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows } from './workspace-overview.ts';
@@ -193,7 +193,7 @@ function RecentScans({ scans, link }: { readonly scans: readonly RecentScan[]; r
               <span className="ws-feed-main">
                 <span className="ws-feed-line"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark><RepoName name={fullName} /></span>
                 <span className="ws-row-meta"><span className="ws-mono">{shortCommit(scan.commit)}</span> · {findingsWord(scan)}
-                  {scan.attempts > 1 ? ` · attempt ${scan.attempts} of ${scan.maxAttempts}` : ''}</span>
+                  {scan.attempts > 1 ? ` · attempt ${scan.attempts} of ${scan.maxAttempts}` : ''}{lapseOf(scan) ? ` · ${scanSentence(scan, formatInstant)}` : ''}</span>
               </span>
               <span className="ws-feed-when"><When at={scan.requestedAt} /></span>
             </li>

@@ -277,7 +277,19 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(attemptText(scan({ attempts: null, maxAttempts: null })), null, 'nothing said when the service says nothing');
   assert.equal(retryText(running()), null, 'a running scan answering is not waiting to retry');
   assert.equal(retryText(running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing' })),
-    'The last attempt stopped answering while analysing the code. It will be tried again if attempts remain.');
+    'The last attempt stopped answering while analysing the code. It will be tried again.');
+  /* The scans answer gives a lapsed scan's time even with no attempt left: it is spent and will end, never waiting. */
+  const spentLapse = running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing', attempts: 3 });
+  assert.equal(retryText(spentLapse),
+    'The last attempt stopped answering while analysing the code, and it was the last of 3. No attempt is left, so the scan will end with no result.');
+  assert.equal(model.lapseOf(spentLapse), 'spent');
+  assert.equal(model.scanSentence(spentLapse, at => at), 'No attempt is left, so the scan will end with no result.');
+  assert.ok(!/wait/i.test(model.scanSentence(spentLapse, at => at)), 'a spent scan is never said to be waiting');
+  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: 2 })), 'waiting', 'an attempt left: waiting');
+  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: null, maxAttempts: null })), 'waiting', 'the time given, attempts not said');
+  assert.equal(model.lapseOf(running()), null, 'no time given: not lapsed, whatever the attempts');
+  assert.equal(model.lapseOf(running({ attempts: 3 })), null, 'the last attempt still answering is scanning');
+  assert.equal(model.lapseOf(scan({ retryAt: '2026-12-15T09:03:00Z' })), null, 'only a running scan waits');
   const failed = over => scan({ state: 'failed', reason: 'attempts_spent', attempts: 3, failedStage: 'analysing', ...over });
   assert.equal(stoppedText(failed()), 'It stopped while analysing the code.');
   assert.equal(stoppedText(scan({ state: 'cancelled', reason: 'cancelled', startedAt: null, attempts: 0, failedStage: 'queued' })), 'It never started running.');
@@ -319,9 +331,9 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress, and the sentence says it waits. */
   const waiting = scan({ state: 'running', finishedAt: null, stage: 'analysing', failedStage: 'analysing', retryAt: '2026-12-15T09:03:00.000Z' });
   assert.equal(states(waiting), 'queued:done claimed:done listing:done reading:done analysing:stopped scanning:next publishing:next finished:next');
-  assert.equal(model.scanSentence(waiting), 'Waiting to try again.');
-  assert.equal(model.scanSentence(going), 'Scanning the repository at this commit.', 'a running scan is not said to be reading when it analyses');
-  assert.equal(model.scanSentence(scan()), model.stateSentence('succeeded'));
+  assert.equal(model.scanSentence(waiting, at => `[${at}]`), 'Waiting to try again, from [2026-12-15T09:03:00.000Z].', 'with when it may, as the page writes times');
+  assert.equal(model.scanSentence(going, at => at), 'Scanning the repository at this commit.', 'a running scan is not said to be reading when it analyses');
+  assert.equal(model.scanSentence(scan(), at => at), model.stateSentence('succeeded'));
   assert.equal(states(scan({ state: 'queued', startedAt: null, listedAt: null, finishedAt: null, stage: 'queued' })),
     'queued:current claimed:next listing:next reading:next analysing:next scanning:next publishing:next finished:next');
   assert.equal(states(scan({ state: 'running', stage: null, finishedAt: null })).split(' ')[1], 'claimed:current', 'a service that does not say the stage: claimed, from when it started');

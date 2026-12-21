@@ -71,17 +71,22 @@ function connectsAssets(env) {
 
 /* What the worker is given: its name and NODE_ENV from the host's environment, the broker's loopback address and its secret's file. */
 function workerEnvironment(env, plane, secretFile, memoryBytes = null) {
+  /* The memory the whole host may use: the machine's, the operator's NV_SCAN_MEMORY_BYTES, or the smaller of the two. */
+  const operator = Number(env.NV_SCAN_MEMORY_BYTES);
+  const known = [memoryBytes, Number.isSafeInteger(operator) && operator > 0 ? operator : null].filter(Boolean);
   return {
     ...pick(env, name => name === 'NV_SCAN_WORKER_NAME' || name === 'NODE_ENV'), NV_SCAN_BROKER_URL: plane, NV_SCAN_WORKER_SECRET_FILE: secretFile,
-    /* The memory the whole host may use, when the machine says: the worker sizes how far a scan may trace by it. */
-    ...(memoryBytes && { NV_SCAN_MEMORY_BYTES: String(memoryBytes) })
+    /* The worker sizes how far a scan may trace by it. */
+    ...(known.length && { NV_SCAN_MEMORY_BYTES: String(Math.min(...known)) })
   };
 }
 
 /*
  * The memory limit of the cgroup this host runs in, in bytes, or null when there is none (cgroup v2's "max", v1's
- * near-2^63 default, or no cgroup file at all). v2 is read at /sys/fs/cgroup/memory.max; v1 at the memory controller's
- * path from /proc/self/cgroup, then at the controller's root.
+ * near-2^63 default, or no cgroup file at all). v2 is read at the host's own cgroup, named on the "0::" line of
+ * /proc/self/cgroup, and at each cgroup above it up to /sys/fs/cgroup: the smallest limit binds (a systemd unit's
+ * MemoryMax, a container sharing the host's cgroup namespace). v1 is read at the memory controller's path, then at the
+ * controller's root.
  */
 const UNLIMITED_BYTES = 2 ** 60;
 function memoryLimitBytes(read = file => fs.readFileSync(file, 'utf8')) {
@@ -90,10 +95,17 @@ function memoryLimitBytes(read = file => fs.readFileSync(file, 'utf8')) {
     return Number.isSafeInteger(value) && value > 0 && value < UNLIMITED_BYTES ? value : null;
   };
   const attempt = file => { try { return read(file); } catch { return null; } };
-  const v2 = attempt('/sys/fs/cgroup/memory.max');
-  if (v2 !== null) return bytes(v2);
   const own = attempt('/proc/self/cgroup') || '';
-  /* A v1 line names its controllers then its path: "7:memory:/nv-a" matches; "0::/" (v2) does not. https://regex101.com/r/placeholder */
+  const unified = own.split('\n').find(entry => entry.startsWith('0::'));
+  const nested = unified && unified.slice(3).trim().startsWith('/') && !unified.includes('/..') ? unified.slice(3).trim() : '/';
+  const levels = [];
+  for (let at = nested; ; at = at.slice(0, at.lastIndexOf('/')) || '/') { levels.push(at); if (at === '/') break; }
+  const v2 = levels.map(at => attempt(`/sys/fs/cgroup${at === '/' ? '' : at}/memory.max`)).filter(text => text !== null);
+  if (v2.length) {
+    const limits = v2.map(bytes).filter(Boolean);
+    return limits.length ? Math.min(...limits) : null;
+  }
+  /* A v1 line names its controllers then its path: "7:memory:/nv-a" matches; "0::/" (v2) does not. */
   const line = own.split('\n').find(entry => /^\d+:([^:]*,)?memory(,[^:]*)?:/.test(entry));
   const where = line ? line.slice(line.lastIndexOf(':') + 1) : '';
   const v1 = attempt(`/sys/fs/cgroup/memory${where === '/' ? '' : where}/memory.limit_in_bytes`) ?? attempt('/sys/fs/cgroup/memory/memory.limit_in_bytes');
@@ -230,7 +242,7 @@ async function main(env = process.env) {
   await listening(Number(port), serverProcess, 'the server');
 
   if (assets) {
-    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, memoryLimitBytes()));
+    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, memoryLimitBytes() ?? os.totalmem()));
     watch('worker', workerProcess);
   }
   log('host-ready', { port: Number(port), plane: planePort, assets });

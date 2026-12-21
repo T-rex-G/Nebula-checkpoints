@@ -87,11 +87,14 @@ export interface ScanRecord {
   /* For a running scan whose last attempt stopped answering with attempts left: when it may be tried again. Else null. */
   readonly retryAt: string | null;
 }
-/* Days to act on an open finding, by severity: a repository's own (its policy file), each a whole number from 1 to 365. */
-export type Sla = Readonly<Record<Severity, number>>;
+/* Whose days a result's clock holds: the repository's audit policy file, or the defaults for a file that could not be read or none at all. */
+export const CLOCK_SOURCES = Object.freeze(['repository', 'invalid', 'default'] as const);
+export type ClockSource = (typeof CLOCK_SOURCES)[number];
+/* Days to act on an open finding, by severity, each a whole number from 1 to 365, and whose they are. */
+export interface Sla extends Readonly<Record<Severity, number>> { readonly source: ClockSource }
 /*
  * What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were;
- * sla is null when the repository set no days, or the scan was published before they were kept.
+ * sla is null when the scan was published before days were kept, or did not read the repository's audit policy file.
  */
 export interface CoverageSummary {
   readonly complete: boolean; readonly limits: readonly string[]; readonly eligible: number; readonly read: number;
@@ -207,12 +210,12 @@ function readScanRecord(one: unknown): ScanRecord | null {
   };
 }
 
-/* A repository's days, null when it set none, or undefined when they are not what the plane writes, which refuses the answer. */
+/* A result's days and whose, null when it names none, or undefined when they are not what the plane writes, which refuses the answer. */
 function readSla(one: unknown): Sla | null | undefined {
   if (one === null) return null;
-  if (!isRecord(one)) return undefined;
-  const { critical, serious, warning } = one;
-  return isSlaDays(critical) && isSlaDays(serious) && isSlaDays(warning) ? { critical, serious, warning } : undefined;
+  if (!isRecord(one) || !oneOf(CLOCK_SOURCES, one.source)) return undefined;
+  const { critical, serious, warning, source } = one;
+  return isSlaDays(critical) && isSlaDays(serious) && isSlaDays(warning) ? { critical, serious, warning, source } : undefined;
 }
 
 function readCoverageSummary(one: unknown): CoverageSummary | null {
@@ -612,11 +615,11 @@ export function severitySplit(summary: Summary): readonly SplitPart[] | null {
  * Kepler's days (DEFAULT_SLA, apps/api/src/modules/kepler/domain/code-audit-policy.ts), which apply to a repository whose
  * result names none. The page may not import the server, so test/standing-model.test.js pins the two equal.
  */
-export const DEFAULT_SLA: Sla = Object.freeze({ critical: 7, serious: 30, warning: 90 });
+export const DEFAULT_SLA: Readonly<Record<Severity, number>> = Object.freeze({ critical: 7, serious: 30, warning: 90 });
 /*
- * The days a repository's open findings run on, from its latest result: its own, or null where the result names none --
- * the repository set none (the defaults apply) or the result was published before days were kept, which the answer does
- * not tell apart, so its days are not known. Null when the answer holds no result of it.
+ * The days a repository's open findings run on, from its latest result, and whose; null where the result names none --
+ * it was published before days were kept, or did not read the repository's audit policy file -- so its days are not
+ * known. Null when the answer holds no result of it.
  */
 export interface Clock { readonly sla: Sla | null }
 export function clockOf(standing: Standing, assetId: string): Clock | null {
@@ -624,30 +627,41 @@ export function clockOf(standing: Standing, assetId: string): Clock | null {
   return sla === undefined ? null : { sla };
 }
 
-export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number }
+export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number; readonly source: ClockSource }
 /* When an open finding is due: when it was first seen, plus its severity's days. Null when it is not open, or its days or first sighting are not known. */
 export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | null {
-  const days = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId)?.sla?.[finding.severity] : undefined;
+  const sla = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId)?.sla : null;
   const seen = Date.parse(finding.firstSeen);
-  if (days === undefined || !Number.isFinite(seen)) return null;
+  if (!sla || !Number.isFinite(seen)) return null;
+  const days = sla[finding.severity];
   const due = seen + days * DAY_MS;
-  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days };
+  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days, source: sla.source };
 }
 
-/* Open findings past their day, and those whose day is not known (never counted as on time). */
-export interface Overdue { readonly overdue: number; readonly unknown: number }
+/* Open findings past their day, those whose day is not known (never counted as on time), and whose days they ran on. */
+export interface Overdue { readonly overdue: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
 export function overdueOf(standing: Standing, now: Date): Overdue {
   const dues = standing.tracked.filter(one => statusOf(one) === 'open').map(one => dueOf(standing, one, now));
   const known = dues.filter((one): one is Due => one !== null);
-  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length };
+  const sources = CLOCK_SOURCES.filter(source => known.some(one => one.source === source));
+  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length, sources };
 }
 
-const daysText = (sla: Sla): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
-/* Whose days a due date is on: the repository's audit policy file, with the days. */
-export const clockText = (sla: Sla): string => `the repository's audit policy file: ${daysText(sla)} days`;
+const daysText = (sla: Readonly<Record<Severity, number>>): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
+/* Whose days a due date is on: the repository's audit policy file, or the defaults, with the days. */
+export function clockText(sla: Sla): string {
+  if (sla.source === 'repository') return `the repository's audit policy file: ${daysText(sla)} days`;
+  return `the default days${sla.source === 'invalid' ? ', as its audit policy file could not be read' : ''}: ${daysText(sla)}`;
+}
+/* Whose days an overdue count is on, said with it. */
+export function clocksText(sources: readonly ClockSource[]): string {
+  const own = sources.includes('repository');
+  if (own && sources.length > 1) return "on each repository's audit policy file, or the default days where it sets none";
+  return own ? "on the repositories' audit policy files" : 'on the default days';
+}
 /* Why a repository's result gives no due date. */
-export const UNNAMED_DAYS = `Its latest result names no days: either the repository set none, and the default days apply (${daysText(DEFAULT_SLA)}), `
-  + 'or the result was published before days were kept.';
+export const UNNAMED_DAYS = "Its latest result names no days: it was published before days were kept, or did not read the repository's audit policy file. "
+  + `Where a repository sets none, the default days apply (${daysText(DEFAULT_SLA)}).`;
 
 /* ---- Decisions ------------------------------------------------------------------- */
 

@@ -1996,8 +1996,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
+    // The days the run applied, and whose: here the defaults, the repository having no audit policy file.
     let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
-        "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 60 } });
+        "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 7, "serious": 30, "warning": 90, "source": "default" } });
     let wrong =
         json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
             .to_string();
@@ -2098,7 +2099,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .ok_or("the scanned asset is assessed")?;
     assert_eq!(
         at(assessed, &["latestSucceeded", "coverage", "sla"]),
-        &json!({ "critical": 3, "serious": 14, "warning": 60 })
+        &json!({ "critical": 7, "serious": 30, "warning": 90, "source": "default" })
     );
     assert_eq!(at(assessed, &["latestScan", "retryAt"]), &json!(null));
     // The broker's own count beside the worker's claim: both files released,

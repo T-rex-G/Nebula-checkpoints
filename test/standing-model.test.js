@@ -268,8 +268,10 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     answer([], [], 1, false, [asset('x', { latestScan: { ...record(), retryAt: undefined } })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: 'soon' }) })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20 10:05' }) })]),
-    /* A repository's days: three whole numbers from 1 to 365, or null, and always said. */
+    /* A result's days: three whole numbers from 1 to 365 and whose they are, or null, and always said. */
     answer([], [], 1, false, [asset('x', done(0, { sla: undefined }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30, warning: 90, source: 'base' } }))]),
     answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 0, serious: 30, warning: 90 } }))]),
     answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 366, warning: 90 } }))]),
     answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30 } }))]),
@@ -283,36 +285,46 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.equal(scanModel.lapseOf(record({ state: 'running', attempts: 3, retryAt: null })), null);
 
   /*
-   * ---- Days to act: from first seen, on the repository's own days, never a day not known ----
-   * A result that names no days is a repository that set none (Kepler's defaults apply) or a result published before
-   * days were kept (scan-worker.ts repositorySla); the answer does not say which, so its days are not known.
+   * ---- Days to act: from first seen, on the days the result names and whose, never a day not known ----
+   * A result names the days its run applied: the repository's own, or the defaults (scan-worker.ts repositorySla). One
+   * that names none was published before days were kept, or did not read the policy file: its days are not known.
    */
   assert.deepEqual(model.DEFAULT_SLA, kepler.DEFAULT_SLA, "the page's default days are Kepler's");
-  const own = { critical: 2, serious: 10, warning: 40 };
+  const own = { critical: 2, serious: 10, warning: 40, source: 'repository' };
+  const defaults = { critical: 7, serious: 30, warning: 90, source: 'default' };
   const seen = '2026-12-10T00:00:00Z';
   const slaStanding = model.readStanding(answer([
     finding({ findingId: 'f-own', assetId: 'asset-own', severity: 'critical', firstSeen: seen }),
     finding({ findingId: 'f-own-late', assetId: 'asset-own', severity: 'warning', firstSeen: seen }),
     finding({ findingId: 'f-default', assetId: 'asset-default', severity: 'serious', firstSeen: seen }),
+    finding({ findingId: 'f-defaults', assetId: 'asset-defaults', severity: 'critical', firstSeen: seen }),
     finding({ findingId: 'f-unknown', assetId: 'asset-elsewhere', severity: 'critical', firstSeen: seen }),
     finding({ findingId: 'f-accepted', assetId: 'asset-own', severity: 'critical', firstSeen: seen,
       disposition: { state: 'accepted_risk', reason: 'Tracked elsewhere.', expiresAt: null, decidedAt: seen, lapsed: false } })
-  ], [], 2, false, [asset('own', done(5, { sla: own })), asset('default', done(1))]));
+  ], [], 3, false, [asset('own', done(5, { sla: own })), asset('default', done(1)), asset('defaults', done(1, { sla: defaults }))]));
   assert.ok(slaStanding, 'an answer with a repository\'s days and one with none is read');
   const at = id => slaStanding.tracked.find(one => one.findingId === id);
   assert.deepEqual(model.clockOf(slaStanding, 'asset-own'), { sla: own });
   assert.deepEqual(model.clockOf(slaStanding, 'asset-default'), { sla: null }, 'no days named: which apply is not known');
   assert.equal(model.clockOf(slaStanding, 'asset-elsewhere'), null, 'no result of the repository here: its days are not known');
-  assert.deepEqual(model.dueOf(slaStanding, at('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, days: 2 });
-  assert.deepEqual(model.dueOf(slaStanding, at('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, days: 40 });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, days: 2, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, days: 40, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-defaults'), NOW), { dueAt: '2026-12-17T00:00:00.000Z', overdue: true, days: 7, source: 'default' },
+    'a result that names the defaults is due on them');
   assert.equal(model.dueOf(slaStanding, at('f-default'), NOW), null, 'no days named: not due on the defaults, which may not be its days');
   assert.equal(model.dueOf(slaStanding, at('f-unknown'), NOW), null, 'a day not known is not made up');
   assert.equal(model.dueOf(slaStanding, at('f-accepted'), NOW), null, 'only an open finding is due');
   assert.equal(model.dueOf(slaStanding, at('f-own-late'), new Date('2027-01-19T00:00:00Z')).overdue, false, 'due on the day is not yet overdue');
-  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 1, unknown: 2 }, 'a day not known is not counted on time');
+  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 2, unknown: 2, sources: ['repository', 'default'] }, 'a day not known is not counted on time');
   assert.equal(model.clockText(own), "the repository's audit policy file: critical 2, serious 10, warning 40 days");
-  assert.equal(model.UNNAMED_DAYS, 'Its latest result names no days: either the repository set none, and the default days apply '
-    + '(critical 7, serious 30, warning 90), or the result was published before days were kept.');
+  assert.equal(model.clockText(defaults), 'the default days: critical 7, serious 30, warning 90');
+  assert.equal(model.clockText({ ...defaults, source: 'invalid' }), 'the default days, as its audit policy file could not be read: critical 7, serious 30, warning 90');
+  assert.equal(model.clocksText(['repository']), "on the repositories' audit policy files");
+  assert.equal(model.clocksText(['default']), 'on the default days');
+  assert.equal(model.clocksText(['invalid']), 'on the default days');
+  assert.equal(model.clocksText(['repository', 'default']), "on each repository's audit policy file, or the default days where it sets none");
+  assert.equal(model.UNNAMED_DAYS, "Its latest result names no days: it was published before days were kept, or did not read the repository's audit "
+    + 'policy file. Where a repository sets none, the default days apply (critical 7, serious 30, warning 90).');
 }
 
 

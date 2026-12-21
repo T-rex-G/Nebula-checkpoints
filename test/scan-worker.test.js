@@ -115,28 +115,35 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
   assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
   assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
-  /* No audit policy file: no clock of the repository's own is published, and the defaults apply. */
-  assert.equal(Object.hasOwn(published.coverage, 'sla'), false);
+  /* No audit policy file in the whole tree: the defaults apply, and the result says so. */
+  assert.deepEqual(published.coverage.sla, { critical: 7, serious: 30, warning: 90, source: 'default' });
   /* The repository's own clock (Kepler): its days by severity, an alias read as the severity it names. */
   const clocked = broker({ files: { ...FILES, [sha(9)]: { path: POLICY_PATH, text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
   assert.equal(await runOnce({ broker: clocked, worker: 'test-worker' }), 'published');
-  assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60 });
+  assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60, source: 'repository' });
   /* The policy file is counted in the class the engine selects it in: first, with the manifests. */
   const clockedClasses = clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.classes;
   assert.deepEqual(clockedClasses.manifests, { inTree: 2, released: 2 }, 'the audit policy file counts with the manifests');
   assert.deepEqual(clockedClasses.scripts_and_config, published.coverage.classes.scripts_and_config, 'and not with the scripts and config');
-  assert.deepEqual(repositorySla({ policy: { source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } } }), { sla: { critical: 1, serious: 365, warning: 90 } });
+  const tree = (paths = []) => ({ entries: paths.map((one, at) => ({ path: one, sha: sha(at), size: 1 })), released: new Set(), notFollowed: 0 });
+  const slaOf = (policy, observed = tree(['src/server.js']), truncated = false) => repositorySla({ policy }, observed, truncated);
+  assert.deepEqual(slaOf({ source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } }), { sla: { critical: 1, serious: 365, warning: 90, source: 'repository' } });
+  const defaults = { critical: 7, serious: 30, warning: 90 };
+  assert.deepEqual(slaOf({ source: 'invalid', sla: defaults }), { sla: { ...defaults, source: 'invalid' } }, 'a file that could not be read: the defaults, said so');
+  assert.deepEqual(slaOf({ source: 'default', sla: defaults }), { sla: { ...defaults, source: 'default' } }, 'a whole tree with no file: the defaults');
+  /* Whose days apply is not known where the tree was cut short, or holds a policy file the run did not read. */
+  assert.deepEqual(slaOf({ source: 'default', sla: defaults }, tree(['src/server.js']), true), {}, 'a tree cut short may hold the file');
+  assert.deepEqual(slaOf({ source: 'default', sla: defaults }, tree(['src/server.js', POLICY_PATH])), {}, 'a file in the tree not read is not "none"');
   for (const policy of [
-    { source: 'default', sla: { critical: 7, serious: 30, warning: 90 } },
-    { source: 'invalid', sla: { critical: 7, serious: 30, warning: 90 } },
+    { source: 'elsewhere', sla: { critical: 7, serious: 30, warning: 90 } },
     { source: 'repository', sla: { critical: 0, serious: 30, warning: 90 } },
     { source: 'repository', sla: { critical: 7, serious: 366, warning: 90 } },
     { source: 'repository', sla: { critical: 7.5, serious: 30, warning: 90 } },
     { source: 'repository', sla: { critical: 7, serious: 30 } },
     { source: 'repository' },
     null
-  ]) assert.deepEqual(repositorySla({ policy }), {}, JSON.stringify(policy));
-  assert.deepEqual(repositorySla(null), {});
+  ]) assert.deepEqual(slaOf(policy), {}, JSON.stringify(policy));
+  assert.deepEqual(repositorySla(null, tree(), false), {});
   /* Coverage by class, under the engine's own selection, named by its ruleset. */
   assert.deepEqual(published.coverage.policy, { name: 'uranus-selection', ruleset: RULESET_DIGEST });
   assert.deepEqual(published.coverage.classes.application_source, { inTree: 2, released: 1 }, 'two source files listed, one released as text');

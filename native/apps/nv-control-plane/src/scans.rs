@@ -1452,10 +1452,16 @@ const COVERAGE_KEYS: [&str; 13] = [
 ];
 
 /// An SLA clock: exactly the three severities, each a whole number of days
-/// from 1 to 365.
+/// from 1 to 365, and whose days they are: the repository's audit policy
+/// file, or the defaults for a file that could not be read or none at all
+/// (a worker from before the source was kept sends the file's days alone).
 fn sla_holds(sla: &Value) -> bool {
     sla.as_object().is_some_and(|days| {
-        days.len() == 3
+        let source = days.get("source");
+        days.len() == if source.is_some() { 4 } else { 3 }
+            && source.is_none_or(|source| {
+                matches!(source.as_str(), Some("repository" | "invalid" | "default"))
+            })
             && ["critical", "serious", "warning"]
                 .into_iter()
                 .all(|severity| {
@@ -2178,7 +2184,15 @@ mod tests {
         assert!(with(
             json!({ "critical": 1, "serious": 365, "warning": 365 })
         ));
+        for source in ["repository", "invalid", "default"] {
+            assert!(with(
+                json!({ "critical": 7, "serious": 30, "warning": 90, "source": source })
+            ));
+        }
         for wrong in [
+            json!({ "critical": 7, "serious": 30, "warning": 90, "source": "base" }),
+            json!({ "critical": 7, "serious": 30, "warning": 90, "source": null }),
+            json!({ "critical": 7, "serious": 30, "source": "default" }),
             json!({ "critical": 0, "serious": 30, "warning": 90 }),
             json!({ "critical": 7, "serious": 366, "warning": 90 }),
             json!({ "critical": 7.5, "serious": 30, "warning": 90 }),

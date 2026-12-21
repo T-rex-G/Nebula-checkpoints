@@ -199,7 +199,7 @@ const record = one => ({
   startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage, retryAt: one.retryAt
 });
 /* The days payments-api's audit policy file sets; every other repository sets none, so the defaults apply to it. */
-const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60 } };
+const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60, source: 'repository' } };
 const brief = (c, assetId) => ({
   complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
   unreadable: c.unreadable, sla: SLA[assetId] ?? null

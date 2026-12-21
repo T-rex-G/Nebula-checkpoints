@@ -127,18 +127,31 @@ pub struct CoverageSummary {
     /// Eligible files too large to read.
     pub oversize: i64,
     pub unreadable: i64,
-    /// The days by severity the repository's own audit policy file
-    /// set, as the worker published them; none when it set none (the
-    /// defaults apply) or the scan was published before they were.
+    /// The days by severity the run applied, and whose, as the worker
+    /// published them; none when the scan was published before they
+    /// were kept, or the run did not read the repository's audit
+    /// policy file.
     pub sla: Option<Sla>,
 }
 
-/// An SLA clock: whole days, 1 to 365, by severity.
+/// An SLA clock: whole days, 1 to 365, by severity, and whose they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Sla {
     pub critical: i32,
     pub serious: i32,
     pub warning: i32,
+    pub source: SlaSource,
+}
+
+/// Whose days a clock holds: the repository's audit policy file, or the
+/// defaults for a file that could not be read (`invalid`) or none at all.
+/// Days published before the source was kept were the file's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlaSource {
+    Repository,
+    Invalid,
+    Default,
 }
 
 /// A succeeded scan with its coverage.
@@ -251,6 +264,11 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
                         critical,
                         serious,
                         warning,
+                        source: match row.try_get::<Option<String>, _>("sla_source")?.as_deref() {
+                            Some("default") => SlaSource::Default,
+                            Some("invalid") => SlaSource::Invalid,
+                            _ => SlaSource::Repository,
+                        },
                     }),
                     _ => None,
                 },
@@ -484,7 +502,8 @@ async fn assessed(
                 COALESCE((ss.coverage ->> 'unreadable')::int8, 0) AS unreadable,
                 (ss.coverage -> 'sla' ->> 'critical')::int4 AS sla_critical,
                 (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
-                (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning
+                (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning,
+                ss.coverage -> 'sla' ->> 'source' AS sla_source
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id

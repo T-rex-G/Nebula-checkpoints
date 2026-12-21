@@ -37,7 +37,7 @@ import { selectFiles } from './audit-engine.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { secretIds } from './scan-secret-ids.ts';
 import { standardsFor } from '../../posture/domain.ts';
-import { slaOf, type Sla } from '../../kepler/domain.ts';
+import { POLICY_PATH, slaOf, type Sla } from '../../kepler/domain.ts';
 
 /* What a broker call answers: its status and its JSON (or null). */
 export interface BrokerAnswer {
@@ -257,8 +257,8 @@ export interface ScanCoverage {
   readonly ineligible?: Readonly<Record<string, number>>;
   /* How far the trace went: the files it followed, by language, and the files it cut, truncated or failed on. */
   readonly analysis?: AnalysisCounts;
-  /* The SLA clock in effect under the repository's own audit policy file (Kepler's POLICY_PATH); absent when it has none. */
-  readonly sla?: Sla;
+  /* The SLA clock the run applied, and whose (repositorySla, below); absent when that is not known. */
+  readonly sla?: Sla & { readonly source: SlaSource };
 }
 export interface AnalysisCounts {
   readonly traced: Readonly<Record<(typeof TRACED_LANGUAGES)[number], number>>;
@@ -367,13 +367,19 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
 }
 
 /*
- * The repository's own SLA clock: the days by severity its audit policy file set, a value the file got wrong
- * read as the default, as Kepler reads it. Without such a file nothing is published and the defaults apply.
+ * The SLA clock the run applied, and whose, as Kepler reads it: the days by severity the repository's audit policy file
+ * (POLICY_PATH) set, a value the file got wrong read as the default ('repository'); the defaults, for a file that could
+ * not be read ('invalid') or a whole tree that holds none ('default'). Nothing for a tree cut short or a file the run did
+ * not read: whose days apply is then not known.
  */
-export function repositorySla(audit: unknown): Pick<ScanCoverage, 'sla'> {
-  const policy = isObject(audit) && isObject(audit.policy) && audit.policy.source === 'repository' ? audit.policy : null;
+const SLA_SOURCES = Object.freeze(['repository', 'invalid', 'default'] as const);
+type SlaSource = (typeof SLA_SOURCES)[number];
+export function repositorySla(audit: unknown, observed: Observed, treeTruncated: boolean): Pick<ScanCoverage, 'sla'> {
+  const policy = isObject(audit) && isObject(audit.policy) ? audit.policy : null;
+  const source = SLA_SOURCES.find(one => one === policy?.source);
   const sla = slaOf(policy);
-  return sla ? { sla } : {};
+  const known = source !== 'default' || (!treeTruncated && !observed.entries.some(entry => entry.path === POLICY_PATH));
+  return sla && source && known ? { sla: { ...sla, source } } : {};
 }
 
 /* The engine this worker runs, as it declares it at claim and at publication: the broker refuses any other. */
@@ -717,7 +723,8 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories), ...classesOf(observed), ...repositorySla(audit) };
+    const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories);
+    const coverage = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
     heard('publishing');
     /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */

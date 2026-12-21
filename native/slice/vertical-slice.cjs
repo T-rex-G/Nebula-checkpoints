@@ -48,6 +48,9 @@ const { serverEntry } = require('../../test/helpers/server-entry');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
+// Databases and roles are created on this service: only one on this machine
+// (as scripts/qualify-candidate-archive.js holds it), never a real database.
+const LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
 const PROFILE = process.env.NV_SLICE_PROFILE || 'release';
 const SHOTS = process.env.NV_SLICE_SCREENSHOTS;
 const TAG = crypto.randomBytes(5).toString('hex');
@@ -260,6 +263,7 @@ async function shoot(page, name) {
 
 async function main() {
   assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+  assert(LOOPBACK_HOSTS.includes(new URL(ADMIN).hostname), 'NV_TEST_DATABASE_URL must name a loopback test server, never a real database');
   const [planeBinary, simBinary] = [binary('nv-control-plane'), binary('nv-github-sim')];
   const shell = fs.readdirSync(path.join(ROOT, 'dist', 'web', 'build')).find(name => /^WorkspaceShell-[\w-]+\.js$/.test(name));
   assert(shell, 'No built WorkspaceShell chunk in dist/web/build: run node scripts/build-web.js');

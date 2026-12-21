@@ -53,12 +53,29 @@ fn transport() -> Result<String, Failure> {
     ))
 }
 
+/// The hosts a test service may be on: this machine only (a loopback address,
+/// or a socket directory), as `scripts/qualify-candidate-archive.js` holds it.
+const LOOPBACK: [&str; 4] = ["localhost", "127.0.0.1", "::1", "[::1]"];
+
+/// The harness creates databases and roles on the service it is given, so it
+/// refuses any service not on this machine: a mis-set variable must never
+/// reach a real database.
+pub(crate) fn on_this_machine(service: &PgConnectOptions) -> Outcome {
+    let host = service.get_host();
+    if host.starts_with('/') || LOOPBACK.contains(&host) {
+        Ok(())
+    } else {
+        Err(format!("NV_TEST_DATABASE_URL must name a loopback test server, never a real database (host {host})").into())
+    }
+}
+
 impl Scratch {
     pub(crate) async fn new() -> Result<Self, Failure> {
         let address = std::env::var("NV_TEST_DATABASE_URL").map_err(
             |_| "NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service",
         )?;
         let service = PgConnectOptions::from_str(&address)?;
+        on_this_machine(&service)?;
         let database = format!("nv_native_authority_{}", unique());
         let mut connection = PgConnection::connect_with(&service).await?;
         sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))

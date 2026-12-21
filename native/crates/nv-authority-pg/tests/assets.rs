@@ -1,7 +1,8 @@
 //! The asset store against a real PostgreSQL (16 and 17): its role, the
 //! one-time flow state, the one-workspace binding of an installation, the
 //! authority an owner selects and the epochs that fence it, provider events
-//! applied once, and row security between workspaces. Every row is synthetic.
+//! applied once, and the harness's refusal of a service off this machine.
+//! Every row is synthetic.
 
 // Each test is one scenario, read top to bottom.
 #![allow(clippy::too_many_lines)]
@@ -2403,4 +2404,31 @@ async fn provider_events_apply_once_and_only_narrow() -> Outcome {
     assert_eq!(deleted.connection_state, ConnectionState::Revoked);
     assert!(deleted.grant.revoked);
     scratch.drop().await
+}
+
+/// The harness creates databases and roles on the service it is given: one
+/// not on this machine is refused before anything is made there. (Row
+/// security between workspaces, on every table, is in `scan_races.rs`.)
+#[test]
+fn the_harness_refuses_a_service_off_this_machine() {
+    use std::str::FromStr;
+    let held = |address: &str| {
+        sqlx::postgres::PgConnectOptions::from_str(address)
+            .is_ok_and(|service| common::on_this_machine(&service).is_ok())
+    };
+    for local in [
+        "postgresql://postgres@127.0.0.1:54329/postgres",
+        "postgresql://postgres@localhost/postgres",
+        "postgresql://postgres@[::1]:5432/postgres",
+        "postgresql://postgres@localhost/postgres?host=/var/run/postgresql",
+    ] {
+        assert!(held(local), "{local} is on this machine");
+    }
+    for remote in [
+        "postgresql://owner@ep-example-123.eu-central-1.aws.neon.tech/neondb?sslmode=require",
+        "postgresql://postgres@10.0.0.5:5432/postgres",
+        "postgresql://postgres@db.internal/postgres",
+    ] {
+        assert!(!held(remote), "{remote} is refused");
+    }
 }

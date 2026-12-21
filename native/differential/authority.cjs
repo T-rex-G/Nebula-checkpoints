@@ -38,6 +38,10 @@ const { freePort } = require(path.join(ROOT, 'test/helpers/free-port'));
 
 const ADMIN = process.env.NV_TEST_DATABASE_URL;
 assert(ADMIN, 'NV_TEST_DATABASE_URL must name a disposable local PostgreSQL test service');
+// Databases and roles are created on this service: only one on this machine
+// (as scripts/qualify-candidate-archive.js holds it), never a real database.
+const LOOPBACK_HOSTS = Object.freeze(['localhost', '127.0.0.1', '::1', '[::1]']);
+assert(LOOPBACK_HOSTS.includes(new URL(ADMIN).hostname), 'NV_TEST_DATABASE_URL must name a loopback test server, never a real database');
 const binaryAt = process.argv.indexOf('--binary');
 const BINARY = path.resolve(ROOT, binaryAt > 0 ? process.argv[binaryAt + 1] : 'target/release/nv-control-plane');
 

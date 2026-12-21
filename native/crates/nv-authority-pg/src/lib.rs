@@ -44,6 +44,7 @@ pub mod activity;
 pub mod assets;
 pub mod findings;
 pub mod inventory;
+pub mod lookups;
 pub mod role;
 pub mod scans;
 

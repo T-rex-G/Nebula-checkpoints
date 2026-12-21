@@ -24,6 +24,7 @@
 pub mod assets;
 pub mod authority;
 pub mod codeowners;
+pub mod lookups;
 pub mod scans;
 
 use std::collections::hash_map::RandomState;

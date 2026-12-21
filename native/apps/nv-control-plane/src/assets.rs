@@ -67,6 +67,8 @@ pub struct Assets {
     pub(crate) worker_digest: Option<Arc<str>>,
     /// The Uranus ruleset digest a worker must declare, when the deployment pins one.
     pub(crate) ruleset_pin: Option<Arc<str>>,
+    /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
+    pub(crate) lookups: Option<crate::lookups::Lookups>,
 }
 
 impl Assets {
@@ -89,7 +91,15 @@ impl Assets {
             tokens: Arc::default(),
             worker_digest: None,
             ruleset_pin: None,
+            lookups: None,
         }
+    }
+
+    /// Lets the plane ask the dependency sources the owner consents to (ADR-114).
+    #[must_use]
+    pub fn with_lookups(mut self, lookups: crate::lookups::Lookups) -> Self {
+        self.lookups = Some(lookups);
+        self
     }
 
     /// Admits only workers that declare this Uranus ruleset digest (ADR-113).

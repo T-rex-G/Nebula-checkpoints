@@ -16,12 +16,14 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
 use nv_control_plane::assets::Assets;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
+use nv_control_plane::lookups::Lookups;
 use nv_github::{AppConfig, AppKey, Base, Github, codec};
 use nv_github_sim::{Fault, Sim, router as sim_router};
 use serde_json::{Value, json};
@@ -130,6 +132,62 @@ struct Gate {
     sim_base: String,
     plane: SocketAddr,
     plane_base: String,
+    /// What the plane asked the dependency sources' stand-in, in order.
+    outbound: Arc<Mutex<Vec<String>>>,
+}
+
+/// The recorded answers of the four sources (test/fixtures/dependency-lookups),
+/// served per host as the plane's loopback base addresses them; a request
+/// that carried credentials or a cookie is marked. `moved` is redirected and
+/// `throttled` refused for its rate.
+fn sources(
+    request: &axum::extract::Request,
+    seen: &Mutex<Vec<String>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (method, path) = (request.method().to_string(), request.uri().to_string());
+    let credentials = request.headers().keys().any(|name| {
+        let name = name.as_str();
+        name == "authorization" || name == "cookie" || name.starts_with("x-nv")
+    });
+    if let Ok(mut seen) = seen.lock() {
+        seen.push(format!(
+            "{method} {path}{}",
+            if credentials { " +credentials" } else { "" }
+        ));
+    }
+    let file = match (method.as_str(), path.as_str()) {
+        ("POST", "/api.osv.dev/v1/querybatch") => "osv-querybatch.json".to_owned(),
+        ("GET", p) if p.starts_with("/api.osv.dev/v1/vulns/") => {
+            format!("osv-vuln-{}.json", &p["/api.osv.dev/v1/vulns/".len()..])
+        }
+        ("GET", "/api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20") => {
+            "deps-dev-lodash-4.17.20.json".to_owned()
+        }
+        ("GET", p) if p.contains("/packages/moved/") => {
+            return (
+                axum::http::StatusCode::FOUND,
+                [("location", "/evil.example/stolen")],
+            )
+                .into_response();
+        }
+        ("GET", p) if p.contains("/packages/throttled/") => {
+            return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        ("GET", p) if p.starts_with("/api.first.org/data/v1/epss?") => "epss.json".to_owned(),
+        ("GET", "/www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json") => {
+            "kev-subset.json".to_owned()
+        }
+        _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+    };
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test/fixtures/dependency-lookups/"
+    );
+    match std::fs::read(format!("{root}{file}")) {
+        Ok(bytes) => ([("content-type", "application/json")], bytes).into_response(),
+        Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn scenario(plane_base: &str) -> Value {
@@ -230,6 +288,17 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
     )
     .ok_or("the app's configuration")?;
     let github = Github::new(config, Duration::from_secs(2)).map_err(|e| format!("{e:?}"))?;
+    let outbound: Arc<Mutex<Vec<String>>> = Arc::default();
+    let fixture_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let fixture_base = format!("http://{}", fixture_listener.local_addr()?);
+    let seen = outbound.clone();
+    let fixtures = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let seen = seen.clone();
+        async move { sources(&request, &seen) }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(fixture_listener, fixtures).await;
+    });
     let assets = Assets::new(
         sessions.clone(),
         ACCOUNT_COOKIE,
@@ -238,7 +307,8 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
         plane_base.clone(),
     )
     .with_worker_secret(WORKER_SECRET)
-    .with_ruleset_pin(RULESET);
+    .with_ruleset_pin(RULESET)
+    .with_lookups(Lookups::new(Some(&fixture_base))?);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -257,6 +327,7 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
             sim_base,
             plane,
             plane_base,
+            outbound,
         },
         alice,
         alice_value,
@@ -1474,6 +1545,173 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     assert_eq!(
         (again.status, at(&again.body, &["reason"])),
         (422, &json!("components_published"))
+    );
+
+    // Dependency lookups (ADR-114 §2-§4): asked only with the asset's consent,
+    // of the plane's own hosts, charged to the scan, cached with provenance.
+    let lookups = format!("/internal/scans/v1/{scan_id}/lookups");
+    let ask = |body: Value| {
+        let (gate, lookups, lease) = (&gate, lookups.clone(), lease.clone());
+        async move {
+            gate.worker("POST", &lookups, Some(&lease), &body.to_string())
+                .await
+        }
+    };
+    let status = |answer: &Answer| at(&answer.body, &["status"]).clone();
+    let packages = json!({ "kind": "osv_query", "identifiers": [
+        { "ecosystem": "npm", "name": "lodash", "version": "4.17.20" },
+        { "ecosystem": "npm", "name": "minimist", "version": "1.2.5" }] });
+    let unconsented = ask(packages.clone()).await?;
+    assert_eq!(
+        (unconsented.status, status(&unconsented)),
+        (200, json!("not_asked"))
+    );
+    let asked_nothing = gate.outbound.lock().map_err(|_| "poisoned")?.is_empty();
+    assert!(asked_nothing, "without consent nothing leaves the plane");
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::query(
+        "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by)
+         SELECT gen_random_uuid(), workspace_id, asset_id, ARRAY['osv', 'deps_dev', 'epss', 'kev'], false, requested_by
+           FROM nv_code_scans WHERE scan_id = $1::uuid",
+    )
+    .bind(&scan_id)
+    .execute(&mut owner)
+    .await?;
+    owner.close().await?;
+    let first = ask(packages.clone()).await?;
+    assert_eq!(
+        (
+            status(&first),
+            at(&first.body, &["fromCache"]),
+            at(&first.body, &["sha256"])
+        ),
+        (
+            json!("checked"),
+            &json!(false),
+            &json!("045f006dc7f3fb12e440351b8f03055a391255084028bdd03ecc993737b70fda")
+        ),
+        "{:?}",
+        first.body
+    );
+    let cached = ask(packages).await?;
+    assert_eq!(
+        (
+            status(&cached),
+            at(&cached.body, &["fromCache"]),
+            at(&cached.body, &["body"])
+        ),
+        (json!("checked"), &json!(true), at(&first.body, &["body"])),
+        "a fresh answer is served from the workspace's cache"
+    );
+    let record =
+        ask(json!({ "kind": "osv_record", "identifiers": ["GHSA-xvch-5gv4-984h"] })).await?;
+    assert_eq!(status(&record), json!("checked"));
+    let invented =
+        ask(json!({ "kind": "osv_record", "identifiers": ["GHSA-aaaa-bbbb-cccc"] })).await?;
+    assert_eq!(
+        (invented.status, at(&invented.body, &["reason"])),
+        (422, &json!("lookup_unnamed")),
+        "an advisory id the plane's own answers never named is not asked about"
+    );
+    let epss = ask(json!({ "kind": "epss", "identifiers": ["CVE-2021-44906"] })).await?;
+    assert_eq!(status(&epss), json!("checked"));
+    let registry = ask(
+        json!({ "kind": "registry", "identifiers": [{ "ecosystem": "npm", "name": "lodash" }] }),
+    )
+    .await?;
+    assert_eq!(
+        status(&registry),
+        json!("not_asked"),
+        "the registries need their own consent"
+    );
+    let kev = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
+    assert_eq!(status(&kev), json!("checked"));
+    let spent = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
+    assert_eq!(
+        status(&spent),
+        json!("quota_exhausted"),
+        "a scan's quota is never refunded"
+    );
+    let package = |name: &str, version: &str| json!({ "kind": "licence", "identifiers": [{ "ecosystem": "npm", "name": name, "version": version }] });
+    let licence = ask(package("lodash", "4.17.20")).await?;
+    assert_eq!(status(&licence), json!("checked"));
+    let moved = ask(package("moved", "1.0.0")).await?;
+    assert_eq!(
+        (
+            status(&moved),
+            at(&moved.body, &["statusCode"]),
+            at(&moved.body, &["body"])
+        ),
+        (json!("unavailable"), &json!(302), &Value::Null)
+    );
+    let throttled = ask(package("throttled", "1.0.0")).await?;
+    assert_eq!(status(&throttled), json!("rate_limited"));
+    let missing = ask(package("unheard-of", "1.0.0")).await?;
+    assert_eq!(
+        (status(&missing), at(&missing.body, &["statusCode"])),
+        (json!("unknown"), &json!(404))
+    );
+    let smuggled = ask(json!({ "kind": "osv_query", "identifiers": [{ "ecosystem": "npm", "name": "a", "version": "1", "url": "https://evil.example/" }] })).await?;
+    assert_eq!(
+        (smuggled.status, at(&smuggled.body, &["code"])),
+        (400, &json!("SCAN_LOOKUP_INVALID"))
+    );
+    let seen = gate.outbound.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        seen,
+        [
+            "POST /api.osv.dev/v1/querybatch",
+            "GET /api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
+            "GET /api.first.org/data/v1/epss?cve=CVE-2021-44906&limit=1",
+            "GET /www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "GET /api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20",
+            "GET /api.deps.dev/v3/systems/npm/packages/moved/versions/1.0.0",
+            "GET /api.deps.dev/v3/systems/npm/packages/throttled/versions/1.0.0",
+            "GET /api.deps.dev/v3/systems/npm/packages/unheard-of/versions/1.0.0",
+        ],
+        "one request per uncached charge, no credentials, no redirect followed"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let charged: Vec<(String, String, Option<bool>)> = sqlx::query_as(
+        "SELECT kind, status, from_cache FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY asked_at",
+    )
+    .bind(&scan_id)
+    .fetch_all(&mut owner)
+    .await?;
+    let kept: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT source, http_status FROM nv_dependency_lookup_cache ORDER BY source, http_status",
+    )
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    let row =
+        |kind: &str, status: &str, cache: bool| (kind.to_owned(), status.to_owned(), Some(cache));
+    assert_eq!(
+        charged,
+        [
+            row("osv_query", "checked", false),
+            row("osv_query", "checked", true),
+            row("osv_record", "checked", false),
+            row("epss", "checked", false),
+            row("kev", "checked", false),
+            row("licence", "checked", false),
+            row("licence", "unavailable", false),
+            row("licence", "rate_limited", false),
+            row("licence", "unknown", false),
+        ]
+    );
+    let cache = |source: &str, code: i32| (source.to_owned(), code);
+    assert_eq!(
+        kept,
+        [
+            cache("deps_dev", 200),
+            cache("deps_dev", 404),
+            cache("epss", 200),
+            cache("kev", 200),
+            cache("osv", 200),
+            cache("osv", 200)
+        ],
+        "only definite answers are kept"
     );
 
     // A publication from another engine is refused; Uranus 3.0.0's lands.

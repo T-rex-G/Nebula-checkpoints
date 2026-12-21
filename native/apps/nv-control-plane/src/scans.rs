@@ -43,7 +43,7 @@ pub const PREFIX: &str = "/api/code-security/v1";
 pub const WORKER_PREFIX: &str = "/internal/scans/v1";
 /// Uranus as the worker runs it; a worker that runs another refuses to publish.
 pub const ENGINE_VERSION: &str = "3.0.0";
-const LEASE_SECONDS: u32 = 60;
+pub(crate) const LEASE_SECONDS: u32 = 60;
 /// The most one file may be.
 const FILE_LIMIT_BYTES: usize = 1024 * 1024;
 /// The most blobs one batched read may name (the worker's
@@ -70,7 +70,7 @@ const HEARTBEAT_LIMIT_BYTES: usize = 1024;
 /// `PROGRESS_COUNT_MAX`, scan-worker.ts).
 const PROGRESS_COUNT_MAX: u64 = 1_000_000;
 
-fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -> Verdict {
+pub(crate) fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -> Verdict {
     let facts = ScanFacts {
         stage,
         action,
@@ -717,7 +717,7 @@ fn not_worker(correlation: &str) -> Response {
     )
 }
 
-fn lapsed(correlation: &str) -> Response {
+pub(crate) fn lapsed(correlation: &str) -> Response {
     refuse(
         StatusCode::CONFLICT,
         "SCAN_LEASE_LAPSED",
@@ -726,7 +726,7 @@ fn lapsed(correlation: &str) -> Response {
     )
 }
 
-fn stopped(ending_reason: &str, correlation: &str) -> Response {
+pub(crate) fn stopped(ending_reason: &str, correlation: &str) -> Response {
     finish(
         (
             StatusCode::CONFLICT,
@@ -823,7 +823,7 @@ fn is_digest(text: &str) -> bool {
 }
 
 /// The worker's secret and the scan's lease, before any step is judged.
-fn worker_lease(
+pub(crate) fn worker_lease(
     assets: &Assets,
     headers: &HeaderMap,
     scan_id: &str,
@@ -1860,6 +1860,11 @@ pub fn routes(assets: Assets) -> Router {
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/components"),
                 post(components).layer(DefaultBodyLimit::max(COMPONENTS_LIMIT_BYTES)),
+            )
+            .route(
+                &format!("{WORKER_PREFIX}/{{scan_id}}/lookups"),
+                post(crate::lookups::lookups)
+                    .layer(DefaultBodyLimit::max(crate::lookups::LOOKUP_LIMIT_BYTES)),
             )
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/publish"),

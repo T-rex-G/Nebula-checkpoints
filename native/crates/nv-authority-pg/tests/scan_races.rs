@@ -3003,3 +3003,107 @@ async fn a_component_inventory_names_only_released_files() -> Outcome {
     }
     Ok(())
 }
+
+fn question(kind: &'static str, quota: u32) -> nv_authority_pg::lookups::Question {
+    nv_authority_pg::lookups::Question {
+        kind,
+        source: "osv",
+        request_key: "a".repeat(64),
+        subjects: vec!["npm/lodash@4.17.20".to_owned()],
+        quota,
+        named_only: false,
+    }
+}
+
+/// A dependency lookup (044, ADR-114 §2-§4) is charged only under the lease,
+/// only while the asset's latest consent names the source, never past the
+/// scan's quota for its kind, and a stopping judge ends the scan; a
+/// withdrawn consent asks nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota() -> Outcome {
+    use nv_authority_pg::lookups::Asked;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2500).await?;
+    let ask = |lease: &str, quota: u32| {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), lease.to_owned());
+        async move {
+            store
+                .ask_lookup(
+                    &scan,
+                    &lease,
+                    60,
+                    question("osv_query", quota),
+                    reading,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    if ask(&first.lease, 2).await? != Ok(Asked::NotAsked) {
+        return Err("no consent, nothing charged".into());
+    }
+    let consent = |sources: &'static str| {
+        let (scratch, scan) = (&scratch, first.scan.clone());
+        async move {
+            let mut owner = scratch.owner().await?;
+            sqlx::query(
+                "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by, decided_at)
+                 SELECT gen_random_uuid(), workspace_id, asset_id, $2::text[], false, requested_by, clock_timestamp()
+                   FROM nv_code_scans WHERE scan_id = $1::uuid",
+            )
+            .bind(&scan)
+            .bind(sources)
+            .execute(&mut owner)
+            .await?;
+            owner.close().await?;
+            Ok::<(), Failure>(())
+        }
+    };
+    consent("{osv}").await?;
+    if ask("lease-stranger-0123456789abcdef0123456789", 2)
+        .await?
+        .is_ok()
+    {
+        return Err("another lease is charged nothing".into());
+    }
+    for _ in 0..2 {
+        if !matches!(ask(&first.lease, 2).await?, Ok(Asked::Charged(_, None))) {
+            return Err("charged within the quota, nothing cached".into());
+        }
+    }
+    if ask(&first.lease, 2).await? != Ok(Asked::QuotaExhausted) {
+        return Err("past the quota nothing is asked".into());
+    }
+    consent("{}").await?;
+    if ask(&first.lease, 9).await? != Ok(Asked::NotAsked) {
+        return Err("a withdrawn consent asks nothing".into());
+    }
+    let mut owner = scratch.owner().await?;
+    let charged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nv_code_scan_lookups WHERE scan_id = $1::uuid")
+            .bind(&first.scan)
+            .fetch_one(&mut owner)
+            .await?;
+    owner.close().await?;
+    if charged != 2 {
+        return Err(format!("two charges, never refunded: {charged}").into());
+    }
+    let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
+    let stopped = store
+        .ask_lookup(
+            &first.scan,
+            &first.lease,
+            60,
+            question("osv_query", 9),
+            cancelled,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if stopped != Ok(Asked::Stopped("cancelled")) {
+        return Err(format!("a stopping judge ends the scan: {stopped:?}").into());
+    }
+    scratch.drop().await
+}

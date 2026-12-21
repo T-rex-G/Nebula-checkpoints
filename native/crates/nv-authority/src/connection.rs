@@ -8,6 +8,13 @@
 //! deployment's credentials, never from a request: an installation id a
 //! browser carries is only a claim, checked against what the provider says the
 //! signed-in provider user can reach and what it says the installation is.
+//!
+//! It is also where any provider's answers become the product's facts
+//! (ADR-117): a [`RepositoryIdentity`] (provider, issuer, installation, the
+//! repository's stable id), a [`PinnedRevision`], a [`SourceTree`], a
+//! normalised [`Delivery`] and a [`ProviderFailure`]. GitHub is the first
+//! provider, not the model: its permission names, account kinds and events
+//! are its adapter's to map, and one provider's facts never stand for another's.
 
 use std::collections::BTreeMap;
 
@@ -154,12 +161,29 @@ fn exactly(permissions: &BTreeMap<String, String>, wanted: &[(&str, &str)]) -> R
     }
 }
 
-/// Whether the installation may back a verified connection.
+/// Whether the installation may back a verified connection, holding exactly
+/// GitHub's [`REQUIRED_PERMISSIONS`].
 ///
 /// # Errors
 ///
 /// The first [`Refusal`] the installation meets.
 pub fn judge(installation: &Installation, expected: &Expected) -> Result<(), Refusal> {
+    judge_against(installation, expected, &REQUIRED_PERMISSIONS)
+}
+
+/// Whether the installation may back a verified connection, holding exactly
+/// `required`: the permissions its own provider names, in that provider's
+/// words. One provider's permissions never stand for another's: a set held
+/// under another provider's names is more than `required`, or less.
+///
+/// # Errors
+///
+/// The first [`Refusal`] the installation meets.
+pub fn judge_against(
+    installation: &Installation,
+    expected: &Expected,
+    required: &[(&str, &str)],
+) -> Result<(), Refusal> {
     if installation.app_id != expected.app_id {
         return Err(Refusal::AppMismatch);
     }
@@ -183,7 +207,7 @@ pub fn judge(installation: &Installation, expected: &Expected) -> Result<(), Ref
     if installation.selection == Selection::All {
         return Err(Refusal::AllRepositories);
     }
-    exactly(&installation.permissions, &REQUIRED_PERMISSIONS)
+    exactly(&installation.permissions, required)
 }
 
 /// A token the provider minted, as it says it is.
@@ -373,6 +397,247 @@ pub fn canonical_target(provider_repository_id: u64) -> String {
 #[must_use]
 pub fn issuer_id(app_id: u64) -> String {
     format!("github-app:{app_id}")
+}
+
+/// Why a provider gave no answer, in terms no provider owns. Each is a
+/// refusal to the caller; an adapter maps its own failures onto these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailure {
+    /// The configuration, or an argument, is not something the adapter sends.
+    Configuration,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    /// The provider refused the request as made.
+    Rejected,
+    RateLimited,
+    Timeout,
+    /// The provider could not be reached, answered with a server error, or redirected.
+    Unavailable,
+    TooLarge,
+    /// The answer is not what the provider documents, or not what was asked for.
+    Malformed,
+}
+
+impl ProviderFailure {
+    /// The code the control plane and the audit record.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Configuration => "provider_configuration",
+            Self::Unauthorized => "provider_unauthorized",
+            Self::Forbidden => "provider_forbidden",
+            Self::NotFound => "provider_not_found",
+            Self::Rejected => "provider_rejected",
+            Self::RateLimited => "provider_rate_limited",
+            Self::Timeout => "provider_timeout",
+            Self::Unavailable => "provider_unavailable",
+            Self::TooLarge => "provider_too_large",
+            Self::Malformed => "provider_malformed",
+        }
+    }
+}
+
+/// A provider's name: lowercase ASCII letters and digits only, so it ends
+/// where the first `-` or `:` of an issuer or target begins.
+fn is_provider_name(text: &str) -> bool {
+    (1..=32).contains(&text.len())
+        && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// A provider's stable id for something: no separator a target or issuer uses.
+fn is_external_id(text: &str) -> bool {
+    (1..=128).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A repository as the product knows it, whichever provider hosts it: the
+/// provider, the registration (issuer) whose installation proves access, that
+/// installation, and the provider's stable id of the repository. Names are no
+/// part of it: a rename or transfer changes nothing here. An issuer is
+/// namespaced by its provider (`github-app:1` is GitHub's), so no identity of
+/// one provider can carry another provider's issuer, and two providers'
+/// identities never compare equal or share a canonical target.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RepositoryIdentity {
+    provider: String,
+    issuer: String,
+    installation: String,
+    repository: String,
+}
+
+impl RepositoryIdentity {
+    /// The identity, or `None` when a part is malformed or the issuer is not
+    /// `provider`'s own (`<provider>-<kind>:<id>`).
+    #[must_use]
+    pub fn new(provider: &str, issuer: &str, installation: &str, repository: &str) -> Option<Self> {
+        let issuer_holds = issuer.len() <= 128
+            && issuer.split_once('-').is_some_and(|(owner, rest)| {
+                owner == provider
+                    && rest.split_once(':').is_some_and(|(kind, id)| {
+                        !kind.is_empty()
+                            && kind.bytes().all(|b| b.is_ascii_lowercase())
+                            && is_external_id(id)
+                    })
+            });
+        (is_provider_name(provider)
+            && issuer_holds
+            && is_external_id(installation)
+            && is_external_id(repository))
+        .then(|| Self {
+            provider: provider.to_owned(),
+            issuer: issuer.to_owned(),
+            installation: installation.to_owned(),
+            repository: repository.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    #[must_use]
+    pub fn installation(&self) -> &str {
+        &self.installation
+    }
+
+    #[must_use]
+    pub fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    /// The asset the repository is: `<provider>:repository:<id>`. For GitHub
+    /// it is [`canonical_target`]'s; no part holds a `:`, so two providers'
+    /// targets never meet.
+    #[must_use]
+    pub fn canonical_target(&self) -> String {
+        format!("{}:repository:{}", self.provider, self.repository)
+    }
+}
+
+/// Whether `text` is an immutable object id: a git commit's SHA-1 or SHA-256,
+/// lowercase hex. A branch or tag name moves, so it never pins anything.
+fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// One revision of one repository, fixed at admission: every read of a scan
+/// is of this revision, and an answer of another is not taken.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PinnedRevision {
+    identity: RepositoryIdentity,
+    revision: String,
+}
+
+impl PinnedRevision {
+    /// The pin, or `None` when `revision` is not an immutable object id.
+    #[must_use]
+    pub fn new(identity: RepositoryIdentity, revision: &str) -> Option<Self> {
+        is_object_id(revision).then(|| Self {
+            identity,
+            revision: revision.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn identity(&self) -> &RepositoryIdentity {
+        &self.identity
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Whether `tree` is this revision's: a tree the adapter says is of
+    /// another revision is not read.
+    #[must_use]
+    pub fn holds(&self, tree: &SourceTree) -> bool {
+        tree.revision == self.revision
+    }
+}
+
+/// What a tree entry is. Only a blob is ever read; the rest are listed as
+/// skipped, never followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Blob,
+    Symlink,
+    Submodule,
+    Unsupported,
+}
+
+impl EntryKind {
+    /// The kind as the store records it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blob => "blob",
+            Self::Symlink => "symlink",
+            Self::Submodule => "submodule",
+            Self::Unsupported => "unsupported_entry",
+        }
+    }
+}
+
+/// A file of a pinned tree. A blob carries its content id and listed size;
+/// nothing else carries either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEntry {
+    pub path: String,
+    pub kind: EntryKind,
+    pub blob: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// A pinned revision's files as the provider listed them. `truncated` is the
+/// provider's own word that the list was cut short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTree {
+    pub revision: String,
+    pub entries: Vec<SourceEntry>,
+    pub truncated: bool,
+}
+
+/// A provider's signed delivery, verified and normalised by its adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// The registration whose secret signed it.
+    pub issuer: String,
+    /// The provider's id of the delivery: with the issuer, the key it applies once under.
+    pub key: String,
+    /// The provider's own event name and action, recorded as said.
+    pub kind: String,
+    pub action: String,
+    /// The installation the delivery names, when it names one. It acts only
+    /// on a live connection of the same issuer and installation.
+    pub installation: Option<String>,
+    pub event: ProviderEvent,
+    /// SHA-256 of the raw body, lowercase hex.
+    pub digest: String,
+}
+
+/// Why a delivery is not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryRefusal {
+    /// Its signature is missing or does not hold.
+    Unsigned,
+    /// It is signed but not the shape the provider documents.
+    Malformed,
 }
 
 /// A stored authority over a repository, as the store read it.

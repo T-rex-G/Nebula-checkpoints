@@ -27,6 +27,7 @@ pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
 pub mod lookups;
+pub mod provider;
 pub mod relationships;
 pub mod scans;
 

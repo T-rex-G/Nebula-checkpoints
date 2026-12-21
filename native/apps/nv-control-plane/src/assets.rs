@@ -24,8 +24,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nv_authority::connection::{
-    self, ConnectionState, Expected, Installation, LISTING_PERMISSIONS, MintedScope, ProviderEvent,
-    Refusal as ProviderRefusal,
+    self, ConnectionState, DeliveryRefusal, Expected, LISTING_PERMISSIONS, MintedScope,
+    ProviderEvent, ProviderFailure, Refusal as ProviderRefusal, RepositoryIdentity,
 };
 use nv_authority::session::{Instant, SessionValue};
 use nv_authority::workspace::WorkspaceDecision;
@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 
 use crate::authority::read_cookie;
 use crate::mint_correlation_id;
+use crate::provider::{RepositoryProvider, failure_of};
 
 pub const PREFIX: &str = "/api/assets/v1";
 /// Where the browser lands after a flow, with its outcome.
@@ -47,8 +48,8 @@ const FLOW_SECONDS: u32 = 600;
 /// The query parameter that marks a setup or callback request resumed on this origin.
 const RESUMED: &str = "resumed";
 
-/// A repository token's place: workspace, installation, repository, epoch.
-type TokenKey = (String, u64, u64, u64);
+/// A repository token's place: workspace, repository identity, epoch.
+type TokenKey = (String, RepositoryIdentity, u64);
 
 /// What the asset routes need.
 #[derive(Debug, Clone)]
@@ -60,8 +61,9 @@ pub struct Assets {
     /// The origin GitHub sends the browser back to, as the app is registered.
     pub public_origin: String,
     pub(crate) issuer: Arc<str>,
-    /// Repository tokens by workspace, installation, repository and epoch:
-    /// a moved epoch or another workspace never meets an earlier token.
+    /// Repository tokens by workspace, repository identity (provider, issuer,
+    /// installation, repository) and epoch: a moved epoch or another
+    /// workspace never meets an earlier token.
     tokens: Arc<Mutex<HashMap<TokenKey, nv_github::InstallationToken>>>,
     /// The digest of the secret a scan worker presents; no worker routes without it.
     pub(crate) worker_digest: Option<Arc<str>>,
@@ -82,7 +84,7 @@ impl Assets {
         github: Github,
         public_origin: String,
     ) -> Self {
-        let issuer = connection::issuer_id(github.config().app_id).into();
+        let issuer = github.issuer().into();
         Self {
             sessions,
             cookie,
@@ -126,17 +128,29 @@ impl Assets {
         self
     }
 
-    /// A token for one repository with exactly `contents: read` and
-    /// `metadata: read`, held to what was asked, reused while it has more than
-    /// two minutes left. It never leaves this process.
+    /// The identity of a repository the store holds by GitHub's ids, under
+    /// this deployment's provider and issuer.
+    pub(crate) fn identity(
+        &self,
+        installation: u64,
+        repository: u64,
+    ) -> Result<RepositoryIdentity, ProviderFailure> {
+        self.github
+            .identity(&installation.to_string(), &repository.to_string())
+            .ok_or(ProviderFailure::Configuration)
+    }
+
+    /// The adapter's credential for one repository (for GitHub, a token with
+    /// exactly `contents: read` and `metadata: read`, held to what was asked),
+    /// reused while it has more than two minutes left. It never leaves this
+    /// process.
     pub(crate) async fn repository_token(
         &self,
         workspace: &str,
-        installation: u64,
-        repository: u64,
+        identity: &RepositoryIdentity,
         epoch: u64,
-    ) -> Result<nv_github::InstallationToken, GithubError> {
-        let key = (workspace.to_owned(), installation, repository, epoch);
+    ) -> Result<nv_github::InstallationToken, ProviderFailure> {
+        let key = (workspace.to_owned(), identity.clone(), epoch);
         let now = now_micros();
         if let Ok(mut held) = self.tokens.lock() {
             held.retain(|_, token| token.scope.expires_at_micros > now.saturating_add(120_000_000));
@@ -146,25 +160,8 @@ impl Assets {
         }
         let token = self
             .github
-            .installation_token(
-                installation,
-                &connection::REQUIRED_PERMISSIONS,
-                Some(&[repository]),
-            )
+            .credential(identity, Instant::from_micros(now))
             .await?;
-        let minted = MintedScope {
-            permissions: token.scope.permissions.clone(),
-            repositories: token.scope.repositories.clone(),
-            expires_at: Instant::from_micros(token.scope.expires_at_micros),
-        };
-        if !connection::token_holds(
-            &connection::REQUIRED_PERMISSIONS,
-            Some(&[repository]),
-            &minted,
-            Instant::from_micros(now),
-        ) {
-            return Err(GithubError::Malformed);
-        }
         if let Ok(mut held) = self.tokens.lock() {
             held.insert(key, token.clone());
         }
@@ -417,39 +414,20 @@ pub(crate) fn now_micros() -> i64 {
         })
 }
 
-/// The installation as `nv_authority` reads it, from the adapter's facts.
-fn installation_of(facts: &nv_github::InstallationFacts) -> Option<Installation> {
-    Some(Installation {
-        installation_id: facts.installation_id,
-        app_id: facts.app_id,
-        account_id: facts.account_id,
-        account_login: facts.account_login.clone(),
-        account_kind: match facts.account_kind.as_str() {
-            "User" => connection::AccountKind::User,
-            "Organization" => connection::AccountKind::Organization,
-            _ => return None,
-        },
-        selection: match facts.repository_selection.as_str() {
-            "selected" => connection::Selection::Selected,
-            "all" => connection::Selection::All,
-            _ => return None,
-        },
-        permissions: facts.permissions.clone(),
-        suspended: facts.suspended,
-    })
-}
-
-/// Asks GitHub what the installation is and which repositories it lists, and
-/// judges the answer: the observation the store records.
+/// Asks GitHub what the installation is (the adapter's authority proof) and
+/// which repositories it lists, and judges the answer against the
+/// permissions GitHub names: the observation the store records.
 pub(crate) async fn look(
     assets: &Assets,
     installation_id: u64,
     account: Option<u64>,
     user: Option<u64>,
     source: &'static str,
-) -> Result<Observation, GithubError> {
-    let facts = assets.github.installation(installation_id).await?;
-    let installation = installation_of(&facts).ok_or(GithubError::Malformed)?;
+) -> Result<Observation, ProviderFailure> {
+    let installation = assets
+        .github
+        .authority(&installation_id.to_string())
+        .await?;
     let expected = Expected {
         app_id: assets.github.config().app_id,
         installation_id,
@@ -457,7 +435,11 @@ pub(crate) async fn look(
         // Only a connect names its user: that user must administer the account.
         administrator: user,
     };
-    let judged = connection::judge(&installation, &expected);
+    let judged = connection::judge_against(
+        &installation,
+        &expected,
+        assets.github.required_permissions(),
+    );
     let mut seen = Observation {
         installation_id,
         account_id: installation.account_id,
@@ -465,7 +447,7 @@ pub(crate) async fn look(
         account_kind: installation.account_kind.as_str(),
         repository_selection: installation.selection.as_str(),
         permissions: serde_json::to_string(&installation.permissions)
-            .map_err(|_| GithubError::Malformed)?,
+            .map_err(|_| ProviderFailure::Malformed)?,
         state: ConnectionState::Verified,
         reason: "verified",
         provider_user: user,
@@ -480,7 +462,8 @@ pub(crate) async fn look(
     let token = assets
         .github
         .installation_token(installation_id, &LISTING_PERMISSIONS, None)
-        .await?;
+        .await
+        .map_err(failure_of)?;
     let minted = MintedScope {
         permissions: token.scope.permissions.clone(),
         repositories: token.scope.repositories.clone(),
@@ -496,7 +479,11 @@ pub(crate) async fn look(
         seen.reason = "token_scope_mismatch";
         return Ok(seen);
     }
-    let listed = assets.github.repositories(&token).await?;
+    let listed = assets
+        .github
+        .repositories(&token)
+        .await
+        .map_err(failure_of)?;
     seen.repositories = Some(
         listed
             .into_iter()
@@ -947,7 +934,9 @@ async fn verify(
     {
         Ok(seen) => seen,
         // The installation is gone, or the app may no longer read it: the connection cannot stand.
-        Err(GithubError::NotFound | GithubError::Unauthorized | GithubError::Forbidden) => {
+        Err(
+            ProviderFailure::NotFound | ProviderFailure::Unauthorized | ProviderFailure::Forbidden,
+        ) => {
             return match assets
                 .store
                 .fence(
@@ -1109,7 +1098,7 @@ fn shaped(event: &str, payload: &Value) -> bool {
     }
 }
 
-fn event_of(event: &str, payload: &Value) -> ProviderEvent {
+pub(crate) fn event_of(event: &str, payload: &Value) -> ProviderEvent {
     if !shaped(event, payload) {
         return ProviderEvent::Other;
     }
@@ -1149,76 +1138,46 @@ fn event_of(event: &str, payload: &Value) -> ProviderEvent {
     }
 }
 
-fn header_text<'a>(headers: &'a HeaderMap, name: &str, max: usize) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .filter(|text| (1..=max).contains(&text.len()))
-}
-
-/// A GitHub delivery: its signature is checked on the raw bytes before
-/// anything reads them; each delivery id applies once.
+/// A GitHub delivery, verified and normalised by the adapter (its signature
+/// checked on the raw bytes before anything reads them); each delivery id
+/// applies once, and only to a live connection of its issuer and installation.
 async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) -> Response {
     let correlation = mint_correlation_id();
-    let signed = header_text(&headers, "x-hub-signature-256", 128)
-        .is_some_and(|signature| assets.github.config().webhook_holds(&body, signature));
-    if !signed {
-        return refuse(
-            StatusCode::UNAUTHORIZED,
-            "WEBHOOK_SIGNATURE",
-            "The delivery is not signed.",
-            &correlation,
-        );
-    }
-    let (Some(event), Some(delivery)) = (
-        header_text(&headers, "x-github-event", 64),
-        header_text(&headers, "x-github-delivery", 64),
-    ) else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "WEBHOOK_MALFORMED",
-            "The delivery is malformed.",
-            &correlation,
-        );
+    let delivery = match assets.github.delivery(&headers, &body) {
+        Ok(delivery) => delivery,
+        Err(DeliveryRefusal::Unsigned) => {
+            return refuse(
+                StatusCode::UNAUTHORIZED,
+                "WEBHOOK_SIGNATURE",
+                "The delivery is not signed.",
+                &correlation,
+            );
+        }
+        Err(DeliveryRefusal::Malformed) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "WEBHOOK_MALFORMED",
+                "The delivery is malformed.",
+                &correlation,
+            );
+        }
     };
-    let well_formed = event.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-        && delivery
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    let Some(payload) = well_formed
-        .then(|| serde_json::from_slice::<Value>(&body).ok())
-        .flatten()
-    else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "WEBHOOK_MALFORMED",
-            "The delivery is malformed.",
-            &correlation,
-        );
-    };
-    let installation = payload
-        .get("installation")
-        .and_then(|item| item.get("id"))
-        .and_then(Value::as_u64);
-    let action: String = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || *c == '_')
-        .take(64)
-        .collect();
-    let provider_event = event_of(event, &payload);
-    let effect = connection::effect(ConnectionState::Verified, &provider_event);
+    // The store holds GitHub's installation ids as integers; an id that is
+    // not one names no connection there, so the delivery is recorded unmatched.
+    let installation = delivery
+        .installation
+        .as_deref()
+        .and_then(|id| id.parse::<u64>().ok());
+    let effect = connection::effect(ConnectionState::Verified, &delivery.event);
     let applied = assets
         .store
         .apply_event(
-            delivery,
-            &assets.issuer,
-            event,
-            &action,
+            &delivery.key,
+            &delivery.issuer,
+            &delivery.kind,
+            &delivery.action,
             installation,
-            &codec::sha256_hex(&body),
+            &delivery.digest,
             effect,
             &correlation,
         )

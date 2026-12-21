@@ -300,6 +300,15 @@ test('the account menu holds the person\'s own pages, and what they choose is ke
   await page.keyboard.press('Escape');
   await expect(button).toHaveAttribute('aria-expanded', 'false');
   await expect(button).toBeFocused();
+  /* Tabbing on past its last item closes it: it is never left drawn over what focus moved on to. */
+  await button.click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
   /* No bare Sign out stands in the bar. */
   await expect(page.locator('.ws-top').getByRole('button', { name: 'Sign out' })).toHaveCount(0);
 

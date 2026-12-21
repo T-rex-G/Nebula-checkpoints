@@ -4,8 +4,8 @@
  * Workspace management is not here: it is the navigation's.
  *
  * It is a disclosure, not an application menu: the list holds links and one button, reached with Tab like any other,
- * and the arrow keys move between them too. Escape, a press outside it, or choosing an item closes it, and Escape
- * gives focus back to its button.
+ * and the arrow keys move between them too. Escape, a press outside it, focus moving on past it, or choosing an item
+ * closes it, and Escape gives focus back to its button.
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from 'react';
@@ -62,7 +62,8 @@ export function AccountMenu({ email, current, onGo, onSignOut }: {
   };
 
   return (
-    <div className="ws-account">
+    /* Focus gone on to something outside the menu and its button: the panel would only cover it. */
+    <div className="ws-account" onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
       <button ref={button} type="button" className="ws-account-button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(now => !now)}
         aria-label={`Account: ${shown}`}>
         <span className="ws-avatar" aria-hidden="true">{initialOf(email)}</span>

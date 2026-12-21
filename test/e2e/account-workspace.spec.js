@@ -40,6 +40,7 @@ const { workspaceContract } = require('../../packages/contracts/src/workspace-co
 const { PRODUCT_NAME } = require('../../packages/contracts/src/product.ts');
 const { accountPagePolicy } = require('../../apps/api/src/modules/identity-access/http/account-page-route.ts');
 const fixtures = require('./workspace-fixtures.js');
+const siteFixtures = require('./site-fixtures.js');
 
 test.use({ serviceWorkers: 'block' });
 
@@ -81,8 +82,9 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
   await page.route('**/__workspace-harness.js', route => route.fulfill({ status: 200, contentType: 'text/javascript', body: `
     import { mountWorkspaceShell } from '/build/${SHELL}';
     const calls = window.__calls = { signOut: 0, reauthenticate: 0 };
-    const api = async (method, where) => {
-      const response = await fetch(where, { method, headers: { 'x-nv': '1' }, cache: 'no-store' });
+    const api = async (method, where, sent) => {
+      const headers = sent === undefined ? { 'x-nv': '1' } : { 'x-nv': '1', 'content-type': 'application/json' };
+      const response = await fetch(where, { method, headers, cache: 'no-store', body: sent === undefined ? undefined : JSON.stringify(sent) });
       let body = null;
       try { body = await response.json(); } catch { body = null; }
       return { status: response.status, body };
@@ -94,8 +96,10 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
     window.__shell.update(${JSON.stringify(STATE)});
   ` }));
   if (populated) {
+    const siteAnswer = siteFixtures.siteStore();
     await page.route(url => url.pathname.startsWith('/api/') && url.pathname !== '/api/workspaces/current/contract', route => {
-      const fixed = fixtures.answer(route.request().url());
+      const request = route.request();
+      const fixed = siteAnswer(request.url(), request.method(), request.postDataJSON()) ?? fixtures.answer(request.url());
       return fixed ? route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) }) : route.fulfill({ status: 404, body: '{}' });
     });
   }
@@ -1218,6 +1222,189 @@ test('neural says what a read left out, and asks again for a read that failed', 
   await expect(mobile.getByRole('alert')).toHaveCount(0);
   await noGraveViolation(page);
   await shoot(page, info, 'neural-partial');
+});
+
+/* ---- Domains & sites, and Neural's Security Assessments (NX-6 continuation, ADR-119) ------------------------------- */
+
+const noSidewaysScroll = async page => {
+  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.view);
+};
+
+test('domains & sites: a name is registered, proven, monitored, observed and removed, and every refusal says what to do', async ({ page }, info) => {
+  const sent = [];
+  page.on('request', request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith('/api/assets/v1/sites') && request.method() !== 'GET') sent.push(`${request.method()} ${pathname.split('/').at(-1)}`);
+  });
+  await openPopulated(page, '/workspace/assets/sites');
+  await expect(heading(page)).toHaveText('Domains & sites');
+  await expect(page.getByText('No scan of arbitrary addresses is offered', { exact: false })).toBeVisible();
+  const list = page.getByRole('region', { name: 'Your sites' });
+  await expect(list).toContainText('example-fixture.com');
+  await expect(list).toContainText('2 medium, 4 low');
+  await expect(list).toContainText('Not yet proven');
+  await shoot(page, info, 'sites');
+
+  /* A name that is an address is refused in the page's words, beside its field. */
+  const name = page.getByRole('textbox', { name: 'Name' });
+  await page.getByRole('combobox', { name: 'Kind' }).selectOption('host');
+  await name.fill('https://www.new-fixture.com/shop');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Enter the name alone, without https://');
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await name.fill('www.new-fixture.com');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  const site = page.getByRole('region', { name: 'www.new-fixture.com' });
+  await expect(site.getByRole('heading', { name: 'www.new-fixture.com', level: 2 })).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`\\?site=${siteFixtures.REGISTERED}$`));
+
+  /* Nothing to verify until a challenge is issued; then its instructions are shown once, and gone once it is proven. */
+  await expect(site.getByRole('combobox', { name: 'Method' }).locator('option')).toHaveText(['DNS TXT record', 'File served over HTTPS']);
+  await expect(site.getByRole('button', { name: /^Observe now/ })).toHaveCount(0);
+  await site.getByRole('button', { name: 'Verify' }).click();
+  await expect(site.getByRole('alert')).toContainText('There is no open challenge to verify');
+  await site.getByRole('button', { name: 'Issue a challenge' }).click();
+  await expect(site.getByRole('heading', { name: 'Publish this DNS TXT record' })).toBeFocused();
+  await expect(site).toContainText('_nebulavisory-challenge.www.new-fixture.com');
+  await expect(site).toContainText(siteFixtures.TOKEN);
+  await expect(site).toContainText('kept nowhere');
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-challenge');
+  await site.getByRole('button', { name: 'Verify' }).click();
+  await expect(site.getByText(siteFixtures.TOKEN, { exact: false })).toHaveCount(0);
+  await expect(site).toContainText('Proof stands until');
+  await expect(page.getByText('Prove you control it next.')).toHaveCount(0);
+
+  /* A policy outside the plane's bounds never leaves the page; one within them is approved and said. */
+  await site.getByRole('spinbutton', { name: /^Hours between reads/ }).fill('0');
+  await site.getByRole('spinbutton', { name: /^Observations a day/ }).fill('25');
+  await site.getByRole('button', { name: 'Approve policy' }).click();
+  await expect(site).toContainText('Enter a whole number from 1 to 168.');
+  await expect(site).toContainText('Enter a whole number from 1 to 24.');
+  expect(sent.filter(one => one === 'POST policy')).toEqual([]);
+  await site.getByRole('spinbutton', { name: /^Hours between reads/ }).fill('24');
+  await site.getByRole('spinbutton', { name: /^Observations a day/ }).fill('3');
+  await site.getByRole('button', { name: 'Approve policy' }).click();
+  await expect(site.getByRole('button', { name: 'Revoke policy' })).toBeVisible();
+
+  /* Observed: what was read is shown and judged; what could not be read says so, and concludes nothing. */
+  await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
+  await expect(site).toContainText('CN=www.new-fixture.com');
+  await site.getByRole('button', { name: 'Observe now: DNS email policy' }).click();
+  await expect(site.getByRole('region', { name: 'Medium, 2' })).toContainText('No SPF record is published');
+  await expect(site.getByRole('region', { name: 'Low, 1' })).toContainText('DMARC only monitors');
+  await site.getByRole('button', { name: 'Observe now: Security headers' }).click();
+  await expect(site).toContainText('Could not be read');
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-observed');
+
+  /* Removing asks first, and Escape sends nothing. */
+  await site.getByRole('button', { name: 'Remove site' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Remove www.new-fixture.com?' });
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  expect(sent.filter(one => one.startsWith('DELETE'))).toEqual([]);
+  await site.getByRole('button', { name: 'Remove site' }).click();
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(site).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Your sites' })).toBeFocused();
+  await expect(list).not.toContainText('www.new-fixture.com');
+
+  /* A host whose file is not there is told where to put it, and nothing is monitored before it is proven. */
+  await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
+  const shop = page.getByRole('region', { name: 'shop.example-fixture.com' });
+  await shop.getByRole('combobox', { name: 'Method' }).selectOption('https_well_known');
+  await shop.getByRole('button', { name: 'Issue a challenge' }).click();
+  await expect(shop.getByRole('heading', { name: 'Serve this file over HTTPS' })).toBeFocused();
+  await shop.getByRole('button', { name: 'Verify' }).click();
+  await expect(shop.getByRole('alert')).toContainText('Nothing is published where the challenge asks.');
+  await expect(shop.getByRole('button', { name: 'Approve policy' })).toHaveCount(0);
+});
+
+test('domains & sites: an outage, a lapsed session and an unknown site are each said, and nothing reads as empty', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  let failing = true;
+  const outage = siteFixtures.refuse(503, 'ASSETS_UNAVAILABLE');
+  await page.route(url => url.pathname === '/api/assets/v1/sites', route => (failing
+    ? route.fulfill({ status: outage.status, contentType: 'application/json', body: JSON.stringify(outage.body) }) : route.fallback()));
+  await page.goto('/workspace/assets/sites');
+  const alert = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Try again' }) });
+  await expect(alert).toContainText('Sites cannot be reached just now, so nothing changed.');
+  failing = false;
+  await alert.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('region', { name: 'Your sites' })).toContainText('example-fixture.com');
+
+  await page.route(url => url.pathname.endsWith('/challenge'), route => route.fulfill({
+    status: 401, contentType: 'application/json', body: JSON.stringify(siteFixtures.refuse(401, 'ACCOUNT_SIGNED_OUT').body)
+  }));
+  await page.getByRole('button', { name: 'Open example-fixture.com' }).click();
+  const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site.getByRole('combobox', { name: 'Method' }).locator('option')).toHaveText(['DNS TXT record']);
+  await site.getByRole('button', { name: 'Issue a challenge' }).click();
+  await expect.poll(() => page.evaluate(() => window.__calls.reauthenticate)).toBe(1);
+
+  await page.goto('/workspace/assets/sites?site=7d1b2c3d-0000-4000-8000-0000000009ff');
+  await expect(page.getByRole('alert')).toContainText('This workspace has no such site.');
+});
+
+test('neural switches to security assessments, where only proven sites are linked', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/neural');
+  const experience = page.getByRole('group', { name: 'Experience' });
+  await expect(experience.getByRole('button', { name: 'Code Security' })).toHaveAttribute('aria-pressed', 'true');
+  await experience.getByRole('button', { name: 'Security Assessments' }).click();
+  await expect(experience.getByRole('button', { name: 'Security Assessments' })).toHaveAttribute('aria-pressed', 'true');
+  const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
+  await expect(card).toContainText('2 sites (1 not proven), 3 checks read and 6 findings.');
+  if (!isPhone(info)) {
+    await expect(card.locator('.ws-neural-node')).toHaveCount(11);
+    await expect(card.locator('.ws-neural-edge')).toHaveCount(9);
+    await expect(card.locator('.ws-neural-edge[data-basis="observed"]')).toHaveCount(9);
+    await shoot(page, info, 'neural-assessments-map');
+  }
+  /* By keyboard: the list, a finding, and the check that found it. */
+  await card.getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).focus();
+  await page.keyboard.press('Enter');
+  const list = card.locator('.ws-neural-list');
+  await expect(card.getByRole('region', { name: 'Sites, 2' })).toContainText('Not yet proven: not linked, nothing is read');
+  await list.getByRole('button', { name: /^No SPF record is published/ }).focus();
+  await page.keyboard.press('Enter');
+  const finding = page.getByRole('complementary', { name: 'No SPF record is published' });
+  await expect(finding).toContainText('spf_missing');
+  await finding.getByRole('button', { name: /DNS email policy/ }).focus();
+  await page.keyboard.press('Enter');
+  const check = page.getByRole('complementary', { name: 'DNS email policy' });
+  await expect(check.getByRole('heading', { name: 'DNS email policy' })).toBeFocused();
+  await expect(check.getByRole('link', { name: /Open in Domains & sites/ })).toHaveAttribute('href', `/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  await expect(list).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-assessments-list');
+  /* Code Security is as it was left. */
+  await experience.getByRole('button', { name: 'Code Security' }).click();
+  await expect(page.getByRole('region', { name: 'How this workspace connects' })).toBeVisible();
+});
+
+test('domains & sites and the assessments neural reflow at 390 and 320 pixels', async ({ page }, info) => {
+  test.skip(isPhone(info), 'the sizes are set here; once is enough');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openPopulated(page, '/workspace');
+  for (const [width, height, size] of [[390, 844, '390'], [320, 640, '320']]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+    await expect(page.getByRole('heading', { name: 'example-fixture.com', level: 2 })).toBeVisible();
+    await noSidewaysScroll(page);
+    await shoot(page, info, `sites-${size}`);
+    await page.getByRole('button', { name: 'Issue a challenge' }).click();
+    await expect(page.getByRole('heading', { name: 'Publish this DNS TXT record' })).toBeVisible();
+    await noSidewaysScroll(page);
+    await shoot(page, info, `sites-challenge-${size}`);
+    await page.goto('/workspace/neural');
+    await page.getByRole('group', { name: 'Experience' }).getByRole('button', { name: 'Security Assessments' }).click();
+    await expect(page.getByRole('region', { name: 'How this workspace\'s sites are assessed' })).toBeVisible();
+    await noSidewaysScroll(page);
+    await shoot(page, info, `neural-assessments-${size}`);
+  }
 });
 
 test('reports, activity and neural reflow at 320 pixels and on a phone held sideways, and keep still with reduced motion', async ({ page }, info) => {

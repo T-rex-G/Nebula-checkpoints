@@ -480,8 +480,17 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
   const [said, setSaid] = useState('');
   const listHeading = useRef<HTMLHeadingElement>(null);
   const reload = useCallback(() => setAttempt(n => n + 1), []);
-  /* The detail closed, or its site removed: focus goes back to the list it was opened from. */
-  const close = (words: string): void => { setOpen(null); setSaid(words); listHeading.current?.focus(); };
+  /*
+   * The detail closed, or its site removed: focus goes back to the list it was opened from, once the detail is gone.
+   * Until then a removal's dialog is still open, and nothing behind an open dialog can take focus.
+   */
+  const returning = useRef(false);
+  const close = (words: string): void => { returning.current = true; setOpen(null); setSaid(words); };
+  useEffect(() => {
+    if (open || !returning.current) return;
+    returning.current = false;
+    listHeading.current?.focus();
+  }, [open]);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -535,7 +544,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
         </section>
       </div>
       {open ? (
-        <SiteDetail key={open} send={send} assetId={open} onChanged={reload} onClose={() => close('')}
+        <SiteDetail key={open} send={send} assetId={open} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
           onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
       ) : null}
     </>

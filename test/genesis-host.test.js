@@ -11,7 +11,7 @@ const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
-  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST']) {
+  'NV_GITHUB_CLIENT_SECRET_FILE', 'NV_PUBLIC_ORIGIN', 'NV_SCAN_RULESET_DIGEST', 'NV_DEPENDENCY_LOOKUPS', 'NV_DEPENDENCY_LOOKUP_BASE']) {
   assert(PLANE_ONLY.test(name), `${name} is the plane's alone`);
 }
 /* The server's, kept from the plane. (NV_NATIVE_ASSETS_URL is the host's to set for the server, to the plane's loopback address.) */
@@ -23,6 +23,21 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
   const given = planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://a', SESSION_SECRET: 's', DATABASE_URL: 'postgresql://b' });
   assert.deepEqual(Object.keys(given).sort(), ['NODE_ENV', 'NV_NATIVE_ASSETS_DATABASE_URL', 'PATH']);
 }
+/*
+ * The deployment's dependency-lookup opt-in reaches the plane, which reads it (native lookups.rs configured: unset is
+ * off, only '1' is on, anything else refuses to start), and a test-only base reaches it too, so that a production
+ * plane refuses it instead of the host dropping it unseen. Neither reaches the server or the worker.
+ */
+for (const value of ['1', '0', 'yes', '']) {
+  const env = { NODE_ENV: 'production', PATH: '/usr/bin', NV_DEPENDENCY_LOOKUPS: value, NV_DEPENDENCY_LOOKUP_BASE: 'http://127.0.0.1:9', DATABASE_URL: 'postgresql://r', NV_SCAN_WORKER_NAME: 'w' };
+  const plane = planeEnvironment(env);
+  assert.equal(plane.NV_DEPENDENCY_LOOKUPS, value, `the plane is given the opt-in as set (${JSON.stringify(value)}) and judges it itself`);
+  assert.equal(plane.NV_DEPENDENCY_LOOKUP_BASE, 'http://127.0.0.1:9', 'and the base, which a production plane refuses');
+  for (const [who, given] of [['server', serverEnvironment(env, 'http://127.0.0.1:7810')], ['worker', workerEnvironment(env, 'http://127.0.0.1:7810', '/s')]]) {
+    assert(!Object.keys(given).some(name => name.startsWith('NV_DEPENDENCY_')), `the ${who} is given no dependency-lookup setting`);
+  }
+}
+assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin' })), 'unset stays unset: lookups are off');
 
 /*
  * Assets wait for the GitHub App: without the asset store's role the server is given no plane address, so it offers

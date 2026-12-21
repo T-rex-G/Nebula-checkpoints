@@ -10,7 +10,7 @@
 //! signed-in provider user can reach and what it says the installation is.
 //!
 //! It is also where any provider's answers become the product's facts
-//! (ADR-116): a [`RepositoryIdentity`] (provider, issuer, installation, the
+//! (ADR-117): a [`RepositoryIdentity`] (provider, issuer, installation, the
 //! repository's stable id), a [`PinnedRevision`], a [`SourceTree`], a
 //! normalised [`Delivery`] and a [`ProviderFailure`]. GitHub is the first
 //! provider, not the model: its permission names, account kinds and events

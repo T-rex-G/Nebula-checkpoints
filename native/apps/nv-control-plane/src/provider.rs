@@ -1,4 +1,4 @@
-//! The provider contract (ADR-116): what an adapter supplies before the plane
+//! The provider contract (ADR-117): what an adapter supplies before the plane
 //! relies on a repository it hosts. GitHub is the first adapter and, in
 //! production, the only one: the plane is composed over [`Github`] alone.
 //!

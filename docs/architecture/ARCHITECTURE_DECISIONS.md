@@ -2163,7 +2163,7 @@ Not yet held by a test: a publication refused and audited on PostgreSQL for `adv
 | `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP after a real scan: unknown alone; against an earlier listing, each change named; another workspace and a malformed asset are 404 |
 | `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js`, `test/account-route-policy-server.test.js` | The route is bridged as received and allowed by the account route table |
 
-## ADR-116 — A repository is a provider's, an installation's and a revision's: GitHub is the first adapter of a provider contract, not the identity model
+## ADR-117 — A repository is a provider's, an installation's and a revision's: GitHub is the first adapter of a provider contract, not the identity model
 
 **Status:** Proposed on the NX-6 continuation candidate (mission section 5). Implemented as a seam with no change of behaviour: production is composed over GitHub alone. No second provider is connected, simulated in production or registered.
 

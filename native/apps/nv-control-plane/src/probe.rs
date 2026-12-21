@@ -39,6 +39,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use nv_authority::site::{self, Answer, Class, Evidence, Method};
+use nv_authority_pg::site_findings::covers;
 use nv_authority_pg::sites::{MAX_RESULT_BYTES, Observed};
 use serde_json::{Map, Value, json};
 
@@ -179,7 +180,7 @@ pub async fn observe(probe: &dyn SiteProbe, class: Class, target: &str) -> Obser
     let result = match class {
         Class::TlsCertificate => within(probe.certificate(target), None)
             .await
-            .and_then(|facts| certificate_facts(&facts)),
+            .and_then(|facts| certificate_facts(&facts, target)),
         Class::DnsEmailPolicy => {
             let dmarc = format!("_dmarc.{target}");
             let (spf, dmarc) = tokio::join!(
@@ -206,6 +207,15 @@ fn clip(text: &str, max: usize) -> String {
         .collect()
 }
 
+/// `result` with `cut`, the names of the facts kept only in part, when any
+/// was: a rule must not read the part kept as the whole (ADR-118).
+fn with_cut(mut result: Map<String, Value>, cut: &[&str]) -> Value {
+    if !cut.is_empty() {
+        result.insert("cut".to_owned(), json!(cut));
+    }
+    Value::Object(result)
+}
+
 /// The published SPF and DMARC records: unavailable when either name could not be read.
 #[must_use]
 pub fn email_policy(spf: &Answer, dmarc: &Answer) -> Option<Value> {
@@ -221,36 +231,71 @@ pub fn email_policy(spf: &Answer, dmarc: &Answer) -> Option<Value> {
                             .get(..tag.len())
                             .is_some_and(|head| head.eq_ignore_ascii_case(tag))
                     })
-                    .map(|value| clip(&String::from_utf8_lossy(value), MAX_FACT_BYTES))
+                    .map(|value| String::from_utf8_lossy(value).into_owned())
                     .collect(),
             ),
         }
     };
-    Some(json!({
-        "spf": records(spf, b"v=spf1")?,
-        "dmarc": records(dmarc, b"v=DMARC1")?,
-    }))
+    let mut kept = Map::new();
+    let mut cut = Vec::new();
+    for (name, found) in [
+        ("spf", records(spf, b"v=spf1")?),
+        ("dmarc", records(dmarc, b"v=DMARC1")?),
+    ] {
+        if found.iter().any(|record| record.len() > MAX_FACT_BYTES) {
+            cut.push(name);
+        }
+        let shown: Vec<String> = found
+            .iter()
+            .map(|record| clip(record, MAX_FACT_BYTES))
+            .collect();
+        kept.insert(name.to_owned(), json!(shown));
+    }
+    Some(with_cut(kept, &cut))
 }
 
-/// The landing page's status and its security headers, nothing else.
+/// The landing page's status and its security headers, nothing else. A policy
+/// sent in several `content-security-policy` headers is kept as one, its parts
+/// joined by commas as HTTP joins them: each applies. Of any other header the
+/// first is kept.
 #[must_use]
 pub fn security_headers(fetched: &Fetched) -> Value {
-    let headers: Map<String, Value> = SECURITY_HEADERS
-        .iter()
-        .filter_map(|name| {
-            fetched
-                .headers
-                .iter()
-                .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
-                .map(|(_, value)| ((*name).to_owned(), Value::from(clip(value, MAX_FACT_BYTES))))
-        })
-        .collect();
-    json!({ "status": fetched.status, "headers": headers })
+    let mut kept = Map::new();
+    let mut cut = Vec::new();
+    for name in SECURITY_HEADERS {
+        let mut sent = fetched
+            .headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str());
+        let Some(first) = sent.next() else {
+            continue;
+        };
+        let value = if name == "content-security-policy" {
+            std::iter::once(first)
+                .chain(sent)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            first.to_owned()
+        };
+        if value.len() > MAX_FACT_BYTES {
+            cut.push(name);
+        }
+        kept.insert(name.to_owned(), Value::from(clip(&value, MAX_FACT_BYTES)));
+    }
+    let result = Map::from_iter([
+        ("status".to_owned(), json!(fetched.status)),
+        ("headers".to_owned(), Value::Object(kept)),
+    ]);
+    with_cut(result, &cut)
 }
 
 /// The certificate's subject, issuer, validity and first names, nothing else.
+/// A name that covers `target` is kept before any other, so whether the
+/// certificate names the site is still known where its list is cut.
 #[must_use]
-pub fn certificate_facts(facts: &Value) -> Option<Value> {
+pub fn certificate_facts(facts: &Value, target: &str) -> Option<Value> {
     let facts = facts.as_object()?;
     let mut kept: Map<String, Value> = CERTIFICATE_FACTS
         .iter()
@@ -259,16 +304,24 @@ pub fn certificate_facts(facts: &Value) -> Option<Value> {
             Some(((*field).to_owned(), Value::from(clip(text, MAX_FACT_BYTES))))
         })
         .collect();
+    let mut cut = Vec::new();
     if let Some(names) = facts.get("names").and_then(Value::as_array) {
-        let names: Vec<Value> = names
+        let (covering, others): (Vec<&str>, Vec<&str>) = names
             .iter()
             .filter_map(Value::as_str)
+            .partition(|name| covers(name, target));
+        if covering.len().saturating_add(others.len()) > MAX_NAMES {
+            cut.push("names");
+        }
+        let names: Vec<Value> = covering
+            .into_iter()
+            .chain(others)
             .take(MAX_NAMES)
             .map(|name| Value::from(clip(name, site::MAX_TARGET_BYTES)))
             .collect();
         kept.insert("names".to_owned(), Value::Array(names));
     }
-    Some(Value::Object(kept))
+    Some(with_cut(kept, &cut))
 }
 
 /// Production's probe: nothing is ever read.

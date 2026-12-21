@@ -9,7 +9,7 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority::session::Instant;
-use nv_authority_pg::site_findings::{Severity, covers, findings, rfc3339_micros};
+use nv_authority_pg::site_findings::{Severity, covers, findings, rfc3339_micros, unjudged};
 use nv_authority_pg::sites::ObservationView;
 use serde_json::{Value, json};
 
@@ -485,6 +485,181 @@ fn findings_are_ordered_high_first_then_by_rule_and_evidence_is_bounded() {
             "rule": "certificate_expired", "class": "tls_certificate", "severity": "high",
             "evidence": format!("notAfter {NOW}"), "observedAt": AT,
         }))
+    );
+}
+
+/// Every header the rules ask for, sent well, with `change` laid over it.
+fn answered(change: &[(&str, &str)], cut: Option<&[&str]>) -> ObservationView {
+    let mut sent: serde_json::Map<String, Value> = [
+        ("strict-transport-security", "max-age=31536000"),
+        ("content-security-policy", "default-src 'self'"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+    ]
+    .iter()
+    .chain(change)
+    .map(|(name, value)| ((*name).to_owned(), Value::from(*value)))
+    .collect();
+    sent.retain(|_, value| value != "absent");
+    let mut result = serde_json::Map::from_iter([
+        ("status".to_owned(), json!(200)),
+        ("headers".to_owned(), Value::Object(sent)),
+    ]);
+    if let Some(cut) = cut {
+        result.insert("cut".to_owned(), json!(cut));
+    }
+    seen("security_headers", Value::Object(result))
+}
+
+fn reasons(observations: &[ObservationView]) -> Vec<(&'static str, &'static str)> {
+    unjudged(observations)
+        .into_iter()
+        .map(|one| (one.class, one.reason))
+        .collect()
+}
+
+#[test]
+fn a_check_that_could_not_be_judged_is_named_and_never_reads_as_clean() {
+    for status in [199, 300, 301, 404, 500] {
+        assert_eq!(
+            reasons(&[headers(json!(status), json!({}))]),
+            [("security_headers", "home_page_status")],
+            "{status}"
+        );
+    }
+    let far = "2099-01-01T00:00:00Z";
+    let whole = json!({ "notAfter": far, "names": [HOST] });
+    for (result, expected) in [
+        (whole, vec![]),
+        (
+            json!({ "names": [HOST] }),
+            vec![("tls_certificate", "certificate_end")],
+        ),
+        (
+            json!({ "notAfter": "soon", "names": [HOST] }),
+            vec![("tls_certificate", "certificate_end")],
+        ),
+        (
+            json!({ "notAfter": far }),
+            vec![("tls_certificate", "certificate_names")],
+        ),
+        (
+            json!({}),
+            vec![
+                ("tls_certificate", "certificate_end"),
+                ("tls_certificate", "certificate_names"),
+            ],
+        ),
+    ] {
+        let observed = [seen("tls_certificate", result.clone())];
+        assert_eq!(reasons(&observed), expected, "{result}");
+        assert_eq!(rules(HOST, &observed), [], "{result}");
+    }
+    assert_eq!(
+        reasons(&[
+            answered(&[], None),
+            email(json!([]), json!([])),
+            seen("open_ports", json!({}))
+        ]),
+        [],
+        "read and judged, or no check of ours"
+    );
+}
+
+#[test]
+fn a_fact_kept_in_part_is_not_judged_as_the_whole() {
+    const CSP: &str = "content-security-policy";
+    let unframed = [("x-frame-options", "absent")];
+    // The directive may be in the part not kept: no claim that any site may frame this one.
+    let cut = [answered(&unframed, Some(&[CSP]))];
+    assert_eq!(rules(HOST, &cut), []);
+    assert_eq!(reasons(&cut), [("security_headers", "fact_cut")]);
+    // The same policy, whole, does show it.
+    let entire = [answered(&unframed, None)];
+    assert_eq!(
+        rules(HOST, &entire),
+        [("framing_unrestricted", Severity::Low)]
+    );
+    assert_eq!(reasons(&entire), []);
+    // What the part kept, or another header, settles is judged.
+    let kept = [
+        ("x-frame-options", "absent"),
+        (CSP, "frame-ancestors 'self'"),
+    ];
+    for change in [&kept[..], &[]] {
+        let settled = [answered(change, Some(&[CSP]))];
+        assert_eq!(
+            (rules(HOST, &settled), reasons(&settled)),
+            (vec![], vec![]),
+            "{change:?}"
+        );
+    }
+    let hsts = "strict-transport-security";
+    let long = [answered(&[(hsts, "includeSubDomains")], Some(&[hsts]))];
+    assert_eq!(rules(HOST, &long), []);
+    assert_eq!(reasons(&long), [("security_headers", "fact_cut")]);
+
+    let mut record = email(
+        json!(["v=spf1 ip4:192.0.2.1"]),
+        json!(["v=DMARC1; p=reject"]),
+    );
+    if let Some(result) = record.result.as_object_mut() {
+        result.insert("cut".to_owned(), json!(["spf"]));
+    }
+    assert_eq!(
+        reasons(&[record]),
+        [("dns_email_policy", "fact_cut")],
+        "a term past the cut may pass every sender"
+    );
+}
+
+#[test]
+fn framing_is_limited_by_what_browsers_honour() {
+    let framed = |change: &[(&str, &str)]| -> Vec<&'static str> {
+        rules(HOST, &[answered(change, None)])
+            .into_iter()
+            .map(|(rule, _)| rule)
+            .collect()
+    };
+    for value in ["DENY", "sameorigin", " SameOrigin "] {
+        assert_eq!(framed(&[("x-frame-options", value)]), [""; 0], "{value}");
+    }
+    for value in ["ALLOW-FROM https://a.example", "ALLOWALL", "", "DENY, DENY"] {
+        assert_eq!(
+            framed(&[("x-frame-options", value)]),
+            ["framing_unrestricted"],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        framed(&[
+            ("x-frame-options", "absent"),
+            (
+                "content-security-policy",
+                "default-src 'self', frame-ancestors 'none'"
+            )
+        ]),
+        [""; 0],
+        "two policies sent, the second limits framing"
+    );
+}
+
+#[test]
+fn more_than_one_dmarc_record_is_none() {
+    let judged = findings(
+        "example.com",
+        &[email(
+            json!(["v=spf1 -all"]),
+            json!(["v=DMARC1; p=reject", "v=DMARC1; p=quarantine"]),
+        )],
+        now(),
+    );
+    assert_eq!(
+        judged
+            .iter()
+            .map(|finding| (finding.rule, finding.severity, finding.evidence.as_str()))
+            .collect::<Vec<_>>(),
+        [("dmarc_multiple", Severity::Medium, "2 DMARC records")]
     );
 }
 

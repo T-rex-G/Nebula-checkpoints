@@ -8,7 +8,7 @@
 //! the lease in one transaction, and the record of how it ended.
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
-use crate::dependencies::advisories_of;
+use crate::dependencies::{advisories_of, one_spelling, one_spelling_each};
 use crate::scans::{Advisory, Finding, Step, Verdict, audit_step, digest, end, held, renew};
 
 /// How many stale answers keeping one answer evicts: more than it adds, so
@@ -328,6 +328,7 @@ struct Named {
     status: String,
     /// Asked by the attempt that publishes; a charge before 046 names none.
     current: bool,
+    /// Each in its [`one_spelling`], as `incomplete`.
     subjects: Vec<String>,
     incomplete: Vec<String>,
     answered: Vec<String>,
@@ -366,8 +367,8 @@ pub(crate) async fn bind_advisories(
                 kind: row.try_get("kind")?,
                 status: row.try_get("status")?,
                 current: row.try_get("current")?,
-                subjects: row.try_get("subjects")?,
-                incomplete: row.try_get("incomplete")?,
+                subjects: one_spelling_each(&row.try_get::<Vec<String>, _>("subjects")?),
+                incomplete: one_spelling_each(&row.try_get::<Vec<String>, _>("incomplete")?),
                 answered: row.try_get("answered")?,
                 advisories: row
                     .try_get::<Option<String>, _>("advisories")?
@@ -403,12 +404,12 @@ fn bind(named: &[Named], finding: &Finding) -> Result<(&'static str, Vec<Advisor
         .as_ref()
         .and_then(|evidence| evidence.subject.as_ref())
         .and_then(|s| {
-            Some(format!(
+            Some(one_spelling(&format!(
                 "{}/{}@{}",
                 s.ecosystem.as_ref()?,
                 s.package.as_ref()?,
                 s.version.as_ref()?
-            ))
+            )))
         });
     let Some(key) = key.filter(|_| !finding.advisories.is_empty()) else {
         return Ok(("not_applicable", Vec::new()));
@@ -481,6 +482,7 @@ fn bind(named: &[Named], finding: &Finding) -> Result<(&'static str, Vec<Advisor
 #[cfg(test)]
 mod binding {
     use super::{Named, bind};
+    use crate::dependencies::one_spelling_each;
     use crate::scans::{Advisory, Finding};
     use serde_json::json;
 
@@ -573,6 +575,35 @@ mod binding {
             bind(&[], &claiming(&[(GHSA, None)])),
             Ok(("unasked", Vec::new()))
         );
+    }
+
+    /// `requirements.txt` says `PyYAML`, another says `pyyaml`: the engine asks
+    /// once and publishes a finding for each.
+    #[test]
+    fn a_pypi_name_asked_about_in_one_spelling_answers_for_every_spelling() {
+        let mut asked = query("checked", true, Some(&[GHSA]));
+        asked.subjects = one_spelling_each(&["pypi/PyYAML@5.3".to_owned()]);
+        let kept = vec![Advisory {
+            id: GHSA.to_owned(),
+            cve: None,
+        }];
+        for name in ["PyYAML", "pyyaml", "py.yaml"] {
+            let mut finding = claiming(&[(GHSA, None)]);
+            finding.evidence = serde_json::from_value(json!({
+                "v": 1, "kind": "fact", "subject": { "package": name, "version": "5.3", "ecosystem": "pypi" }
+            }))
+            .ok();
+            let expected = if name == "py.yaml" {
+                ("unasked", Vec::new())
+            } else {
+                ("verified", kept.clone())
+            };
+            assert_eq!(
+                bind(std::slice::from_ref(&asked), &finding),
+                Ok(expected),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -962,7 +962,8 @@ impl AssetStore {
     /// Gives a worker a scan that is queued, or whose lease lapsed (its worker
     /// is gone) with attempts left and its backoff waited out
     /// ([`RETRY_BACKOFF_SECONDS`] per attempt made): of the workspace whose
-    /// scans hold the fewest live leases, its oldest. A lapsed scan without
+    /// scans hold the fewest live leases, and between equals the one whose
+    /// scan was started longest ago or never, its oldest. A lapsed scan without
     /// attempts fails, and one whose cancellation was asked for ends
     /// cancelled, whatever its attempts. Each of those, and each attempt
     /// started, is an audit row with the stage the scan had reached. `None`
@@ -1031,10 +1032,12 @@ impl AssetStore {
                          WHERE state = 'queued'
                             OR (state = 'running' AND lease_expires_at + attempts * make_interval(secs => $5) < now())
                          -- Fair between workspaces: the one whose scans hold the fewest live
-                         -- leases first, then the oldest request, so one workspace's backlog
-                         -- cannot hold off another's scans.
+                         -- leases first, then the one served longest ago or never, then the
+                         -- oldest request, so one workspace's backlog cannot hold off
+                         -- another's scans, with one worker as with several (049's indexes).
                          ORDER BY (SELECT count(*) FROM nv_code_scans r
                                     WHERE r.workspace_id = s.workspace_id AND r.state = 'running' AND r.lease_expires_at >= now()),
+                                  (SELECT max(r.started_at) FROM nv_code_scans r WHERE r.workspace_id = s.workspace_id) NULLS FIRST,
                                   requested_at, scan_id
                          FOR UPDATE SKIP LOCKED LIMIT 1)
                      UPDATE nv_code_scans s

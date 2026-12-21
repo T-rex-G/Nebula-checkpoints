@@ -36,7 +36,7 @@ use sqlx::postgres::PgRow;
 
 use crate::activity::actor;
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
-use crate::dependencies::subject_keys;
+use crate::dependencies::{one_spelling_each, subject_keys};
 use crate::findings::past;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
@@ -189,6 +189,8 @@ pub struct ScanRow {
     pub finding_count: Option<i32>,
     pub attempts: i32,
     pub requested_at: String,
+    /// When the commit's tree was read for it; none before that.
+    pub listed_at: Option<String>,
     pub finished_at: Option<String>,
     /// Whether its coverage said it read the whole commit; none before it published any.
     pub complete: Option<bool>,
@@ -478,14 +480,12 @@ fn scan(g: &mut Graph, repository: &str, asset: &str, one: &ScanRow) {
         held(),
         Some(&one.requested_at),
     ));
-    let revision = format!("revision:{asset}/{}", one.commit_sha);
-    g.node(node(revision.clone(), "revision", one.commit_sha.clone()));
-    g.edge(link(
-        "read",
-        [&id, &revision],
-        held(),
-        Some(&one.requested_at),
-    ));
+    // A scan still queued, or ended before its commit was listed, read no revision.
+    if let Some(listed) = &one.listed_at {
+        let revision = format!("revision:{asset}/{}", one.commit_sha);
+        g.node(node(revision.clone(), "revision", one.commit_sha.clone()));
+        g.edge(link("read", [&id, &revision], held(), Some(listed)));
+    }
 }
 
 /// The findings of the latest succeeded scan, their decisions and files,
@@ -737,9 +737,10 @@ pub fn assemble(mut read: Read) -> Relationships {
     let findings_cut = past(&mut read.findings, FINDINGS);
     let packages_cut = past(&mut read.packages, PACKAGES);
     let events_cut = past(&mut read.events, EVENTS);
+    // Cited rows past the cap were not read, whatever becomes of the rest.
     let mut advised = Advised {
         links: 0,
-        cut: false,
+        cut: past(&mut read.cited, ADVISORIES),
     };
     match read.latest.clone() {
         None => {
@@ -833,6 +834,7 @@ fn scan_of(row: &PgRow) -> Result<ScanRow, sqlx::Error> {
         finding_count: row.try_get("finding_count")?,
         attempts: row.try_get("attempts")?,
         requested_at: row.try_get("requested_text")?,
+        listed_at: row.try_get("listed_text")?,
         finished_at: row.try_get("finished_text")?,
         complete: row.try_get("complete")?,
     })
@@ -883,8 +885,8 @@ fn osv_of(row: &PgRow) -> Result<OsvRow, sqlx::Error> {
     Ok(OsvRow {
         lookup_id: row.try_get("lookup_id")?,
         status: row.try_get("status")?,
-        subjects: row.try_get("subjects")?,
-        incomplete: row.try_get("incomplete")?,
+        subjects: one_spelling_each(&row.try_get::<Vec<String>, _>("subjects")?),
+        incomplete: one_spelling_each(&row.try_get::<Vec<String>, _>("incomplete")?),
         // 044 holds it to one list per subject; one that does not parse reads as none.
         advisories: advisories.and_then(|ids| serde_json::from_str(&ids).ok()),
         fetched_at: row.try_get("fetched_text")?,
@@ -931,6 +933,7 @@ fn scans_query(filter: &str, order: &str) -> String {
         "SELECT s.scan_id::text AS scan_id, s.commit_sha, s.state, s.stage, s.reason, s.finding_count, s.attempts,
                 CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp() THEN s.stage ELSE s.failed_stage END AS failed_stage,
                 to_char(s.requested_at AT TIME ZONE 'UTC', {TIME}) AS requested_text,
+                to_char(s.listed_at AT TIME ZONE 'UTC', {TIME}) AS listed_text,
                 to_char(s.finished_at AT TIME ZONE 'UTC', {TIME}) AS finished_text,
                 CASE WHEN s.coverage IS NOT NULL THEN COALESCE(s.coverage -> 'complete' = 'true'::jsonb, false) END AS complete
            FROM nv_code_scans s
@@ -993,13 +996,22 @@ async fn published(
         .iter()
         .map(finding_of)
         .collect::<Result<_, _>>()?;
+    // Of the findings read above, chosen by severity, and in their order: a
+    // row of a finding the document leaves out takes no place under the cap.
+    let shown: Vec<&str> = read
+        .findings
+        .iter()
+        .map(|finding| finding.finding_id.as_str())
+        .collect();
     read.cited = sqlx::query(
         "SELECT finding_id, advisory_id FROM nv_code_scan_finding_advisories
-          WHERE workspace_id = $1::uuid AND scan_id = $2::uuid ORDER BY finding_id, advisory_id LIMIT $3",
+          WHERE workspace_id = $1::uuid AND scan_id = $2::uuid AND finding_id = ANY($4::text[])
+          ORDER BY array_position($4::text[], finding_id), advisory_id LIMIT $3",
     )
     .bind(workspace)
     .bind(scan)
     .bind(ADVISORIES.saturating_add(1))
+    .bind(&shown)
     .fetch_all(&mut *c)
     .await?
     .iter()

@@ -19,14 +19,16 @@ use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Answer, Class, Denial, Evidence, Method, Policy, Refusal, TargetRefusal,
 };
-use nv_authority_pg::sites::{MAX_RESULT_BYTES, Observed};
+use nv_authority_pg::site_findings::findings;
+use nv_authority_pg::sites::{MAX_RESULT_BYTES, ObservationView, Observed};
 use nv_control_plane::probe::{
     DEADLINE, Disabled, Fetched, Fixture, Loopback, MAX_FIXTURE_BYTES, MAX_READ_BYTES,
     MAX_TXT_RECORDS, Probe, SECURITY_HEADERS, Scenario, SiteProbe, bounded, challenge,
-    email_policy, file_answer, observe,
+    email_policy, file_answer, observe, security_headers,
 };
 use nv_control_plane::sites::{Sites, configured, refusal_of};
 use serde_json::{Value, json};
@@ -557,7 +559,12 @@ async fn observations_keep_only_allow_listed_bounded_facts() -> Outcome {
     else {
         return Err("the security headers were not recorded".into());
     };
-    assert_eq!(sorted_keys(&headers), ["headers", "status"]);
+    assert_eq!(sorted_keys(&headers), ["cut", "headers", "status"]);
+    assert_eq!(
+        headers.get("cut"),
+        Some(&json!(["content-security-policy"])),
+        "what was kept only in part is named"
+    );
     assert_eq!(headers.get("status"), Some(&json!(200)));
     let kept = headers.get("headers").ok_or("no headers")?;
     assert_eq!(
@@ -578,8 +585,9 @@ async fn observations_keep_only_allow_listed_bounded_facts() -> Outcome {
     };
     assert_eq!(
         sorted_keys(&certificate),
-        ["issuer", "names", "notAfter", "notBefore", "subject"]
+        ["cut", "issuer", "names", "notAfter", "notBefore", "subject"]
     );
+    assert_eq!(certificate.get("cut"), Some(&json!(["names"])));
     assert_eq!(
         certificate
             .get("names")
@@ -661,6 +669,105 @@ fn email_policy_needs_both_names() {
         ),
         Some(json!({ "spf": ["V=SPF1 ~all"], "dmarc": ["v=dmarc1; p=none"] }))
     );
+}
+
+/// The findings the store derives from what the probe keeps of `scenario`.
+async fn shown(
+    target: &str,
+    class: Class,
+    scenario: Scenario,
+) -> Result<Vec<&'static str>, Box<dyn Error + Send + Sync>> {
+    let fixture = Fixture::new();
+    fixture.set(target, scenario);
+    let Observed::Recorded(result) = observe(&fixture, class, target).await else {
+        return Err("the observation was not recorded".into());
+    };
+    let seen = ObservationView {
+        class: class.as_str().to_owned(),
+        observed_at: "2026-12-21T00:00:00Z".to_owned(),
+        result,
+    };
+    Ok(findings(target, &[seen], Instant::from_micros(0))
+        .into_iter()
+        .map(|finding| finding.rule)
+        .collect())
+}
+
+/// A fact longer than what is kept never becomes a finding it does not hold:
+/// the site's own name past the names kept, a directive past the bytes kept,
+/// a policy sent in a second header.
+#[tokio::test]
+async fn what_is_cut_shows_no_false_finding() -> Outcome {
+    let names: Vec<String> = (0..40)
+        .map(|n| format!("n{n}.other.example"))
+        .chain(["*.shop.example".to_owned()])
+        .collect();
+    let many = |names: Vec<String>| Scenario {
+        certificate: Some(json!({ "notAfter": "2099-01-01T00:00:00Z", "names": names })),
+        ..Scenario::default()
+    };
+    assert_eq!(
+        shown(
+            "www.shop.example",
+            Class::TlsCertificate,
+            many(names.clone())
+        )
+        .await?,
+        [""; 0],
+        "the 41st name covers the site"
+    );
+    assert_eq!(
+        shown("www.else.example", Class::TlsCertificate, many(names)).await?,
+        ["certificate_name_mismatch"],
+        "none of the 41 does"
+    );
+
+    let sent = |policies: &[&str]| Scenario {
+        headers: BTreeMap::from([
+            (
+                "Strict-Transport-Security".to_owned(),
+                "max-age=31536000".to_owned(),
+            ),
+            ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
+            ("Content-Security-Policy".to_owned(), policies.join(", ")),
+        ]),
+        ..Scenario::default()
+    };
+    let long = format!(
+        "img-src {}; frame-ancestors 'none'",
+        "https://a.example ".repeat(60)
+    );
+    assert_eq!(
+        shown("www.shop.example", Class::SecurityHeaders, sent(&[&long])).await?,
+        [""; 0]
+    );
+    let two = Fetched {
+        status: 200,
+        headers: vec![
+            (
+                "content-security-policy".to_owned(),
+                "default-src 'self'".to_owned(),
+            ),
+            (
+                "Content-Security-Policy".to_owned(),
+                "frame-ancestors 'none'".to_owned(),
+            ),
+        ],
+        body: None,
+    };
+    assert_eq!(
+        security_headers(&two)
+            .get("headers")
+            .and_then(|kept| kept.get("content-security-policy")),
+        Some(&json!("default-src 'self', frame-ancestors 'none'")),
+        "each policy sent applies"
+    );
+    let record = format!("v=spf1 {} +all", "ip4:192.0.2.1 ".repeat(60));
+    assert_eq!(
+        email_policy(&found(&[&record]), &Answer::Absent).and_then(|kept| kept.get("cut").cloned()),
+        Some(json!(["spf"]))
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -914,6 +1021,7 @@ fn every_site_refusal_has_its_code() {
         .chain(denials.map(Refusal::Denied))
         .chain([
             Refusal::Exists,
+            Refusal::Limit,
             Refusal::MethodUnfit,
             Refusal::Terms,
             Refusal::NotVerified,
@@ -946,7 +1054,7 @@ fn every_site_refusal_has_its_code() {
         );
         assert!(codes.insert(code), "{code} is one refusal's only");
     }
-    assert_eq!(codes.len(), 30);
+    assert_eq!(codes.len(), 31);
 }
 
 #[test]

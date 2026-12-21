@@ -11,8 +11,11 @@
 -- Control is proven by a challenge the plane issues: unpredictable (32 random
 -- bytes, of which only the SHA-256 is kept), bound to the workspace, the
 -- asset, its exact target, the principal who asked, the method and the
--- purpose, single use and open for at most 72 hours. A DNS TXT record fits a
--- domain or a host; an HTTPS well-known file fits a host only. A proof is
+-- purpose, single use and open for at most 72 hours. It is used up by the
+-- read that proves it, by its expiry, by its replacement, or by its twentieth
+-- read: a read that proves nothing before that leaves it open, because a
+-- record takes time to be seen. A DNS TXT record fits a domain or a host; an
+-- HTTPS well-known file fits a host only. A proof is
 -- good for seven days (nv-authority's proof age): past `verified_until` the
 -- site reads as expired, and monitoring is admitted only while it is
 -- verified. Control is not permission for active testing: nothing here can
@@ -78,7 +81,9 @@ CREATE TABLE nv_asset_site_challenges (
   issued_by uuid NOT NULL REFERENCES nv_identity_principals(principal_id) ON DELETE RESTRICT,
   issued_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL,
-  -- Consumed once: by the verification that used it, or by its replacement.
+  -- How many times it was read; nv-authority's MAX_CHALLENGE_READS at most.
+  reads integer NOT NULL DEFAULT 0 CHECK (reads BETWEEN 0 AND 20),
+  -- Consumed once: by the verification that ended it, or by its replacement.
   consumed_at timestamptz,
   outcome text CHECK (outcome IN ('verified', 'absent', 'mismatch', 'unavailable', 'expired', 'superseded')),
   FOREIGN KEY (asset_id, workspace_id) REFERENCES nv_asset_sites(asset_id, workspace_id) ON DELETE CASCADE,

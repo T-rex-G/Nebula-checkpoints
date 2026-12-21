@@ -172,7 +172,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "048_site_assets";
+pub const SCHEMA: &str = "049_scan_claim_order";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).

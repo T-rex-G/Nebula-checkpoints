@@ -37,6 +37,7 @@ fn scan(id: &str, commit: &str, state: &str, complete: Option<bool>, at: &str) -
         finding_count: Some(3),
         attempts: 1,
         requested_at: at.to_owned(),
+        listed_at: Some(at.to_owned()),
         finished_at: Some(at.to_owned()),
         complete,
     }
@@ -327,6 +328,48 @@ fn every_node_is_a_typed_record_and_every_edge_joins_two() {
             "{relation}: {held:?}"
         );
     }
+}
+
+/// A scan is pinned to a commit when it is asked for, and reads it only once
+/// the commit's tree is listed: a queued one, or one cancelled in the queue,
+/// has read nothing.
+#[test]
+fn a_scan_that_listed_nothing_read_no_revision() {
+    let mut early = read();
+    for one in early.scans.iter_mut().filter(|one| one.scan_id == FAILED) {
+        one.state = "queued".to_owned();
+        one.listed_at = None;
+        one.finished_at = None;
+    }
+    let doc = assemble(early);
+    let from = format!("scan:{FAILED}");
+    assert!(node(&doc, &from).is_some(), "the scan itself is drawn");
+    assert!(
+        edges(&doc, "read").iter().all(|edge| edge.source != from),
+        "it read nothing"
+    );
+    assert!(node(&doc, &format!("revision:{ASSET}/{}", sha('2'))).is_none());
+    let latest = format!("scan:{LATEST}");
+    assert!(edges(&doc, "read").iter().any(|edge| edge.source == latest));
+}
+
+/// Rows past the cap were not read: what they cite is unknown, and said so,
+/// even where the rows that were read cite findings the document leaves out.
+#[test]
+fn cited_rows_past_the_cap_are_said_to_be_cut() {
+    let mut many = read();
+    many.cited = (0..=ADVISORIES)
+        .map(|n| CitedRow {
+            finding_id: "f-gone".to_owned(),
+            advisory_id: format!("GHSA-{n:04}-aaaa-aaaa"),
+        })
+        .collect();
+    let doc = assemble(many);
+    assert!(
+        limit(&doc, "advisories").is_some_and(|(_, _, truncated)| truncated),
+        "{:?}",
+        limit(&doc, "advisories")
+    );
 }
 
 #[test]

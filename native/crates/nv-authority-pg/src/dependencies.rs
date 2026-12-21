@@ -165,13 +165,29 @@ pub fn asked_about(kind: &str, ecosystem: &str) -> bool {
     }
 }
 
-/// The subject each kind's lookup names a component by, as the plane builds it.
+/// A lookup's subject in the one spelling two of the same package version
+/// share. The engine asks once about `PyYAML` and `pyyaml`, which `PyPI` holds
+/// to be one name (as `NuGet` does any case), and publishes a component and a
+/// finding for each. Another registry's names are exact, so two that differ in
+/// case are two packages. Every subject is compared in this spelling.
+pub(crate) fn one_spelling(subject: &str) -> String {
+    match subject.split_once('/') {
+        Some(("pypi", rest)) => match rest.rsplit_once('@') {
+            Some((name, version)) => format!("pypi/{}@{version}", pypi_name(name)),
+            None => format!("pypi/{}", pypi_name(rest)),
+        },
+        Some(("nuget", rest)) => format!("nuget/{}", rest.to_ascii_lowercase()),
+        _ => subject.to_owned(),
+    }
+}
+
+/// Subjects as a lookup's row holds them, each in its [`one_spelling`].
+pub(crate) fn one_spelling_each(subjects: &[String]) -> Vec<String> {
+    subjects.iter().map(|one| one_spelling(one)).collect()
+}
+
+/// The subject each kind's lookup names a component by, in its [`one_spelling`].
 pub(crate) fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
-    let canonical = if ecosystem == "pypi" {
-        pypi_name(name)
-    } else {
-        name.to_owned()
-    };
     let licence_version = if ecosystem == "go" && !version.starts_with('v') {
         format!("v{version}")
     } else {
@@ -179,9 +195,10 @@ pub(crate) fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [Strin
     };
     [
         format!("{ecosystem}/{name}@{version}"),
-        format!("{ecosystem}/{canonical}@{licence_version}"),
-        format!("{ecosystem}/{canonical}"),
+        format!("{ecosystem}/{name}@{licence_version}"),
+        format!("{ecosystem}/{name}"),
     ]
+    .map(|subject| one_spelling(&subject))
 }
 
 /// The advisory ids an OSV batch answer names, per result in order; `None`
@@ -220,7 +237,7 @@ struct Asked {
 }
 
 fn asked_of(row: &PgRow) -> Result<Asked, sqlx::Error> {
-    let subjects: Vec<String> = row.try_get("subjects")?;
+    let subjects = one_spelling_each(&row.try_get::<Vec<String>, _>("subjects")?);
     let advisories: Option<String> = row.try_get("advisories")?;
     Ok(Asked {
         advisories: advisories.and_then(|ids| serde_json::from_str(&ids).ok()),
@@ -239,7 +256,7 @@ fn asked_of(row: &PgRow) -> Result<Asked, sqlx::Error> {
             subjects: subjects.len(),
         },
         subjects,
-        incomplete: row.try_get("incomplete")?,
+        incomplete: one_spelling_each(&row.try_get::<Vec<String>, _>("incomplete")?),
     })
 }
 
@@ -596,18 +613,29 @@ impl AssetStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{advisories_of, is_advisory_id, pypi_name, subject_keys};
+    use super::{advisories_of, is_advisory_id, one_spelling, pypi_name, subject_keys};
 
     #[test]
     fn subjects_are_named_as_the_plane_names_them() {
         assert_eq!(
             subject_keys("pypi", "Foo_Bar.baz", "1.0"),
             [
-                "pypi/Foo_Bar.baz@1.0",
+                "pypi/foo-bar-baz@1.0",
                 "pypi/foo-bar-baz@1.0",
                 "pypi/foo-bar-baz"
             ]
         );
+        assert_eq!(
+            subject_keys("nuget", "Newtonsoft.Json", "13.0.1")[0],
+            "nuget/newtonsoft.json@13.0.1"
+        );
+        for exact in [
+            "npm/JSONStream@1.3.5",
+            "maven/org.Acme:Lib@1.0",
+            "GHSA-35jh-r3h4-6jhm",
+        ] {
+            assert_eq!(one_spelling(exact), exact);
+        }
         assert_eq!(subject_keys("go", "x", "1.2.3")[1], "go/x@v1.2.3");
         assert_eq!(
             subject_keys("npm", "@a/b", "4.17.20")[0],

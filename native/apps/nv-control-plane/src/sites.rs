@@ -119,6 +119,11 @@ pub const fn refusal_of(refusal: Refusal) -> (StatusCode, &'static str, &'static
             "SITE_EXISTS",
             "The workspace has that site already.",
         ),
+        Refusal::Limit => (
+            StatusCode::CONFLICT,
+            "SITE_LIMIT",
+            "The workspace has as many sites as it may: 100. Remove one first.",
+        ),
         Refusal::MethodUnfit => (
             StatusCode::BAD_REQUEST,
             "SITE_METHOD_UNFIT",
@@ -310,7 +315,7 @@ fn unproven(verdict: Verdict, correlation: &str) -> Response {
         Verdict::Unavailable => (
             StatusCode::BAD_GATEWAY,
             "SITE_VERIFICATION_UNAVAILABLE",
-            "The challenge could not be read, and it is used up. Ask for a new one.",
+            "The challenge could not be read. Nothing was decided.",
         ),
     };
     refuse(status, code, message, correlation)

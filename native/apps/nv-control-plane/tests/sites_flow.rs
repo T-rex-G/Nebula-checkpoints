@@ -568,7 +568,15 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
         );
     }
 
-    // Nothing published there: absent, and that challenge is spent.
+    // Come back to, the site says a challenge is open and until when, never its value.
+    let open = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(
+        open.at(&["site", "challenge"]),
+        &json!({ "method": "https_well_known", "expiresAt": issued.text(&["expiresAt"]) })
+    );
+    assert!(!open.at(&["site"]).to_string().contains(&token));
+
+    // Nothing published there yet: absent, and the challenge stays open for the next read.
     gate.sites.set(HOST, site_scenario(HOST));
     let verify = format!("{one}/verify");
     let absent = gate.ask(&alice, "POST", &verify, None).await?;
@@ -576,18 +584,20 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
         absent.refusal(),
         (409, "SITE_VERIFICATION_ABSENT".to_owned())
     );
-    let spent = gate.ask(&alice, "POST", &verify, None).await?;
-    assert_eq!(spent.refusal(), (409, "SITE_CHALLENGE_REQUIRED".to_owned()));
+    let still = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(
+        still.at(&["site", "challenge"]),
+        open.at(&["site", "challenge"])
+    );
     assert_eq!(
         gate.count(
-            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND outcome = 'absent'",
+            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND reads = 1 AND outcome IS NULL",
             &asset
         )
         .await?,
         1
     );
 
-    let issued = gate.issue(&alice, &asset, "https_well_known").await?;
     gate.publish(HOST, &issued)?;
     let proven = gate.ask(&alice, "POST", &verify, None).await?;
     assert_eq!(
@@ -606,6 +616,13 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
         proven.at(&["site", "epoch"]),
         &json!(2),
         "a proof moves the epoch"
+    );
+    assert_eq!(proven.at(&["site", "challenge"]), &Value::Null);
+    let spent = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        spent.refusal(),
+        (409, "SITE_CHALLENGE_REQUIRED".to_owned()),
+        "a proof uses its challenge up"
     );
 
     let approved = gate.approve(&alice, &asset, &HOST_CLASSES, 2).await?;
@@ -684,7 +701,11 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
         (409, "SITE_OBSERVATION_NO_POLICY".to_owned())
     );
     let twice = gate.ask(&alice, "DELETE", &policy, None).await?;
-    assert_eq!(twice.refusal(), (404, "ASSET_NOT_FOUND".to_owned()));
+    assert_eq!(
+        (twice.status, twice.at(&["site"])),
+        (200, revoked.at(&["site"])),
+        "revoked already: the site as it stands"
+    );
 
     let removed = gate.ask(&alice, "DELETE", &one, None).await?;
     assert_eq!(
@@ -723,7 +744,6 @@ async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome 
                 "site_registered",
                 "site_challenge_issued",
                 "site_verification_absent",
-                "site_challenge_issued",
                 "site_verified",
                 "site_policy_approved",
                 "site_observation_admitted",
@@ -1025,7 +1045,7 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         (409, "SITE_CHALLENGE_REQUIRED".to_owned())
     );
 
-    // Verdicts: another token, an unreachable site, an expired challenge.
+    // Verdicts on one challenge: another token, an unreachable site, and, past its end, the right file.
     let verify = format!("{SITES}/{host}/verify");
     let issued = gate.issue(&alice, &host, "https_well_known").await?;
     let path = issued
@@ -1041,7 +1061,6 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         mismatch.refusal(),
         (409, "SITE_VERIFICATION_MISMATCH".to_owned())
     );
-    gate.issue(&alice, &host, "https_well_known").await?;
     gate.sites.set(
         "www.shop.test",
         Scenario {
@@ -1054,7 +1073,6 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         unreachable.refusal(),
         (502, "SITE_VERIFICATION_UNAVAILABLE".to_owned())
     );
-    let issued = gate.issue(&alice, &host, "https_well_known").await?;
     gate.publish("www.shop.test", &issued)?;
     gate.sql(
         "UPDATE nv_asset_site_challenges SET issued_at = now() - interval '2 hours', expires_at = now() - interval '1 second'
@@ -1067,10 +1085,10 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         expired.refusal(),
         (409, "SITE_VERIFICATION_EXPIRED".to_owned())
     );
-    let outcomes: Vec<String> = {
+    let outcomes: Vec<(i32, Option<String>)> = {
         let mut owner = gate.scratch.owner().await?;
-        let found = sqlx::query_scalar(
-            "SELECT outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY consumed_at",
+        let found = sqlx::query_as(
+            "SELECT reads, outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY issued_at",
         )
         .bind(&host)
         .fetch_all(&mut owner)
@@ -1078,7 +1096,11 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
         owner.close().await?;
         found
     };
-    assert_eq!(outcomes, ["mismatch", "unavailable", "expired"]);
+    assert_eq!(
+        outcomes,
+        [(3, Some("expired".to_owned()))],
+        "read three times, and ended by its expiry alone"
+    );
     let read = gate
         .ask(&alice, "GET", &format!("{SITES}/{host}"), None)
         .await?;

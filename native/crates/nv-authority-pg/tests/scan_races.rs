@@ -4996,6 +4996,66 @@ async fn a_workspace_backlog_does_not_starve_another() -> Outcome {
     scratch.drop().await
 }
 
+/// One worker, which ends a scan before it claims the next, holds no lease
+/// when it claims: the workspace served longest ago or never still goes
+/// first, so a backlog asked for earlier holds nobody off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_worker_serves_workspaces_in_turn() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (busy, _) = bound(&store, &scratch, 1720, &[1, 2, 3, 4]).await?;
+    let (quiet, _) = bound(&store, &scratch, 1730, &[1, 2]).await?;
+    let mut waiting = Vec::new();
+    for (who, installation, repositories) in
+        [(&busy, 1720, vec![1, 2, 3, 4]), (&quiet, 1730, vec![1, 2])]
+    {
+        for repository in repositories {
+            let asset = selected(&store, who, installation, repository).await?;
+            let key = format!("turn-key-{installation}-{repository:02}");
+            let scan = ask(&store, who, &asset, &key).await?.map_err(fail)?;
+            waiting.push((scan.scan_id, (installation, repository)));
+        }
+    }
+    let mut served = Vec::new();
+    for n in 0..waiting.len() {
+        let lease = format!("lease-turn-{n}-0123456789abcdef0123456789");
+        let one = store
+            .claim_scan("one-worker", &lease, 60, RULESET, CORRELATION)
+            .await
+            .map_err(fail)?
+            .ok_or("a claim")?;
+        store
+            .end_scan(
+                &one.scan_id,
+                &lease,
+                Ending::Failed,
+                "engine_error",
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let (_, whose) = waiting
+            .iter()
+            .find(|(scan, _)| *scan == one.scan_id)
+            .ok_or("a scan asked for")?;
+        served.push(*whose);
+    }
+    assert_eq!(
+        served,
+        [
+            (1720, 1),
+            (1730, 1),
+            (1720, 2),
+            (1730, 2),
+            (1720, 3),
+            (1720, 4)
+        ],
+        "in turn, each workspace's own in the order asked"
+    );
+    scratch.drop().await
+}
+
 /// Requests at once cannot pass the bound between them: lined up behind the
 /// workspace's admission, then let go together, one takes the last place and
 /// the rest are refused, each audited.

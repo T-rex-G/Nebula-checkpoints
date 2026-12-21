@@ -46,7 +46,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit, micros_of};
-use crate::site_findings::{self, SiteFinding};
+use crate::site_findings::{self, SiteFinding, Unjudged};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";
@@ -90,6 +90,19 @@ pub struct SiteView {
     pub observations: Vec<ObservationView>,
     /// What those observations show now: high first, then by rule.
     pub findings: Vec<SiteFinding>,
+    /// What of those observations no rule could judge.
+    pub unjudged: Vec<Unjudged>,
+    /// The challenge still open, if any: its method and end, never its value.
+    pub challenge: Option<OpenView>,
+}
+
+/// A challenge still open to be read, as the site's view says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenView {
+    /// `dns_txt` or `https_well_known`.
+    pub method: String,
+    pub expires_at: String,
 }
 
 /// The latest recorded observation of one class, as kept.
@@ -154,9 +167,9 @@ pub enum Observed {
     Unavailable,
 }
 
-/// The site with its live policy and, unless it is removed, the latest
-/// recorded observation of each class (a JSON array, or NULL for none), as
-/// one row.
+/// The site with its live policy, its open challenge (one at most: 048's
+/// partial unique index) and, unless it is removed, the latest recorded
+/// observation of each class (a JSON array, or NULL for none), as one row.
 const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target,
        CASE WHEN s.state = 'verified' AND s.verified_until <= now() THEN 'expired' ELSE s.state END AS shown_state,
        s.verified_method,
@@ -168,10 +181,15 @@ const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target,
        to_char(p.approved_at AT TIME ZONE 'UTC', {TIME}) AS policy_approved_at,
        to_char(p.expires_at AT TIME ZONE 'UTC', {TIME}) AS policy_expires_at,
        p.expires_at <= now() AS policy_expired,
+       h.method AS challenge_method,
+       to_char(h.expires_at AT TIME ZONE 'UTC', {TIME}) AS challenge_expires_at,
        latest.observations, {NOW} AS now_micros
   FROM nv_asset_sites s
   LEFT JOIN nv_asset_site_policies p
          ON p.asset_id = s.asset_id AND p.workspace_id = s.workspace_id AND p.revoked_at IS NULL
+  LEFT JOIN nv_asset_site_challenges h
+         ON h.asset_id = s.asset_id AND h.workspace_id = s.workspace_id AND h.consumed_at IS NULL
+            AND h.expires_at > now() AND s.state <> 'removed'
   LEFT JOIN LATERAL (
        SELECT jsonb_agg(jsonb_build_object('class', l.class,
                                            'observedAt', to_char(l.observed_at AT TIME ZONE 'UTC', {TIME}),
@@ -210,6 +228,14 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         };
     let target: String = row.try_get("target")?;
     let findings = site_findings::findings(&target, &observations, now_of(row)?);
+    let unjudged = site_findings::unjudged(&observations);
+    let challenge = match row.try_get::<Option<String>, _>("challenge_method")? {
+        Some(method) => Some(OpenView {
+            method,
+            expires_at: row.try_get("challenge_expires_at")?,
+        }),
+        None => None,
+    };
     Ok(SiteView {
         asset_id: row.try_get("asset_id")?,
         kind: row.try_get("kind")?,
@@ -223,6 +249,8 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         policy,
         observations,
         findings,
+        unjudged,
+        challenge,
     })
 }
 
@@ -380,7 +408,8 @@ async fn end_policy(
 impl AssetStore {
     /// Registers a site for an owner: `target` as [`site::canonical`] gives
     /// it under the deployment's `policy`, pending until a challenge proves
-    /// control. A workspace has one live site per target.
+    /// control. A workspace has one live site per target, and
+    /// [`site::MAX_LIVE_SITES`] in all.
     ///
     /// # Errors
     ///
@@ -405,6 +434,26 @@ impl AssetStore {
         );
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
+                // One workspace's registrations follow one another from here,
+                // so two at once cannot both find room under the bound.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.site-registration'), hashtext($1))")
+                    .bind(&w)
+                    .execute(&mut *c)
+                    .await?;
+                let (live, held): (i64, bool) = sqlx::query_as(
+                    "SELECT count(*), COALESCE(bool_or(target = $2), false)
+                       FROM nv_asset_sites WHERE workspace_id = $1::uuid AND state <> 'removed'",
+                )
+                .bind(&w)
+                .bind(&name)
+                .fetch_one(&mut *c)
+                .await?;
+                if held {
+                    return Ok(Err(Refused::Site(Refusal::Exists)));
+                }
+                if live >= site::MAX_LIVE_SITES {
+                    return Ok(Err(Refused::Site(Refusal::Limit)));
+                }
                 let inserted: Option<String> = sqlx::query_scalar(
                     "INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, registered_by)
                      VALUES (gen_random_uuid(), $1::uuid, $2, $3, 'pending', $4::uuid)
@@ -504,9 +553,10 @@ impl AssetStore {
         .await
     }
 
-    /// The live site's challenge not yet consumed, for its owner, so the
-    /// plane knows where to read it: `None` when it has none open (048 keeps
-    /// at most one). Whether it still stands is [`Self::verify_site`]'s to judge.
+    /// The live site's challenge not yet consumed, for the owner it was issued
+    /// to, so the plane knows where to read it: `None` when it has none open
+    /// (048 keeps at most one), or when another owner asked for it. Whether it
+    /// still stands is [`Self::verify_site`]'s to judge.
     ///
     /// # Errors
     ///
@@ -517,7 +567,11 @@ impl AssetStore {
         workspace: &str,
         asset_id: &str,
     ) -> Outcome<Option<OpenChallenge>> {
-        let (w, a) = (workspace.to_owned(), asset_id.to_owned());
+        let (p, w, a) = (
+            principal.to_owned(),
+            workspace.to_owned(),
+            asset_id.to_owned(),
+        );
         self.snapshot(
             Scope::Owner {
                 principal,
@@ -539,10 +593,12 @@ impl AssetStore {
                     let row = sqlx::query(
                         "SELECT challenge_id::text AS challenge_id, method, target
                            FROM nv_asset_site_challenges
-                          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND consumed_at IS NULL",
+                          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND issued_by = $3::uuid
+                            AND consumed_at IS NULL",
                     )
                     .bind(&w)
                     .bind(&a)
+                    .bind(&p)
                     .fetch_optional(&mut *c)
                     .await?;
                     let Some(row) = row else {
@@ -563,10 +619,12 @@ impl AssetStore {
 
     /// Records what the verification capability read for a challenge, as
     /// [`site::verdict`] judges it against the challenge and the site, both
-    /// locked. A challenge is consumed once, whatever it shows; a verified
-    /// one marks the site verified for the method's proof age (seven days)
-    /// and moves its epoch. A verdict other than `Verified` changes nothing
-    /// else, and is audited as refused.
+    /// locked. A verified one marks the site verified for the method's proof
+    /// age (seven days) and moves its epoch. Every read is counted, and the
+    /// challenge is consumed once, by the read [`Verdict::ends`] says ends
+    /// it: until then a read that proves nothing leaves it open. A verdict
+    /// other than `Verified` changes nothing else, and is audited as refused.
+    /// The audit names the principal the challenge was issued to.
     ///
     /// # Errors
     ///
@@ -597,7 +655,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 let row = sqlx::query(
-                    "SELECT target, method, token_digest, consumed_at IS NOT NULL AS consumed,
+                    "SELECT target, method, token_digest, consumed_at IS NOT NULL AS consumed, reads, issued_by::text AS issued_by,
                             (extract(epoch FROM expires_at) * 1000000)::int8 AS expires_micros
                        FROM nv_asset_site_challenges WHERE challenge_id = $1::uuid FOR UPDATE",
                 )
@@ -622,12 +680,19 @@ impl AssetStore {
                 } else {
                     site::verdict(&challenge, &site_target, &evidence, now_of(&site_row)?)
                 };
-                if let Some(outcome) = verdict.outcome() {
-                    sqlx::query("UPDATE nv_asset_site_challenges SET consumed_at = now(), outcome = $2 WHERE challenge_id = $1::uuid")
-                        .bind(&id)
-                        .bind(outcome)
-                        .execute(&mut *c)
-                        .await?;
+                if verdict != Verdict::Consumed {
+                    let reads = row.try_get::<i32, _>("reads")?.saturating_add(1);
+                    let outcome = verdict.outcome().filter(|_| verdict.ends(reads));
+                    sqlx::query(
+                        "UPDATE nv_asset_site_challenges
+                            SET reads = $2, outcome = $3::text, consumed_at = CASE WHEN $3::text IS NOT NULL THEN now() END
+                          WHERE challenge_id = $1::uuid",
+                    )
+                    .bind(&id)
+                    .bind(reads)
+                    .bind(outcome)
+                    .execute(&mut *c)
+                    .await?;
                 }
                 if verdict == Verdict::Verified {
                     sqlx::query(
@@ -644,7 +709,8 @@ impl AssetStore {
                     .await?;
                 }
                 let decision = if verdict == Verdict::Verified { "allow" } else { "deny" };
-                audit(c, Some(&w), STAGE, decision, verdict.reason(), &k, None, None, Some(&a)).await?;
+                let by: String = row.try_get("issued_by")?;
+                audit(c, Some(&w), STAGE, decision, verdict.reason(), &k, Some(&by), None, Some(&a)).await?;
                 Ok(Ok(verdict))
             })
         })
@@ -712,7 +778,8 @@ impl AssetStore {
     }
 
     /// Revokes a live site's policy and moves its epoch: no observation is
-    /// admitted under it again, and none already admitted is recorded.
+    /// admitted under it again, and none already admitted is recorded. A site
+    /// whose policy is already revoked is answered as it stands, unchanged.
     ///
     /// # Errors
     ///
@@ -737,11 +804,10 @@ impl AssetStore {
             },
             move |c| {
                 Box::pin(async move {
-                    if lock_site(c, &w, &a, true).await?.is_none()
-                        || !end_policy(c, &w, &a, &p, &k).await?
-                    {
+                    if lock_site(c, &w, &a, true).await?.is_none() {
                         return Ok(Err(Refused::Unknown));
                     }
+                    end_policy(c, &w, &a, &p, &k).await?;
                     Ok(Ok(read_view(c, &w, &a).await?))
                 })
             },

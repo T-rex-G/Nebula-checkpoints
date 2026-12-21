@@ -56,6 +56,20 @@ pub struct SiteFinding {
     pub observed_at: String,
 }
 
+/// A check that was read and could not all be judged: finding nothing in it is
+/// not a clean result, and the owner is told why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unjudged {
+    /// The class of the observation.
+    pub class: &'static str,
+    /// `home_page_status` (it did not answer 2xx, so its headers are not the
+    /// page's), `certificate_end` or `certificate_names` (absent or not
+    /// readable), or `fact_cut` (longer than what is kept, and what a rule
+    /// looks for is not in the part kept).
+    pub reason: &'static str,
+}
+
 type Shown = (&'static str, Severity, String);
 
 /// The findings `observations` of the site `target` show at `now`: high
@@ -90,14 +104,71 @@ pub fn findings(target: &str, observations: &[ObservationView], now: Instant) ->
     found
 }
 
+/// What of `observations` no rule could judge, by class and then reason.
+#[must_use]
+pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
+    let mut found: Vec<Unjudged> = observations
+        .iter()
+        .flat_map(|observation| {
+            let result = &observation.result;
+            let Some(class) = Class::from_text(&observation.class) else {
+                return Vec::new();
+            };
+            let reasons = match class {
+                Class::TlsCertificate => vec![
+                    (not_after(result).is_none(), "certificate_end"),
+                    (
+                        !result.get("names").is_some_and(Value::is_array),
+                        "certificate_names",
+                    ),
+                ],
+                Class::SecurityHeaders => vec![
+                    (page_headers(result).is_none(), "home_page_status"),
+                    (
+                        page_headers(result).is_some()
+                            && (is_cut(result, HSTS) || framing_unknown(result)),
+                        "fact_cut",
+                    ),
+                ],
+                Class::DnsEmailPolicy => {
+                    vec![(is_cut(result, "spf") || is_cut(result, "dmarc"), "fact_cut")]
+                }
+            };
+            reasons
+                .into_iter()
+                .filter(|(holds, _)| *holds)
+                .map(|(_, reason)| Unjudged {
+                    class: class.as_str(),
+                    reason,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    found.sort_by(|a, b| (a.class, a.reason).cmp(&(b.class, b.reason)));
+    found
+}
+
+/// Whether the probe kept only the start of the fact `name` (`cut` names it).
+fn is_cut(result: &Value, name: &str) -> bool {
+    result
+        .get("cut")
+        .and_then(Value::as_array)
+        .is_some_and(|cut| cut.iter().any(|one| one.as_str() == Some(name)))
+}
+
+/// The certificate's end, when it is there and reads as a time.
+fn not_after(result: &Value) -> Option<(&str, i64)> {
+    let text = result.get("notAfter")?.as_str()?;
+    Some((text, rfc3339_micros(text)?))
+}
+
 /// Expiry from `notAfter` (one finding at most, the most severe), and whether
 /// `names` covers the target. An unparseable or absent `notAfter`, or absent
-/// `names`, shows nothing of its own.
+/// `names`, shows nothing of its own. The probe keeps a name that covers the
+/// target before any other, so a list it cut still answers for the target.
 fn certificate(target: &str, result: &Value, now: Instant) -> Vec<Shown> {
     let mut found = Vec::new();
-    if let Some(text) = result.get("notAfter").and_then(Value::as_str)
-        && let Some(not_after) = rfc3339_micros(text)
-    {
+    if let Some((text, not_after)) = not_after(result) {
         let left = not_after.saturating_sub(now.micros());
         let expiry = if left <= 0 {
             Some(("certificate_expired", Severity::High))
@@ -137,25 +208,54 @@ pub fn covers(name: &str, target: &str) -> bool {
     }
 }
 
+const HSTS: &str = "strict-transport-security";
+const CSP: &str = "content-security-policy";
+
+/// The landing page's kept headers, when it answered 2xx: another answer's
+/// headers are not the page's.
+fn page_headers(result: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let status = result.get("status")?.as_u64()?;
+    let headers = result.get("headers")?.as_object()?;
+    (200..300).contains(&status).then_some(headers)
+}
+
+/// What limits who may frame the page: a `frame-ancestors` directive in any
+/// policy sent (a comma parts two), or an `X-Frame-Options` browsers know.
+fn framing_limited(headers: &serde_json::Map<String, Value>) -> bool {
+    let header = |name: &str| headers.get(name).and_then(Value::as_str);
+    let ancestors = header(CSP).is_some_and(|sent| {
+        sent.split(',').any(|policy| {
+            directive(policy, "frame-ancestors", |c| c.is_ascii_whitespace()).is_some()
+        })
+    });
+    ancestors
+        || header("x-frame-options").is_some_and(|value| {
+            ["DENY", "SAMEORIGIN"]
+                .iter()
+                .any(|known| value.trim().eq_ignore_ascii_case(known))
+        })
+}
+
+/// Whether nothing kept limits framing, while the part of the policy that was
+/// not kept may.
+fn framing_unknown(result: &Value) -> bool {
+    is_cut(result, CSP) && page_headers(result).is_some_and(|headers| !framing_limited(headers))
+}
+
 /// The landing page's security headers, read only when it answered 2xx.
 fn headers(result: &Value) -> Vec<Shown> {
-    let (Some(status), Some(headers)) = (
-        result.get("status").and_then(Value::as_u64),
-        result.get("headers").and_then(Value::as_object),
-    ) else {
+    let Some(headers) = page_headers(result) else {
         return Vec::new();
     };
-    if !(200..300).contains(&status) {
-        return Vec::new();
-    }
     let header = |name: &str| headers.get(name).and_then(Value::as_str);
     let mut found = Vec::new();
-    match header("strict-transport-security") {
+    match header(HSTS) {
         None => found.push((
             "hsts_missing",
             Severity::Medium,
             "no strict-transport-security header".to_owned(),
         )),
+        Some(_) if is_cut(result, HSTS) => {}
         Some(value) if hsts_max_age(value).is_none_or(|age| age < MIN_HSTS_SECONDS) => {
             found.push((
                 "hsts_short",
@@ -165,8 +265,7 @@ fn headers(result: &Value) -> Vec<Shown> {
         }
         Some(_) => {}
     }
-    let csp = header("content-security-policy");
-    if csp.is_none() {
+    if header(CSP).is_none() {
         found.push((
             "csp_missing",
             Severity::Low,
@@ -186,14 +285,14 @@ fn headers(result: &Value) -> Vec<Shown> {
             "no x-content-type-options header".to_owned(),
         )),
     }
-    let ancestors = csp.is_some_and(|policy| {
-        directive(policy, "frame-ancestors", |c| c.is_ascii_whitespace()).is_some()
-    });
-    if header("x-frame-options").is_none() && !ancestors {
+    if !framing_limited(headers) && !framing_unknown(result) {
         found.push((
             "framing_unrestricted",
             Severity::Low,
-            "no x-frame-options header and no frame-ancestors directive".to_owned(),
+            header("x-frame-options").map_or_else(
+                || "no x-frame-options header and no frame-ancestors directive".to_owned(),
+                |value| format!("x-frame-options: {value}, and no frame-ancestors directive"),
+            ),
         ));
     }
     found
@@ -250,12 +349,19 @@ fn email_policy(result: &Value) -> Vec<Shown> {
         }
     }
     if let Some(dmarc) = records("dmarc") {
-        if dmarc.is_empty() {
-            found.push((
+        match dmarc.len() {
+            0 => found.push((
                 "dmarc_missing",
                 Severity::Medium,
                 "no DMARC record".to_owned(),
-            ));
+            )),
+            1 => {}
+            // RFC 7489 §6.6.3: receivers that find more than one apply none.
+            more => found.push((
+                "dmarc_multiple",
+                Severity::Medium,
+                format!("{more} DMARC records"),
+            )),
         }
         let monitor_only = |record: &&&str| {
             directive(record, "p", |c| c == '=').is_some_and(|p| p.eq_ignore_ascii_case("none"))

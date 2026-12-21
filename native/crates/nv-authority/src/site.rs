@@ -62,8 +62,28 @@ pub const MAX_DAILY_BUDGET: u32 = 24;
 /// The longest a policy may stand, in seconds (90 days).
 pub const MAX_POLICY_SECONDS: u32 = 7_776_000;
 
-/// Top-level names that never reach a customer's public site.
-const RESERVED: [&str; 4] = ["localhost", "local", "internal", "arpa"];
+/// The most live sites a workspace may have.
+pub const MAX_LIVE_SITES: i64 = 100;
+
+/// The most times one challenge is read before it is used up (048's CHECK).
+pub const MAX_CHALLENGE_READS: i32 = 20;
+
+/// Top-level names that never reach a customer's public site: this machine's
+/// own, a private network's by habit or by default, and the ones another
+/// resolver than the public DNS answers.
+const RESERVED: [&str; 11] = [
+    "localhost",
+    "localdomain",
+    "local",
+    "internal",
+    "intranet",
+    "lan",
+    "home",
+    "corp",
+    "onion",
+    "alt",
+    "arpa",
+];
 
 /// Top-level names reserved for testing (RFC 2606): a local lab's only.
 const LAB_ONLY: [&str; 3] = ["test", "example", "invalid"];
@@ -102,9 +122,12 @@ pub enum TargetRefusal {
     Hyphen,
     /// Fewer than two labels.
     SingleLabel,
-    /// A top-level label shorter than two characters, or all digits.
+    /// A top-level label shorter than two characters, or neither letters alone
+    /// nor an A-label (`xn--`). A name that ends in a number is an IPv4 address
+    /// to a URL parser or a resolver, in hex and octal too (`127.0.0.0x1`).
     TopLevel,
-    /// `localhost`, or under `.localhost`, `.local`, `.internal` or `.arpa`.
+    /// Under a top-level name that never reaches a public site: `.localhost`,
+    /// `.local`, `.internal`, `.lan`, `.onion`, `.arpa` and their like.
     Reserved,
     /// Under `.test`, `.example` or `.invalid` where the policy is not a lab's.
     LabOnly,
@@ -196,7 +219,8 @@ pub fn canonical(input: &str, policy: Policy) -> Result<String, TargetRefusal> {
     if rest.is_empty() {
         return Err(TargetRefusal::SingleLabel);
     }
-    if top.len() < 2 || top.bytes().all(|byte| byte.is_ascii_digit()) {
+    let named = top.starts_with("xn--") || top.bytes().all(|byte| byte.is_ascii_lowercase());
+    if top.len() < 2 || !named {
         return Err(TargetRefusal::TopLevel);
     }
     Ok(name)
@@ -428,8 +452,22 @@ impl Verdict {
         }
     }
 
-    /// The outcome the challenge is consumed with (048), or `None` when it
-    /// was consumed already and nothing changes.
+    /// Whether the challenge ends with this verdict, its `reads`-th read. A
+    /// proof, an expiry and another target's evidence end it at once. A read
+    /// that found nothing, something else, or could not be made decides
+    /// nothing: a record takes time to be seen, so the challenge stays open
+    /// for another read, [`MAX_CHALLENGE_READS`] in all.
+    #[must_use]
+    pub const fn ends(self, reads: i32) -> bool {
+        match self {
+            Self::Verified | Self::Expired | Self::WrongTarget => true,
+            Self::Absent | Self::Mismatch | Self::Unavailable => reads >= MAX_CHALLENGE_READS,
+            Self::Consumed => false,
+        }
+    }
+
+    /// The outcome a challenge that ends with this verdict is consumed with
+    /// (048), or `None` when it was consumed already and nothing changes.
     #[must_use]
     pub const fn outcome(self) -> Option<&'static str> {
         match self {
@@ -709,6 +747,8 @@ pub enum Refusal {
     Target(TargetRefusal),
     /// The workspace already has a live site with this target.
     Exists,
+    /// The workspace already has [`MAX_LIVE_SITES`] live sites.
+    Limit,
     /// The method cannot prove a site of this kind.
     MethodUnfit,
     /// The policy's terms are out of range.
@@ -731,6 +771,7 @@ impl Refusal {
         match self {
             Self::Target(refusal) => refusal.reason(),
             Self::Exists => "site_exists",
+            Self::Limit => "site_limit",
             Self::MethodUnfit => "site_method_unfit",
             Self::Terms => "site_policy_terms",
             Self::NotVerified => "site_not_verified",

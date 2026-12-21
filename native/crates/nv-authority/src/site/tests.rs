@@ -59,6 +59,39 @@ fn every_refusal_of_a_target_names_its_reason() {
     ]
     .join(".");
     let long_label = format!("{}.com", "a".repeat(64));
+    // An IPv4 address to `inet_aton` and a URL parser, whatever its last part is written in.
+    for address in [
+        "127.0.0.0x1",
+        "169.254.169.0xfe",
+        "0x7f.0x1",
+        "0177.0.0.0x1",
+        "example.0x",
+        "example.c0m",
+        "example.a-b",
+    ] {
+        assert_eq!(
+            canonical(address, Policy::Customer),
+            Err(TargetRefusal::TopLevel),
+            "{address}"
+        );
+    }
+    for private in [
+        "x.localdomain",
+        "db.intranet",
+        "db.lan",
+        "db.home",
+        "db.corp",
+        "x.onion",
+        "x.alt",
+    ] {
+        for policy in [Policy::Customer, Policy::LocalLab] {
+            assert_eq!(
+                canonical(private, policy),
+                Err(TargetRefusal::Reserved),
+                "{private}"
+            );
+        }
+    }
     let cases: [(&str, Policy, TargetRefusal); 34] = [
         ("", Policy::Customer, TargetRefusal::Empty),
         (&too_long, Policy::Customer, TargetRefusal::TooLong),
@@ -378,6 +411,24 @@ fn a_verdict_has_one_outcome_in_048() {
         assert!(outcome.is_none_or(|one| allowed.contains(&one)));
         assert!(audit_shaped(made.reason()), "{made:?}");
     }
+}
+
+/// A read that proves nothing leaves the challenge open until its last one:
+/// a DNS record takes time to be seen, and a resolver may be out for a moment.
+#[test]
+fn a_challenge_ends_by_a_proof_its_expiry_or_its_last_read() {
+    for ending in [Verdict::Verified, Verdict::Expired, Verdict::WrongTarget] {
+        assert!(ending.ends(1), "{ending:?}");
+    }
+    for open in [Verdict::Absent, Verdict::Mismatch, Verdict::Unavailable] {
+        assert!(!open.ends(1), "{open:?}");
+        assert!(!open.ends(MAX_CHALLENGE_READS - 1), "{open:?}");
+        assert!(open.ends(MAX_CHALLENGE_READS), "{open:?}");
+    }
+    assert!(
+        !Verdict::Consumed.ends(MAX_CHALLENGE_READS),
+        "it ended before"
+    );
 }
 
 const BASE_TERMS: Terms<'static> = Terms {

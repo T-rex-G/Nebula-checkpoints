@@ -10,8 +10,8 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority::site::{
-    Answer, Class, Denial, Evidence, Instructions, Method, Policy, Refusal, SiteKind,
-    TargetRefusal, Terms, Verdict, token_digest,
+    Answer, Class, Denial, Evidence, Instructions, MAX_CHALLENGE_READS, MAX_LIVE_SITES, Method,
+    Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict, token_digest,
 };
 use nv_authority_pg::Limits;
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
@@ -280,6 +280,61 @@ async fn a_site_is_registered_once_per_workspace_and_read_only_by_its_owners() -
         vec![("record".to_owned(), "site_registered".to_owned())]
     );
 
+    // A workspace full but for one place: two at once, and one has it.
+    sqlx::query(
+        "INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, registered_by)
+         SELECT gen_random_uuid(), $1::uuid, 'domain', 'n' || n || '.example.org', 'pending', $2::uuid
+           FROM generate_series(1, $3::int8) n",
+    )
+    .bind(&a.workspace)
+    .bind(&a.principal)
+    .bind(MAX_LIVE_SITES - 2)
+    .execute(&mut owner)
+    .await?;
+    let (one, two) = tokio::join!(
+        register(
+            &store,
+            &a,
+            &a.workspace,
+            "last.example.org",
+            Policy::Customer
+        ),
+        register(
+            &store,
+            &a,
+            &a.workspace,
+            "late.example.org",
+            Policy::Customer
+        )
+    );
+    let (one, two) = (one.map_err(fail)?, two.map_err(fail)?);
+    assert_eq!(
+        [&one, &two].iter().filter(|answer| answer.is_ok()).count(),
+        1
+    );
+    let full = Some(Refused::Site(Refusal::Limit));
+    assert!(one.as_ref().err() == full.as_ref() || two.as_ref().err() == full.as_ref());
+    assert_eq!(
+        register(&store, &a, &a.workspace, DOMAIN, Policy::Customer)
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Exists)),
+        "a name it has is said to be there, full or not"
+    );
+    store
+        .remove_site(&a.principal, &a.workspace, &site.asset_id, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        register(&store, &a, &a.workspace, DOMAIN, Policy::Customer)
+            .await
+            .map_err(fail)?
+            .is_ok(),
+        "a removed site gives its place back"
+    );
+
     owner.close().await?;
     scratch.drop().await
 }
@@ -325,13 +380,38 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         "only the token's digest is kept"
     );
 
-    assert_eq!(
-        store
-            .verify_site(&first.challenge_id, &dns(Answer::Absent), CORRELATION)
+    // A read that proves nothing leaves the challenge open, and the site as it was:
+    // not there yet, a resolver that did not answer, another token in the record.
+    let forged = format!("nv1={}.{}", first.challenge_id, token('Z'));
+    for (answer, verdict) in [
+        (Answer::Absent, Verdict::Absent),
+        (Answer::Unavailable, Verdict::Unavailable),
+        (Answer::Found(vec![forged.into_bytes()]), Verdict::Mismatch),
+    ] {
+        assert_eq!(
+            store
+                .verify_site(&first.challenge_id, &dns(answer), CORRELATION)
+                .await
+                .map_err(fail)?,
+            Ok(verdict)
+        );
+        let still = store
+            .site(&a.principal, &a.workspace, asset)
             .await
-            .map_err(fail)?,
-        Ok(Verdict::Absent)
-    );
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(
+            (still.state.as_str(), still.epoch, still.challenge.is_some()),
+            ("pending", 1, true),
+            "{verdict:?}"
+        );
+    }
+
+    // A newer challenge supersedes an open one.
+    let second = issue(&store, &a, asset, 'C', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
     assert_eq!(
         store
             .verify_site(
@@ -341,19 +421,28 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
             )
             .await
             .map_err(fail)?,
-        Ok(Verdict::Consumed),
-        "a challenge answers once: the right record after it is a replay"
+        Ok(Verdict::Consumed)
     );
 
-    // A newer challenge supersedes an open one.
-    let second = issue(&store, &a, asset, 'C', Method::DnsTxt)
+    // The last read a challenge has uses it up, whatever it shows.
+    sqlx::query("UPDATE nv_asset_site_challenges SET reads = $2 WHERE challenge_id = $1::uuid")
+        .bind(&second.challenge_id)
+        .bind(MAX_CHALLENGE_READS - 1)
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(
+        store
+            .verify_site(&second.challenge_id, &dns(Answer::Absent), CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Verdict::Absent)
+    );
+    let spent = store
+        .site(&a.principal, &a.workspace, asset)
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    let third = issue(&store, &a, asset, 'D', Method::DnsTxt)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
+    assert_eq!(spent.challenge, None);
     assert_eq!(
         store
             .verify_site(
@@ -363,39 +452,21 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
             )
             .await
             .map_err(fail)?,
-        Ok(Verdict::Consumed)
+        Ok(Verdict::Consumed),
+        "the right record after the last read proves nothing"
     );
+    let ended: Vec<(i32, Option<String>)> = sqlx::query_as(
+        "SELECT reads, outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY issued_at",
+    )
+    .bind(asset)
+    .fetch_all(&mut owner)
+    .await?;
     assert_eq!(
-        store
-            .verify_site(&third.challenge_id, &dns(Answer::Unavailable), CORRELATION)
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Unavailable),
-        "an unanswered lookup never verifies"
-    );
-    let pending = store
-        .site(&a.principal, &a.workspace, asset)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
-    assert_eq!((pending.state.as_str(), pending.epoch), ("pending", 1));
-
-    // Another token in the record is a mismatch.
-    let fourth = issue(&store, &a, asset, 'E', Method::DnsTxt)
-        .await
-        .map_err(fail)?
-        .map_err(fail)?;
-    let forged = format!("nv1={}.{}", fourth.challenge_id, token('Z'));
-    assert_eq!(
-        store
-            .verify_site(
-                &fourth.challenge_id,
-                &dns(Answer::Found(vec![forged.into_bytes()])),
-                CORRELATION
-            )
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Mismatch)
+        ended,
+        [
+            (3, Some("superseded".to_owned())),
+            (MAX_CHALLENGE_READS, Some("absent".to_owned()))
+        ]
     );
 
     // An expired challenge proves nothing, even with the right record.
@@ -409,6 +480,12 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
     .bind(&fifth.challenge_id)
     .execute(&mut owner)
     .await?;
+    let lapsed = store
+        .site(&a.principal, &a.workspace, asset)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(lapsed.challenge, None, "an expired challenge is not open");
     assert_eq!(
         store
             .verify_site(
@@ -450,6 +527,29 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
             view.verified_method.as_deref()
         ),
         ("verified", 2, Some("dns_txt"))
+    );
+    assert_eq!(
+        store
+            .verify_site(
+                &sixth.challenge_id,
+                &dns(Answer::Found(vec![value_of(&sixth)?.into_bytes()])),
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?,
+        Ok(Verdict::Consumed),
+        "a proof is used once: the same record again is a replay"
+    );
+    let actors: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT DISTINCT actor_principal_id::text FROM nv_asset_audit WHERE asset_id = $1::uuid AND stage = 'site'",
+    )
+    .bind(asset)
+    .fetch_all(&mut owner)
+    .await?;
+    assert_eq!(
+        actors,
+        [Some(a.principal.clone())],
+        "every verdict names who asked for the challenge"
     );
     let lasts: bool = sqlx::query_scalar("SELECT verified_until - verified_at = interval '7 days' FROM nv_asset_sites WHERE asset_id = $1::uuid")
         .bind(asset)
@@ -693,15 +793,23 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
         Some(Refused::Site(Refusal::Denied(Denial::NoPolicy))),
         "no policy, no admission"
     );
+    let again = store
+        .revoke_policy(&a.principal, w, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
     assert_eq!(
-        store
-            .revoke_policy(&a.principal, w, &site, CORRELATION)
-            .await
-            .map_err(fail)?
-            .err(),
-        Some(Refused::Unknown),
-        "nothing left to revoke"
+        (again.policy, again.epoch),
+        (None, 3),
+        "nothing left to revoke: the site as it stands, its epoch unmoved"
     );
+    let revocations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_audit WHERE asset_id = $1::uuid AND reason = 'site_policy_revoked'",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(revocations, 1, "one revocation, one row");
 
     // A proof past its seven days stops admission and reads as expired.
     store
@@ -863,7 +971,7 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
         }))
     );
 
-    // Read back once, whatever it showed, it is consumed: none is open.
+    // Read and not there yet, it is still open.
     let verdict = store
         .verify_site(
             &record.challenge_id,
@@ -876,13 +984,29 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
         )
         .await
         .map_err(fail)?;
-    assert!(verdict.is_ok_and(|verdict| verdict != Verdict::Verified));
+    assert_eq!(verdict, Ok(Verdict::Absent));
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?
+            .map(|open| open.map(|open| open.challenge_id)),
+        Ok(Some(record.challenge_id.clone()))
+    );
+
+    // One that another principal asked for is theirs to complete, not this one's.
+    sqlx::query(
+        "UPDATE nv_asset_site_challenges SET issued_by = $2::uuid WHERE challenge_id = $1::uuid",
+    )
+    .bind(&record.challenge_id)
+    .bind(&b.principal)
+    .execute(&mut owner)
+    .await?;
     assert_eq!(
         open(&a.principal, &a.workspace, asset)
             .await
             .map_err(fail)?,
         Ok(None),
-        "consumed"
+        "bound to who asked"
     );
 
     // Another workspace's owner, or a non-member, learns nothing of it.

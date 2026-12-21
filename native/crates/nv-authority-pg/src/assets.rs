@@ -669,7 +669,7 @@ impl AssetStore {
                 // connect) or made or ended since refuses it, and records nothing.
                 if existing.as_ref().map(|(_, _, revision)| *revision) != expected {
                     audit(c, Some(&w), "connect", "deny", Refused::Changed.reason(), &k, Some(&p), existing.as_ref().map(|(id, _, _)| id.as_str()), None).await?;
-                    return Ok(Err(Refused::Changed));
+                    return Ok(Ok(Err(Refused::Changed)));
                 }
                 let mut seen = seen;
                 let connection = if let Some((id, account, _)) = existing {
@@ -711,10 +711,12 @@ impl AssetStore {
                 observe(c, &w, &connection, &i, &seen).await?;
                 let decision = if seen.state == ConnectionState::Verified { "allow" } else { "deny" };
                 audit(c, Some(&w), "connect", decision, seen.reason, &k, Some(&p), Some(&connection), None).await?;
-                Ok(Ok(connection))
+                Ok(Ok(Ok(connection)))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// The connection, for the control plane to verify it again.
@@ -836,7 +838,7 @@ impl AssetStore {
                         None,
                     )
                     .await?;
-                    return Ok(Err(Refused::Changed));
+                    return Ok(Ok(Err(Refused::Changed)));
                 }
                 observe(c, &workspace, &id, &i, &seen).await?;
                 let decision = if seen.state == ConnectionState::Verified {
@@ -856,10 +858,12 @@ impl AssetStore {
                     None,
                 )
                 .await?;
-                Ok(Ok(()))
+                Ok(Ok(Ok(())))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// What the workspace holds.
@@ -967,7 +971,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 if let Some(live) = row.try_get::<Option<String>, _>("live")? {
-                    return Ok(Ok(live));
+                    return Ok(Ok(Ok(live)));
                 }
                 let now = Instant::from_micros(row.try_get("now_micros")?);
                 let connection: String = row.try_get("connection_id")?;
@@ -982,7 +986,7 @@ impl AssetStore {
                 };
                 if let Some(refused) = refusal {
                     audit(c, Some(&w), "select", "deny", refused.reason(), &k, Some(&p), Some(&connection), Some(&a)).await?;
-                    return Ok(Err(refused));
+                    return Ok(Ok(Err(refused)));
                 }
                 let authority: String = sqlx::query_scalar(
                     "INSERT INTO nv_asset_grants(authority_id, workspace_id, asset_id, version, canonical_target, basis, proof_method, proof_issuer,
@@ -1002,10 +1006,12 @@ impl AssetStore {
                 .fetch_one(&mut *c)
                 .await?;
                 audit(c, Some(&w), "select", "allow", "granted", &k, Some(&p), Some(&connection), Some(&a)).await?;
-                Ok(Ok(authority))
+                Ok(Ok(Ok(authority)))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// Ends the owner's authority over a repository.

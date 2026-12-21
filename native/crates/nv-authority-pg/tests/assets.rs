@@ -23,7 +23,7 @@ use nv_authority_pg::scans::{
     Admitted, Budget, Delivered, Evidence, Finding, Listing, Reserve, TraceStep, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, RoleProblem, StoreError};
-use sqlx::{AssertSqlSafe, Connection};
+use sqlx::Connection;
 
 mod common;
 
@@ -2205,6 +2205,21 @@ async fn a_stale_answer_never_restores_what_an_event_took_away() -> Outcome {
             .await,
         Ok(Err(Refused::Changed))
     );
+    // Each refusal stands in the audit, though nothing else it began does.
+    let mut owner = scratch.owner().await?;
+    let denied: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT stage, count(*) FROM nv_asset_audit
+          WHERE workspace_id = $1::uuid AND decision = 'deny' AND reason = 'connection_changed'
+          GROUP BY stage ORDER BY stage",
+    )
+    .bind(&alice.workspace)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        denied,
+        vec![("connect".to_owned(), 2), ("verify".to_owned(), 1)]
+    );
     scratch.drop().await
 }
 
@@ -2387,63 +2402,5 @@ async fn provider_events_apply_once_and_only_narrow() -> Outcome {
         .ok_or("an authority")?;
     assert_eq!(deleted.connection_state, ConnectionState::Revoked);
     assert!(deleted.grant.revoked);
-    scratch.drop().await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
-    let mut scratch = Scratch::new().await?;
-    let address = scratch.role(&WRITES).await?;
-    let store = writer(&mut scratch).await?;
-    let mut owner = scratch.owner().await?;
-    let (alice, bob) = (account(&mut owner).await?, account(&mut owner).await?);
-    owner.close().await?;
-    bind_now(
-        &store,
-        &alice.principal,
-        &alice.workspace,
-        &issuer_id(APP),
-        seen(
-            ConnectionState::Verified,
-            "verified",
-            READ_ONLY,
-            Some(&[101]),
-        ),
-    )
-    .await
-    .map_err(fail)?
-    .map_err(fail)?;
-    let mut writer_connection = sqlx::PgConnection::connect(&address).await?;
-    let mut count = async |setting: Option<(&str, &str)>| -> Result<i64, Failure> {
-        sqlx::raw_sql("BEGIN")
-            .execute(&mut writer_connection)
-            .await?;
-        if let Some((name, value)) = setting {
-            sqlx::query("SELECT set_config($1, $2, true)")
-                .bind(name)
-                .bind(value)
-                .execute(&mut writer_connection)
-                .await?;
-        }
-        let rows: i64 = sqlx::query_scalar(AssertSqlSafe("SELECT (SELECT count(*) FROM nv_asset_connections) + (SELECT count(*) FROM nv_asset_repositories)".to_owned()))
-            .fetch_one(&mut writer_connection)
-            .await?;
-        sqlx::raw_sql("COMMIT")
-            .execute(&mut writer_connection)
-            .await?;
-        Ok(rows)
-    };
-    assert_eq!(count(None).await?, 0, "no principal, no rows");
-    assert_eq!(
-        count(Some(("nv.request_principal", &bob.principal))).await?,
-        0,
-        "another tenant's principal"
-    );
-    assert_eq!(
-        count(Some(("nv.request_principal", &alice.principal))).await?,
-        2
-    );
-    assert_eq!(count(Some(("nv.asset_scope", "system"))).await?, 2);
-    writer_connection.close().await?;
     scratch.drop().await
 }

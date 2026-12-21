@@ -17,7 +17,8 @@ use nv_authority::asset::{Action, Stage};
 use nv_authority::connection::{
     ConnectionState, ProviderEvent, ScanFacts, ScanVerdict, effect, issuer_id, judge_scan,
 };
-use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
+use nv_authority_pg::assets::{AssetStore, Authorised, Observation, Refused, RepositoryFacts};
+use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
     Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
@@ -1213,10 +1214,7 @@ async fn an_admission_waits_for_a_revocation_that_wrote_first() -> Outcome {
         waited && !early,
         "the request waited for the revocation (waited {waited}, answered early {early})"
     );
-    assert_eq!(
-        asked,
-        Err(nv_authority_pg::assets::Refused::AuthorityChanged)
-    );
+    assert_eq!(asked, Err(Refused::AuthorityChanged));
     let mut owner = scratch.owner().await?;
     let queued: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM nv_code_scans WHERE asset_id = $1::uuid AND state = 'queued'",
@@ -1520,10 +1518,7 @@ async fn an_admission_waits_for_a_suspension_that_wrote_first() -> Outcome {
         waited && !early,
         "the request waited for the suspension (waited {waited}, answered early {early})"
     );
-    assert_eq!(
-        asked.map(|view| view.scan_id),
-        Err(nv_authority_pg::assets::Refused::NotOwner)
-    );
+    assert_eq!(asked.map(|view| view.scan_id), Err(Refused::NotOwner));
     let mut owner = scratch.owner().await?;
     let queued: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM nv_code_scans WHERE asset_id = $1::uuid AND state = 'queued'",
@@ -1760,7 +1755,7 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
             .map_err(fail)?;
         assert_eq!(
             publication,
-            Err(nv_authority_pg::assets::Refused::Unknown),
+            Err(Refused::Unknown),
             "{lease} publishes nothing"
         );
         let released = store
@@ -3145,7 +3140,6 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
 /// freshness. A consent is the owner's alone, given or withdrawn, audited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
-    use nv_authority_pg::assets::Refused;
     use nv_authority_pg::dependencies::Quotas;
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
@@ -3403,7 +3397,6 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
 /// link) set apart as uncompared. Only the owner reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
-    use nv_authority_pg::assets::Refused;
     use nv_authority_pg::changes::{PATHS, Paths};
     const LATER: &str = "00000000-0000-4000-8000-0000000000d1";
     let mut scratch = Scratch::new().await?;
@@ -3560,5 +3553,516 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
     if (stranger.err(), nowhere.err()) != (Some(Refused::NotOwner), Some(Refused::Unknown)) {
         return Err("a stranger and an unknown asset are refused".into());
     }
+    scratch.drop().await
+}
+
+/// One finding at `a.js:1`, named `id`.
+fn finding(id: &str) -> Finding {
+    Finding {
+        finding_id: id.to_owned(),
+        rule_id: "SEC-011".to_owned(),
+        category: "injection".to_owned(),
+        severity: "critical".to_owned(),
+        verdict: "confirmed".to_owned(),
+        title: "t".to_owned(),
+        why: String::new(),
+        fix: String::new(),
+        path: Some("a.js".to_owned()),
+        line: Some(1),
+        evidence: None,
+    }
+}
+
+/// The scan reads its one file and publishes the finding `id`, as the judge allows.
+async fn read_and_publish(store: &AssetStore, ready: &Ready, id: &str) -> Result<Verdict, Failure> {
+    read_blob(store, &ready.scan, &ready.lease).await?;
+    let read_one = serde_json::json!({
+        "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
+        "treeTruncated": false, "complete": true, "limits": []
+    });
+    store
+        .publish_scan(
+            &ready.scan,
+            &ready.lease,
+            RULESET,
+            vec![finding(id)],
+            read_one,
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)
+}
+
+/// What a change by anyone would move, read as the owner: every scan's state
+/// and stop request, every grant, every connection's state, epoch and
+/// revision, the decisions and the recorded (not refused) audit.
+async fn snapshot(scratch: &Scratch) -> Result<String, Failure> {
+    let mut owner = scratch.owner().await?;
+    let seen: String = sqlx::query_scalar(
+        "SELECT concat_ws(' | ',
+           (SELECT string_agg(scan_id || ':' || state || ':' || cancel_requested, ',' ORDER BY scan_id) FROM nv_code_scans),
+           (SELECT string_agg(authority_id || ':' || state || ':' || epoch, ',' ORDER BY authority_id) FROM nv_asset_grants),
+           (SELECT string_agg(connection_id || ':' || state || ':' || epoch || ':' || revision, ',' ORDER BY connection_id)
+              FROM nv_asset_connections),
+           (SELECT count(*) FROM nv_code_finding_decisions),
+           (SELECT count(*) FROM nv_asset_audit WHERE decision = 'record'))",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(seen)
+}
+
+/// Another workspace's member acts on one workspace's ids: naming that
+/// workspace it is not an owner of, then naming its own, where the ids are
+/// unknown. Every call is refused and nothing the owner holds moves. A
+/// finding of one asset is not decided under another of the same workspace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_workspace_changes_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (alice, connection) = bound(&store, &scratch, 2700, &[101, 102, 103]).await?;
+    let alpha = scan_of(&store, alice.clone(), connection.clone(), 2700, 101).await?;
+    assert_eq!(
+        read_and_publish(&store, &alpha, "f-alpha").await?,
+        Verdict::Go
+    );
+    let beta = scan_of(&store, alice.clone(), connection.clone(), 2700, 102).await?;
+    assert_eq!(
+        read_and_publish(&store, &beta, "f-beta").await?,
+        Verdict::Go
+    );
+    let running = scan_of(&store, alice.clone(), connection.clone(), 2700, 103).await?;
+    let decide = |principal: String,
+                  workspace: String,
+                  asset: String,
+                  id: &'static str,
+                  key: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .decide_finding(
+                    &principal,
+                    &workspace,
+                    Decide {
+                        asset_id: &asset,
+                        finding_id: id,
+                        disposition: "false_positive",
+                        reason: "x",
+                        expires_at: None,
+                        idempotency_key: key,
+                    },
+                    CORRELATION,
+                )
+                .await
+                .map(|outcome| outcome.map(|_| ()))
+                .map_err(fail)
+        }
+    };
+    decide(
+        alice.principal.clone(),
+        alice.workspace.clone(),
+        alpha.asset.clone(),
+        "f-alpha",
+        "decide-alpha-0001",
+    )
+    .await?
+    .map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let bob = account(&mut owner).await?;
+    owner.close().await?;
+    let before = snapshot(&scratch).await?;
+
+    for (workspace, refused) in [
+        (&alice.workspace, Refused::NotOwner),
+        (&bob.workspace, Refused::Unknown),
+    ] {
+        let (p, w) = (bob.principal.as_str(), workspace.as_str());
+        let said = format!("{refused:?}");
+        assert_eq!(
+            store.cancel_scan(p, w, &running.scan, CORRELATION).await,
+            Ok(Err(refused)),
+            "cancel ({said})"
+        );
+        assert_eq!(
+            store.deselect(p, w, &alpha.asset, CORRELATION).await,
+            Ok(Err(refused)),
+            "deselect ({said})"
+        );
+        assert_eq!(
+            store.disconnect(p, w, &connection, CORRELATION).await,
+            Ok(Err(refused)),
+            "disconnect ({said})"
+        );
+        assert_eq!(
+            store.select(p, w, &alpha.asset, CORRELATION).await,
+            Ok(Err(refused)),
+            "select ({said})"
+        );
+        assert_eq!(
+            decide(
+                bob.principal.clone(),
+                workspace.clone(),
+                alpha.asset.clone(),
+                "f-alpha",
+                "decide-bob-0001"
+            )
+            .await?,
+            Err(refused),
+            "decide ({said})"
+        );
+        // Its own workspace has no such asset: the list of its scans is empty.
+        let scans = store.scans(p, w, &alpha.asset).await.map_err(fail)?;
+        assert!(
+            matches!(&scans, Err(r) if *r == refused)
+                || (refused == Refused::Unknown && matches!(&scans, Ok(none) if none.is_empty())),
+            "scans ({said}): {scans:?}"
+        );
+        assert_eq!(
+            store.scan(p, w, &alpha.scan).await.map_err(fail)?.err(),
+            Some(refused),
+            "scan ({said})"
+        );
+        let standing = store
+            .findings(p, w, Some(&alpha.asset))
+            .await
+            .map_err(fail)?;
+        assert!(
+            matches!(&standing, Err(r) if *r == refused)
+                || (refused == Refused::Unknown
+                    && matches!(&standing, Ok(none) if none.tracked.is_empty()
+                        && none.resolved.is_empty()
+                        && none.assets.is_empty()
+                        && none.assets_scanned == 0)),
+            "findings ({said}): {standing:?}"
+        );
+    }
+    // A finding of beta, named under alpha: unknown there, and not decided.
+    assert_eq!(
+        decide(
+            alice.principal.clone(),
+            alice.workspace.clone(),
+            alpha.asset.clone(),
+            "f-beta",
+            "decide-alpha-0002"
+        )
+        .await?,
+        Err(Refused::Unknown)
+    );
+    assert_eq!(snapshot(&scratch).await?, before, "nothing moved");
+    scratch.drop().await
+}
+
+/// A scan admitted under one authority is not revived when the owner
+/// deselects the repository and selects it again: the new authority has the
+/// same epoch but is not the one the scan was admitted under, so its next
+/// step is fenced and it publishes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deselect_then_reselect_does_not_revive_a_scan() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2710).await?;
+    let (p, w) = (&first.owner.principal, &first.owner.workspace);
+    let grant = async || -> Result<(String, u64), Failure> {
+        store
+            .authority(Some((p, w)), w, &first.asset)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?
+            .map(|found| (found.grant.authority_id, found.grant.epoch))
+            .ok_or_else(|| "an authority".into())
+    };
+    let (admitted, epoch) = grant().await?;
+    store
+        .deselect(p, w, &first.asset, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let again = store
+        .select(p, w, &first.asset, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_ne!(again, admitted, "a new authority");
+    assert_eq!(grant().await?, (again, epoch), "at the same epoch");
+    let (_, reserved, _) = store
+        .reserve_blob(
+            &first.scan,
+            &first.lease,
+            60,
+            BLOB,
+            1024,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(reserved, Verdict::Stop(Ending::Fenced, "authority_changed"));
+    assert_eq!(
+        scan_state(&scratch, &first.scan).await?,
+        ("fenced".to_owned(), "authority_changed".to_owned(), 0)
+    );
+    assert!(
+        !matches!(publish(&store, &first, publishing).await, Ok(Verdict::Go)),
+        "the old lease publishes nothing"
+    );
+    assert_eq!(
+        scan_state(&scratch, &first.scan).await?,
+        ("fenced".to_owned(), "authority_changed".to_owned(), 0)
+    );
+    scratch.drop().await
+}
+
+/// A connection whose proof is older than a day: a repository is not
+/// selected on it (refused and audited), and a scan in flight under it is
+/// fenced at its next step and publishes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_proof_refuses_selection_and_fences_a_scan() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2720).await?;
+    let (p, w) = (&first.owner.principal, &first.owner.workspace);
+    let mut owner = scratch.owner().await?;
+    // Aged as a day and an hour passing would: proof_verified_at <= issued_at < expires_at still holds.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE nv_asset_connections SET verified_at = now() - interval '25 hours' WHERE connection_id = '{connection}';
+         UPDATE nv_asset_grants SET proof_verified_at = now() - interval '25 hours', issued_at = now() - interval '25 hours'
+          WHERE workspace_id = '{w}' AND state = 'verified';",
+        connection = first.connection
+    )))
+    .execute(&mut owner)
+    .await?;
+    let other = store
+        .overview(p, w)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .repositories
+        .iter()
+        .find(|one| one.full_name == "octo-2720/repo-102")
+        .ok_or("the other repository")?
+        .asset_id
+        .clone();
+    assert_eq!(
+        store.select(p, w, &other, CORRELATION).await,
+        Ok(Err(Refused::ProofStale))
+    );
+    let denied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_audit
+          WHERE stage = 'select' AND decision = 'deny' AND reason = 'proof_stale' AND asset_id = $1::uuid",
+    )
+    .bind(&other)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(denied, 1, "the refusal is audited");
+    let (_, reserved, _) = store
+        .reserve_blob(
+            &first.scan,
+            &first.lease,
+            60,
+            BLOB,
+            1024,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(reserved, Verdict::Stop(Ending::Fenced, "proof_stale"));
+    assert!(
+        !matches!(publish(&store, &first, publishing).await, Ok(Verdict::Go)),
+        "nothing is published"
+    );
+    assert_eq!(
+        scan_state(&scratch, &first.scan).await?,
+        ("fenced".to_owned(), "proof_stale".to_owned(), 0)
+    );
+    scratch.drop().await
+}
+
+/// Row security on every table that has it, behind the store's own filters:
+/// with no principal, or another workspace's, the writer's role reads none of
+/// a workspace's rows; with the owner's it reads some in each; and it writes
+/// no row into a workspace whose member it is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let address = scratch.role(&ASSET_WRITES).await?;
+    // Alice holds a row in each: a flow begun, a connection with its proof,
+    // repositories and grant, a scan with a file read, a finding and its
+    // decision, a consent, the audit; and, as a worker's lookups leave them,
+    // an inventory, a component, a cached answer, a lookup and an advisory.
+    let alpha = ready(&store, &scratch, 2730).await?;
+    assert_eq!(
+        read_and_publish(&store, &alpha, "f-rls").await?,
+        Verdict::Go
+    );
+    let (alice, asset) = (&alpha.owner, alpha.asset.as_str());
+    let (issuer, digest, binding) = (issuer_id(APP), "c".repeat(64), "b".repeat(64));
+    store
+        .start_flow(
+            &alice.principal,
+            &alice.workspace,
+            &nv_authority_pg::assets::FlowStart {
+                digest: &digest,
+                flow: "install",
+                issuer: &issuer,
+                binding: &binding,
+                installation_id: None,
+                verifier: None,
+            },
+            600,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .decide_finding(
+            &alice.principal,
+            &alice.workspace,
+            Decide {
+                asset_id: asset,
+                finding_id: "f-rls",
+                disposition: "false_positive",
+                reason: "x",
+                expires_at: None,
+                idempotency_key: "decide-rls-0001",
+            },
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .consent_dependencies(
+            &alice.principal,
+            &alice.workspace,
+            asset,
+            (vec!["osv".to_owned()], false),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let bob = account(&mut owner).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
+         SELECT scan_id, workspace_id, 1, 1, 1 FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
+         SELECT scan_id, workspace_id, 1, 0, 'npm', 'lodash', '4.17.20', NULL, 'lock', true, false, 'package-lock.json'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+         SELECT workspace_id, 'osv', repeat('a', 64), now(), now() + interval '6 hours', 200, '{{}}', repeat('e', 64)
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, from_cache,
+                                          fetched_at, http_status, body_sha256, incomplete, asked_at)
+         SELECT gen_random_uuid(), scan_id, workspace_id, 'osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20'], 'checked',
+                false, now(), 200, repeat('e', 64), ARRAY[]::text[], now()
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve)
+         SELECT scan_id, workspace_id, 'f-rls', 'GHSA-35jh-r3h4-6jhm', NULL FROM nv_code_scans WHERE scan_id = '{scan}';",
+        scan = alpha.scan
+    )))
+    .execute(&mut owner)
+    .await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class
+          WHERE relrowsecurity AND relkind = 'r' AND relnamespace = 'public'::regnamespace ORDER BY relname",
+    )
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert!(
+        tables.len() >= 18,
+        "every table with row security: {tables:?}"
+    );
+
+    let mut writer_connection = PgConnection::connect(&address).await?;
+    // Alice's rows in each table, as the writer's role reads them under a setting.
+    let mut seen = async |setting: Option<(&str, &str)>| -> Result<Vec<(String, i64)>, Failure> {
+        sqlx::raw_sql("BEGIN")
+            .execute(&mut writer_connection)
+            .await?;
+        if let Some((name, value)) = setting {
+            sqlx::query("SELECT set_config($1, $2, true)")
+                .bind(name)
+                .bind(value)
+                .execute(&mut writer_connection)
+                .await?;
+        }
+        let mut rows = Vec::new();
+        for table in &tables {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE workspace_id = $1::uuid"
+            )))
+            .bind(&alice.workspace)
+            .fetch_one(&mut writer_connection)
+            .await?;
+            rows.push((table.clone(), count));
+        }
+        sqlx::raw_sql("COMMIT")
+            .execute(&mut writer_connection)
+            .await?;
+        Ok(rows)
+    };
+    let none = |rows: &[(String, i64)]| rows.iter().all(|(_, count)| *count == 0);
+    let each = |rows: &[(String, i64)]| rows.iter().all(|(_, count)| *count > 0);
+    let anonymous = seen(None).await?;
+    assert!(none(&anonymous), "no principal, no rows: {anonymous:?}");
+    let stranger = seen(Some(("nv.request_principal", &bob.principal))).await?;
+    assert!(none(&stranger), "another tenant's principal: {stranger:?}");
+    let own = seen(Some(("nv.request_principal", &alice.principal))).await?;
+    assert!(each(&own), "the owner reads each table's rows: {own:?}");
+    // System work reads every asset table; the account tables (036) are a member's own alone.
+    let system = seen(Some(("nv.asset_scope", "system"))).await?;
+    let (accounts, assets): (Vec<_>, Vec<_>) = system
+        .into_iter()
+        .partition(|(table, _)| table.starts_with("nv_account_"));
+    assert!(none(&accounts) && accounts.len() == 2, "{accounts:?}");
+    assert!(
+        each(&assets),
+        "system work reads the asset tables: {assets:?}"
+    );
+
+    // A row written into Alice's workspace under Bob's principal is refused by the policy itself.
+    sqlx::raw_sql("BEGIN")
+        .execute(&mut writer_connection)
+        .await?;
+    sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
+        .bind(&bob.principal)
+        .execute(&mut writer_connection)
+        .await?;
+    let forged = sqlx::query(
+        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                           rule_id, category, severity, verdict, title, why, fix)
+         VALUES ($1::uuid, $2::uuid, 'f-forged', $3::uuid, $4, '3.0.0', 'uranus-3.0.0', 'SEC-011', 'injection', 'critical',
+                 'confirmed', 't', '', '')",
+    )
+    .bind(&alpha.scan)
+    .bind(&alice.workspace)
+    .bind(asset)
+    .bind(COMMIT)
+    .execute(&mut writer_connection)
+    .await;
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut writer_connection)
+        .await?;
+    let code = forged.err().and_then(|error| {
+        error
+            .as_database_error()
+            .and_then(|db| db.code().map(std::borrow::Cow::into_owned))
+    });
+    assert_eq!(
+        code.as_deref(),
+        Some("42501"),
+        "row-level security refuses it"
+    );
+    writer_connection.close().await?;
     scratch.drop().await
 }

@@ -9,12 +9,16 @@
  * part of, the detail beside them says each relation (observed, or inferred by its stated rule) and leads to the
  * node at its other end, and a second node chosen there shows the path between them. A solid line is observed, a
  * dashed one inferred. The camera moves smoothly only for a reader who allows motion.
+ *
+ * Two experiences, switched above the card (ADR-119): Code Security, the repositories' records above; and Security
+ * Assessments, the workspace's sites, the checks read of each and what they found (assessment-graph.ts), drawn by the
+ * same map, list and live region. A site not proven is shown pending and joined to nothing.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
-import type { Overview } from '../assets/assets-model.ts';
+import type { Look, Overview } from '../assets/assets-model.ts';
 import { Callout, Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { SCAN_STATES, SEVERITIES, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
@@ -26,11 +30,16 @@ import type { CameraTarget } from './graph-camera.ts';
 import { short } from './graph-model.ts';
 import { clamp } from './graph-scene.ts';
 import {
-  NODE_H, NODE_KINDS, NODE_W, NO_GRAPH_FILTERS, buildWorkspaceGraph, focusOf, frameMap, kindLabel, layoutColumns, pathBetween, relationsOf, searchNodes, visibleGraph
+  CODE_COLUMNS, NODE_H, NODE_KINDS, NODE_W, NO_GRAPH_FILTERS, buildWorkspaceGraph, focusOf, frameMap, kindLabel, layoutColumns, pathBetween, relationsOf, searchNodes,
+  visibleGraph
 } from './workspace-graph.ts';
-import type { GraphFilters, NodeKind, ReadNote, Size, WorkspaceEdge, WorkspaceGraph, WorkspaceNode } from './workspace-graph.ts';
+import type { Columned, Columns, GraphFilters, NodeKind, ReadNote, Size, WorkspaceEdge, WorkspaceGraph, WorkspaceNode } from './workspace-graph.ts';
 import { boundText, readRelationships, relationshipsPath, unknownText } from './relationships-model.ts';
 import type { Relationships } from './relationships-model.ts';
+import { ASSESSMENT_COLUMNS, assessmentFocus, assessmentKindLabel, buildAssessmentGraph } from './assessment-graph.ts';
+import type { AssessmentGraph, AssessmentNode } from './assessment-graph.ts';
+import { SITES_PAGE, SITES_PATH, readSites } from '../sites/sites-model.ts';
+import type { Site } from '../sites/sites-model.ts';
 
 const UNREAD_OVERVIEW = 'The repositories and connections could not be read, so none of them is shown.';
 const UNREAD_RELATIONSHIPS = 'How its records relate could not be read, so none of them is shown.';
@@ -53,6 +62,15 @@ function useOverview(deps: PageDeps): { readonly overview: Loaded<Overview>; rea
 }
 
 const valueOf = <T,>(read: Loaded<T>): T | null => (read.kind === 'ready' ? read.value : null);
+
+/* How many records a search matched, said once something is searched for. */
+function searchSaid(query: string, count: number): string {
+  if (!query.trim()) return '';
+  return `${count} ${count === 1 ? 'record matches' : 'records match'} the search.`;
+}
+
+/* What the map and the list draw of a node, whichever experience it is from. */
+type Drawn<K extends string> = Columned & { readonly id: string; readonly kind: K; readonly detail: string; readonly look: Look };
 
 /* ---- The map -------------------------------------------------------------------------------------------------- */
 
@@ -77,8 +95,8 @@ function curve(from: { readonly x: number; readonly y: number }, to: { readonly 
   return `M${x1} ${y1} C${x1 + out} ${y1} ${x2 - out} ${y2} ${x2} ${y2}`;
 }
 
-function NeuralMap({ nodes, edges, selected, lit, matches, onSelect }: {
-  readonly nodes: readonly WorkspaceNode[]; readonly edges: readonly WorkspaceEdge[]; readonly selected: string | null;
+function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges, selected, lit, matches, onSelect }: {
+  readonly columns: Columns<K>; readonly nodes: readonly N[]; readonly edges: readonly WorkspaceEdge[]; readonly selected: string | null;
   readonly lit: ReadonlySet<string> | null; readonly matches: ReadonlySet<string>; readonly onSelect: (id: string) => void;
 }): ReactElement {
   const stage = useRef<HTMLDivElement>(null);
@@ -86,7 +104,7 @@ function NeuralMap({ nodes, edges, selected, lit, matches, onSelect }: {
   const [camera, setCamera] = useState<CameraTarget>({ zoom: 1, panX: 0, panY: 0 });
   const [dragging, setDragging] = useState(false);
   const press = useRef<{ readonly x: number; readonly y: number; readonly panX: number; readonly panY: number; moved: boolean } | null>(null);
-  const layout = useMemo(() => layoutColumns(nodes), [nodes]);
+  const layout = useMemo(() => layoutColumns(nodes, columns), [nodes, columns]);
   const at = useMemo(() => new Map(layout.placed.map(one => [one.node.id, one])), [layout]);
   const box = useMemo(() => ({ ...layout.box, minY: layout.box.minY + HEAD_Y - NODE_H }), [layout]);
   /* A node chosen stands in the middle across, with what it hangs from and what hangs from it either side. */
@@ -141,7 +159,7 @@ function NeuralMap({ nodes, edges, selected, lit, matches, onSelect }: {
   };
   const zoomBy = (factor: number): void => setCamera(now => zoomStep(now, factor));
   const width = size?.width ?? 0, height = size?.height ?? 0;
-  const columns = NODE_KINDS.map(kind => ({ kind, placed: layout.placed.filter(one => one.node.kind === kind) })).filter(one => one.placed.length);
+  const heads = columns.kinds.map(kind => ({ kind, placed: layout.placed.filter(one => one.node.kind === kind) })).filter(one => one.placed.length);
   return (
     <div className="ws-neural-stage" ref={stage} data-dragging={dragging ? 'true' : undefined}>
       <div className="ws-neural-tools" role="group" aria-label="Map view">
@@ -153,9 +171,9 @@ function NeuralMap({ nodes, edges, selected, lit, matches, onSelect }: {
       <svg className="ws-neural-svg" width={width} height={height} aria-hidden="true" focusable="false" onPointerDown={down} onPointerMove={move} onPointerUp={up}
         onPointerCancel={() => { press.current = null; setDragging(false); }}>
         <g className="ws-neural-camera" style={{ transform: `translate(${width / 2 + camera.panX}px, ${height / 2 + camera.panY}px) scale(${clamp(camera.zoom, ZOOM.min, ZOOM.max)})` }}>
-          {columns.map(({ kind, placed }) => (
+          {heads.map(({ kind, placed }) => (
             <text key={kind} className="ws-neural-head" x={placed[0]?.x ?? 0} y={HEAD_Y}>
-              {kindLabel(kind, placed.length)} {placed.length}{layout.hidden[kind] ? ` + ${layout.hidden[kind]} in the list` : ''}
+              {columns.label(kind, placed.length)} {placed.length}{layout.hidden[kind] ? ` + ${layout.hidden[kind]} in the list` : ''}
             </text>
           ))}
           {edges.map(edge => {
@@ -184,15 +202,17 @@ function NeuralMap({ nodes, edges, selected, lit, matches, onSelect }: {
 /* The most a kind's list shows at once; narrowing or focusing shows the rest. */
 const LIST_ROWS = 200;
 
-function NeuralList({ nodes, selected, onSelect }: { readonly nodes: readonly WorkspaceNode[]; readonly selected: string | null; readonly onSelect: (id: string) => void }): ReactElement {
+function NeuralList<K extends string, N extends Drawn<K>>({ columns, nodes, selected, onSelect }: {
+  readonly columns: Columns<K>; readonly nodes: readonly N[]; readonly selected: string | null; readonly onSelect: (id: string) => void;
+}): ReactElement {
   return (
     <div className="ws-neural-list">
-      {NODE_KINDS.map(kind => {
+      {columns.kinds.map(kind => {
         const members = nodes.filter(node => node.kind === kind);
         if (!members.length) return null;
         return (
-          <section key={kind} className="ws-neural-group" aria-label={`${kindLabel(kind, members.length)}, ${members.length}`}>
-            <h3 className="ws-subtitle">{kindLabel(kind, members.length)} <span className="ws-muted">{members.length}</span></h3>
+          <section key={kind} className="ws-neural-group" aria-label={`${columns.label(kind, members.length)}, ${members.length}`}>
+            <h3 className="ws-subtitle">{columns.label(kind, members.length)} <span className="ws-muted">{members.length}</span></h3>
             <ul className="ws-rows">
               {members.slice(0, LIST_ROWS).map(node => (
                 <li key={node.id}>
@@ -360,7 +380,7 @@ function ReadNotes({ notes }: { readonly notes: readonly ReadNote[] }): ReactEle
   );
 }
 
-export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const { overview, again } = useOverview(deps);
   /* Each repository opened, read once; a failed read is asked again only when the reader asks. */
@@ -505,13 +525,13 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
           }}>Show everything</button>
         </div>
       ) : null}
-      <p className="ws-row-meta" role="status">{query.trim() ? `${matches.size} ${matches.size === 1 ? 'record matches' : 'records match'} the search.` : ''}</p>
+      <p className="ws-row-meta" role="status">{searchSaid(query, matches.size)}</p>
       {/* Said to a screen reader; the focus is in view already, in the line above and in the detail. */}
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
       <div className="ws-neural-body" data-detail={node ? 'true' : 'false'}>
         {view === 'map'
-          ? <NeuralMap nodes={shownNodes} edges={shownEdges} selected={selected} lit={path ? new Set(path.nodeIds) : null} matches={matches} onSelect={choose} />
-          : <NeuralList nodes={query.trim() ? shownNodes.filter(one => matches.has(one.id)) : shownNodes} selected={selected} onSelect={choose} />}
+          ? <NeuralMap columns={CODE_COLUMNS} nodes={shownNodes} edges={shownEdges} selected={selected} lit={path ? new Set(path.nodeIds) : null} matches={matches} onSelect={choose} />
+          : <NeuralList columns={CODE_COLUMNS} nodes={query.trim() ? shownNodes.filter(one => matches.has(one.id)) : shownNodes} selected={selected} onSelect={choose} />}
         {node ? (
           <NodeDetail graph={graph} shown={visible.nodes} node={node} toward={toward} setToward={setToward} onSelect={choose} link={link}
             onOpen={assetId => open(assetId, true)} read={node.assetId && node.kind === 'repository' ? documents.get(node.assetId) ?? null : null} />
@@ -524,5 +544,164 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
         {view === 'map' ? <span>Drag to move; Ctrl or Command with the wheel to zoom. The list holds the same records for the keyboard.</span> : null}
       </p>
     </section>
+  );
+}
+
+/* ---- Security Assessments ------------------------------------------------------------------------------------------ */
+
+const UNREAD_SITES = 'This workspace\'s sites could not be read, so none of them is shown.';
+
+/* A node of the assessment in focus: what it is, its relations each leading to the node at the other end, and its site. */
+function AssessmentDetail({ graph, node, onSelect, link }: {
+  readonly graph: AssessmentGraph; readonly node: AssessmentNode; readonly onSelect: (id: string) => void; readonly link: PageLinkOf;
+}): ReactElement {
+  const titleId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  /* A node chosen here replaces the button pressed, so focus goes to the heading of what it opened. */
+  const moved = useRef(false);
+  useEffect(() => {
+    if (moved.current) heading.current?.focus();
+    moved.current = false;
+  }, [node.id]);
+  const relations = relationsOf(graph.nodes, graph.edges, node.id);
+  return (
+    <aside className="ws-neural-detail" aria-labelledby={titleId}>
+      <p className="ws-caption">{assessmentKindLabel(node.kind)}</p>
+      <h3 className="ws-section-title" id={titleId} ref={heading} tabIndex={-1}>{node.label}</h3>
+      <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
+      <div className="ws-actions">{link(node.to, 'Open in Domains & sites', `Open in Domains & sites: ${node.label}`)}</div>
+      <dl className="ws-facts">
+        {node.facts.map(([label, value]) => <div className="ws-fact" key={label}><dt className="ws-fact-label">{label}</dt><dd className="ws-fact-value">{value}</dd></div>)}
+      </dl>
+      <h4 className="ws-field-label">Relations ({relations.length})</h4>
+      {relations.length ? (
+        <ul className="ws-neural-relations">
+          {relations.map(({ edge, other, outward }) => (
+            <li key={edge.id}>
+              <span className="ws-neural-relation">{outward ? `This ${edge.relation}` : assessmentKindLabel(other.kind)}:</span>{' '}
+              <button type="button" className="ws-link-button" onClick={() => { moved.current = true; onSelect(other.id); }}>{other.label}</button>{' '}
+              <StatusMark look={OBSERVED_LOOK}>{BASIS_WORDS.observed}</StatusMark>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="ws-text ws-muted">{node.pending ? 'Not linked: control of this name is not proven, so nothing about it is read.' : 'Nothing read is joined to it.'}</p>}
+    </aside>
+  );
+}
+
+function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+  const send = useSend(deps);
+  const [sites, setSites] = useState<Loaded<readonly Site[]>>({ kind: 'loading' });
+  const [asked, setAsked] = useState(0);
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<View>(() => (window.matchMedia(LIST_FIRST).matches ? 'list' : 'map'));
+  const [said, setSaid] = useState('');
+  const ids = { title: useId(), search: useId(), view: useId() };
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const read = loaded(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
+      if (live) setSites(read);
+    })();
+    return () => { live = false; };
+  }, [send, asked]);
+  const graph = useMemo(() => buildAssessmentGraph(valueOf(sites) ?? []), [sites]);
+  const lit = useMemo(() => (selected ? assessmentFocus(graph.edges, selected) : null), [graph, selected]);
+  const shownNodes = useMemo(() => (lit ? graph.nodes.filter(one => lit.has(one.id)) : graph.nodes), [graph, lit]);
+  const shownEdges = useMemo(() => (lit ? graph.edges.filter(edge => lit.has(edge.source) && lit.has(edge.target)) : graph.edges), [graph, lit]);
+  const matches = useMemo(() => searchNodes(shownNodes, query), [shownNodes, query]);
+  const choose = useCallback((id: string) => {
+    const node = graph.nodes.find(one => one.id === id);
+    setSelected(id);
+    if (node) setSaid(`Focused on ${assessmentKindLabel(node.kind).toLowerCase()} ${node.label}.`);
+  }, [graph]);
+
+  if (sites.kind === 'loading') return <Reading what="Reading this workspace's sites…" />;
+  if (sites.kind === 'failed') return <Failed said={sites.said} retry={() => { setSites({ kind: 'loading' }); setAsked(n => n + 1); }} />;
+  if (!graph.nodes.length) {
+    return (
+      <section className="ws-card ws-card-quiet" aria-labelledby={ids.title}>
+        <h2 className="ws-card-title" id={ids.title}>No site to relate yet</h2>
+        <p className="ws-text">This draws the sites this workspace registered, the checks read of each verified one and what they found. Register a site and prove you control it to start.</p>
+        <div className="ws-actions">{link(SITES_PAGE, 'Go to Domains & sites')}</div>
+      </section>
+    );
+  }
+  const node = selected ? graph.nodes.find(one => one.id === selected) ?? null : null;
+  const count = (kind: AssessmentNode['kind']): number => graph.nodes.filter(one => one.kind === kind).length;
+  const pending = graph.nodes.filter(one => one.kind === 'site' && one.pending).length;
+  return (
+    <section className="ws-card ws-neural" aria-labelledby={ids.title}>
+      <div className="ws-block-head">
+        <h2 className="ws-card-title" id={ids.title}>How this workspace&apos;s sites are assessed</h2>
+        <p className="ws-text ws-muted">
+          {count('site')} {assessmentKindLabel('site', count('site')).toLowerCase()} ({pending} not proven), {count('check')} {assessmentKindLabel('check', count('check')).toLowerCase()} read
+          and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each verified site leads to the checks read of it, and each check to what
+          it found. A site not proven is shown pending and joined to nothing, because nothing is read for it.
+        </p>
+      </div>
+      <div className="ws-neural-controls" role="search" aria-label="Narrow the records">
+        <div className="ws-field ws-field-grow">
+          <label className="ws-field-label" htmlFor={ids.search}>Search</label>
+          <input id={ids.search} className="ws-input" type="search" value={query} placeholder="A site, check or finding" onChange={event => setQuery(event.target.value)} />
+        </div>
+      </div>
+      <div className="ws-neural-bar">
+        <div className="ws-field">
+          <span className="ws-field-label" id={ids.view}>View</span>
+          <div className="ws-toggles" role="group" aria-labelledby={ids.view}>
+            {(['map', 'list'] as const).map(one => (
+              <button key={one} type="button" className="ws-toggle" aria-pressed={view === one} onClick={() => setView(one)}>{one === 'map' ? 'Map' : 'List'}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      {node ? (
+        <div className="ws-neural-focus">
+          <p className="ws-text">Showing what <b>{node.label}</b> is part of: {shownNodes.length} records.</p>
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => {
+            setSelected(null);
+            setSaid('Showing everything.');
+            document.getElementById(ids.search)?.focus();
+          }}>Show everything</button>
+        </div>
+      ) : null}
+      <p className="ws-row-meta" role="status">{searchSaid(query, matches.size)}</p>
+      <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
+      <div className="ws-neural-body" data-detail={node ? 'true' : 'false'}>
+        {view === 'map'
+          ? <NeuralMap columns={ASSESSMENT_COLUMNS} nodes={shownNodes} edges={shownEdges} selected={selected} lit={null} matches={matches} onSelect={choose} />
+          : <NeuralList columns={ASSESSMENT_COLUMNS} nodes={query.trim() ? shownNodes.filter(one => matches.has(one.id)) : shownNodes} selected={selected} onSelect={choose} />}
+        {node ? <AssessmentDetail graph={graph} node={node} onSelect={choose} link={link} /> : null}
+      </div>
+      <p className="ws-text ws-muted ws-neural-key">
+        <span><span className="ws-neural-key-line" data-basis="observed" aria-hidden="true" /> Observed: a record of the site names the other end.</span>
+        {view === 'map' ? <span>Drag to move; Ctrl or Command with the wheel to zoom. The list holds the same records for the keyboard.</span> : null}
+      </p>
+    </section>
+  );
+}
+
+/* ---- The page: one experience at a time ------------------------------------------------------------------------- */
+
+const EXPERIENCES = Object.freeze([['code', 'Code Security'], ['assessments', 'Security Assessments']] as const);
+type Experience = (typeof EXPERIENCES)[number][0];
+
+export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
+  const [experience, setExperience] = useState<Experience>('code');
+  const label = useId();
+  return (
+    <>
+      <div className="ws-field">
+        <span className="ws-field-label" id={label}>Experience</span>
+        <div className="ws-toggles" role="group" aria-labelledby={label}>
+          {EXPERIENCES.map(([one, words]) => (
+            <button key={one} type="button" className="ws-toggle" aria-pressed={experience === one} onClick={() => setExperience(one)}>{words}</button>
+          ))}
+        </div>
+      </div>
+      {experience === 'code' ? <CodeSecurityNeural deps={deps} link={link} /> : <AssessmentNeural deps={deps} link={link} />}
+    </>
   );
 }

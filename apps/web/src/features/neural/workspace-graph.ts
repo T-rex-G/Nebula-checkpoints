@@ -280,8 +280,8 @@ export function visibleGraph(graph: WorkspaceGraph, filters: GraphFilters): { re
   return { nodes, edges: graph.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)) };
 }
 
-/* The nodes whose words hold every word searched for, in any case. */
-export function searchNodes(nodes: readonly WorkspaceNode[], query: string): ReadonlySet<string> {
+/* The nodes whose words hold every word searched for, in any case. Any experience's nodes: only their words are read. */
+export function searchNodes(nodes: readonly { readonly id: string; readonly label: string; readonly detail: string }[], query: string): ReadonlySet<string> {
   /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -344,7 +344,7 @@ export const pathBetween = (nodes: readonly WorkspaceNode[], edges: readonly Wor
   shortestPath(nodes, edges, from, to);
 
 /* The relations of one node, each with the node at its other end, the way a reader would say them from this one. */
-export function relationsOf(nodes: readonly WorkspaceNode[], edges: readonly WorkspaceEdge[], id: string): readonly { readonly edge: WorkspaceEdge; readonly other: WorkspaceNode; readonly outward: boolean }[] {
+export function relationsOf<N extends { readonly id: string }>(nodes: readonly N[], edges: readonly WorkspaceEdge[], id: string): readonly { readonly edge: WorkspaceEdge; readonly other: N; readonly outward: boolean }[] {
   const byId = new Map(nodes.map(node => [node.id, node]));
   return edges.flatMap(edge => {
     const outward = edge.source === id;
@@ -361,33 +361,43 @@ export const NODE_W = 232;
 export const NODE_H = 44;
 /* The most rows a column draws; the list holds every one. */
 export const MAP_ROWS = 40;
-/* Most severe first; a node with no severity after every one that has. */
-const severityRank = (severity: Severity | null): number => (severity ? SEVERITIES.indexOf(severity) : SEVERITIES.length);
 
-export interface Placed { readonly node: WorkspaceNode; readonly x: number; readonly y: number }
-export interface Layout {
-  readonly placed: readonly Placed[];
+/* What the columns read of a node, whichever experience it is from (this one's, or assessment-graph.ts's). */
+export interface Columned {
+  readonly kind: string; readonly label: string; readonly assetId: string | null; readonly at: string | null; readonly severity: string | null;
+}
+/* One experience's columns: its kinds left to right and their words, the kind whose name groups the others, and its severities, most severe first. */
+export interface Columns<K extends string> {
+  readonly kinds: readonly K[]; readonly label: (kind: K, count?: number) => string; readonly hub: K; readonly severities: readonly string[];
+}
+export const CODE_COLUMNS: Columns<NodeKind> = Object.freeze({ kinds: NODE_KINDS, label: kindLabel, hub: 'repository', severities: SEVERITIES });
+
+export interface Placed<N = WorkspaceNode> { readonly node: N; readonly x: number; readonly y: number }
+export interface Layout<N = WorkspaceNode> {
+  readonly placed: readonly Placed<N>[];
   /* Per kind, how many were not drawn because the column was full. */
-  readonly hidden: Readonly<Partial<Record<NodeKind, number>>>;
+  readonly hidden: Readonly<Partial<Record<string, number>>>;
   readonly box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
 }
 
 /*
  * Columns, left to right as a reader follows a finding back: connection, repository, scan, finding, decision, then the
  * recorded events. Within a column, by repository name so a repository's things sit level with it, then the most
- * severe or newest first. Kinds with nothing to show take no column.
+ * severe or newest first. Kinds with nothing to show take no column. Another experience names its own columns.
  */
-export function layoutColumns(nodes: readonly WorkspaceNode[]): Layout {
-  const names = new Map(nodes.filter(node => node.kind === 'repository').map(node => [node.assetId, node.label]));
-  const repoOf = (node: WorkspaceNode): string => names.get(node.assetId) ?? '';
-  const order = (a: WorkspaceNode, b: WorkspaceNode): number => repoOf(a).localeCompare(repoOf(b))
+export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label'> = CODE_COLUMNS): Layout<N> {
+  const names = new Map(nodes.filter(node => node.kind === columns.hub).map(node => [node.assetId, node.label]));
+  const repoOf = (node: N): string => names.get(node.assetId) ?? '';
+  /* Most severe first; a node with no severity after every one that has. */
+  const severityRank = (severity: string | null): number => (severity ? columns.severities.indexOf(severity) : columns.severities.length);
+  const order = (a: N, b: N): number => repoOf(a).localeCompare(repoOf(b))
     || severityRank(a.severity) - severityRank(b.severity)
     || (b.at ?? '').localeCompare(a.at ?? '') || a.label.localeCompare(b.label);
-  const placed: Placed[] = [];
-  const hidden: Partial<Record<NodeKind, number>> = {};
+  const placed: Placed<N>[] = [];
+  const hidden: Partial<Record<string, number>> = {};
   let column = 0;
   let rows = 0;
-  NODE_KINDS.forEach(kind => {
+  columns.kinds.forEach(kind => {
     const members = nodes.filter(node => node.kind === kind).sort(order);
     if (!members.length) return;
     members.slice(0, MAP_ROWS).forEach((node, row) => placed.push({ node, x: column * COLUMN_W, y: row * ROW_H }));

@@ -115,7 +115,8 @@ pub struct ScanView {
     pub last_progress_at: Option<String>,
     /// The stage the latest attempt that did not succeed had reached.
     pub failed_stage: Option<String>,
-    /// For a running scan whose lease lapsed: when it may be claimed again.
+    /// For a running scan whose lease lapsed, with attempts left and not
+    /// asked to stop: when it may be claimed again. Else none.
     pub retry_at: Option<String>,
     /// The store's clock when this was read, to measure the times above against.
     pub observed_at: String,
@@ -477,6 +478,9 @@ fn budget_of(row: &PgRow) -> Result<Budget, sqlx::Error> {
 
 /// `retry_text` is the claim's own test (`claim_scan`), with
 /// [`RETRY_BACKOFF_SECONDS`] written out: the store's tests hold the two to it.
+/// A scan asked to stop, or with no attempt left, is never claimed again, so
+/// it has none. Once a lease lapsed, `failed_stage` is the stage that attempt
+/// reached, which the next claim or sweep records.
 const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.commit_sha, s.engine, s.engine_version, s.ruleset, s.state, s.reason,
        to_char(s.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_text,
        to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_text,
@@ -484,8 +488,10 @@ const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.com
        to_char(s.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_text, s.finding_count,
        s.attempts, s.max_attempts, s.stage, to_char(s.stage_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS stage_text,
        s.progress_done, s.progress_total,
-       to_char(s.last_progress_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS progress_text, s.failed_stage,
+       to_char(s.last_progress_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS progress_text,
+       CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp() THEN s.stage ELSE s.failed_stage END AS failed_stage,
        to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp()
+                     AND s.attempts < s.max_attempts AND NOT s.cancel_requested
                     THEN s.lease_expires_at + s.attempts * make_interval(secs => 30) END AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS retry_text,
        to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS observed_text
   FROM nv_code_scans s JOIN nv_asset_repositories r ON r.asset_id = s.asset_id AND r.workspace_id = s.workspace_id";

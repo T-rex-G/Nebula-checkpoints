@@ -1573,6 +1573,14 @@ fn said(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
 
 /// When the findings answer says the asset's latest scan may be claimed again.
 async fn latest_retry(store: &AssetStore, ready: &Ready) -> Result<Option<String>, Failure> {
+    Ok(latest(store, ready).await?.retry_at)
+}
+
+/// The asset's latest scan, as the findings answer gives it.
+async fn latest(
+    store: &AssetStore,
+    ready: &Ready,
+) -> Result<nv_authority_pg::findings::ScanRecord, Failure> {
     let standing = store
         .findings(
             &ready.owner.principal,
@@ -1588,7 +1596,7 @@ async fn latest_retry(store: &AssetStore, ready: &Ready) -> Result<Option<String
         .and_then(|asset| asset.latest_scan.as_ref())
         .ok_or("the asset has a latest scan")?;
     assert_eq!(latest.scan_id, ready.scan);
-    Ok(latest.retry_at.clone())
+    Ok(latest.clone())
 }
 
 async fn view_of(
@@ -1694,9 +1702,19 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
     );
     let before = delivery(&scratch, &first.scan).await?;
     lapse(&scratch, &first.scan, 1).await?;
-    // Lapsed with no attempt left: it will not be claimed again, so the
-    // assessment names no time to try again.
+    // Lapsed with no attempt left: it will not be claimed again, so neither
+    // the assessment nor the scan names a time to try again; the scan says
+    // where this last attempt stopped.
     assert_eq!(latest_retry(&store, &first).await?, None);
+    let lapsed = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            lapsed.state.as_str(),
+            lapsed.retry_at,
+            lapsed.failed_stage.as_deref()
+        ),
+        ("running", None, Some("scanning"))
+    );
     assert!(
         store
             .claim_scan(
@@ -1867,6 +1885,79 @@ async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
     scratch.drop().await
 }
 
+/// While a lapsed attempt waits out its backoff, both reads say the stage
+/// that attempt reached, not where an earlier attempt stopped, and the
+/// claim that follows records the same stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lapsed_attempt_names_its_own_stage_in_its_backoff() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1615).await?;
+    // Attempt 1 lapses while listing; attempt 2 reaches publishing, then lapses.
+    lapse(&scratch, &first.scan, RETRY_BACKOFF_SECONDS + 1).await?;
+    let lease = "lease-stage-b-0123456789abcdef0123456789";
+    store
+        .claim_scan("race-stage", lease, 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?
+        .ok_or("claimed again once its backoff passed")?;
+    let (_, beat) = store
+        .heartbeat(
+            &first.scan,
+            lease,
+            60,
+            Some(Progress {
+                stage: "publishing",
+                counted: None,
+            }),
+            running,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(beat, Verdict::Go);
+    assert_eq!(
+        view_of(&store, &first).await?.failed_stage.as_deref(),
+        Some("listing"),
+        "while attempt 2 runs, attempt 1 is the last that stopped"
+    );
+    lapse(&scratch, &first.scan, 1).await?;
+    let waiting = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            waiting.state.as_str(),
+            waiting.stage.as_str(),
+            waiting.failed_stage.as_deref(),
+            waiting.retry_at.is_some()
+        ),
+        ("running", "publishing", Some("publishing"), true)
+    );
+    let record = latest(&store, &first).await?;
+    assert_eq!(
+        (record.failed_stage.as_deref(), record.retry_at.is_some()),
+        (Some("publishing"), true)
+    );
+    lapse(&scratch, &first.scan, 2 * RETRY_BACKOFF_SECONDS + 1).await?;
+    store
+        .claim_scan(
+            "race-stage",
+            "lease-stage-c-0123456789abcdef0123456789",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .ok_or("claimed once the longer backoff passed")?;
+    assert_eq!(
+        view_of(&store, &first).await?.failed_stage.as_deref(),
+        Some("publishing"),
+        "the claim records the stage the reads named"
+    );
+    scratch.drop().await
+}
+
 /// How many audit rows there are, and whether the scan was asked to stop.
 async fn written(scratch: &Scratch, scan: &str) -> Result<(i64, bool), Failure> {
     let mut owner = scratch.owner().await?;
@@ -1995,6 +2086,44 @@ async fn a_cancelled_running_scan_publishes_nothing() -> Outcome {
     assert_eq!(
         trail(&scratch, &other.scan).await?,
         said(&[("attempt_started", "claimed"), ("cancelled", "listing")])
+    );
+
+    // Asked to stop with attempts left, then lapsed: it ends cancelled at the
+    // next claim, so neither read names a time to try again.
+    let asked = ready(&store, &scratch, 1623).await?;
+    store
+        .cancel_scan(
+            &asked.owner.principal,
+            &asked.owner.workspace,
+            &asked.scan,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    lapse(&scratch, &asked.scan, 1).await?;
+    let waiting = view_of(&store, &asked).await?;
+    assert_eq!(
+        (waiting.state.as_str(), waiting.attempts, waiting.retry_at),
+        ("running", 1, None)
+    );
+    assert_eq!(latest_retry(&store, &asked).await?, None);
+    assert!(
+        store
+            .claim_scan(
+                "race-cancel",
+                "lease-cancel-b-0123456789abcdef0123456789",
+                60,
+                RULESET,
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?
+            .is_none()
+    );
+    assert_eq!(
+        scan_state(&scratch, &asked.scan).await?,
+        ("cancelled".to_owned(), "cancelled".to_owned(), 0)
     );
 
     // Finished: its state, and nothing written.
@@ -3091,13 +3220,38 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
     {
         return Err("another lease is charged nothing".into());
     }
+    let mut lookups = Vec::new();
     for _ in 0..2 {
-        if !matches!(ask(&first.lease, 2).await?, Ok(Asked::Charged(_, None))) {
+        let Ok(Asked::Charged(lookup, None)) = ask(&first.lease, 2).await? else {
             return Err("charged within the quota, nothing cached".into());
-        }
+        };
+        lookups.push(lookup);
     }
     if ask(&first.lease, 2).await? != Ok(Asked::QuotaExhausted) {
         return Err("past the quota nothing is asked".into());
+    }
+    // How each ended: a source that never answered (a timeout, a refused
+    // connection, a body out of bounds) has no time it answered at.
+    let ended = |status: &'static str, http_status: Option<u16>| nv_authority_pg::lookups::Answer {
+        status,
+        from_cache: false,
+        http_status,
+        body: None,
+        body_sha256: None,
+        fetched_at: None,
+        ttl_seconds: 60,
+        incomplete: Vec::new(),
+        answered: Vec::new(),
+    };
+    for (lookup, answer) in lookups
+        .iter()
+        .zip([ended("unavailable", None), ended("rate_limited", Some(429))])
+    {
+        store
+            .record_lookup(lookup, answer)
+            .await
+            .map_err(fail)?
+            .map_err(|r| format!("{r:?}"))?;
     }
     consent("{}").await?;
     if ask(&first.lease, 9).await? != Ok(Asked::NotAsked) {
@@ -3112,6 +3266,22 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
     owner.close().await?;
     if charged != 2 {
         return Err(format!("two charges, never refunded: {charged}").into());
+    }
+    let mut owner = scratch.owner().await?;
+    let answered: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT status, fetched_at IS NOT NULL FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY status",
+    )
+    .bind(&first.scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    if answered
+        != [
+            ("rate_limited".to_owned(), true),
+            ("unavailable".to_owned(), false),
+        ]
+    {
+        return Err(format!("a fetched time only for an HTTP answer: {answered:?}").into());
     }
     let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
     let stopped = store
@@ -3134,13 +3304,20 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
 /// An asset's dependencies as its owner reads them (ADR-114 §2, §4, §6):
 /// nothing before a scan succeeded; then the latest succeeded scan's
 /// inventory, each component with the status its latest lookup of each kind
-/// ended in (an incomplete answer and an answer no longer held say so, a
-/// spent quota is told apart from a question never asked), the advisories
-/// OSV's kept answer named for it, and every lookup's provenance and
-/// freshness. A consent is the owner's alone, given or withdrawn, audited.
+/// ended in (an incomplete answer says so, a spent quota is told apart from
+/// a question never asked and from a kind the plane never asks about the
+/// ecosystem; a `PyPI` name is matched in its canonical form, whatever case
+/// the inventory keeps), the advisories the scan's own OSV answer named for
+/// it, and every lookup's provenance and freshness. Keeping an answer evicts
+/// the source's stale answers and leaves its fresh ones; a later answer in
+/// the cache changes nothing the succeeded scan read but its freshness. The
+/// inventory is the succeeded attempt's: none when that attempt kept none,
+/// whatever a lapsed one published. A consent is the owner's alone, given
+/// or withdrawn, audited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
-    use nv_authority_pg::dependencies::Quotas;
+    use nv_authority_pg::dependencies::{Dependencies, Quotas};
+    use nv_authority_pg::lookups::{Answer, EVICTED};
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
     let first = ready(&store, &scratch, 2600).await?;
@@ -3148,7 +3325,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     let quotas = Quotas {
         osv_query: 2,
         licence: 600,
-        registry: 120,
+        registry: 1,
     };
     let read = || {
         let store = store.clone();
@@ -3214,8 +3391,10 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     if (nowhere, stranger) != (Err(Refused::Unknown), Err(Refused::NotOwner)) {
         return Err("an unknown asset and a stranger are refused".into());
     }
-    // The scan succeeds over a complete coverage with an inventory of four,
-    // and its worker asked three questions.
+    // The scan succeeds over a complete coverage with an inventory of five,
+    // and its worker asked four questions, the first still being answered.
+    // The workspace's cache holds stale and fresh answers from earlier
+    // scans, as does another workspace's.
     let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{"vulns":[{"id":"GHSA-xvch-5gv4-984h"}]}]}"#;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
@@ -3223,34 +3402,101 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
                 coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
           WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
-         SELECT scan_id, workspace_id, 1, 4, 4 FROM nv_code_scans WHERE scan_id = '{scan}';
+         SELECT scan_id, workspace_id, 1, 5, 5 FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
          SELECT scan_id, workspace_id, 1, c.ordinal, c.ecosystem, c.name, c.version, c.purl, c.source, c.direct, c.dev, 'package-lock.json'
            FROM nv_code_scans, (VALUES (0, 'npm', 'lodash', '4.17.20', 'pkg:npm/lodash@4.17.20', 'lock', true, false),
                                        (1, 'npm', 'minimist', '1.2.5', NULL, 'lock', false, true),
                                        (2, 'pypi', 'Foo_Bar', '1.0', NULL, 'pin', true, false),
-                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false))
+                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false),
+                                       (4, 'packagist', 'monolog/monolog', '2.0.0', NULL, 'lock', true, false))
                 AS c(ordinal, ecosystem, name, version, purl, source, direct, dev)
           WHERE scan_id = '{scan}';
          INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
-         SELECT workspace_id, 'osv', repeat('a', 64), now(), now() + interval '6 hours', 200, '{body}',
-                encode(sha256(convert_to('{body}', 'UTF8')), 'hex')
-           FROM nv_code_scans WHERE scan_id = '{scan}';
+         SELECT c.workspace, c.source, encode(sha256(convert_to(c.tag || g, 'UTF8')), 'hex'), now() - interval '2 days',
+                now() + c.expires, 200, '{{}}', repeat('0', 64)
+           FROM (VALUES ('{alice}'::uuid, 'osv', 'stale-', interval '-1 day', {stale}),
+                        ('{alice}'::uuid, 'osv', 'fresh-', interval '1 day', 3),
+                        ('{alice}'::uuid, 'deps_dev', 'stale-', interval '-1 day', 2),
+                        ('{bob}'::uuid, 'osv', 'stale-', interval '-1 day', 2))
+                AS c(workspace, source, tag, expires, n),
+                generate_series(1, c.n) AS g;
          INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, from_cache,
                                           fetched_at, http_status, body_sha256, incomplete, asked_at)
          SELECT gen_random_uuid(), scan_id, workspace_id, q.kind, q.source, q.request_key, q.subjects, q.status, q.from_cache,
                 now(), q.http_status, q.sha, q.incomplete, now() + q.after * interval '1 second'
            FROM nv_code_scans,
-                (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'checked', false, 200,
-                         encode(sha256(convert_to('{body}', 'UTF8')), 'hex'), ARRAY['npm/minimist@1.2.5'], 0),
+                (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'asking', NULL::boolean, NULL::integer,
+                         NULL, ARRAY[]::text[], 0),
                         ('osv_query', 'osv', repeat('b', 64), ARRAY['pypi/Foo_Bar@1.0'], 'unavailable', false, NULL, NULL, ARRAY[]::text[], 1),
-                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2))
+                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2),
+                        ('registry', 'registry', repeat('e', 64), ARRAY['pypi/foo-bar'], 'checked', false, 200, repeat('f', 64), ARRAY[]::text[], 3))
                 AS q(kind, source, request_key, subjects, status, from_cache, http_status, sha, incomplete, after)
           WHERE scan_id = '{scan}';",
-        scan = first.scan
+        scan = first.scan,
+        alice = alice.workspace,
+        bob = bob.workspace,
+        stale = EVICTED + 1,
     )))
     .execute(&mut owner)
     .await?;
+    // OSV's answer to the first, recorded: kept in the cache for six hours,
+    // which evicts up to EVICTED of the workspace's stale OSV answers and
+    // nothing else, and what it named per subject kept on the lookup.
+    let other = r#"{"results":[{},{}]}"#;
+    let (sha, other_sha): (String, String) = sqlx::query_as(
+        "SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex'), encode(sha256(convert_to($2, 'UTF8')), 'hex')",
+    )
+    .bind(body)
+    .bind(other)
+    .fetch_one(&mut owner)
+    .await?;
+    let osv = |body: &str, sha: &str| Answer {
+        status: "checked",
+        from_cache: false,
+        http_status: Some(200),
+        body: Some(body.to_owned()),
+        body_sha256: Some(sha.to_owned()),
+        fetched_at: None,
+        ttl_seconds: 6 * 3600,
+        incomplete: vec!["npm/minimist@1.2.5".to_owned()],
+        answered: vec![
+            "GHSA-35jh-r3h4-6jhm".to_owned(),
+            "GHSA-xvch-5gv4-984h".to_owned(),
+        ],
+    };
+    let asking: String = sqlx::query_scalar(
+        "SELECT lookup_id::text FROM nv_code_scan_lookups WHERE scan_id = $1::uuid AND status = 'asking'",
+    )
+    .bind(&first.scan)
+    .fetch_one(&mut owner)
+    .await?;
+    store
+        .record_lookup(&asking, osv(body, &sha))
+        .await
+        .map_err(fail)?
+        .map_err(|r| format!("{r:?}"))?;
+    let cached: Vec<(bool, String, bool, i64)> = sqlx::query_as(
+        "SELECT workspace_id = $1::uuid, source, expires_at > now(), count(*) FROM nv_dependency_lookup_cache
+          GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    )
+    .bind(&alice.workspace)
+    .fetch_all(&mut owner)
+    .await?;
+    let rows = |own: bool, source: &str, fresh: bool, n: i64| (own, source.to_owned(), fresh, n);
+    if cached
+        != [
+            rows(false, "osv", false, 2),
+            rows(true, "deps_dev", false, 2),
+            rows(true, "osv", false, 1),
+            rows(true, "osv", true, 4),
+        ]
+    {
+        return Err(format!(
+            "{EVICTED} stale OSV answers of the workspace evicted, no other: {cached:?}"
+        )
+        .into());
+    }
     let read_back = read().await?.map_err(|r| format!("{r:?}"))?;
     let scan = read_back.scan.as_ref().ok_or("the succeeded scan")?;
     if (
@@ -3260,7 +3506,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         scan.inventory,
         scan.listed,
         scan.kept,
-    ) != (first.scan.as_str(), COMMIT, true, true, 4, 4)
+    ) != (first.scan.as_str(), COMMIT, true, true, 5, 5)
     {
         return Err(format!("the scan as read: {scan:?}").into());
     }
@@ -3286,7 +3532,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             true,
             ghsa("GHSA-35jh-r3h4-6jhm"),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
         ),
         (
             "minimist",
@@ -3294,7 +3540,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             ghsa("GHSA-xvch-5gv4-984h"),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
         ),
         (
             "Foo_Bar",
@@ -3302,7 +3548,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             Vec::new(),
             "checked",
-            "not_asked",
+            "checked",
         ),
         (
             "express",
@@ -3310,7 +3556,15 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             Vec::new(),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
+        ),
+        (
+            "monolog/monolog",
+            "quota_exhausted",
+            false,
+            Vec::new(),
+            "unsupported",
+            "unsupported",
         ),
     ];
     if seen != expected {
@@ -3322,7 +3576,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         != [
             ("checked", 2),
             ("incomplete", 1),
-            ("quota_exhausted", 1),
+            ("quota_exhausted", 2),
             ("unavailable", 1),
         ]
     {
@@ -3346,6 +3600,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             ("osv_query", "checked", true, true, 2),
             ("osv_query", "unavailable", false, false, 1),
             ("licence", "checked", false, false, 1),
+            ("registry", "checked", false, false, 1),
         ]
     {
         return Err(format!("each lookup's provenance: {provenance:?}").into());
@@ -3354,21 +3609,70 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     if lodash.advisory.lookup_id.as_ref() != read_back.lookups.first().map(|l| &l.lookup_id) {
         return Err("a check names the lookup that answered it".into());
     }
-    // The cache replaced with another answer: the kept one is gone, so the
-    // advisories are not read from it, and the lookup is no longer fresh.
-    sqlx::query("UPDATE nv_dependency_lookup_cache SET body = '{}', body_sha256 = repeat('e', 64)")
+    // Another scan in the workspace asks the same, and OSV's later answer
+    // replaces the cached one. The succeeded scan reads what its own answer
+    // named, so its read, and everything its BOM is built from, is as it
+    // was; only its lookup is no longer the cached answer.
+    let second = scan_of(
+        &store,
+        alice.clone(),
+        first.connection.clone(),
+        first.installation,
+        102,
+    )
+    .await?;
+    let asking: String = sqlx::query_scalar(
+        "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status)
+         SELECT gen_random_uuid(), scan_id, workspace_id, 'osv_query', 'osv', repeat('a', 64),
+                ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'asking'
+           FROM nv_code_scans WHERE scan_id = $1::uuid
+         RETURNING lookup_id::text",
+    )
+    .bind(&second.scan)
+    .fetch_one(&mut owner)
+    .await?;
+    let later = Answer {
+        incomplete: Vec::new(),
+        answered: Vec::new(),
+        ..osv(other, &other_sha)
+    };
+    store
+        .record_lookup(&asking, later)
+        .await
+        .map_err(fail)?
+        .map_err(|r| format!("{r:?}"))?;
+    let replaced = read().await?.map_err(|r| format!("{r:?}"))?;
+    let settled = |mut d: Dependencies| {
+        for lookup in &mut d.lookups {
+            (lookup.fresh, lookup.expires_at) = (false, None);
+        }
+        d
+    };
+    if settled(replaced.clone()) != settled(read_back.clone())
+        || replaced
+            .lookups
+            .first()
+            .map(|l| (l.fresh, l.expires_at.is_some()))
+            != Some((false, false))
+    {
+        return Err(format!("a later answer changes only the freshness: {replaced:?}").into());
+    }
+    // Its first attempt published that inventory, then lapsed; the attempt
+    // that succeeded kept none, so the scan has none.
+    sqlx::query("UPDATE nv_code_scans SET attempts = 2 WHERE scan_id = $1::uuid")
+        .bind(&first.scan)
         .execute(&mut owner)
         .await?;
-    let replaced = read().await?.map_err(|r| format!("{r:?}"))?;
-    let lodash = replaced.components.first().ok_or("lodash")?;
+    let retried = read().await?.map_err(|r| format!("{r:?}"))?;
+    let scan = retried.scan.as_ref().ok_or("the succeeded scan")?;
     if (
-        lodash.advisory.status,
-        lodash.advisory.complete,
-        lodash.advisories.is_empty(),
-        replaced.lookups.first().map(|l| l.fresh),
-    ) != ("checked", false, true, Some(false))
+        scan.inventory,
+        scan.listed,
+        scan.kept,
+        retried.components.is_empty(),
+    ) != (false, 0, 0, true)
     {
-        return Err(format!("an answer no longer held: {lodash:?}").into());
+        return Err(format!("the succeeded attempt's inventory, none: {retried:?}").into());
     }
     let withdrawn = consent(&[], false).await?.map_err(|r| format!("{r:?}"))?;
     let latest = read().await?.map_err(|r| format!("{r:?}"))?.consent;

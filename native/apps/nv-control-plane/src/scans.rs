@@ -839,7 +839,7 @@ pub(crate) fn worker_lease(
 
 /// A worker's heartbeat held to its lease, what it says of its progress
 /// recorded with the renewal, and judged before anything is read.
-async fn held_step(
+pub(crate) async fn held_step(
     assets: &Assets,
     headers: &HeaderMap,
     scan_id: &str,

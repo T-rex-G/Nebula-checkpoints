@@ -63,10 +63,11 @@ pub struct InventoryScan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `checked`, `unknown`, `unavailable`, `rate_limited`, `quota_exhausted` or `not_asked`.
+    /// `checked`, `unknown`, `unavailable`, `rate_limited`, `quota_exhausted`,
+    /// `not_asked`, or `unsupported` (the plane never asks this kind about the ecosystem).
     pub status: &'static str,
     pub lookup_id: Option<String>,
-    /// False when the answer left this component incomplete, or is no longer held to read.
+    /// False when the answer left this component incomplete, or did not hold one result per subject.
     pub complete: bool,
 }
 
@@ -106,7 +107,7 @@ pub struct Lookup {
     pub fetched_at: Option<String>,
     pub http_status: Option<i32>,
     pub answer_sha256: Option<String>,
-    /// Until when the workspace's cache holds this very answer; none once it is replaced or was never kept.
+    /// Until when the workspace's cache holds this very answer; none once it is replaced, evicted or was never kept.
     pub expires_at: Option<String>,
     pub fresh: bool,
     pub subjects: usize,
@@ -150,9 +151,23 @@ pub fn pypi_name(name: &str) -> String {
     out
 }
 
+/// Whether the plane asks `kind` about a component of `ecosystem` at all (its
+/// `build`); OSV knows every ecosystem the inventory holds (044).
+#[must_use]
+pub fn asked_about(kind: &str, ecosystem: &str) -> bool {
+    match kind {
+        "licence" => matches!(
+            ecosystem,
+            "npm" | "pypi" | "go" | "maven" | "cargo" | "nuget" | "rubygems"
+        ),
+        "registry" => matches!(ecosystem, "npm" | "pypi"),
+        _ => true,
+    }
+}
+
 /// The subject each kind's lookup names a component by, as the plane builds it.
 fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
-    let licence_name = if ecosystem == "pypi" {
+    let canonical = if ecosystem == "pypi" {
         pypi_name(name)
     } else {
         name.to_owned()
@@ -164,17 +179,18 @@ fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
     };
     [
         format!("{ecosystem}/{name}@{version}"),
-        format!("{ecosystem}/{licence_name}@{licence_version}"),
-        format!("{ecosystem}/{name}"),
+        format!("{ecosystem}/{canonical}@{licence_version}"),
+        format!("{ecosystem}/{canonical}"),
     ]
 }
 
-/// The advisory ids an OSV batch answer names, per subject in order; `None`
-/// when the body does not hold one result per subject.
-fn advisories_of(body: &str, subjects: usize) -> Option<Vec<Vec<String>>> {
+/// The advisory ids an OSV batch answer names, per result in order; `None`
+/// when the body holds no list of results. The store keeps them only when
+/// there is one result per subject (044).
+pub(crate) fn advisories_of(body: &str) -> Option<Vec<Vec<String>>> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let results = value.get("results")?.as_array()?;
-    (results.len() == subjects).then(|| {
+    Some(
         results
             .iter()
             .map(|result| {
@@ -191,19 +207,23 @@ fn advisories_of(body: &str, subjects: usize) -> Option<Vec<Vec<String>>> {
                 ids.dedup();
                 ids
             })
-            .collect()
-    })
+            .collect(),
+    )
 }
 
 struct Asked {
     lookup: Lookup,
     subjects: Vec<String>,
     incomplete: Vec<String>,
+    /// What an OSV batch answer named per subject, as recorded with the lookup.
+    advisories: Option<Vec<Vec<String>>>,
 }
 
 fn asked_of(row: &PgRow) -> Result<Asked, sqlx::Error> {
     let subjects: Vec<String> = row.try_get("subjects")?;
+    let advisories: Option<String> = row.try_get("advisories")?;
     Ok(Asked {
+        advisories: advisories.and_then(|ids| serde_json::from_str(&ids).ok()),
         lookup: Lookup {
             lookup_id: row.try_get("lookup_id")?,
             kind: row.try_get("kind")?,
@@ -228,13 +248,16 @@ fn check(
     asked: &[Asked],
     by_subject: &HashMap<(&str, &str), usize>,
     kind: &str,
+    ecosystem: &str,
     key: &str,
     quota: u32,
 ) -> Check {
     let Some(one) = by_subject.get(&(kind, key)).and_then(|&i| asked.get(i)) else {
         let spent = asked.iter().filter(|one| one.lookup.kind == kind).count();
         return Check {
-            status: if u32::try_from(spent).unwrap_or(u32::MAX) >= quota {
+            status: if !asked_about(kind, ecosystem) {
+                "unsupported"
+            } else if u32::try_from(spent).unwrap_or(u32::MAX) >= quota {
                 "quota_exhausted"
             } else {
                 "not_asked"
@@ -318,8 +341,8 @@ async fn read(
                 i.attempt, COALESCE(i.listed, 0)::int8 AS listed, COALESCE(i.kept, 0)::int8 AS kept,
                 to_char(i.published_at AT TIME ZONE 'UTC', {TIME}) AS published_text
            FROM nv_code_scans s
-           LEFT JOIN LATERAL (SELECT * FROM nv_code_scan_inventories v WHERE v.scan_id = s.scan_id
-                               ORDER BY v.attempt DESC LIMIT 1) i ON true
+           -- The succeeded attempt's own inventory: one a lapsed attempt published is not it.
+           LEFT JOIN nv_code_scan_inventories i ON i.scan_id = s.scan_id AND i.attempt = s.attempts
           WHERE s.workspace_id = $1::uuid AND s.asset_id = $2::uuid AND s.state = 'succeeded'
           ORDER BY s.finished_at DESC, s.scan_id LIMIT 1"
     )))
@@ -345,7 +368,7 @@ async fn read(
     });
     let asked = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT l.lookup_id::text AS lookup_id, l.kind, l.source, l.status, l.from_cache, l.http_status, l.body_sha256,
-                l.subjects, l.incomplete,
+                l.subjects, l.incomplete, l.advisories::text AS advisories,
                 to_char(l.asked_at AT TIME ZONE 'UTC', {TIME}) AS asked_at,
                 to_char(l.fetched_at AT TIME ZONE 'UTC', {TIME}) AS fetched_at,
                 to_char(k.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_at,
@@ -370,28 +393,18 @@ async fn read(
             by_subject.insert((one.lookup.kind.as_str(), subject.as_str()), i);
         }
     }
-    // What each OSV batch answer named, read from the cache one body at a
-    // time while it still holds that very answer.
+    // What each OSV batch answer named, as recorded with the scan's own
+    // lookup: a later answer in the cache, or none, changes nothing.
     let mut named: HashMap<String, Vec<String>> = HashMap::new();
     let mut unread: Vec<&str> = Vec::new();
     for one in asked
         .iter()
         .filter(|one| one.lookup.kind == "osv_query" && one.lookup.status == "checked")
     {
-        let body: Option<String> = sqlx::query_scalar(
-            "SELECT k.body FROM nv_code_scan_lookups l
-               JOIN nv_dependency_lookup_cache k
-                 ON k.workspace_id = l.workspace_id AND k.source = l.source AND k.request_key = l.request_key
-                AND k.body_sha256 = l.body_sha256
-              WHERE l.lookup_id = $1::uuid",
-        )
-        .bind(&one.lookup.lookup_id)
-        .fetch_optional(&mut *c)
-        .await?;
-        match body.and_then(|body| advisories_of(&body, one.subjects.len())) {
+        match &one.advisories {
             Some(ids) => {
                 for (subject, ids) in one.subjects.iter().zip(ids) {
-                    named.insert(subject.clone(), ids);
+                    named.insert(subject.clone(), ids.clone());
                 }
             }
             None => unread.extend(one.subjects.iter().map(String::as_str)),
@@ -412,8 +425,31 @@ async fn read(
                 row.try_get("name")?,
                 row.try_get("version")?,
             );
-            let [osv, licence, registry] = subject_keys(&ecosystem, &name, &version);
-            let mut advisory = check(&asked, &by_subject, "osv_query", &osv, quotas.osv_query);
+            let [osv, licence_key, registry_key] = subject_keys(&ecosystem, &name, &version);
+            let mut advisory = check(
+                &asked,
+                &by_subject,
+                "osv_query",
+                &ecosystem,
+                &osv,
+                quotas.osv_query,
+            );
+            let licence = check(
+                &asked,
+                &by_subject,
+                "licence",
+                &ecosystem,
+                &licence_key,
+                quotas.licence,
+            );
+            let registry = check(
+                &asked,
+                &by_subject,
+                "registry",
+                &ecosystem,
+                &registry_key,
+                quotas.registry,
+            );
             let advisories = named.get(&osv).cloned().unwrap_or_default();
             if advisory.status == "checked" && unread.contains(&osv.as_str()) {
                 advisory.complete = false;
@@ -438,8 +474,8 @@ async fn read(
                 path: row.try_get("path")?,
                 advisory,
                 advisories,
-                licence: check(&asked, &by_subject, "licence", &licence, quotas.licence),
-                registry: check(&asked, &by_subject, "registry", &registry, quotas.registry),
+                licence,
+                registry,
             });
         }
     }
@@ -569,7 +605,7 @@ mod tests {
             [
                 "pypi/Foo_Bar.baz@1.0",
                 "pypi/foo-bar-baz@1.0",
-                "pypi/Foo_Bar.baz"
+                "pypi/foo-bar-baz"
             ]
         );
         assert_eq!(subject_keys("go", "x", "1.2.3")[1], "go/x@v1.2.3");
@@ -584,15 +620,11 @@ mod tests {
     fn an_osv_batch_answer_names_advisories_per_subject() {
         let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"x"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{}]}"#;
         assert_eq!(
-            advisories_of(body, 2),
+            advisories_of(body),
             Some(vec![vec!["GHSA-35jh-r3h4-6jhm".to_owned()], Vec::new()])
         );
-        assert_eq!(
-            advisories_of(body, 3),
-            None,
-            "one result per subject or none"
-        );
-        assert_eq!(advisories_of("not json", 1), None);
+        assert_eq!(advisories_of(r#"{"vulns":[]}"#), None, "no results, none");
+        assert_eq!(advisories_of("not json"), None);
         assert!(
             is_advisory_id("CVE-2021-23337") && !is_advisory_id("1abc") && !is_advisory_id("ab")
         );

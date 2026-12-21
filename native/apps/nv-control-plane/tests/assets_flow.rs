@@ -132,6 +132,8 @@ struct Gate {
     sim_base: String,
     plane: SocketAddr,
     plane_base: String,
+    /// The same plane over the same store, in a deployment that allows no lookups.
+    dark: SocketAddr,
     /// What the plane asked the dependency sources' stand-in, in order.
     outbound: Arc<Mutex<Vec<String>>>,
 }
@@ -175,6 +177,9 @@ fn sources(
             return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
         }
         ("GET", p) if p.starts_with("/api.first.org/data/v1/epss?") => "epss.json".to_owned(),
+        ("HEAD", "/pypi.org/pypi/pyyaml/json") => {
+            return axum::http::StatusCode::OK.into_response();
+        }
         ("GET", "/www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json") => {
             "kev-subset.json".to_owned()
         }
@@ -312,8 +317,24 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
         plane_base.clone(),
     )
     .with_worker_secret(WORKER_SECRET)
-    .with_ruleset_pin(RULESET)
-    .with_lookups(Lookups::new(Some(&fixture_base))?);
+    .with_ruleset_pin(RULESET);
+    let dark_listener =
+        nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
+    let dark = dark_listener.local_addr()?;
+    let dark_routes = nv_control_plane::router_for(
+        Some(Authority::new(sessions.clone(), false)),
+        Some(assets.clone()),
+    );
+    tokio::spawn(async move {
+        nv_control_plane::serve(
+            dark_listener,
+            dark_routes,
+            &nv_control_plane::Limits::DEFAULT,
+            std::future::pending(),
+        )
+        .await;
+    });
+    let assets = assets.with_lookups(Lookups::new(Some(&fixture_base))?);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -332,6 +353,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
             sim_base,
             plane,
             plane_base,
+            dark,
             outbound,
         },
         alice,
@@ -436,6 +458,25 @@ impl Gate {
             headers.push(("X-NV-Lease", lease));
         }
         http(self.plane, method, target, None, &headers, body).await
+    }
+
+    /// A well-formed lookup, under `lease`, to the plane that allows none.
+    async fn dark_lookup(&self, scan_id: &str, lease: &str) -> Result<Answer, Failure> {
+        let body = json!({ "kind": "osv_query", "identifiers": [
+            { "ecosystem": "npm", "name": "lodash", "version": "4.17.20" }] });
+        http(
+            self.dark,
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/lookups"),
+            None,
+            &[
+                ("X-NV-Worker", WORKER_SECRET),
+                ("Content-Type", "application/json"),
+                ("X-NV-Lease", lease),
+            ],
+            &body.to_string(),
+        )
+        .await
     }
 
     async fn webhook(
@@ -1631,7 +1672,14 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         json!({ "ecosystem": "npm", "name": "express", "version": "4.17.1", "purl": "pkg:npm/express@4.17.1",
             "source": "range", "direct": true, "dev": false, "path": path })
     };
-    let inventory = |path: &str| json!({ "listed": 1, "components": [express(path)] }).to_string();
+    // PyYAML as requirements.txt declares it; the engine asks PyPI of `pyyaml`.
+    let pyyaml = |path: &str| {
+        json!({ "ecosystem": "pypi", "name": "PyYAML", "version": "6.0.1", "purl": "pkg:pypi/pyyaml@6.0.1",
+            "source": "pin", "direct": true, "dev": false, "path": path })
+    };
+    let inventory = |path: &str| {
+        json!({ "listed": 2, "components": [express(path), pyyaml(path)] }).to_string()
+    };
     let posted = |body: String| {
         let (gate, components, lease) = (&gate, components.clone(), lease.clone());
         async move { gate.worker("POST", &components, Some(&lease), &body).await }
@@ -1692,6 +1740,16 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         }
     };
     let status = |answer: &Answer| at(&answer.body, &["status"]).clone();
+    // A deployment that allows no lookups asks no one, yet answers only the
+    // lease that holds the scan, as every other worker route does.
+    let unlit = gate.dark_lookup(&scan_id, &lease).await?;
+    assert_eq!((unlit.status, status(&unlit)), (200, json!("not_asked")));
+    let stale = gate.dark_lookup(&scan_id, &wrong_lease).await?;
+    assert_eq!(
+        (stale.status, at(&stale.body, &["code"])),
+        (409, &json!("SCAN_LEASE_LAPSED")),
+        "another lease is refused even where nothing is asked"
+    );
     let packages = json!({ "kind": "osv_query", "identifiers": [
         { "ecosystem": "npm", "name": "lodash", "version": "4.17.20" },
         { "ecosystem": "npm", "name": "minimist", "version": "1.2.5" }] });
@@ -1792,6 +1850,13 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         json!("not_asked"),
         "the registries need their own consent"
     );
+    let registries = r#"{"sources":["kev","epss","deps_dev","osv"],"registry":true}"#;
+    assert_eq!(give(&alice_cookie, registries).await?.status, 201);
+    let pypi = ask(
+        json!({ "kind": "registry", "identifiers": [{ "ecosystem": "pypi", "name": "pyyaml" }] }),
+    )
+    .await?;
+    assert_eq!(status(&pypi), json!("checked"), "{:?}", pypi.body);
     let kev = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
     assert_eq!(status(&kev), json!("checked"));
     let spent = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
@@ -1831,6 +1896,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             "POST /api.osv.dev/v1/querybatch",
             "GET /api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
             "GET /api.first.org/data/v1/epss?cve=CVE-2021-44906&limit=1",
+            "HEAD /pypi.org/pypi/pyyaml/json",
             "GET /www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
             "GET /api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20",
             "GET /api.deps.dev/v3/systems/npm/packages/moved/versions/1.0.0",
@@ -1861,6 +1927,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             row("osv_query", "checked", true),
             row("osv_record", "checked", false),
             row("epss", "checked", false),
+            row("registry", "checked", false),
             row("kev", "checked", false),
             row("licence", "checked", false),
             row("licence", "unavailable", false),
@@ -1877,7 +1944,8 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             cache("epss", 200),
             cache("kev", 200),
             cache("osv", 200),
-            cache("osv", 200)
+            cache("osv", 200),
+            cache("registry", 200)
         ],
         "only definite answers are kept"
     );
@@ -2002,8 +2070,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         })
     );
     // The asset's dependencies, from what the store holds (ADR-114 §4, §6):
-    // the inventory of the succeeded scan, express never asked about, and
-    // every question the worker asked with its provenance.
+    // the inventory of the succeeded scan, express never asked about, PyYAML
+    // checked by its registry under its canonical name, and every question
+    // the worker asked with its provenance.
     let dependencies = format!("/api/code-security/v1/assets/{alpha}/dependencies");
     let read = gate
         .plane("GET", &dependencies, Some(&alice_cookie))
@@ -2035,10 +2104,23 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             &json!(["osv", "deps_dev", "epss", "kev"]),
             &json!("express"),
             &json!("not_asked"),
-            &json!({ "not_asked": 1 }),
+            &json!({ "not_asked": 2 }),
         ),
         "{:?}",
         read.body
+    );
+    // PyPI was asked of `pyyaml`; the inventory keeps `PyYAML`: one subject.
+    let pyyaml_read = at(&read.body, &["components"])
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        (
+            at(&pyyaml_read, &["name"]),
+            at(&pyyaml_read, &["registry", "status"])
+        ),
+        (&json!("PyYAML"), &json!("checked")),
+        "{pyyaml_read:?}"
     );
     assert_eq!(
         at(&read.body, &["lookups"]).as_array().map(Vec::len),
@@ -2360,6 +2442,12 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .await?
         .status,
         409
+    );
+    let fenced_lookup = gate.dark_lookup(&second_id, &lease).await?;
+    assert_eq!(
+        (fenced_lookup.status, at(&fenced_lookup.body, &["code"])),
+        (409, &json!("SCAN_LEASE_LAPSED")),
+        "a fenced scan's lease asks nothing, lookups allowed or not"
     );
     let fenced = gate
         .plane("GET", &format!("{scans}/{second_id}"), Some(&alice_cookie))

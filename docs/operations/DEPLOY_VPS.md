@@ -34,6 +34,9 @@ repository needs 560–594 MiB for the whole host, and 1 CPU with 1 GiB analysed
 The app gets four times that memory, for heavier repositories and the server's own
 load. The PostgreSQL figures are a plan, not a measurement. Together the services take
 3.6 of 4 vCPU and about 8.3 of 16 GB, which leaves the host its page cache, SSH and backups.
+The app's `/tmp` is a 256 MiB `tmpfs`, and its pages count against the app's 4 GiB. The
+server stages each upload there, so `NV_UPLOAD_MAX_MB` is 200: the upload and the 32 MB
+the server keeps spare fit. Raise both together, or neither.
 
 **One failure domain.** One machine, one database and one app instance. There is no high
 availability and no failover. A host reboot, a Docker upgrade, an app deploy or a
@@ -74,8 +77,10 @@ restore, measured in hours. If either must be smaller, this profile does not mee
 Every secret is a file under `deploy/vps/secrets/`. Git ignores that directory, and
 compose mounts the files as secrets. A file under `secrets/env/` becomes the variable it
 is named after, read by root alone in the app's entrypoint, and an empty file leaves its
-variable unset. Nothing secret is in `compose.yaml`, `app.env` or `.env`, and the test
-fails if a secret name is given a value there.
+variable unset. Keep every secret out of `compose.yaml`, `app.env` and `.env`. The test
+fails if `compose.yaml` or `app.env.example` gives a secret name a value. It cannot see
+your `app.env` and `.env`, which git ignores. The app is built from the repository root,
+so `.dockerignore` leaves `secrets/`, `app.env` and `.env` out of its build context.
 
 ```bash
 cd /srv/nebulavisory/deploy/vps
@@ -307,9 +312,10 @@ the service runs as").
 runtime, reader and writer roles, each
 `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`. Set each password
 with `\password <role>` so that it never appears on a command line. Then run
-`CREATE DATABASE nebulavisory OWNER <owner>`. Write the URL files (§1, "Secrets"), and
-follow steps 2 to 8. The backup in step 3 is of the empty database, and the gate asks for
-it all the same.
+`CREATE DATABASE nebulavisory OWNER <owner>`. Write the URL files (§1, "Secrets"). Run
+`docker compose up -d app-net`: step 6 runs the app in `app-net`'s network namespace, and
+`--no-deps` does not start it. Then follow steps 2 to 8. The backup in step 3 is of the
+empty database, and the gate asks for it all the same.
 
 ## 9. Moving from Neon and Render
 

@@ -167,6 +167,9 @@ assert.equal(services.app.depends_on['app-net'].condition, 'service_healthy', 't
 const environment = services.app.environment;
 assert(read('Caddyfile').includes(`reverse_proxy app:${environment.PORT}\n`));
 assert(services['app-net'].networks.edge.aliases.includes('app'));
+/* The server stages an upload in /tmp and wants 32 MB spare beyond it (upload-intake.ts): the largest upload fits the tmpfs. */
+const tmpfsMb = Number(/^\/tmp:.*size=(\d+)m$/.exec(services.app.tmpfs[0])[1]);
+assert(Number(environment.NV_UPLOAD_MAX_MB) + 32 <= tmpfsMb, `uploads of ${environment.NV_UPLOAD_MAX_MB} MB, staged in a ${tmpfsMb} MB /tmp`);
 
 /* No secret is a value in a committed file: every secret is a file under the git-ignored secrets directory. */
 const SECRET = /SECRET|PASSWORD|TOKEN|PEPPER|PRIVATE_KEY|DATABASE_URL|_KEY_BASE64/;
@@ -181,6 +184,12 @@ for (const line of read('app.env.example').split('\n').filter(entry => entry && 
 for (const [name, secret] of Object.entries(compose.secrets)) assert(secret.file.startsWith('./secrets/'), `${name} is outside secrets/`);
 const ignored = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8').split('\n');
 assert(ignored.includes('deploy/vps/secrets/') && ignored.includes('deploy/vps/app.env'), 'the secrets and app.env are git-ignored');
+/* The app's image is built from the repository root, which holds the secrets, app.env and .env: its build context leaves them out. */
+assert.equal(path.resolve(DIR, services.app.build.context), ROOT, 'the app is built from the repository root');
+const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8').split('\n');
+for (const entry of ['deploy/vps/secrets', 'deploy/vps/app.env', 'deploy/vps/.env', '**/.env', '**/.env.*', '**/*.pem']) {
+  assert(dockerignore.includes(entry), `.dockerignore leaves ${entry} in the app's build context`);
+}
 /* Each value the entrypoint exports is a secret file named after its variable. */
 for (const entry of services.app.secrets) {
   assert.match(entry.target, /^\/run\/secrets\/(env\/[A-Z][A-Z0-9_]*|github\/[a-z.-]+)$/, `${entry.source} lands outside env/ and github/`);

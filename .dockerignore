@@ -7,9 +7,14 @@ target
 dist
 test-results
 playwright-report
-.env
-.env.*
-*.pem
+**/.env
+**/.env.*
+**/*.pem
+# The VPS profile's secrets and settings: its compose file builds the app from
+# the repository root, so they are inside the context (deploy/vps/compose.yaml).
+deploy/vps/secrets
+deploy/vps/app.env
+deploy/vps/.env
 .cto-toolkit
 .harnesskit
 .serena

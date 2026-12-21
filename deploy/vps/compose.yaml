@@ -136,6 +136,9 @@ services:
       PORT: "10000"
       NV_HOST_PLANE_PORT: "7810"
       NV_DATABASE_MIGRATION_MODE: verify
+      # The server stages an upload in /tmp (the tmpfs below) and wants 32 MB
+      # spare beyond it, so the largest upload fits the tmpfs: 200 + 32 <= 256.
+      NV_UPLOAD_MAX_MB: "200"
       NV_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github/client-secret
       NV_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github/private-key.pem
       NV_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github/webhook-secret
@@ -175,6 +178,8 @@ services:
       retries: 3
       start_period: 60s
     read_only: true
+    # Upload staging and the host's secret copies. Its pages count against the
+    # app's memory limit below.
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     cap_drop:

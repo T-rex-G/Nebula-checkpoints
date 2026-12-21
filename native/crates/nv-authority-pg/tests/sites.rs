@@ -569,20 +569,8 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
             .is_ok(),
         "another class is its own interval"
     );
-    sqlx::query("UPDATE nv_asset_site_observations SET admitted_at = now() - interval '2 hours' WHERE asset_id = $1::uuid")
-        .bind(&site)
-        .execute(&mut owner)
-        .await?;
-    assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'I')
-            .await
-            .map_err(fail)?
-            .err(),
-        Some(Refused::Site(Refusal::Denied(Denial::BudgetSpent))),
-        "two a day, whatever the classes"
-    );
 
-    // A result is recorded once, as a bounded object.
+    // A result is recorded once, as a bounded object, while its observation is in flight.
     assert_eq!(
         record(&store, 'F', Observed::Recorded(serde_json::json!([1])))
             .await
@@ -612,6 +600,43 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
             .map_err(fail)?,
         Err(Refused::Unknown),
         "a ticket never admitted"
+    );
+
+    // Two hours on: the interval has passed, the day's budget has not. H was never recorded:
+    // the next admission ends it as abandoned, and it still counts against the day.
+    sqlx::query("UPDATE nv_asset_site_observations SET admitted_at = now() - interval '2 hours' WHERE asset_id = $1::uuid")
+        .bind(&site)
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(
+        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'I')
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Denied(Denial::BudgetSpent))),
+        "two a day, whatever the classes"
+    );
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM nv_asset_site_observations WHERE asset_id = $1::uuid ORDER BY admitted_at, observation_id",
+    )
+    .bind(&site)
+    .fetch_all(&mut owner)
+    .await?;
+    let mut sorted = states.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        ["recorded", "unavailable"],
+        "F recorded, H abandoned: {states:?}"
+    );
+    let abandoned = audit(&mut owner, w)
+        .await?
+        .into_iter()
+        .filter(|(_, reason)| reason == "site_observation_abandoned")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        abandoned,
+        [("record".to_owned(), "site_observation_abandoned".to_owned())]
     );
 
     owner.close().await?;
@@ -898,6 +923,284 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
             .await
             .map_err(fail)?,
         Err(Refused::Unknown)
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// Monitoring of every class, hourly, up to the day's most.
+const ALL: Terms<'static> = Terms {
+    classes: &[
+        Class::TlsCertificate,
+        Class::DnsEmailPolicy,
+        Class::SecurityHeaders,
+    ],
+    interval_seconds: 3600,
+    daily_budget: 24,
+    lifetime_seconds: 86_400,
+};
+
+/// The state of the observation admitted under `seed`'s ticket.
+async fn state_of(owner: &mut sqlx::PgConnection, seed: char) -> Result<String, Failure> {
+    Ok(
+        sqlx::query_scalar("SELECT state FROM nv_asset_site_observations WHERE ticket_digest = $1")
+            .bind(token_digest(token(seed).as_bytes()))
+            .fetch_one(&mut *owner)
+            .await?,
+    )
+}
+
+/// Moves the observation admitted under `seed`'s ticket `interval` into the past.
+async fn age(owner: &mut sqlx::PgConnection, seed: char, interval: &str) -> Outcome {
+    sqlx::query(
+        "UPDATE nv_asset_site_observations SET admitted_at = admitted_at - $2::interval,
+                observed_at = observed_at - $2::interval WHERE ticket_digest = $1",
+    )
+    .bind(token_digest(token(seed).as_bytes()))
+    .bind(interval)
+    .execute(&mut *owner)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_site_shows_its_latest_observation_of_each_class_and_what_it_shows() -> Outcome {
+    use nv_authority_pg::site_findings::Severity;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let w = a.workspace.as_str();
+    let site = verified(&store, &a, 'B').await?;
+    store
+        .approve_policy(&a.principal, w, &site, &ALL, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+
+    // An expired certificate naming the site, read two hours ago; then one that does not name it, read now.
+    let older = serde_json::json!({ "notAfter": "2000-01-01T00:00:00Z", "names": [DOMAIN] });
+    let latest =
+        serde_json::json!({ "notAfter": "2099-01-01T00:00:00Z", "names": ["other.example"] });
+    let blank = serde_json::json!({ "status": 200, "headers": {} });
+    admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'F')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        record(&store, 'F', Observed::Recorded(older))
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+    age(&mut owner, 'F', "2 hours").await?;
+    for (seed, class, observed) in [
+        (
+            'G',
+            Class::TlsCertificate,
+            Observed::Recorded(latest.clone()),
+        ),
+        (
+            'H',
+            Class::SecurityHeaders,
+            Observed::Recorded(blank.clone()),
+        ),
+        ('I', Class::DnsEmailPolicy, Observed::Unavailable),
+    ] {
+        admit(&store, w, &site, class, DOMAIN, seed)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(
+            record(&store, seed, observed).await.map_err(fail)?,
+            Ok(()),
+            "{seed}"
+        );
+    }
+
+    let view = store
+        .site(&a.principal, w, &site)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        view.observations
+            .iter()
+            .map(|seen| (seen.class.as_str(), &seen.result))
+            .collect::<Vec<_>>(),
+        [("security_headers", &blank), ("tls_certificate", &latest)],
+        "the latest recorded of each class; nothing for one that could not be read"
+    );
+    assert!(
+        view.observations
+            .iter()
+            .all(|seen| seen.observed_at.len() == 20
+                && seen.observed_at.ends_with('Z')
+                && seen.observed_at.get(10..11) == Some("T"))
+    );
+    assert_eq!(
+        view.findings
+            .iter()
+            .map(|finding| (finding.rule, finding.class, finding.severity))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "certificate_name_mismatch",
+                "tls_certificate",
+                Severity::High
+            ),
+            ("hsts_missing", "security_headers", Severity::Medium),
+            ("csp_missing", "security_headers", Severity::Low),
+            ("framing_unrestricted", "security_headers", Severity::Low),
+            ("nosniff_missing", "security_headers", Severity::Low),
+        ],
+        "the older certificate's expiry is not judged: only the latest is"
+    );
+    for finding in &view.findings {
+        let observed = view
+            .observations
+            .iter()
+            .find(|seen| seen.class == finding.class)
+            .map(|seen| seen.observed_at.as_str());
+        assert_eq!(
+            observed,
+            Some(finding.observed_at.as_str()),
+            "{}",
+            finding.rule
+        );
+    }
+    assert_eq!(
+        store
+            .sites(&a.principal, w)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?,
+        vec![view.clone()],
+        "the list carries the same site"
+    );
+    let json = serde_json::to_value(&view)?;
+    let keys = |value: Option<&serde_json::Value>| -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .and_then(serde_json::Value::as_object)
+            .map_or_else(Vec::new, |object| object.keys().cloned().collect());
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        keys(json.get("findings").and_then(|all| all.get(0))),
+        ["class", "evidence", "observedAt", "rule", "severity"]
+    );
+    assert_eq!(
+        keys(json.get("observations").and_then(|all| all.get(0))),
+        ["class", "observedAt", "result"]
+    );
+    let fresh = register(&store, &a, w, "fresh.example.org", Policy::Customer)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(fresh.observations.is_empty() && fresh.findings.is_empty());
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observation_never_recorded_is_ended_as_abandoned_by_the_next_admission() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let w = a.workspace.as_str();
+    let site = verified(&store, &a, 'B').await?;
+    store
+        .approve_policy(&a.principal, w, &site, &TERMS, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let abandoned = |audit: Vec<(String, String)>| {
+        audit
+            .into_iter()
+            .filter(|row| *row == ("record".to_owned(), "site_observation_abandoned".to_owned()))
+            .count()
+    };
+
+    // F is admitted and never recorded: past the bound, the next admission ends it.
+    admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'F')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    age(&mut owner, 'F', "121 seconds").await?;
+    admit(&store, w, &site, Class::SecurityHeaders, DOMAIN, 'G')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(state_of(&mut owner, 'F').await?, "unavailable");
+    let ended: bool = sqlx::query_scalar(
+        "SELECT observed_at IS NOT NULL AND result IS NULL FROM nv_asset_site_observations WHERE ticket_digest = $1",
+    )
+    .bind(token_digest(token('F').as_bytes()))
+    .fetch_one(&mut owner)
+    .await?;
+    assert!(ended, "ended, with nothing kept");
+    assert_eq!(state_of(&mut owner, 'G').await?, "admitted");
+    assert_eq!(abandoned(audit(&mut owner, w).await?), 1);
+    assert_eq!(
+        record(
+            &store,
+            'F',
+            Observed::Recorded(serde_json::json!({ "subject": "CN=x" }))
+        )
+        .await
+        .map_err(fail)?,
+        Err(Refused::Site(Refusal::TicketUsed)),
+        "nothing records it later"
+    );
+
+    // One still within the bound is left alone; the abandoned one still counts for its class's interval.
+    age(&mut owner, 'G', "60 seconds").await?;
+    assert_eq!(
+        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'H')
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Denied(Denial::TooSoon)))
+    );
+    assert_eq!(state_of(&mut owner, 'G').await?, "admitted");
+    assert_eq!(abandoned(audit(&mut owner, w).await?), 1);
+
+    // Two hours on: both still count against the day's two, and the denied admission still ends G.
+    sqlx::query(
+        "UPDATE nv_asset_site_observations SET admitted_at = admitted_at - interval '2 hours',
+                observed_at = observed_at - interval '2 hours' WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .execute(&mut owner)
+    .await?;
+    assert_eq!(
+        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'I')
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Denied(Denial::BudgetSpent))),
+        "an abandoned observation is not refunded"
+    );
+    assert_eq!(state_of(&mut owner, 'G').await?, "unavailable");
+    assert_eq!(abandoned(audit(&mut owner, w).await?), 2);
+    assert_eq!(
+        record(&store, 'G', Observed::Unavailable)
+            .await
+            .map_err(fail)?,
+        Err(Refused::Site(Refusal::TicketUsed))
+    );
+    let view = store
+        .site(&a.principal, w, &site)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        view.observations.is_empty() && view.findings.is_empty(),
+        "nothing was recorded"
     );
 
     owner.close().await?;

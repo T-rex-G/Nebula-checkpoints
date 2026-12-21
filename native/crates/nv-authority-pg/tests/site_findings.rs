@@ -1,0 +1,495 @@
+//! A site's passive findings (ADR-118), as `site_findings::findings` judges
+//! them from the latest recorded observation of each class: a certificate
+//! expired, expiring, or not naming the site; a landing page without its
+//! security headers; a domain's email policy missing, doubled, permissive or
+//! only monitoring. Pure: the time is given, never read. Every name is a
+//! testing one.
+
+// Each test is one scenario, read top to bottom.
+#![allow(clippy::too_many_lines)]
+
+use nv_authority::session::Instant;
+use nv_authority_pg::site_findings::{Severity, covers, findings, rfc3339_micros};
+use nv_authority_pg::sites::ObservationView;
+use serde_json::{Value, json};
+
+const AT: &str = "2026-12-21T00:00:00Z";
+const NOW: &str = "2027-01-01T00:00:00Z";
+const HOST: &str = "www.example.com";
+
+fn seen(class: &str, result: Value) -> ObservationView {
+    ObservationView {
+        class: class.to_owned(),
+        observed_at: AT.to_owned(),
+        result,
+    }
+}
+
+fn now() -> Instant {
+    Instant::from_micros(rfc3339_micros(NOW).unwrap_or_default())
+}
+
+fn rules(target: &str, observations: &[ObservationView]) -> Vec<(&'static str, Severity)> {
+    findings(target, observations, now())
+        .into_iter()
+        .map(|finding| (finding.rule, finding.severity))
+        .collect()
+}
+
+fn certificate(not_after: &str) -> ObservationView {
+    seen(
+        "tls_certificate",
+        json!({ "notAfter": not_after, "names": [HOST] }),
+    )
+}
+
+/// A JSON object of the given fields, each moved in.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn headers(status: Value, headers: Value) -> ObservationView {
+    seen(
+        "security_headers",
+        object([("status", status), ("headers", headers)]),
+    )
+}
+
+fn email(spf: Value, dmarc: Value) -> ObservationView {
+    seen("dns_email_policy", object([("spf", spf), ("dmarc", dmarc)]))
+}
+
+#[test]
+fn rfc3339_is_read_strictly() {
+    for (text, micros) in [
+        ("1970-01-01T00:00:00Z", 0),
+        ("1970-01-01T00:00:01.5Z", 1_500_000),
+        ("1970-01-01T00:00:00.000000001Z", 0),
+        ("1970-01-01T01:00:00+01:00", 0),
+        ("1969-12-31T23:00:00-01:00", 0),
+        ("1970-01-01T00:00:00+00:00", 0),
+        ("2000-02-29T00:00:00Z", 951_782_400_000_000),
+        ("2026-12-21T10:20:30Z", 1_797_848_430_000_000),
+    ] {
+        assert_eq!(rfc3339_micros(text), Some(micros), "{text}");
+    }
+    assert!(
+        rfc3339_micros("2024-02-29T23:59:60Z").is_some(),
+        "a leap second"
+    );
+    for text in [
+        "2027-02-29T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2027-04-31T00:00:00Z",
+        "2027-13-01T00:00:00Z",
+        "2027-00-01T00:00:00Z",
+        "2027-01-00T00:00:00Z",
+        "2027-01-01",
+        "2027-01-01T00:00:00",
+        "2027-01-01T24:00:00Z",
+        "2027-01-01T00:60:00Z",
+        "2027-01-01T00:00:61Z",
+        "2027-01-01T00:00:00.Z",
+        "2027-01-01T00:00:00.1234567890Z",
+        "2027-01-01T00:00:00+1:00",
+        "2027-01-01T00:00:00+24:00",
+        "2027-01-01T00:00:00+01:60",
+        "2027-01-01t00:00:00z",
+        "2027-01-01 00:00:00Z",
+        "+027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00Zjunk",
+        "",
+        "2027-01-01T00:00:00+0100",
+        "\u{ff12}\u{ff10}\u{ff12}\u{ff17}-01-01T00:00:00Z",
+        "now",
+        "today",
+    ] {
+        assert_eq!(rfc3339_micros(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_certificate_expires_at_now_and_is_expiring_within_14_then_30_days() {
+    for (not_after, expected) in [
+        (
+            "2027-01-01T00:00:00Z",
+            Some(("certificate_expired", Severity::High)),
+        ),
+        (
+            "2026-12-31T23:59:59.999999Z",
+            Some(("certificate_expired", Severity::High)),
+        ),
+        (
+            "2027-01-01T00:00:00.000001Z",
+            Some(("certificate_expiring", Severity::Medium)),
+        ),
+        (
+            "2027-01-15T00:00:00Z",
+            Some(("certificate_expiring", Severity::Medium)),
+        ),
+        (
+            "2027-01-15T00:00:00.000001Z",
+            Some(("certificate_expiring_soon", Severity::Low)),
+        ),
+        (
+            "2027-01-31T00:00:00Z",
+            Some(("certificate_expiring_soon", Severity::Low)),
+        ),
+        ("2027-01-31T00:00:00.000001Z", None),
+        ("2099-01-01T00:00:00Z", None),
+    ] {
+        assert_eq!(
+            rules(HOST, &[certificate(not_after)]),
+            expected.into_iter().collect::<Vec<_>>(),
+            "notAfter {not_after}: at most one expiry finding"
+        );
+    }
+    let expired = findings(HOST, &[certificate(NOW)], now());
+    assert!(
+        expired
+            .iter()
+            .all(|finding| finding.evidence == format!("notAfter {NOW}")
+                && finding.class == "tls_certificate"
+                && finding.observed_at == AT),
+        "{expired:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_or_absent_not_after_gives_no_expiry_finding() {
+    for not_after in [json!("2000-01-01"), json!("garbage"), json!(7), Value::Null] {
+        let observed = seen(
+            "tls_certificate",
+            json!({ "notAfter": not_after, "names": [HOST] }),
+        );
+        assert_eq!(rules(HOST, &[observed]), [], "{not_after}");
+    }
+    assert_eq!(
+        rules(HOST, &[seen("tls_certificate", json!({ "names": [HOST] }))]),
+        []
+    );
+    assert_eq!(
+        rules(HOST, &[seen("tls_certificate", json!({}))]),
+        [],
+        "no names: no name finding either"
+    );
+}
+
+#[test]
+fn a_wildcard_covers_one_label_and_case_is_ignored() {
+    assert!(covers("*.example.com", "www.example.com"));
+    assert!(!covers("*.example.com", "a.b.example.com"));
+    assert!(!covers("*.example.com", "example.com"));
+    assert!(covers("WWW.Example.COM", "www.example.com"));
+    assert!(covers("*.EXAMPLE.com", "www.example.com"));
+    assert!(!covers("w*.example.com", "www.example.com"));
+    assert!(!covers("*.", "www.example.com"));
+    assert!(!covers("example.com.", "example.com"));
+
+    let far = "2099-01-01T00:00:00Z";
+    let wide = seen(
+        "tls_certificate",
+        json!({ "names": ["*.example.com"], "notAfter": far }),
+    );
+    let mismatch = findings("a.b.example.com", &[wide], now());
+    assert_eq!(
+        mismatch
+            .iter()
+            .map(|finding| (finding.rule, finding.severity, finding.evidence.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "certificate_name_mismatch",
+            Severity::High,
+            "a.b.example.com is not among: *.example.com"
+        )]
+    );
+    let named = seen(
+        "tls_certificate",
+        json!({ "names": ["other.example", "*.EXAMPLE.COM"], "notAfter": far }),
+    );
+    assert_eq!(rules(HOST, &[named]), []);
+    for names in [json!([]), json!([1, null])] {
+        let unnamed = seen(
+            "tls_certificate",
+            json!({ "names": names, "notAfter": far }),
+        );
+        assert_eq!(
+            rules(HOST, &[unnamed]),
+            [("certificate_name_mismatch", Severity::High)],
+            "{names}"
+        );
+    }
+}
+
+#[test]
+fn headers_are_judged_only_on_a_2xx_answer() {
+    let missing = [
+        ("hsts_missing", Severity::Medium),
+        ("csp_missing", Severity::Low),
+        ("framing_unrestricted", Severity::Low),
+        ("nosniff_missing", Severity::Low),
+    ];
+    for status in [200, 204, 299] {
+        assert_eq!(
+            rules(HOST, &[headers(json!(status), json!({}))]),
+            missing,
+            "{status}"
+        );
+    }
+    for status in [199, 300, 301, 404, 500] {
+        assert_eq!(
+            rules(HOST, &[headers(json!(status), json!({}))]),
+            [],
+            "{status}"
+        );
+    }
+    for malformed in [
+        json!({ "status": "200", "headers": {} }),
+        json!({ "status": 200 }),
+        json!({ "headers": {} }),
+        json!({ "status": 200, "headers": [] }),
+        json!({ "status": -1, "headers": {} }),
+    ] {
+        assert_eq!(
+            rules(HOST, &[seen("security_headers", malformed.clone())]),
+            [],
+            "{malformed}"
+        );
+    }
+    let good = headers(
+        json!(200),
+        json!({
+            "strict-transport-security": "max-age=31536000; includeSubDomains",
+            "content-security-policy": "default-src 'self'",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+        }),
+    );
+    assert_eq!(rules(HOST, &[good]), []);
+}
+
+#[test]
+fn hsts_under_180_days_or_unreadable_is_short() {
+    let with = |hsts: &str| {
+        headers(
+            json!(200),
+            json!({
+                "strict-transport-security": hsts,
+                "content-security-policy": "frame-ancestors 'none'",
+                "x-content-type-options": "nosniff",
+            }),
+        )
+    };
+    let short = [("hsts_short", Severity::Low)];
+    for hsts in [
+        "max-age=15552000",
+        "MAX-AGE = 15552000 ; preload",
+        "max-age=\"15552000\"",
+    ] {
+        assert_eq!(rules(HOST, &[with(hsts)]), [], "{hsts}");
+    }
+    for hsts in [
+        "max-age=15551999",
+        "max-age=\"15551999\"",
+        "includeSubDomains",
+        "max-age=",
+        "max-age=abc",
+        "max-age=-1",
+        "max-age=99999999999999999999999",
+    ] {
+        assert_eq!(rules(HOST, &[with(hsts)]), short, "{hsts}");
+    }
+    let evidence: Vec<String> = findings(HOST, &[with("max-age=15551999")], now())
+        .into_iter()
+        .map(|finding| finding.evidence)
+        .collect();
+    assert_eq!(evidence, ["strict-transport-security: max-age=15551999"]);
+}
+
+#[test]
+fn nosniff_and_framing() {
+    let hsts = "max-age=31536000";
+    let csp = "default-src 'self'; frame-ancestors 'none'";
+    let only = |found: Vec<(&'static str, Severity)>| -> Vec<&'static str> {
+        found.into_iter().map(|(rule, _)| rule).collect()
+    };
+    let sniffing = |value: &str| {
+        headers(
+            json!(200),
+            json!({ "strict-transport-security": hsts, "content-security-policy": csp, "x-content-type-options": value }),
+        )
+    };
+    assert_eq!(
+        only(rules(HOST, &[sniffing("NoSniff ")])),
+        Vec::<&str>::new()
+    );
+    assert_eq!(only(rules(HOST, &[sniffing("sniff")])), ["nosniff_missing"]);
+    let evidence: Vec<String> = findings(HOST, &[sniffing("sniff")], now())
+        .into_iter()
+        .map(|finding| finding.evidence)
+        .collect();
+    assert_eq!(evidence, ["x-content-type-options: sniff"]);
+
+    let framed = |policy: &str| {
+        headers(
+            json!(200),
+            json!({ "strict-transport-security": hsts, "content-security-policy": policy, "x-content-type-options": "nosniff" }),
+        )
+    };
+    assert_eq!(
+        only(rules(
+            HOST,
+            &[framed("default-src 'self'; FRAME-ANCESTORS")]
+        )),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        only(rules(HOST, &[framed("default-src 'self' frame-ancestors")])),
+        ["framing_unrestricted"],
+        "a source named frame-ancestors is not the directive"
+    );
+    let refused_framing = headers(
+        json!(200),
+        json!({ "strict-transport-security": hsts, "x-frame-options": "SAMEORIGIN", "x-content-type-options": "nosniff" }),
+    );
+    assert_eq!(only(rules(HOST, &[refused_framing])), ["csp_missing"]);
+}
+
+#[test]
+fn email_policy_rules() {
+    assert_eq!(
+        rules("example.com", &[email(json!([]), json!([]))]),
+        [
+            ("dmarc_missing", Severity::Medium),
+            ("spf_missing", Severity::Medium)
+        ]
+    );
+    let loose = email(
+        json!(["v=spf1 -all", "v=spf1 +ALL"]),
+        json!(["v=DMARC1; P=None; rua=mailto:a@example.com"]),
+    );
+    let judged = findings("example.com", &[loose], now());
+    assert_eq!(
+        judged
+            .iter()
+            .map(|finding| (finding.rule, finding.severity))
+            .collect::<Vec<_>>(),
+        [
+            ("spf_permissive", Severity::High),
+            ("spf_multiple", Severity::Medium),
+            ("dmarc_monitor_only", Severity::Low),
+        ]
+    );
+    let evidence = |rule: &str| {
+        judged
+            .iter()
+            .find(|finding| finding.rule == rule)
+            .map(|finding| finding.evidence.clone())
+    };
+    assert_eq!(evidence("spf_permissive").as_deref(), Some("v=spf1 +ALL"));
+    assert_eq!(evidence("spf_multiple").as_deref(), Some("2 SPF records"));
+
+    let permissive = |record: &str| {
+        rules(
+            "example.com",
+            &[email(json!([record]), json!(["v=DMARC1; p=reject"]))],
+        )
+        .contains(&("spf_permissive", Severity::High))
+    };
+    for record in ["v=spf1 mx all", "v=spf1 all include:_spf.example.com"] {
+        assert!(permissive(record), "{record}");
+    }
+    for record in [
+        "v=spf1 mx ~all",
+        "v=spf1 -all",
+        "v=spf1 ?all",
+        "v=spf1 include:all.example.com -all",
+    ] {
+        assert!(!permissive(record), "{record}");
+    }
+    for dmarc in ["v=DMARC1; p=reject; sp=none", "v=DMARC1; p=quarantine"] {
+        assert_eq!(
+            rules(
+                "example.com",
+                &[email(json!(["v=spf1 -all"]), json!([dmarc]))]
+            ),
+            [],
+            "{dmarc}"
+        );
+    }
+    assert_eq!(
+        rules(
+            "example.com",
+            &[seen(
+                "dns_email_policy",
+                json!({ "spf": "v=spf1", "dmarc": null })
+            )]
+        ),
+        []
+    );
+    assert_eq!(
+        rules("example.com", &[seen("dns_email_policy", json!({}))]),
+        []
+    );
+    assert_eq!(
+        rules("example.com", &[email(json!([1]), json!([]))]),
+        [
+            ("dmarc_missing", Severity::Medium),
+            ("spf_missing", Severity::Medium)
+        ]
+    );
+}
+
+#[test]
+fn findings_are_ordered_high_first_then_by_rule_and_evidence_is_bounded() {
+    let record = format!("v=spf1 {} +all", "\u{e9}".repeat(150));
+    let observations = [
+        email(json!([record]), json!([])),
+        seen(
+            "tls_certificate",
+            json!({ "notAfter": NOW, "names": [HOST] }),
+        ),
+    ];
+    let found = findings("example.com", &observations, now());
+    assert_eq!(
+        found
+            .iter()
+            .map(|finding| (finding.rule, finding.class))
+            .collect::<Vec<_>>(),
+        [
+            ("certificate_expired", "tls_certificate"),
+            ("certificate_name_mismatch", "tls_certificate"),
+            ("spf_permissive", "dns_email_policy"),
+            ("dmarc_missing", "dns_email_policy"),
+        ]
+    );
+    let evidence = found
+        .iter()
+        .find(|finding| finding.rule == "spf_permissive")
+        .map_or_else(String::new, |finding| finding.evidence.clone());
+    assert!((199..=200).contains(&evidence.len()), "{}", evidence.len());
+    assert!(record.starts_with(&evidence), "cut at a character's edge");
+    assert_eq!(
+        found
+            .first()
+            .map(serde_json::to_value)
+            .transpose()
+            .ok()
+            .flatten(),
+        Some(json!({
+            "rule": "certificate_expired", "class": "tls_certificate", "severity": "high",
+            "evidence": format!("notAfter {NOW}"), "observedAt": AT,
+        }))
+    );
+}
+
+#[test]
+fn an_unknown_class_shows_nothing() {
+    assert_eq!(rules(HOST, &[seen("open_ports", json!({ "spf": [] }))]), []);
+    assert_eq!(rules(HOST, &[]), []);
+}

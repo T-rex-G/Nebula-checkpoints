@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -946,4 +947,17 @@ fn every_site_refusal_has_its_code() {
         assert!(codes.insert(code), "{code} is one refusal's only");
     }
     assert_eq!(codes.len(), 30);
+}
+
+#[test]
+fn an_observation_is_ended_as_abandoned_only_once_no_request_can_record_it() {
+    let timeout = nv_control_plane::Limits::DEFAULT.request_timeout;
+    assert!(
+        Duration::from_secs(nv_authority_pg::sites::ABANDONED_SECONDS.into()) > timeout,
+        "the sweep waits past every observe the plane could still finish"
+    );
+    assert!(
+        DEADLINE.saturating_add(Duration::from_secs(2)) < timeout,
+        "the probe's read and the store's steps fit the request"
+    );
 }

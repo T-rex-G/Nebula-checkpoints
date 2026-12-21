@@ -1477,3 +1477,160 @@ async fn the_default_plane_reads_nothing() -> Outcome {
     );
     gate.scratch.drop().await
 }
+
+/// A finding's rule, class and severity, as the view says them.
+fn judged(site: &Value) -> Vec<(String, String, String)> {
+    site.get("findings")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |all| {
+            all.iter()
+                .map(|finding| {
+                    let text = |key: &str| {
+                        finding
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    (text("rule"), text("class"), text("severity"))
+                })
+                .collect()
+        })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sites_view_carries_its_latest_observations_and_their_findings() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    // A certificate long expired, for every name under the lab's: never the wall clock's neighbourhood.
+    let certificate = json!({
+        "subject": "CN=www.shop.test", "issuer": "CN=Lab CA", "notBefore": "1999-01-01T00:00:00Z",
+        "notAfter": "2000-01-01T00:00:00Z", "names": ["*.shop.test"],
+    });
+    let asset = gate.register(&alice, "host", HOST).await?;
+    let issued = gate.issue(&alice, &asset, "https_well_known").await?;
+    gate.publish(HOST, &issued)?;
+    let mut scenario = site_scenario(HOST);
+    let path = issued
+        .text(&["instructions", "url"])
+        .strip_prefix(&format!("https://{HOST}"))
+        .ok_or("a URL on the site")?
+        .to_owned();
+    scenario
+        .well_known
+        .insert(path, issued.text(&["instructions", "body"]));
+    scenario.certificate = Some(certificate);
+    gate.sites.set(HOST, scenario);
+    let proven = gate
+        .ask(&alice, "POST", &format!("{SITES}/{asset}/verify"), None)
+        .await?;
+    assert_eq!(proven.status, 200, "{:?}", proven.body);
+    assert_eq!(
+        gate.approve(&alice, &asset, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let one = format!("{SITES}/{asset}");
+    let before = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(
+        (
+            before.at(&["site", "observations"]),
+            before.at(&["site", "findings"])
+        ),
+        (&json!([]), &json!([])),
+        "nothing observed, nothing judged"
+    );
+
+    let headers = gate.observe(&alice, &asset, "security_headers").await?;
+    assert_eq!(headers.text(&["state"]), "recorded");
+    assert_eq!(
+        gate.observe(&alice, &asset, "tls_certificate")
+            .await?
+            .text(&["state"]),
+        "recorded"
+    );
+    let read = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(read.status, 200);
+    let site = read.at(&["site"]).clone();
+    let observations = site
+        .get("observations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        observations
+            .iter()
+            .map(|seen| seen
+                .get("class")
+                .and_then(Value::as_str)
+                .unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["security_headers", "tls_certificate"]
+    );
+    assert_eq!(
+        observations.first().and_then(|seen| seen.get("result")),
+        Some(headers.at(&["result"]))
+    );
+    assert_eq!(
+        observations
+            .get(1)
+            .and_then(|seen| seen.get("result"))
+            .and_then(|result| result.get("notAfter")),
+        Some(&json!("2000-01-01T00:00:00Z"))
+    );
+    let owned = |rows: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+        rows.iter()
+            .map(|(rule, class, severity)| {
+                (
+                    (*rule).to_owned(),
+                    (*class).to_owned(),
+                    (*severity).to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        judged(&site),
+        owned(&[
+            ("certificate_expired", "tls_certificate", "high"),
+            ("csp_missing", "security_headers", "low"),
+            ("framing_unrestricted", "security_headers", "low"),
+            ("nosniff_missing", "security_headers", "low"),
+        ]),
+        "the wildcard covers the host, and its HSTS is long enough"
+    );
+    assert_eq!(
+        site.get("findings")
+            .and_then(|all| all.get(0))
+            .and_then(|first| first.get("evidence")),
+        Some(&json!("notAfter 2000-01-01T00:00:00Z"))
+    );
+    let listed = gate.ask(&alice, "GET", SITES, None).await?;
+    assert_eq!(
+        listed.at(&["sites"]),
+        &json!([site.clone()]),
+        "the list carries the same site"
+    );
+
+    // Revoking the policy hides no fact already read; removing the site does.
+    let revoked = gate
+        .ask(&alice, "DELETE", &format!("{one}/policy"), None)
+        .await?;
+    assert_eq!(
+        revoked.at(&["site", "findings"]),
+        site.get("findings").unwrap_or(&Value::Null)
+    );
+    assert_eq!(
+        revoked.at(&["site", "observations"]),
+        site.get("observations").unwrap_or(&Value::Null)
+    );
+    assert_eq!(gate.ask(&alice, "DELETE", &one, None).await?.status, 200);
+    let gone = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(
+        (
+            gone.text(&["site", "state"]),
+            gone.at(&["site", "observations"]),
+            gone.at(&["site", "findings"])
+        ),
+        ("removed".to_owned(), &json!([]), &json!([]))
+    );
+    gate.scratch.drop().await
+}

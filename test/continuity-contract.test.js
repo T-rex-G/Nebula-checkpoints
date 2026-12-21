@@ -45,8 +45,8 @@ assert(roadmap.includes('Phase 1 Task 19 (signed evidence export format) must be
 
 const decisions = read('docs/architecture/ARCHITECTURE_DECISIONS.md');
 const adrNumbers = [...decisions.matchAll(/^## ADR-(\d{3}) —/gm)].map(match => Number(match[1]));
-/* ADR-116 is the code-security relationship read; ADR-117 the provider contract. */
-const ADR_COUNT = 117;
+/* ADR-116 is the code-security relationship read; ADR-117 the provider contract; ADR-118 a site's passive findings. */
+const ADR_COUNT = 118;
 assert.strictEqual(adrNumbers.length, ADR_COUNT);
 assert.deepStrictEqual(adrNumbers, Array.from({ length: ADR_COUNT }, (_, index) => index + 1));
 assert(decisions.includes('## ADR-086 — GitHub-only product and golden qualification'));

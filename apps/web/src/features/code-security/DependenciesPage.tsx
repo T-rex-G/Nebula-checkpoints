@@ -5,7 +5,7 @@
  * Uranus makes from manifests, lockfiles and pipelines. Every statement is the service's own (dependencies-model.ts):
  * nothing reads as clean unless every package was checked with a complete answer.
  */
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
@@ -27,7 +27,7 @@ import { findingsPath, readStanding } from './standing-model.ts';
 export const DEPENDENCY_REPOSITORIES = 12;
 /* The BOM is saved to be read by a person as well as a tool. */
 const JSON_INDENT = 2;
-const UNREADABLE = 'The answer about this repository\'s dependencies could not be read, so nothing is shown.';
+const UNREADABLE = 'The answer about this repository\'s dependencies could not be read.';
 
 /* What the owner allowed, and the owner's controls to grant or withdraw it; the plane refuses anyone else. */
 function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Send; readonly assetId: string; readonly consent: Consent | null; readonly onChanged: () => void }): ReactElement {
@@ -36,6 +36,11 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState('');
   const group = useId();
+  /*
+   * A button pressed keeps focus while its request is out (aria-disabled, not disabled, which would drop focus). Once
+   * consent changes, Withdraw may go with it, so focus goes to this block's heading, where the outcome is said.
+   */
+  const heading = useRef<HTMLHeadingElement>(null);
   const body = consentBody(chosen, registry);
   const act = async (method: 'POST' | 'DELETE'): Promise<void> => {
     if (busy) return;
@@ -45,12 +50,13 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
     if (!answer) { setSaid(NO_ANSWER); return; }
     if (!succeeded(answer)) { setSaid(failureText(answer)); return; }
     setSaid(method === 'POST' ? 'Consent recorded. Later scans ask what it allows, where this deployment has lookups on.' : 'Consent withdrawn. No later scan asks any third party.');
+    heading.current?.focus();
     onChanged();
   };
   const pick = (source: Source, on: boolean): void => setChosen(now => (on ? [...now, source] : now.filter(one => one !== source)));
   return (
     <>
-      <h4 className="ws-subtitle">Consent to ask third parties</h4>
+      <h4 className="ws-subtitle" ref={heading} tabIndex={-1}>Consent to ask third parties</h4>
       {consent ? (
         <dl className="ws-stats">
           <Stat label="Sources allowed">{consent.sources.length ? consent.sources.map(sourceLabel).join(', ') : 'None'}</Stat>
@@ -75,9 +81,9 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
           </label>
         </div>
         <div className="ws-actions">
-          <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" disabled={!body || busy}>{busy ? 'Saving…' : 'Grant consent'}</button>
+          <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" disabled={!body} aria-disabled={busy || undefined}>{busy ? 'Saving…' : 'Grant consent'}</button>
           {isGranted(consent) ? (
-            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={busy} onClick={() => void act('DELETE')}>Withdraw consent</button>
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => void act('DELETE')}>Withdraw consent</button>
           ) : null}
         </div>
       </form>
@@ -99,6 +105,7 @@ function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d:
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState('');
   const take = async (): Promise<void> => {
+    if (busy) return;
     setBusy(true);
     const answer = await send('GET', sbomPath(d.assetId));
     setBusy(false);
@@ -112,7 +119,7 @@ function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d:
   return (
     <>
       <div className="ws-actions">
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={busy} aria-label={`Download SBOM (CycloneDX 1.5): ${d.fullName}`}
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} aria-label={`Download SBOM (CycloneDX 1.5): ${d.fullName}`}
           onClick={() => void take()}>{busy ? 'Reading…' : 'Download SBOM (CycloneDX 1.5)'}</button>
       </div>
       <Outcome said={said} />
@@ -184,16 +191,23 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
   );
 }
 
-/* One repository's dependencies, read when the page opens and again after its consent changes; what is shown stays until the next answer. */
+/*
+ * One repository's dependencies, read when the page opens and again after its consent changes; what is shown stays
+ * until the next answer, and a read again that fails is said above it, with a way to ask again.
+ */
 function RepositoryDependencies({ send, row }: { readonly send: Send; readonly row: RepositoryRow }): ReactElement {
   const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
+  const [stale, setStale] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const reload = useCallback(() => setAttempt(n => n + 1), []);
   useEffect(() => {
     let live = true;
     void (async () => {
       const answer = await send('GET', dependenciesPath(row.assetId));
-      if (live) setState(loaded(answer, readDependencies, UNREADABLE));
+      if (!live) return;
+      const read = loaded(answer, readDependencies, UNREADABLE);
+      setState(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
+      setStale(read.kind === 'failed' ? read.said : null);
     })();
     return () => { live = false; };
   }, [send, row.assetId, attempt]);
@@ -205,6 +219,7 @@ function RepositoryDependencies({ send, row }: { readonly send: Send; readonly r
       {state.kind === 'failed' ? <Failed said={state.said} retry={reload} /> : null}
       {state.kind === 'ready' ? (
         <>
+          {stale ? <Failed said={`${stale} What is shown below is from the earlier read.`} retry={reload} /> : null}
           <ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} />
           <Inventory send={send} d={state.value} />
         </>

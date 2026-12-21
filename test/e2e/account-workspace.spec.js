@@ -815,6 +815,48 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await shoot(page, info, 'dependencies');
 });
 
+test('consent and the SBOM keep keyboard focus, and a read that fails after consent is withdrawn takes nothing said away', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const [payments] = fixtures.REPOSITORIES;
+  const path = `/api/code-security/v1/assets/${payments.assetId}/dependencies`;
+  const read = fixtures.answer(`http://fixture.test${path}`).body;
+  /* Withdrawn, the next read fails; asked again, it answers with the consent withdrawn. */
+  let after = null;
+  await page.route(url => url.pathname === `${path}/consent`, (route, request) => {
+    if (request.method() !== 'DELETE') return route.fallback();
+    after = 'failed';
+    return route.fulfill({ status: 204, body: '' });
+  });
+  await page.route(url => url.pathname === path, route => {
+    if (after === null) return route.fallback();
+    if (after === 'failed') return route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+    const consent = { ...read.consent, sources: [], registry: false, decidedAt: '2026-12-20T10:00:00Z' };
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...read, consent }) });
+  });
+  await page.goto('/workspace/security/code/dependencies');
+  const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: 'octo-owner/payments-api' });
+  /* The SBOM's button keeps focus while it reads. */
+  const sbom = section.getByRole('button', { name: /^Download SBOM/ });
+  await sbom.focus();
+  await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+  await expect(sbom).toBeFocused();
+  /* Withdrawing takes its button away with the consent: focus goes to the consent's heading, not the page's start. */
+  await section.getByRole('button', { name: 'Withdraw consent' }).focus();
+  await page.keyboard.press('Enter');
+  const consentHeading = section.getByRole('heading', { name: 'Consent to ask third parties' });
+  await expect(consentHeading).toBeFocused();
+  await expect(section.locator('p.ws-notice')).toHaveText('Consent withdrawn. No later scan asks any third party.');
+  /* The read after it failed: said, with a way to ask again; what was said and shown stays, named as the earlier read. */
+  await expect(section.getByRole('alert')).toContainText('The request was not completed (status 500). What is shown below is from the earlier read.');
+  await expect(section.locator('p.ws-notice')).toHaveText('Consent withdrawn. No later scan asks any third party.');
+  await expect(consentHeading).toBeFocused();
+  after = 'withdrawn';
+  await section.getByRole('alert').getByRole('button', { name: 'Try again' }).click();
+  await expect(section.getByRole('alert')).toHaveCount(0);
+  await expect(section).toContainText('Withdrawn');
+  await expect(section.getByRole('button', { name: 'Withdraw consent' })).toHaveCount(0);
+});
+
 /* ---- Reports' exports, Activity and Neural (NX-6 sections 6 and 7) ------------------------------------------------ */
 
 /* What a download held, read back from the browser's file. */

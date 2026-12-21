@@ -260,6 +260,11 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "SCAN_REFUSED",
             "The repository's authority changed while the scan was requested. Ask again.",
         ),
+        Refused::QueueFull => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SCAN_QUEUE_FULL",
+            "This workspace has as many scans queued or running as it may. Ask again once one finishes or is cancelled.",
+        ),
         Refused::ProofStale => (
             StatusCode::CONFLICT,
             "ASSET_PROOF_STALE",

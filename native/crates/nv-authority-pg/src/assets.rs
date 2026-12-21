@@ -211,6 +211,9 @@ pub enum Refused {
     KeyReused,
     /// The authority a scan was admitted under is no longer the asset's.
     AuthorityChanged,
+    /// The workspace has as many scans queued or running as it may
+    /// ([`crate::scans::LIVE_SCANS_PER_WORKSPACE`]).
+    QueueFull,
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
@@ -231,6 +234,7 @@ impl Refused {
             Self::Changed => "connection_changed",
             Self::KeyReused => "idempotency_key_reused",
             Self::AuthorityChanged => "authority_changed",
+            Self::QueueFull => "scan_queue_full",
         }
     }
 }

@@ -134,14 +134,16 @@ struct Gate {
     plane_base: String,
     /// The same plane over the same store, in a deployment that allows no lookups.
     dark: SocketAddr,
+    /// The plane's routes, to drive one request in process and cut it.
+    routes: axum::Router,
     /// What the plane asked the dependency sources' stand-in, in order.
     outbound: Arc<Mutex<Vec<String>>>,
 }
 
 /// The recorded answers of the four sources (test/fixtures/dependency-lookups),
 /// served per host as the plane's loopback base addresses them; a request
-/// that carried credentials or a cookie is marked. `moved` is redirected and
-/// `throttled` refused for its rate.
+/// that carried credentials or a cookie is marked. `moved` is redirected,
+/// `throttled` refused for its rate, and `slow` answered only after five seconds.
 fn sources(
     request: &axum::extract::Request,
     seen: &Mutex<Vec<String>>,
@@ -304,7 +306,13 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
     let seen = outbound.clone();
     let fixtures = axum::Router::new().fallback(move |request: axum::extract::Request| {
         let seen = seen.clone();
-        async move { sources(&request, &seen) }
+        async move {
+            let answer = sources(&request, &seen);
+            if request.uri().path().contains("/packages/slow/") {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            answer
+        }
     });
     tokio::spawn(async move {
         let _ = axum::serve(fixture_listener, fixtures).await;
@@ -336,10 +344,11 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
     });
     let assets = assets.with_lookups(Lookups::new(Some(&fixture_base))?);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
+    let served = routes.clone();
     tokio::spawn(async move {
         nv_control_plane::serve(
             plane_listener,
-            routes,
+            served,
             &nv_control_plane::Limits::DEFAULT,
             std::future::pending(),
         )
@@ -354,6 +363,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
             plane,
             plane_base,
             dark,
+            routes,
             outbound,
         },
         alice,
@@ -1905,7 +1915,39 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         ],
         "one request per uncached charge, no credentials, no redirect followed"
     );
+    // A lookup cut before its answer was recorded (the route's timeout, the
+    // plane stopping) is recorded unavailable, not left asking.
+    let slow = json!({ "kind": "licence", "identifiers": [{ "ecosystem": "npm", "name": "slow", "version": "1.0.0" }] });
+    let cut = axum::http::Request::post(&lookups)
+        .header("x-nv-worker", WORKER_SECRET)
+        .header("x-nv-lease", &lease)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(slow.to_string()))?;
+    {
+        let asked = tower::ServiceExt::oneshot(gate.routes.clone(), cut);
+        tokio::pin!(asked);
+        // Driven until the plane has asked the source, then dropped.
+        for _ in 0..50 {
+            if gate.outbound.lock().map_err(|_| "poisoned")?.len() > seen.len() {
+                break;
+            }
+            let answered = tokio::time::timeout(Duration::from_millis(100), &mut asked).await;
+            assert!(answered.is_err(), "the slow source answered");
+        }
+    }
     let mut owner = gate.scratch.owner().await?;
+    for _ in 0..50 {
+        let asking: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM nv_code_scan_lookups WHERE scan_id = $1::uuid AND status = 'asking'",
+        )
+        .bind(&scan_id)
+        .fetch_one(&mut owner)
+        .await?;
+        if asking == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let charged: Vec<(String, String, Option<bool>)> = sqlx::query_as(
         "SELECT kind, status, from_cache FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY asked_at",
     )
@@ -1933,6 +1975,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             row("licence", "unavailable", false),
             row("licence", "rate_limited", false),
             row("licence", "unknown", false),
+            row("licence", "unavailable", false),
         ]
     );
     let cache = |source: &str, code: i32| (source.to_owned(), code);

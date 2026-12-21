@@ -23,6 +23,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use nv_authority::asset::{Action, Stage};
+use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::pypi_name;
 use nv_authority_pg::lookups::{Answer, Asked, Question};
 use nv_authority_pg::scans::Step;
@@ -43,8 +44,9 @@ pub const HOSTS: [&str; 6] = [
     "pypi.org",
 ];
 const AGENT: &str = "Nebulavisory-Audit/1.0";
-const DEADLINE: Duration = Duration::from_secs(10);
-const KEV_DEADLINE: Duration = Duration::from_secs(30);
+/// A source's whole answer, KEV's catalogue included: well inside the route's
+/// own timeout, so the charge before it and the record after it fit as well.
+const DEADLINE: Duration = Duration::from_secs(7);
 /// One worker request's bound: 250 package versions of the longest names.
 pub const LOOKUP_LIMIT_BYTES: usize = 128 * 1024;
 const HOUR: u32 = 3600;
@@ -221,12 +223,7 @@ impl Lookups {
                 .to_bytes();
             Ok((parts.status.as_u16(), bytes))
         };
-        let deadline = if kind.name == "kev" {
-            KEV_DEADLINE
-        } else {
-            DEADLINE
-        };
-        tokio::time::timeout(deadline, exchange)
+        tokio::time::timeout(DEADLINE, exchange)
             .await
             .unwrap_or(Err(()))
     }
@@ -250,6 +247,22 @@ pub fn configured(
         None => Ok(None),
         Some("1") => Lookups::new(base).map(Some),
         Some(_) => Err("NV_DEPENDENCY_LOOKUPS must be 1 when set".to_owned()),
+    }
+}
+
+/// A charged lookup whose answer is not yet recorded. Dropped while it holds
+/// one (the request cut by the route's timeout, or the plane stopping), it is
+/// recorded `unavailable`: the worker had no answer, and the charge does not
+/// read `asking` for ever.
+struct Unrecorded(Option<(AssetStore, String, Answer)>);
+
+impl Drop for Unrecorded {
+    fn drop(&mut self) {
+        if let (Some((store, lookup, answer)), Ok(runtime)) =
+            (self.0.take(), tokio::runtime::Handle::try_current())
+        {
+            runtime.spawn(async move { store.record_lookup(&lookup, answer).await });
+        }
     }
 }
 
@@ -661,6 +674,8 @@ pub(crate) async fn lookups(
         Ok(Err(_)) => return lapsed(&correlation),
         Err(_) => return unavailable(&correlation),
     };
+    let unanswered = answer_of(kind, &subjects, "unavailable", false, None);
+    let mut unrecorded = Unrecorded(Some((assets.store.clone(), lookup.clone(), unanswered)));
     let answer = match cached {
         Some(hit) => answer_of(
             kind,
@@ -698,7 +713,9 @@ pub(crate) async fn lookups(
         "sha256": answer.body_sha256,
         "body": if matches!(answer.status, "checked" | "unknown") { answer.body.clone() } else { None },
     });
-    match assets.store.record_lookup(&lookup, answer).await {
+    let recorded = assets.store.record_lookup(&lookup, answer).await;
+    unrecorded.0 = None;
+    match recorded {
         Ok(_) => finish(Json(reply).into_response(), &correlation),
         Err(_) => unavailable(&correlation),
     }
@@ -845,6 +862,12 @@ mod tests {
             assert!(Lookups::new(Some(base)).is_ok(), "{base}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_source_is_given_up_on_before_the_route_cuts_the_request() {
+        // The charge before and the record after need their time too.
+        assert!(DEADLINE + Duration::from_secs(2) < crate::Limits::DEFAULT.request_timeout);
     }
 
     #[test]

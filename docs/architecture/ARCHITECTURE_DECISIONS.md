@@ -2076,7 +2076,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 
 ## ADR-114 — Dependency intelligence is looked up by the control plane from package identifiers the owner chose to disclose, never by the scan worker
 
-**Status:** Proposed on the NX-6 continuation candidate, amending ADR-113 §8 ("no dependency advisories"). Only §1 (the inventory) is implemented; §2 to §6 are the design the next parts implement. Local qualification uses recorded fixtures only. Real outbound lookups from a hosted deployment need the owner's explicit approval per deployment, in addition to the per-asset consent below.
+**Status:** Proposed on the NX-6 continuation candidate, amending ADR-113 §8 ("no dependency advisories"). §1 to §4 and §6 (CycloneDX only) are implemented; §5 (joining a finding's advisories) is not, so `nv_code_scan_finding_advisories` stays empty and SPDX is not offered. Local qualification uses recorded fixtures only. Real outbound lookups from a hosted deployment need the owner's explicit approval per deployment, in addition to the per-asset consent below.
 
 **Context.** Uranus 3.0.0 already parses manifests and lockfiles, builds a component inventory with direct/transitive provenance and version resolution, and has tested clients for OSV advisories, deps.dev licences, FIRST EPSS and CISA KEV exploit intelligence, and npm/PyPI registry existence (`auditRepository`'s registry, advisory, licence, intel and query transports). ADR-113 §8 left them inactive: the worker has no network and passes no transport, so every scan reports `dependency_advisories_not_checked`, and the inventory it computed was discarded. The worker must keep no network (ADR-113 §5): it holds repository text and could encode it into any request it builds.
 
@@ -2101,4 +2101,13 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/scan-worker.test.js` | The worker sends the engine's components before its findings, only for released files and within 044's grammar, bounded by count and bytes; a refused inventory is logged and the findings still land; a stopped scan publishes nothing |
 | `test/role-grants.test.js`, `test/migrations.test.js` | The runtime role holds nothing on 044's tables; 044 is the latest migration |
 
-**Held by tests (§2 to §6), to be written with their implementation:** grammar and bound refusals; quota exhaustion; consent absent gives `not_asked` with no outbound request; host allowlist (the plane's client refuses any other host); no redirect following; cache hit within TTL; advisory identifiers not in the plane's answers refused; a lapsed or fenced lease refused; recorded-fixture contract tests for OSV, deps.dev, EPSS and KEV parsing through the unchanged clients; the ruleset digest unchanged.
+**Held by tests (§2, §6, the owner's side):**
+
+| Test | What it holds |
+| --- | --- |
+| `native/crates/nv-authority-pg/tests/scan_races.rs` (`an_owner_reads_dependencies_and_alone_consents`) | On PostgreSQL: nothing before a scan succeeded; each component's latest lookup per kind gives its status (an incomplete answer, or one the cache no longer holds, is not complete; a spent quota is `quota_exhausted`, apart from `not_asked`); the advisory ids come from the kept OSV answer; every lookup's freshness; an unknown asset and a stranger are refused; a consent and a withdrawal are each audited |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP: the owner consents through the plane before any lookup; an unknown source is 400; another workspace's asset is 404; the dependencies read, the CycloneDX BOM and the withdrawal after the scan succeeded |
+| `native/apps/nv-control-plane/src/dependencies.rs` (unit) | A consent names known sources once; the BOM equals `test/fixtures/sbom/cyclonedx-1.5.json`, which was validated against the CycloneDX 1.5 schema; no inventory, no BOM |
+| `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js` | The four routes are bridged as received, the consent's JSON as JSON, and allowed by the account route table |
+
+**Held by tests (§2 to §4, the plane's lookups, in `native/apps/nv-control-plane/src/lookups.rs` and the flow test; §5 still to be written with its implementation):** grammar and bound refusals; quota exhaustion; consent absent gives `not_asked` with no outbound request; host allowlist (the plane's client refuses any other host); no redirect following; cache hit within TTL; advisory identifiers not in the plane's answers refused; a lapsed or fenced lease refused; recorded-fixture contract tests for OSV, deps.dev, EPSS and KEV parsing through the unchanged clients; the ruleset digest unchanged.

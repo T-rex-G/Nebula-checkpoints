@@ -979,3 +979,65 @@ session was not given access to them.
    analysis of it needs about 1 GiB (13.2).
 6. Grant this work read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should be
    adjudicated (13.9).
+
+## 14. Continuation: the unified security platform (21 December 2026)
+
+The owner asked for one platform out of what NX-6 delivered: its deployment, privilege, evidence and reliability
+defects closed; a code security workflow no provider owns; domains and sites as assets whose control is proven before
+anything is observed; durable history with two distinct Neural experiences; and a VPS profile with CI proposals. It
+included no deployment, purchase, merge, live external check or new credential, and there was none. Decision 1 of 13.11
+is done: the owner revoked the temporary Render API key, removed its network secret and revoked the Render connector.
+
+### 14.1 Deployment, privilege, evidence and reliability
+- **Settings reach the process that judges them.** The host gives the dependency-lookup opt-in to the plane alone; it was
+  dropped before, so the opt-in could never have taken effect. The site probe's settings follow the same rule.
+- **No migration under live writers.** The runner refuses pending migrations while a scan holds a live lease or a plane
+  session is open, and a hosted-alpha production deployment refuses the override. The plane works on one schema only: it
+  claims nothing while a migration runs and stops once the newest migration is not the one it was built for.
+- **The runtime role holds a list, not a default.** The schema's default privileges gave that role rows on every new
+  table. The grant statements now revoke them and name each table, and a production server whose role holds more is not
+  ready until they run again. The hosted-contract test runs as such a role.
+- **Every lookup attempt is recorded (046)**, one cut by a timeout included, instead of staying charged and unanswered.
+- **An advisory shown under a finding was looked up (047, ADR-114 §5).** The engine's advisory ids are claims. At
+  publication the plane binds them to the scan's own answers for that package version, and the findings page says which
+  are bound and which are not.
+- **Three users, three sets of secrets.** The plane, the server and the worker run as 10001, 10002 and 10003, each with
+  its own copies. The host refuses to start when the worker could read an original. This closes the gap 13.10 records
+  for a host that runs them so; the hosted development service still runs an earlier build.
+- **Upgrades are tested from a populated 042 database**, with an interrupted migration and a schema mismatch.
+
+### 14.2 Code security
+- **Admission, fairness and back-pressure.** A workspace has at most ten scans queued or running; one more is refused
+  `SCAN_QUEUE_FULL`, audited, and queues nothing. A worker takes the oldest scan of the workspace with the fewest
+  running, so one backlog starves nobody, and a queued scan says how many are ahead of it.
+- **A provider contract (ADR-117).** Identity, credential, pinned revision, tree, blob and signed delivery are one trait.
+  GitHub's adapter is the only one a release compiles, and a test holds that. A second, synthetic adapter exists in
+  tests alone: identities never collide, credentials and deliveries never cross, and a tree answered for another
+  revision is refused.
+- Uranus stays 3.0.0 with its digest. The 3.0.1 candidate waits for the owner.
+
+### 14.3 Domains and sites (048, ADR-118, ADR-119)
+- **A site is a name whose control is proven.** An owner registers a domain or a host by its canonical name. Addresses,
+  ports, paths, wildcards and reserved names are refused, each with its own code. A domain is proven by a DNS TXT
+  record, a host by that or by a file over HTTPS. The token is shown once and only its digest is kept; a challenge lasts
+  at most 72 hours and is read once, whatever that read shows; a proof stands for seven days.
+- **Monitoring is scoped and passive.** A policy names its checks (certificate, published email policy, home page
+  security headers), an interval, a daily budget and an end. Rust admits each observation against it, for the site's own
+  name only. A result that arrives after a revocation, a removal or a new proof is refused as stale.
+- **No public check exists.** The reads are behind one boundary with three implementations: disabled, the only one
+  production accepts; an in-process fixture; and a lab on `127.0.0.1`. There is no public resolver or client in the
+  code. Until the owner approves one, a production deployment only registers sites: a challenge, a verification and an
+  observation are refused `SITE_CHECKS_OFF` with nothing recorded, and the page says so before anyone publishes a record.
+- **Findings are judged on read** from the latest observation of each check, by fourteen rules, and never stored.
+- **In the workspace**, Domains & sites is a page of Assets, held at desktop, 390 and 320 pixels and by keyboard.
+
+### 14.4 The two Neural experiences (ADR-116, ADR-119)
+- **Code Security** opens on the overview alone and reads a repository when it is opened, as one bounded document made in
+  the plane. Each relation is observed, verified or inferred and names the record that holds it. Each part is cut at its
+  cap and says so. What was not recorded is named unknown, and a disconnected repository keeps its history.
+- **Security Assessments** relates each proven site to its checks and what they found. A site not proven stands alone.
+
+### 14.5 Hosting and CI
+- **A VPS profile** ([DEPLOY_VPS](../../operations/DEPLOY_VPS.md)) for a planned 4 vCPU and 16 GB: the three users, the
+  worker held to the plane's port by a firewall rule, and secrets outside the image. Nothing was bought or deployed.
+- **CI proposals** ([CI_PROPOSALS](CI_PROPOSALS.md)). No workflow, trigger or required check changed.

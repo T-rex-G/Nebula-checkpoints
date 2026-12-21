@@ -9,7 +9,9 @@
 //! deployment's [`SiteProbe`] and records the verdict; `.../policy` approves
 //! `{classes, intervalSeconds, dailyBudget, lifetimeSeconds}` or, `DELETE`d,
 //! revokes it; `.../observe` admits one observation of `{class}`, reads it,
-//! and records what came back; `DELETE` removes the site.
+//! and records what came back; `DELETE` removes the site. The list says whether
+//! this deployment reads sites (`checks`); where it does not, a challenge, a
+//! verification and an observation are refused `SITE_CHECKS_OFF`.
 //!
 //! The store decides each step in its own transaction (`nv_authority::site`
 //! for the rules). The plane's own steps (the verification, the admission and
@@ -308,7 +310,7 @@ fn unproven(verdict: Verdict, correlation: &str) -> Response {
         Verdict::Unavailable => (
             StatusCode::BAD_GATEWAY,
             "SITE_VERIFICATION_UNAVAILABLE",
-            "The challenge could not be read. Try again.",
+            "The challenge could not be read, and it is used up. Ask for a new one.",
         ),
     };
     refuse(status, code, message, correlation)
@@ -354,6 +356,20 @@ async fn owner(
     }
 }
 
+/// The refusal where this deployment reads no site (production's state): a
+/// challenge could never be verified nor a check read, so none is issued,
+/// recorded or charged, and the owner is told which it is.
+fn checks_off(assets: &Assets, correlation: &str) -> Option<Response> {
+    (!assets.sites.probe.reads()).then(|| {
+        refuse(
+            StatusCode::CONFLICT,
+            "SITE_CHECKS_OFF",
+            "This deployment does not read sites, so control cannot be proven and nothing can be observed.",
+            correlation,
+        )
+    })
+}
+
 fn body_of<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Option<T> {
     serde_json::from_slice(body).ok()
 }
@@ -395,7 +411,14 @@ async fn list(State(assets): State<Assets>, headers: HeaderMap) -> Response {
     answer(
         assets.store.sites(&who.principal, &who.workspace).await,
         &correlation,
-        |sites| (StatusCode::OK, json!({ "sites": sites })),
+        |sites| {
+            let checks = if assets.sites.probe.reads() {
+                "on"
+            } else {
+                "off"
+            };
+            (StatusCode::OK, json!({ "checks": checks, "sites": sites }))
+        },
     )
 }
 
@@ -480,6 +503,9 @@ async fn challenge(
         Ok(who) => who,
         Err(response) => return response,
     };
+    if let Some(off) = checks_off(&assets, &correlation) {
+        return off;
+    }
     let Some(method) =
         body_of::<ChallengeBody>(&body).and_then(|asked| Method::from_text(&asked.method))
     else {
@@ -530,6 +556,9 @@ async fn verify(
         Ok(who) => who,
         Err(response) => return response,
     };
+    if let Some(off) = checks_off(&assets, &correlation) {
+        return off;
+    }
     let open = match assets
         .store
         .open_challenge(&who.principal, &who.workspace, &asset_id)
@@ -654,6 +683,9 @@ async fn observe(
         Ok(who) => who,
         Err(response) => return response,
     };
+    if let Some(off) = checks_off(&assets, &correlation) {
+        return off;
+    }
     let Some(class) =
         body_of::<ObserveBody>(&body).and_then(|asked| Class::from_text(&asked.class))
     else {

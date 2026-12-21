@@ -35,6 +35,11 @@ for (const [what, change] of [
   assert.equal(m.readSites({ sites: [{ ...raw, ...change }] }), null, what);
 }
 for (const body of [{}, { sites: 'x' }, null, undefined, []]) assert.equal(m.readSites(body), null, JSON.stringify(body));
+/* The page's list also says whether this deployment reads sites; one that does not say is not guessed at. */
+for (const checks of ['on', 'off']) assert.deepEqual(m.readSiteList({ checks, sites: [] }), { checks, sites: [] });
+for (const body of [{ sites: [] }, { checks: true, sites: [] }, { checks: 'on' }, { checks: 'on', sites: [{}] }, null]) {
+  assert.equal(m.readSiteList(body), null, JSON.stringify(body));
+}
 
 const record = { challengeId: 'c1', method: 'dns_txt', expiresAt: '2026-12-21T09:00:00Z', instructions: { name: '_nebulavisory-challenge.example-fixture.com', value: 'nv1=c1.tok' } };
 const file = { challengeId: 'c2', method: 'https_well_known', expiresAt: '2026-12-21T09:00:00Z', instructions: { url: 'https://h.example-fixture.com/.well-known/nebulavisory-verification/c2', body: 'tok' } };
@@ -65,7 +70,7 @@ const CODES = ['SITE_REQUEST_INVALID', 'SITE_TARGET_EMPTY', 'SITE_TARGET_TOO_LON
   'SITE_VERIFICATION_MISMATCH', 'SITE_VERIFICATION_EXPIRED', 'SITE_VERIFICATION_CONSUMED', 'SITE_VERIFICATION_WRONG_TARGET',
   'SITE_OBSERVATION_SCOPE_EXPANSION', 'SITE_OBSERVATION_CLASS_NOT_ALLOWED', 'ASSET_OWNER_ONLY', 'SITE_OBSERVATION_TOO_SOON',
   'SITE_OBSERVATION_BUDGET_SPENT', 'SITE_VERIFICATION_UNAVAILABLE', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_REVERIFY', 'ASSET_NOT_FOUND',
-  'ASSETS_UNAVAILABLE'];
+  'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF'];
 assert.deepEqual([...m.REFUSAL_CODES].sort(), [...CODES].sort(), 'every code the routes answer, and no other');
 const said = CODES.map(code => m.refusalText({ status: 409, body: { code, error: 'the server\'s words', correlationId: 'nvx-00000000000000ff' } }));
 assert.equal(new Set(said).size, CODES.length, 'each code its own sentence');
@@ -74,7 +79,20 @@ for (const sentence of said) {
   assert.doesNotMatch(sentence, /status|the server's words|nvx-/, 'the page\'s words, not the status, the server\'s or the reference');
 }
 assert.equal(m.refusalText({ status: 409, body: { code: 'SITE_VERIFICATION_ABSENT' } }),
-  'Nothing is published where the challenge asks. Publish it exactly as shown, wait until it can be seen, then verify again.');
+  'Nothing was published where the challenge asks. A challenge is read once, so issue a new one, publish its value exactly as shown, wait until it can be seen, then verify.');
+/* The store uses a challenge up on its first read, whatever it shows: every verdict sends the reader to a new one, and nothing else drops the value shown once. */
+const VERDICTS = CODES.filter(code => code.startsWith('SITE_VERIFICATION_'));
+assert.equal(VERDICTS.length, 6);
+for (const code of VERDICTS) {
+  assert.match(m.refusalText({ status: 409, body: { code } }), /issue a new (one|challenge)/i, code);
+  assert.doesNotMatch(m.refusalText({ status: 409, body: { code } }), /verify again|try again/i, code);
+  assert.equal(m.spendsChallenge({ status: 409, body: { code } }), true, code);
+}
+for (const body of [{ code: 'ASSETS_UNAVAILABLE' }, { code: 'ACCOUNT_SIGNED_OUT' }, { code: 'SITE_CHECKS_OFF' }, { verdict: 'verified' }, null]) {
+  assert.equal(m.spendsChallenge({ status: 409, body }), false, JSON.stringify(body));
+}
+assert.match(m.CHECKS_OFF, /control of it cannot be proven/);
+assert.match(m.CHECKS_OFF, /Publish nothing/);
 assert.equal(m.refusalText({ status: 500, body: { code: 'SOMETHING_NEW', correlationId: 'nvx-00000000000000ff' } }),
   'The request was not completed (status 500), so nothing is known to have changed. Try again. Support reference: nvx-00000000000000ff.');
 assert.equal(m.refusalText({ status: 502, body: null }), 'The request was not completed (status 502), so nothing is known to have changed. Try again.');

@@ -16,12 +16,12 @@ import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, Sta
 import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import {
-  CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses, checkPolicy,
+  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses, checkPolicy,
   classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, kindLabel, latestObservations, methodLabel, methodsFor,
-  readAnswer, readChallenge, readObserved, readSite, readSites, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, stateLabel, stateLook,
-  stateSentence, termsText
+  readAnswer, readChallenge, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, spendsChallenge,
+  stateLabel, stateLook, stateSentence, termsText
 } from './sites-model.ts';
-import type { Challenge, CheckClass, Method, Observed, PolicyField, PolicyForm, Site, SiteKind } from './sites-model.ts';
+import type { Challenge, CheckClass, Method, Observed, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
 
 /* A site id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
@@ -134,7 +134,7 @@ function Instructions({ issued, target, heading }: { readonly issued: Challenge;
         {'name' in issued.instructions
           ? `Add a TXT record at the DNS name below, holding the value below, in the DNS of ${target}.`
           : `Serve the contents below, exactly, at the address below on ${target}.`}{' '}
-        Then choose Verify. The challenge expires <When at={issued.expiresAt} />.
+        Choose Verify only once it can be seen there: a challenge is read once, and a new one has a new value. This one expires <When at={issued.expiresAt} />.
       </p>
       <dl className="ws-facts">
         {shown.map(([label, value]) => (
@@ -232,8 +232,8 @@ function FindingsView({ site }: { readonly site: Site }): ReactElement {
   );
 }
 
-function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
-  readonly send: Send; readonly assetId: string; readonly onChanged: () => void; readonly onRemoved: (target: string) => void; readonly onClose: () => void;
+function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }: {
+  readonly send: Send; readonly assetId: string; readonly checksOff: boolean; readonly onChanged: () => void; readonly onRemoved: (target: string) => void; readonly onClose: () => void;
 }): ReactElement {
   const [standing, setStanding] = useState<Loaded<Site>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -272,8 +272,10 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
   const act = useCallback(async (action: Action, verb: 'POST' | 'DELETE', path: string, body?: unknown): Promise<Answer | null> => {
     setWorking(action);
     setErrors(({ [action]: _gone, ...rest }) => rest);
-    const { answer, said: refused } = outcomeOf(await send(verb, path, body));
+    const came = await send(verb, path, body);
+    const { answer, said: refused } = outcomeOf(came);
     setWorking(null);
+    if (came && spendsChallenge(came)) setIssued(null);
     if (refused) setErrors(now => ({ ...now, [action]: refused }));
     return answer;
   }, [send]);
@@ -291,7 +293,7 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
   const removed = site.state === 'removed';
   const methods = methodsFor(site.kind);
   const chosen = methods.includes(method) ? method : 'dns_txt';
-  const allowed = allowedClasses(site);
+  const allowed = checksOff ? [] : allowedClasses(site);
   const latest = latestObservations(site);
   const busy = working !== null;
   const challengeWord = issued ? 'Issue a new challenge' : 'Issue a challenge';
@@ -362,7 +364,7 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
         <Fact label="Registered"><When at={site.registeredAt} /></Fact>
       </dl>
 
-      {removed ? null : (
+      {removed || checksOff ? null : (
         <div className="ws-block">
           <h3 className="ws-subtitle">Prove control</h3>
           <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {site.state === 'verified' ? 'Prove it again before the proof ends to keep observing it.' : ''}</p>
@@ -416,7 +418,8 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
       {removed ? null : (
         <div className="ws-block">
           <h3 className="ws-subtitle">Observations</h3>
-          {allowed.length ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
+          {checksOff ? <p className="ws-text ws-muted">{CHECKS_OFF}</p> : null}
+          {allowed.length || checksOff ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
           <ul className="ws-rows">
             {CLASSES.map(one => {
               const now = results[one];
@@ -474,7 +477,7 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
 
 export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
   const send = useSend(deps);
-  const [list, setList] = useState<Loaded<readonly Site[]>>({ kind: 'loading' });
+  const [list, setList] = useState<Loaded<SiteList>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState<string | null>(namedSite);
   const [said, setSaid] = useState('');
@@ -494,7 +497,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
   useEffect(() => {
     let live = true;
     void (async () => {
-      const read = readAnswer(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
+      const read = readAnswer(await send('GET', SITES_PATH), readSiteList, UNREAD_SITES);
       if (live) setList(read);
     })();
     return () => { live = false; };
@@ -505,10 +508,12 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
     if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}`);
   }, [open]);
 
-  const sites = list.kind === 'ready' ? list.value : [];
+  const sites = list.kind === 'ready' ? list.value.sites : [];
+  const checksOff = list.kind === 'ready' && list.value.checks === 'off';
   return (
     <>
       <Outcome said={said} />
+      {checksOff ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
       <Callout tone="info">
         {SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}
       </Callout>
@@ -520,7 +525,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
           </div>
           <div className="ws-section-body">
             <RegisterForm send={send} onRegistered={site => {
-              setSaid(`${site.target} is registered. Prove you control it next.`);
+              setSaid(checksOff ? `${site.target} is registered.` : `${site.target} is registered. Prove you control it next.`);
               setOpen(site.assetId);
               reload();
             }} />
@@ -544,7 +549,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
         </section>
       </div>
       {open ? (
-        <SiteDetail key={open} send={send} assetId={open} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
+        <SiteDetail key={open} send={send} assetId={open} checksOff={checksOff} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
           onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
       ) : null}
     </>

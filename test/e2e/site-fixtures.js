@@ -72,14 +72,14 @@ function act(site, action, method, body, challenged) {
 }
 
 /* The site routes over one test's own copy of the fixture: null for any other address. */
-function siteStore({ empty = false } = {}) {
+function siteStore({ empty = false, checks = 'on' } = {}) {
   const sites = new Map((empty ? [] : FIXTURE.sites).map(one => [one.assetId, structuredClone(one)]));
   const challenged = new Set();
   const live = () => [...sites.values()].filter(one => one.state !== 'removed');
   return (url, method, body) => {
     const { pathname } = new URL(url, 'http://fixture.test');
     if (pathname === '/api/assets/v1/sites') {
-      if (method === 'GET') return ok(200, { sites: live() });
+      if (method === 'GET') return ok(200, { checks, sites: live() });
       if (!['domain', 'host'].includes(body?.kind)) return refuse(400, 'SITE_REQUEST_INVALID');
       if (body.target.includes('/')) return refuse(400, 'SITE_TARGET_PATH');
       if (live().some(one => one.target === body.target)) return refuse(409, 'SITE_EXISTS');
@@ -94,6 +94,7 @@ function siteStore({ empty = false } = {}) {
     if (!id) return null;
     const site = sites.get(id);
     if (!site) return refuse(404, 'ASSET_NOT_FOUND');
+    if (checks === 'off' && ['challenge', 'verify', 'observe'].includes(action)) return refuse(409, 'SITE_CHECKS_OFF');
     if (action) return act(site, action, method, body, challenged);
     if (method !== 'DELETE') return ok(200, { site });
     Object.assign(site, { state: 'removed', policy: null, observations: [], findings: [] });

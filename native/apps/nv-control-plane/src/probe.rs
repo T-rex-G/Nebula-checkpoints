@@ -95,6 +95,12 @@ pub struct Fetched {
 /// The verification capability's reads. Each one is for the site `host` (its
 /// canonical name) and reaches nothing but what it names.
 pub trait SiteProbe: Send + Sync + std::fmt::Debug {
+    /// Whether this deployment reads sites at all. Where it does not, the site
+    /// routes ask no owner to publish what nothing would ever look for.
+    fn reads(&self) -> bool {
+        true
+    }
+
     /// The TXT strings published at exactly `name` (each record's strings joined).
     fn txt<'a>(&'a self, host: &'a str, name: &'a str) -> Probe<'a, Answer>;
 
@@ -270,6 +276,10 @@ pub fn certificate_facts(facts: &Value) -> Option<Value> {
 pub struct Disabled;
 
 impl SiteProbe for Disabled {
+    fn reads(&self) -> bool {
+        false
+    }
+
     fn txt<'a>(&'a self, _host: &'a str, _name: &'a str) -> Probe<'a, Answer> {
         Box::pin(std::future::ready(Answer::Unavailable))
     }

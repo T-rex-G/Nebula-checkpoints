@@ -1402,6 +1402,17 @@ async fn the_default_plane_reads_nothing() -> Outcome {
         .await?;
     assert_eq!(made.status, 201, "{:?}", made.body);
     let asset = made.text(&["site", "assetId"]);
+    // The list says which deployment reads sites, so no owner is sent to publish for one that does not.
+    for (plane, checks) in [(gate.dark, "off"), (gate.plane, "on")] {
+        let listed = gate
+            .on(plane, "GET", SITES, Some(alice.cookie.as_str()), None)
+            .await?;
+        assert_eq!(
+            (listed.status, listed.text(&["checks"])),
+            (200, checks.to_owned())
+        );
+    }
+    let off = (409, "SITE_CHECKS_OFF".to_owned());
     let issued = gate
         .on(
             gate.dark,
@@ -1411,8 +1422,18 @@ async fn the_default_plane_reads_nothing() -> Outcome {
             Some(&json!({ "method": "dns_txt" })),
         )
         .await?;
-    assert_eq!(issued.status, 201);
-    // Published where the lab's probe would find it; the default probe reads nothing at all.
+    assert_eq!(issued.refusal(), off);
+    assert_eq!(
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid",
+            &asset
+        )
+        .await?,
+        0,
+        "no challenge nothing could verify"
+    );
+    // Issued by the lab's plane and published where its probe would find it: the default plane uses none of it up.
+    let issued = gate.issue(&alice, &asset, "dns_txt").await?;
     gate.publish(NAME, &issued)?;
     let unread = gate
         .on(
@@ -1423,17 +1444,15 @@ async fn the_default_plane_reads_nothing() -> Outcome {
             None,
         )
         .await?;
-    assert_eq!(
-        unread.refusal(),
-        (502, "SITE_VERIFICATION_UNAVAILABLE".to_owned())
-    );
+    assert_eq!(unread.refusal(), off);
     assert_eq!(
         gate.count(
-            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND outcome = 'unavailable'",
+            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND consumed_at IS NULL",
             &asset
         )
         .await?,
-        1
+        1,
+        "the challenge stays open"
     );
     let read = gate
         .on(
@@ -1467,13 +1486,15 @@ async fn the_default_plane_reads_nothing() -> Outcome {
             Some(&json!({ "class": "dns_email_policy" })),
         )
         .await?;
+    assert_eq!(observed.refusal(), off);
     assert_eq!(
-        (
-            observed.status,
-            observed.text(&["state"]),
-            observed.at(&["result"])
-        ),
-        (200, "unavailable".to_owned(), &Value::Null)
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid",
+            &asset
+        )
+        .await?,
+        0,
+        "nothing admitted, so nothing charged to the day's budget"
     );
     gate.scratch.drop().await
 }

@@ -1319,8 +1319,32 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   await shop.getByRole('button', { name: 'Issue a challenge' }).click();
   await expect(shop.getByRole('heading', { name: 'Serve this file over HTTPS' })).toBeFocused();
   await shop.getByRole('button', { name: 'Verify' }).click();
-  await expect(shop.getByRole('alert')).toContainText('Nothing is published where the challenge asks.');
+  await expect(shop.getByRole('alert')).toContainText('Nothing was published where the challenge asks. A challenge is read once, so issue a new one');
+  await expect(shop.getByText(siteFixtures.TOKEN, { exact: false })).toHaveCount(0);
+  await expect(shop.getByRole('button', { name: 'Issue a challenge' })).toBeVisible();
   await expect(shop.getByRole('button', { name: 'Approve policy' })).toHaveCount(0);
+});
+
+test('domains & sites: where the deployment reads no site, it says so and asks nobody to publish anything', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const dark = siteFixtures.siteStore({ checks: 'off' });
+  await page.route(url => url.pathname.startsWith('/api/assets/v1/sites'), route => {
+    const request = route.request();
+    const answer = dark(request.url(), request.method(), request.postDataJSON());
+    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await page.goto('/workspace/assets/sites');
+  const off = 'Site checks are off in this deployment.';
+  await expect(page.getByText(off, { exact: false }).first()).toBeVisible();
+  await page.getByRole('combobox', { name: 'Kind' }).selectOption('host');
+  await page.getByRole('textbox', { name: 'Name' }).fill('www.new-fixture.com');
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  const site = page.getByRole('region', { name: 'www.new-fixture.com' });
+  await expect(site).toContainText(off);
+  await expect(page.getByText('Prove you control it next.')).toHaveCount(0);
+  for (const name of [/^Issue a/, /^Verify/, /^Observe now/]) await expect(site.getByRole('button', { name })).toHaveCount(0);
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-checks-off');
 });
 
 test('domains & sites: an outage, a lapsed session and an unknown site are each said, and nothing reads as empty', async ({ page }) => {

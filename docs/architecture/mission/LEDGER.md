@@ -4600,3 +4600,9 @@ Taken ahead of E4d-2: the workspace's governance region stands apart from the ov
   - the manual accessibility review (B8);
   - an automated real-browser worker replacement;
   - any hosted or production change.
+
+## NX-3 to NX-6 — where their record is (21 December 2026)
+
+- **NX-3** merged in #90, **NX-4 and NX-5** in #91. Their checkpoints are `NX0_RECONCILIATION.md` sections 11 and 12, with the operator's runbook in 12.6 and 12.7.
+- **NX-6 Genesis** is draft pull request #92, on main `d7191f85`. Its record is `NX6_GENESIS.md`: sections 1 to 12 the first delivery, 13 the owner's acceptance corrections, 14 the unified security platform (migrations 046 to 048, ADR-116 to ADR-119).
+- **Resume from** `NX6_GENESIS.md` 14.7, the owner's open decisions. Nothing in section 14 is deployed, and the pull request stays a draft until the owner accepts it.

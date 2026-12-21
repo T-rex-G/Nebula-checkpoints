@@ -107,6 +107,14 @@ export function readSites(body: unknown): readonly Site[] | null {
   return isRecord(body) && Array.isArray(body.sites) ? every(body.sites, readSiteRecord) : null;
 }
 
+/* The list with whether this deployment reads sites at all (`checks`), or null. */
+export interface SiteList { readonly checks: 'on' | 'off'; readonly sites: readonly Site[] }
+export function readSiteList(body: unknown): SiteList | null {
+  const sites = readSites(body);
+  if (!sites || !isRecord(body) || (body.checks !== 'on' && body.checks !== 'off')) return null;
+  return { checks: body.checks, sites };
+}
+
 /* One site (`{site}`, as registering, reading, verifying and changing a policy answer), or null. */
 export const readSite = (body: unknown): Site | null => (isRecord(body) ? readSiteRecord(body.site) : null);
 
@@ -180,6 +188,9 @@ export const SITE_RULES = Object.freeze([
   'Every observation is a passive read of the site\'s own name: its certificate, its published DNS records, or the headers of its home page. Nothing is sent to it but those reads, and nothing on it is tested.',
   'No scan of arbitrary addresses is offered: nothing is read for a name this workspace has not proven.'
 ]);
+
+/* Said wherever proving or observing would be offered, on a deployment that reads no site. */
+export const CHECKS_OFF = 'Site checks are off in this deployment. You can register a name, but control of it cannot be proven, and nothing about it can be observed, until they are turned on. Publish nothing for it yet.';
 
 /* ---- Policy terms ---- */
 
@@ -387,8 +398,9 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_OBSERVATION_PROOF_EXPIRED: 'The proof of control has expired. Issue a new challenge and verify it before observing.',
   SITE_OBSERVATION_NO_POLICY: 'Approve a monitoring policy before observing the site.',
   SITE_OBSERVATION_POLICY_EXPIRED: 'The monitoring policy has ended. Approve a new one before observing.',
-  SITE_VERIFICATION_ABSENT: 'Nothing is published where the challenge asks. Publish it exactly as shown, wait until it can be seen, then verify again.',
-  SITE_VERIFICATION_MISMATCH: 'Something is published there, but not this challenge\'s value. Replace it with the value shown, then verify again.',
+  SITE_CHECKS_OFF: CHECKS_OFF,
+  SITE_VERIFICATION_ABSENT: 'Nothing was published where the challenge asks. A challenge is read once, so issue a new one, publish its value exactly as shown, wait until it can be seen, then verify.',
+  SITE_VERIFICATION_MISMATCH: 'Something was published there, but not this challenge\'s value. A challenge is read once, so issue a new one, replace what is there with its value, then verify.',
   SITE_VERIFICATION_EXPIRED: 'The challenge expired before it was verified. Issue a new challenge.',
   SITE_VERIFICATION_CONSUMED: 'That challenge was used already, or a newer one replaced it. Issue a new challenge.',
   SITE_VERIFICATION_WRONG_TARGET: 'The challenge is for another name or place than this site\'s. Issue a new challenge for this site.',
@@ -397,7 +409,7 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   ASSET_OWNER_ONLY: 'Only this workspace\'s owner can manage its sites.',
   SITE_OBSERVATION_TOO_SOON: 'That check was read less than the policy\'s interval ago. Try again later.',
   SITE_OBSERVATION_BUDGET_SPENT: 'Today\'s observations under the policy are used up. Try again tomorrow.',
-  SITE_VERIFICATION_UNAVAILABLE: 'The challenge could not be read just now, so nothing was decided. Try again.',
+  SITE_VERIFICATION_UNAVAILABLE: 'The name could not be read just now, so nothing was decided. A challenge is read once, so issue a new one, publish its value, then verify.',
   ACCOUNT_SIGNED_OUT: 'You are signed out, so nothing changed. Sign in again, then try again.',
   ACCOUNT_REVERIFY: 'Confirm your sign-in again, then try again. Nothing changed.',
   ASSET_NOT_FOUND: 'This workspace has no such site.',
@@ -413,6 +425,10 @@ export function refusalText(answer: Answer): string {
   const reference = isText(body.correlationId) ? ` Support reference: ${body.correlationId}.` : '';
   return `The request was not completed (status ${answer.status}), so nothing is known to have changed. Try again.${reference}`;
 }
+
+/* Whether an answer to verifying says its challenge is used up: every verdict of a read does, and an outage or a lapsed session does not. */
+export const spendsChallenge = (answer: Answer): boolean =>
+  isRecord(answer.body) && typeof answer.body.code === 'string' && answer.body.code.startsWith('SITE_VERIFICATION_');
 
 const OK_FROM = 200;
 const OK_BELOW = 300;

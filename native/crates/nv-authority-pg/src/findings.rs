@@ -126,7 +126,7 @@ pub struct CoverageSummary {
     /// Eligible files too large to read.
     pub oversize: i64,
     pub unreadable: i64,
-    /// The days by severity the repository's own `.nebulaverse/audit.json`
+    /// The days by severity the repository's own audit policy file
     /// set, as the worker published them; none when it set none (the
     /// defaults apply) or the scan was published before they were.
     pub sla: Option<Sla>,

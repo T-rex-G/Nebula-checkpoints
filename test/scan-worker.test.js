@@ -20,6 +20,7 @@ const {
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
+const { POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
 
 const COMMIT = 'a'.repeat(40);
 const sha = n => String(n).padStart(40, '0');
@@ -103,10 +104,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
   assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
   assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
-  /* No .nebulaverse/audit.json: no clock of the repository's own is published, and the defaults apply. */
+  /* No audit policy file: no clock of the repository's own is published, and the defaults apply. */
   assert.equal(Object.hasOwn(published.coverage, 'sla'), false);
   /* The repository's own clock (Kepler): its days by severity, an alias read as the severity it names. */
-  const clocked = broker({ files: { ...FILES, [sha(9)]: { path: '.nebulaverse/audit.json', text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
+  const clocked = broker({ files: { ...FILES, [sha(9)]: { path: POLICY_PATH, text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
   assert.equal(await runOnce({ broker: clocked, worker: 'test-worker' }), 'published');
   assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60 });
   assert.deepEqual(repositorySla({ policy: { source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } } }), { sla: { critical: 1, serious: 365, warning: 90 } });
@@ -243,6 +244,26 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');
   assert.equal(held.coverage.complete, false);
   assert(held.coverage.limits.includes('findings_truncated'));
+  /*
+   * One pass: 5,000 rows of ~2 KB evidence are bounded in well under a heartbeat, where a stringify per row held
+   * back took minutes. The most severe are kept, as many as fit and no fewer.
+   */
+  {
+    const order = ['critical', 'serious', 'warning'];
+    const many = Array.from({ length: 5000 }, (_, n) => ({ ...rows[0], findingId: `f${n}`, severity: order[(n * 7) % 3], evidence: { v: 1, kind: 'traced', note: 'e'.repeat(2048) } }));
+    const started = performance.now();
+    const bounded = boundPublication(many, cover);
+    const elapsed = performance.now() - started;
+    assert(elapsed < 2000, `bounded in ${Math.round(elapsed)} ms`);
+    assert(bounded.findings.length > 0 && bounded.findings.every(row => row.severity === 'critical'), 'the most severe first');
+    assert(bounded.coverage.limits.includes('findings_truncated') && bounded.coverage.complete === false);
+    const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+    const size = found => Buffer.byteLength(JSON.stringify({ engine: { name: ENGINE.name, version: ENGINE.version, ruleset: ENGINE.ruleset }, findings: found, coverage: cover }));
+    const next = [...many].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))[bounded.findings.length];
+    assert(size(bounded.findings) <= PUBLICATION_LIMIT_BYTES && size([...bounded.findings, next]) > PUBLICATION_LIMIT_BYTES, 'as many as fit, measured as published');
+    assert.deepEqual(boundPublication(many.slice(0, 40), cover).findings.length, 40, 'what fits is all kept');
+    assert.equal(boundPublication(many.slice(0, 40), cover).coverage, cover, 'and the coverage is unchanged');
+  }
 
   /* ---- The broker is loopback only, with a real secret ---------------------------------------- */
   assert.throws(() => createBroker({ base: 'http://example.test:7810/', secret: 'x'.repeat(40) }), /loopback/);

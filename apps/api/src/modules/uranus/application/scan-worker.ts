@@ -281,7 +281,7 @@ export interface ScanCoverage {
   readonly ineligible?: Readonly<Record<string, number>>;
   /* How far the trace went: the files it followed, by language, and the files it cut, truncated or failed on. */
   readonly analysis?: AnalysisCounts;
-  /* The SLA clock in effect under the repository's own .nebulaverse/audit.json (Kepler); absent when it has none. */
+  /* The SLA clock in effect under the repository's own audit policy file (Kepler's POLICY_PATH); absent when it has none. */
   readonly sla?: Sla;
 }
 export interface AnalysisCounts {
@@ -382,7 +382,7 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
 }
 
 /*
- * The repository's own SLA clock: the days by severity its .nebulaverse/audit.json set, a value the file got wrong
+ * The repository's own SLA clock: the days by severity its audit policy file set, a value the file got wrong
  * read as the default, as Kepler reads it. Without such a file nothing is published and the defaults apply.
  */
 export function repositorySla(audit: unknown): Pick<ScanCoverage, 'sla'> {
@@ -394,13 +394,21 @@ export function repositorySla(audit: unknown): Pick<ScanCoverage, 'sla'> {
 /* The engine this worker runs, as it declares it at claim and at publication: the broker refuses any other. */
 const DECLARED = Object.freeze({ name: ENGINE.name, version: ENGINE.version, ruleset: ENGINE.ruleset });
 
-/* The publication under the bound: the least severe findings are held back first, and the coverage says so. */
+/*
+ * The publication under the bound: the least severe findings are held back first, and the coverage says so. Each row
+ * is measured once, with the comma that joins it, against what the envelope leaves: one pass, so a large publication
+ * never holds the thread (and the lease's heartbeat) for a stringify per row held back.
+ */
 export function boundPublication(findings: readonly FindingRow[], coverage: ScanCoverage, limit = PUBLICATION_LIMIT_BYTES): { findings: FindingRow[]; coverage: ScanCoverage } {
-  const kept = [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
-  const size = (rows: readonly FindingRow[], cover: ScanCoverage): number =>
-    Buffer.byteLength(JSON.stringify({ engine: DECLARED, findings: rows, coverage: cover }));
-  let held = false;
-  while (kept.length && size(kept, coverage) > limit) { kept.pop(); held = true; }
+  const sorted = [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+  let total = Buffer.byteLength(JSON.stringify({ engine: DECLARED, findings: [], coverage }));
+  const kept: FindingRow[] = [];
+  for (const row of sorted) {
+    total += Buffer.byteLength(JSON.stringify(row)) + (kept.length ? 1 : 0);
+    if (total > limit) break;
+    kept.push(row);
+  }
+  const held = kept.length < sorted.length;
   return { findings: kept, coverage: held ? { ...coverage, complete: false, limits: [...coverage.limits, 'findings_truncated'] } : coverage };
 }
 

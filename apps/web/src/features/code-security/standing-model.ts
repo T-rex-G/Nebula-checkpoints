@@ -234,18 +234,18 @@ export function readStanding(body: unknown): Standing | null {
 /* ---- Each asset's standing ----------------------------------------------------------- */
 
 /*
- * Where an asset stands, from its latest scan: not scanned; a scan still going; one that failed, was cancelled or was
+ * Where an asset stands, from its latest scan: not scanned; a scan queued or running; one that failed, was cancelled or was
  * stopped (fenced); or a result, which is partial when its coverage was not complete, whatever it found, and otherwise
  * zero findings or findings. Incomplete coverage is never read as clean.
  */
-export const ASSET_STATUSES = Object.freeze(['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
+export const ASSET_STATUSES = Object.freeze(['not_scanned', 'queued', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
 export type AssetStatus = (typeof ASSET_STATUSES)[number];
 /*
  * Why what is shown for an asset may not be current: it is no longer selected or listed, a newer scan did not
  * succeed or is still going (what is shown is from an older one), or its result is older than STALE_AFTER_DAYS. The
  * branch's head commit is not stored, so a newer commit is not something this can tell.
  */
-export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_in_progress', 'aged'] as const);
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'aged'] as const);
 export type StaleReason = (typeof STALE_REASONS)[number];
 export const STALE_AFTER_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -265,12 +265,12 @@ export const isCounted = (asset: AssetAssessment): boolean => asset.selected && 
 export const coverageComplete = (coverage: CoverageSummary): boolean =>
   coverage.complete && coverage.read >= coverage.eligible && coverage.unreadable === 0;
 const UNSUCCESSFUL: ReadonlySet<ScanState> = new Set(['failed', 'cancelled', 'fenced']);
-const STILL_GOING: ReadonlySet<ScanState> = new Set(['queued', 'running']);
 
 function statusOfAsset(asset: AssetAssessment): AssetStatus {
   const latest = asset.latestScan;
   if (!latest) return 'not_scanned';
-  if (STILL_GOING.has(latest.state)) return 'in_progress';
+  if (latest.state === 'queued') return 'queued';
+  if (latest.state === 'running') return 'in_progress';
   if (latest.state !== 'succeeded') return latest.state as AssetStatus;
   const result = asset.latestSucceeded;
   if (!result || !coverageComplete(result.coverage)) return 'partial';
@@ -285,7 +285,8 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
     [!asset.selected, 'not_selected'],
     [asset.presence !== LISTED, 'removed'],
     [Boolean(result && latest && UNSUCCESSFUL.has(latest.state)), 'newer_scan_unsuccessful'],
-    [Boolean(result && latest && STILL_GOING.has(latest.state)), 'scan_in_progress'],
+    [Boolean(result && latest?.state === 'queued'), 'scan_queued'],
+    [Boolean(result && latest?.state === 'running'), 'scan_in_progress'],
     [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged']
   ];
   const staleReasons = reasons.filter(([applies]) => applies).map(([, reason]) => reason);
@@ -293,7 +294,7 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
 }
 
 const STATUS_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
-  not_scanned: 'Not scanned', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  not_scanned: 'Not scanned', queued: 'Scan queued', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
   fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'No findings, read in full', findings: 'Findings'
 });
 export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[status];
@@ -302,23 +303,23 @@ export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[st
  * whatever it found (the counts say what), and a look that is never good for less than a full read.
  */
 const COVERAGE_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
-  not_scanned: 'Not scanned', in_progress: 'Scanning', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  not_scanned: 'Not scanned', queued: 'Queued', in_progress: 'Scanning', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
   fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'Read in full', findings: 'Read in full'
 });
 export const assetCoverageWord = (status: AssetStatus): string => COVERAGE_WORDS[status];
 const ASSET_LOOKS: Readonly<Record<AssetStatus, Look>> = Object.freeze({
-  not_scanned: { tone: 'pending', glyph: 'ring' }, in_progress: { tone: 'info', glyph: 'dot' }, failed: { tone: 'critical', glyph: 'cross' },
+  not_scanned: { tone: 'pending', glyph: 'ring' }, queued: { tone: 'info', glyph: 'ring' }, in_progress: { tone: 'info', glyph: 'dot' }, failed: { tone: 'critical', glyph: 'cross' },
   cancelled: { tone: 'neutral', glyph: 'dash' }, fenced: { tone: 'serious', glyph: 'stop' }, partial: { tone: 'serious', glyph: 'alert' },
   zero_findings: { tone: 'good', glyph: 'check' }, findings: { tone: 'good', glyph: 'check' }
 });
 export const assetStatusLook = (status: AssetStatus): Look => ASSET_LOOKS[status];
 const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed by its installation', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
-  scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
+  scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
 /* A counted result is 'from an earlier scan' only when a later scan has not given one; otherwise it is the latest, just not current. */
-const LATER_SCAN_REASONS: ReadonlySet<StaleReason> = new Set(['newer_scan_unsuccessful', 'scan_in_progress']);
+const LATER_SCAN_REASONS: ReadonlySet<StaleReason> = new Set(['newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress']);
 export const staleLine = (reasons: readonly StaleReason[], earlierPrefix: string): string =>
   `${reasons.some(reason => LATER_SCAN_REASONS.has(reason)) ? earlierPrefix : 'Not current'}: ${reasons.map(staleLabel).join('; ')}`;
 
@@ -398,7 +399,7 @@ export function coverageCaveat(assessment: Assessment): string | null {
 /* When no counted repository has a result: what happened instead, so a failed scan never reads as nothing to see. */
 export function noResultText(assessment: Assessment): string {
   const { byStatus } = assessment;
-  const tried = (['in_progress', 'failed', 'cancelled', 'fenced'] as const).filter(status => byStatus[status] > 0)
+  const tried = (['queued', 'in_progress', 'failed', 'cancelled', 'fenced'] as const).filter(status => byStatus[status] > 0)
     .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   if (!tried.length) return 'No repository has been scanned yet, so there is no posture to show. That is not a clean result.';
   return `No scan has finished with a result yet: ${tried.join(', ')}. That is not a clean result.`;

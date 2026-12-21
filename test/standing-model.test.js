@@ -191,6 +191,12 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const statusOf = name => model.assetStanding(standing.assets.find(one => one.fullName === `acme/${name}`), NOW);
   assert.deepEqual(['never', 'running', 'failed', 'cancelled', 'fenced', 'partial', 'clean', 'found', 'gone'].map(name => statusOf(name).status),
     ['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings', 'zero_findings']);
+  const queued = model.assetStanding(asset('queued', { ...done(0), latestScan: record({ state: 'queued', reason: 'queued', startedAt: null, finishedAt: null, findingCount: null }) }), NOW);
+  assert.equal(queued.status, 'queued');
+  assert.equal(model.assetCoverageWord(queued.status), 'Queued', 'a queued scan is said queued, not scanning');
+  assert.equal(model.assetStatusLabel(queued.status), 'Scan queued');
+  assert.deepEqual(queued.staleReasons, ['scan_queued']);
+  assert.match(model.staleLine(queued.staleReasons, 'Counted from an earlier scan'), /^Counted from an earlier scan: a newer scan is queued$/);
   assert.equal(statusOf('partial').status, 'partial', 'no findings over incomplete coverage is partial, not clean');
   assert.equal(model.assetStanding(asset('lied', done(0, { complete: true, read: 19 })), NOW).status, 'partial', 'complete is held to its own numbers');
   assert.equal(model.assetStanding(asset('partly-found', done(3, { complete: false, read: 10 })), NOW).status, 'partial', 'findings over partial coverage: still partial');
@@ -206,8 +212,8 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
     counted: 8, withResult: 3, complete: 2, notCounted: 1, truncated: false,
-    byStatus: { not_scanned: 1, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 },
-    shortByStatus: { not_scanned: 1, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 0, findings: 0 }
+    byStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 },
+    shortByStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 0, findings: 0 }
   });
   assert.match(model.nothingOpenText(assessment), /^No open findings in what was read, but 6 of 8 repositories have no scan that read it in full, so this is not a clean result\.$/);
   assert.ok(!/Nothing is open/.test(model.nothingOpenText(assessment)), 'incomplete coverage is never called clean');

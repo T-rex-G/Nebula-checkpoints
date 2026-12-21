@@ -121,7 +121,7 @@ export function findingCounts(asset: AssessedAsset): FindingCounts {
 
 /*
  * The counts, over the repositories in scope except listed and selected, which are over every repository the
- * assessment names. The eight by status (notScanned .. withFindings) add up to assessed; scanned (has a result),
+ * assessment names. The nine by status (notScanned .. withFindings) add up to assessed; scanned (has a result),
  * complete (that result read the repository in full) and stale cut across them.
  */
 export function assessmentCounts(scope: AssessmentScope): Readonly<Record<string, number>> {
@@ -136,7 +136,7 @@ export function assessmentCounts(scope: AssessmentScope): Readonly<Record<string
     scanned: results.length,
     complete: results.filter(one => one.asset.latestSucceeded && coverageComplete(one.asset.latestSucceeded.coverage)).length,
     stale: scope.assets.filter(one => one.stale).length,
-    notScanned: status('not_scanned'), inProgress: status('in_progress'), failed: status('failed'), cancelled: status('cancelled'),
+    notScanned: status('not_scanned'), queued: status('queued'), inProgress: status('in_progress'), failed: status('failed'), cancelled: status('cancelled'),
     fenced: status('fenced'), partial: status('partial'), zeroFindings: status('zero_findings'), withFindings: status('findings')
   };
 }
@@ -149,7 +149,7 @@ export function scopeParts(counts: Readonly<Record<string, number>>): string[] {
   const read = (key: string): number => counts[key] ?? 0;
   const parts: readonly (readonly [number, string])[] = [
     [read('zeroFindings') + read('withFindings'), 'read in full'], [read('partial'), 'read in part'], [read('failed'), 'last scan failed'],
-    [read('cancelled'), 'last scan cancelled'], [read('fenced'), 'last scan stopped'], [read('inProgress'), 'scanning'], [read('notScanned'), 'never scanned']
+    [read('cancelled'), 'last scan cancelled'], [read('fenced'), 'last scan stopped'], [read('queued'), 'queued'], [read('inProgress'), 'scanning'], [read('notScanned'), 'never scanned']
   ];
   return parts.filter(([count]) => count > 0).map(([count, words]) => `${count} ${words}`);
 }

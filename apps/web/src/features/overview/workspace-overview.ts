@@ -85,7 +85,7 @@ export function coverageCounts(overview: Overview | null, standing: Standing, no
     complete: byStatus.zero_findings + byStatus.findings,
     partial: byStatus.partial,
     unsuccessful: byStatus.failed + byStatus.cancelled + byStatus.fenced,
-    inProgress: byStatus.in_progress,
+    inProgress: byStatus.queued + byStatus.in_progress,
     neverScanned: byStatus.not_scanned,
     stale,
     notCounted: assessment.notCounted
@@ -101,7 +101,7 @@ export const COVERAGE_PARTS = Object.freeze(['complete', 'partial', 'unsuccessfu
 export type CoveragePart = (typeof COVERAGE_PARTS)[number];
 const UNSUCCESSFUL: ReadonlySet<AssetStatus> = new Set(['failed', 'cancelled', 'fenced']);
 export function coveragePart(row: RepositoryRow): CoveragePart {
-  if (row.status === 'in_progress') return 'running';
+  if (row.status === 'queued' || row.status === 'in_progress') return 'running';
   if (row.status === 'not_scanned') return 'never';
   if (UNSUCCESSFUL.has(row.status)) return 'unsuccessful';
   return row.complete ? 'complete' : 'partial';

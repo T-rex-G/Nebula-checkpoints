@@ -176,8 +176,8 @@ function exportsOf(body, workspace = uuid(999)) {
     assert.equal(run.originalUriBaseIds.REPOROOT.uri, `https://github.com/${run.properties.asset}/blob/${run.versionControlProvenance[0].revisionId}/`);
   });
 
-  /* The same counts: by status, the eight add up to what was assessed, in JSON and in the CSV alike. */
-  const statuses = { notScanned: 'not_scanned', inProgress: 'in_progress', failed: 'failed', cancelled: 'cancelled', fenced: 'fenced', partial: 'partial', zeroFindings: 'zero_findings', withFindings: 'findings' };
+  /* The same counts: by status, the nine add up to what was assessed, in JSON and in the CSV alike. */
+  const statuses = { notScanned: 'not_scanned', queued: 'queued', inProgress: 'in_progress', failed: 'failed', cancelled: 'cancelled', fenced: 'fenced', partial: 'partial', zeroFindings: 'zero_findings', withFindings: 'findings' };
   assert.equal(Object.keys(statuses).reduce((sum, name) => sum + json.counts[name], 0), json.counts.assessed, 'the statuses add up to the repositories assessed');
   Object.entries(statuses).forEach(([name, status]) => assert.equal(csv.filter(row => row.status === status).length, json.counts[name], `${name} agrees`));
   assert.equal(json.counts.assessed, json.assets.length);

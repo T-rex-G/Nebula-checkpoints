@@ -28,7 +28,7 @@ export function RepoName({ name }: { readonly name: string }): ReactElement {
 }
 
 const PART_WORDS: Readonly<Record<CoveragePart, string>> = Object.freeze({
-  complete: 'Read in full', partial: 'Read in part', unsuccessful: 'Last scan did not finish', running: 'Scanning', never: 'Never scanned'
+  complete: 'Read in full', partial: 'Read in part', unsuccessful: 'Last scan did not finish', running: 'Queued or scanning', never: 'Never scanned'
 });
 const PART_LOOKS: Readonly<Record<CoveragePart, Look>> = Object.freeze({
   complete: { tone: 'good', glyph: 'check' }, partial: { tone: 'serious', glyph: 'alert' }, unsuccessful: { tone: 'critical', glyph: 'cross' },

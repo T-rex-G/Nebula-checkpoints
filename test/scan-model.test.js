@@ -278,16 +278,29 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(retryText(running()), null, 'a running scan answering is not waiting to retry');
   assert.equal(retryText(running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing' })),
     'The last attempt stopped answering while analysing the code. It will be tried again.');
-  /* The scans answer gives a lapsed scan's time even with no attempt left: it is spent and will end, never waiting. */
-  const spentLapse = running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing', attempts: 3 });
-  assert.equal(retryText(spentLapse),
-    'The last attempt stopped answering while analysing the code, and it was the last of 3.', 'scanSentence, said beside it, says it will end');
-  assert.equal(model.lapseOf(spentLapse), 'spent');
-  assert.equal(model.scanSentence(spentLapse, at => at), 'No attempt is left, so the scan will end with no result.');
-  assert.ok(!/wait/i.test(model.scanSentence(spentLapse, at => at)), 'a spent scan is never said to be waiting');
-  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: 2 })), 'waiting', 'an attempt left: waiting');
+  /*
+   * A lapsed scan that will not be claimed again (no attempt left, or a cancel asked) has no retry time but names the
+   * stage it reached (scans.rs VIEW): it will end, never "scanning" and never "waiting". On attempt 1 nothing else
+   * gives a running scan a failedStage; from attempt 2 a later attempt running after an earlier one stopped keeps it
+   * too, so the two read the same unless the scan's own stage differs: then neither is said.
+   */
+  const ending = running({ failedStage: 'reading', attempts: 1, maxAttempts: 1 });
+  assert.equal(model.lapseOf(ending), 'ending');
+  assert.equal(retryText(ending), 'The last attempt stopped answering while reading files, and it was the last of 1.');
+  assert.equal(model.scanSentence(ending, at => at), 'The scan stopped answering and will not be tried again, so it will end with no result.');
+  assert.equal(retryText(running({ failedStage: 'reading', attempts: 1 })),
+    'The last attempt stopped answering while reading files, and the scan was asked to stop.', 'an attempt left but no time: a cancel was asked');
+  const lastOfThree = { state: 'running', retryAt: null, failedStage: 'reading', attempts: 3, maxAttempts: 3 };
+  assert.equal(model.lapseOf(lastOfThree), 'unsure', 'the findings answer gives no stage: attempt 3 of 3 lapsed, or running after attempt 2 stopped');
+  assert.ok(!/^Scanning/.test(model.scanSentence(lastOfThree, at => at)), 'not said to be scanning');
+  assert.equal(model.scanSentence(lastOfThree, at => at), 'The scan may have stopped answering. If it has, it will not be tried again and will end with no result.');
+  assert.equal(model.lapseOf(running({ failedStage: 'reading', attempts: 3 })), 'unsure', 'its own stage is the one named: still not known');
+  assert.equal(retryText(running({ failedStage: 'reading', attempts: 3 })),
+    'This attempt or an earlier one stopped answering while reading files; the service\'s answer does not say which.');
+  assert.equal(model.lapseOf(running({ failedStage: 'listing', attempts: 3 })), null, 'its own stage moved past the named one: a later attempt running');
+  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: 2 })), 'waiting', 'a time given: waiting');
   assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: null, maxAttempts: null })), 'waiting', 'the time given, attempts not said');
-  assert.equal(model.lapseOf(running()), null, 'no time given: not lapsed, whatever the attempts');
+  assert.equal(model.lapseOf(running()), null, 'no time and no stopped stage: not lapsed, whatever the attempts');
   assert.equal(model.lapseOf(running({ attempts: 3 })), null, 'the last attempt still answering is scanning');
   assert.equal(model.lapseOf(scan({ retryAt: '2026-12-15T09:03:00Z' })), null, 'only a running scan waits');
   const failed = over => scan({ state: 'failed', reason: 'attempts_spent', attempts: 3, failedStage: 'analysing', ...over });
@@ -352,6 +365,13 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 2, failedStage: 'reading', retryAt: '2026-12-15T09:03:00.000Z' })), null);
   assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 1, failedStage: 'reading' })), null);
   assert.equal(earlierAttemptText(spent), null, 'an ended scan says where it stopped instead');
+  /* Attempt 3 of 3 lapsed while reading (its own stage is the stopped one): not "an earlier attempt ... this is attempt 3". */
+  const lapsedLast = scan({ state: 'running', finishedAt: null, attempts: 3, maxAttempts: 3, stage: 'reading', failedStage: 'reading' });
+  assert.equal(earlierAttemptText(lapsedLast), null, 'retryText says it, without claiming which attempt stopped');
+  assert.equal(states(lapsedLast), 'queued:done claimed:done listing:done reading:unknown analysing:next scanning:next publishing:next finished:next',
+    'not "in progress" when it may have stopped');
+  assert.equal(states(scan({ state: 'running', finishedAt: null, attempts: 1, maxAttempts: 1, stage: 'reading', failedStage: 'reading' })).split(' ')[3],
+    'reading:stopped', 'the only attempt lapsed: stopped there');
   assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
   assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
   assert.equal(limitShort('dependency_advisories_incomplete'), 'advisory check incomplete');

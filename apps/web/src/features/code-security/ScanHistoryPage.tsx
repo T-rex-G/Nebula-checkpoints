@@ -44,7 +44,7 @@ export const scanAddress = (scan: Scan): string => `/workspace/security/code?ass
 
 /* A step's state said in words where no time stands for it; a step done shows its time, or nothing when none was kept. */
 const SHOWN_WORDS: Readonly<Partial<Record<TimelineState, string>>> = Object.freeze({
-  current: 'In progress', stopped: 'Stopped here', skipped: 'Not reached', unrecorded: 'Not recorded'
+  current: 'In progress', stopped: 'Stopped here', skipped: 'Not reached', unrecorded: 'Not recorded', unknown: 'In progress or stopped here'
 });
 
 /* A scan's stages in order, each with its time where the store kept one, and the stage it is at or stopped at marked. */
@@ -106,7 +106,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
         </summary>
         <div className="ws-scan-body">
           <p className="ws-text">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
-          {retry ? <Callout tone={lapseOf(scan) === 'spent' ? 'serious' : 'info'}><p className="ws-text">{retry}</p></Callout> : null}
+          {retry ? <Callout tone={lapseOf(scan) === 'ending' ? 'serious' : 'info'}><p className="ws-text">{retry}</p></Callout> : null}
           {earlier ? <p className="ws-text ws-muted">{earlier}</p> : null}
           <StageTimeline scan={scan} />
           <dl className="ws-facts ws-scan-times">

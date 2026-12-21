@@ -284,22 +284,31 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
 /*
- * A running scan whose last attempt stopped answering, which the service says by giving retryAt: waiting to try again
- * while attempts remain, or with none left (the scans answer still gives the time, the findings answer gives none)
- * spent, and it will end with no result -- never "waiting". Null for any other scan, a running one the service did not
- * say has lapsed included.
+ * A running scan whose attempt stopped answering, as the service says it (scans.rs VIEW): with retryAt when it will be
+ * tried again ('waiting'); without one when no attempt is left or a cancel was asked, still naming the stage that
+ * attempt reached as failedStage, and it will end with no result ('ending'). A later attempt running after an earlier
+ * one stopped keeps that failedStage too, so from attempt 2 on the two read alike unless the scan's own stage, where the
+ * answer gives it, differs from it (then it is running): 'unsure', said to be neither scanning nor ending. Null for any
+ * other scan.
  */
-type Lapsed = Pick<Scan, 'state' | 'retryAt'> & { readonly attempts: number | null; readonly maxAttempts: number | null };
-export function lapseOf(scan: Lapsed): 'waiting' | 'spent' | null {
-  if (scan.state !== 'running' || !scan.retryAt) return null;
-  return scan.attempts !== null && scan.maxAttempts !== null && scan.attempts >= scan.maxAttempts ? 'spent' : 'waiting';
+type Lapsed = Pick<Scan, 'state' | 'retryAt' | 'failedStage'> & {
+  readonly attempts: number | null; readonly maxAttempts: number | null; readonly stage?: ScanStage | null;
+};
+export function lapseOf(scan: Lapsed): 'waiting' | 'ending' | 'unsure' | null {
+  if (scan.state !== 'running') return null;
+  if (scan.retryAt) return 'waiting';
+  if (!scan.failedStage || (scan.stage && scan.stage !== scan.failedStage)) return null;
+  return scan.attempts === 1 ? 'ending' : 'unsure';
 }
-const SPENT_SENTENCE = 'No attempt is left, so the scan will end with no result.';
-/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or spent; not scanning. */
+const LAPSE_SENTENCES = Object.freeze({
+  ending: 'The scan stopped answering and will not be tried again, so it will end with no result.',
+  unsure: 'The scan may have stopped answering. If it has, it will not be tried again and will end with no result.'
+});
+/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or ending, or may be; not scanning. */
 export function scanSentence(scan: Lapsed, time: (at: string) => string): string {
   const lapse = lapseOf(scan);
-  if (lapse === 'spent') return SPENT_SENTENCE;
-  return lapse === 'waiting' && scan.retryAt ? `Waiting to try again, from ${time(scan.retryAt)}.` : STATE_SENTENCES[scan.state];
+  if (lapse === 'waiting' && scan.retryAt) return `Waiting to try again, from ${time(scan.retryAt)}.`;
+  return lapse && lapse !== 'waiting' ? LAPSE_SENTENCES[lapse] : STATE_SENTENCES[scan.state];
 }
 
 /*
@@ -364,16 +373,20 @@ export function attemptText(scan: Scan): string | null {
 }
 
 /*
- * A running scan whose last attempt stopped answering: tried again from scan.retryAt while attempts remain, or none is
- * left. scanSentence, said beside it, says when, or that the scan will end with no result, so neither is said twice.
+ * A running scan whose attempt stopped answering (lapseOf): tried again from scan.retryAt, or not, for want of attempts
+ * or because a cancel was asked; or one the answer does not say has. scanSentence, said beside it, says when, or that the
+ * scan will end with no result, so neither is said twice.
  */
 export function retryText(scan: Scan): string | null {
   const lapse = lapseOf(scan);
   if (!lapse) return null;
   const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
-  return lapse === 'spent'
+  if (lapse === 'waiting') return `The last attempt stopped answering${where}. It will be tried again.`;
+  if (lapse === 'unsure') return `This attempt or an earlier one stopped answering${where}; the service's answer does not say which.`;
+  if (scan.maxAttempts === null || scan.attempts === null) return `The last attempt stopped answering${where}.`;
+  return scan.attempts >= scan.maxAttempts
     ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}.`
-    : `The last attempt stopped answering${where}. It will be tried again.`;
+    : `The last attempt stopped answering${where}, and the scan was asked to stop.`;
 }
 
 /* Where a scan that did not succeed stopped; null when it succeeded, is still going, or the stage was not recorded. */
@@ -407,7 +420,7 @@ export function recoveryText(scan: Scan): string | null {
  * that did not succeed stops at the stage its latest attempt reached; the stages after it were not reached, and when
  * that stage was not recorded the rest is said to be unrecorded, never done.
  */
-export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded'] as const);
+export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded', 'unknown'] as const);
 export type TimelineState = (typeof TIMELINE_STATES)[number];
 export interface TimelineStage { readonly stage: ScanStage; readonly state: TimelineState; readonly at: string | null }
 const END = 'finished';
@@ -435,8 +448,9 @@ export function stageTimeline(scan: Scan): readonly TimelineStage[] {
   if (scan.state === 'succeeded') return [...WORK.map(stage => at(stage, 'done')), at(END, 'done')];
   const reached = reachedAt(scan);
   if (isActive(scan.state)) {
-    /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress until the next attempt. */
-    const reachedState: TimelineState = scan.state === 'running' && scan.retryAt ? 'stopped' : 'current';
+    /* Lapsed: the last attempt stopped at its stage; nothing is in progress until a next attempt, if any. Not known: either. */
+    const lapse = lapseOf(scan);
+    const reachedState: TimelineState = lapse === 'unsure' ? 'unknown' : lapse ? 'stopped' : 'current';
     return [...WORK.map((stage, index) => {
       if (index < reached) return at(stage, 'done');
       return at(stage, index === reached ? reachedState : 'next');
@@ -454,7 +468,8 @@ export function stageTimeline(scan: Scan): readonly TimelineStage[] {
 }
 
 const TIMELINE_WORDS: Readonly<Record<TimelineState, string>> = Object.freeze({
-  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded'
+  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded',
+  unknown: 'in progress or stopped here, not known'
 });
 export const timelineWord = (state: TimelineState): string => TIMELINE_WORDS[state];
 const STAGE_TITLES: Readonly<Record<ScanStage, string>> = Object.freeze({
@@ -463,9 +478,9 @@ const STAGE_TITLES: Readonly<Record<ScanStage, string>> = Object.freeze({
 });
 export const stageTitle = (stage: ScanStage): string => STAGE_TITLES[stage];
 
-/* An earlier attempt of a scan still going stopped somewhere: said once a later attempt runs, and not while it waits to retry (retryText says that). */
+/* An earlier attempt of a scan still going stopped somewhere: said once a later attempt runs, and not for a lapsed one (retryText says that). */
 export function earlierAttemptText(scan: Scan): string | null {
-  if (!isActive(scan.state) || scan.retryAt || !scan.failedStage || (scan.attempts ?? 0) < 2) return null;
+  if (!isActive(scan.state) || lapseOf(scan) || !scan.failedStage || (scan.attempts ?? 0) < 2) return null;
   return `An earlier attempt stopped while ${stageLabel(scan.failedStage)}; this is attempt ${scan.attempts}${scan.maxAttempts ? ` of ${scan.maxAttempts}` : ''}.`;
 }
 

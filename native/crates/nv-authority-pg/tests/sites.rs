@@ -15,7 +15,7 @@ use nv_authority::site::{
 };
 use nv_authority_pg::Limits;
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
-use nv_authority_pg::sites::{Issued, Observed, SiteView, Ticket};
+use nv_authority_pg::sites::{Issued, Observed, OpenChallenge, SiteView, Ticket};
 use sqlx::Connection;
 
 mod common;
@@ -753,6 +753,152 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
             "{expected} is audited: {reasons:?}"
         );
     }
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// The rows of the audit, all stages.
+async fn audit_rows(owner: &mut sqlx::PgConnection) -> Result<i64, Failure> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM nv_asset_audit")
+        .fetch_one(&mut *owner)
+        .await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
+    const HOST: &str = "www.example.com";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let b = account(&mut owner).await?;
+    let site = store
+        .register_site(
+            &a.principal,
+            &a.workspace,
+            SiteKind::Host,
+            HOST,
+            Policy::Customer,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let asset = site.asset_id.as_str();
+    let open = |principal: &str, workspace: &str, asset: &str| {
+        let (principal, workspace, asset) =
+            (principal.to_owned(), workspace.to_owned(), asset.to_owned());
+        let store = store.clone();
+        async move { store.open_challenge(&principal, &workspace, &asset).await }
+    };
+
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Ok(None),
+        "none issued"
+    );
+    let file = issue(&store, &a, asset, 'F', Method::HttpsWellKnown)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let before = audit_rows(&mut owner).await?;
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Ok(Some(OpenChallenge {
+            challenge_id: file.challenge_id.clone(),
+            method: Method::HttpsWellKnown,
+            target: HOST.to_owned(),
+        }))
+    );
+    assert_eq!(
+        audit_rows(&mut owner).await?,
+        before,
+        "reading it audits nothing"
+    );
+
+    // A new challenge supersedes the open one: only the newest is named.
+    let record = issue(&store, &a, asset, 'G', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_ne!(record.challenge_id, file.challenge_id);
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Ok(Some(OpenChallenge {
+            challenge_id: record.challenge_id.clone(),
+            method: Method::DnsTxt,
+            target: HOST.to_owned(),
+        }))
+    );
+
+    // Read back once, whatever it showed, it is consumed: none is open.
+    let verdict = store
+        .verify_site(
+            &record.challenge_id,
+            &Evidence {
+                method: Method::DnsTxt,
+                location: format!("_nebulavisory-challenge.{HOST}"),
+                answer: Answer::Absent,
+            },
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(verdict.is_ok_and(|verdict| verdict != Verdict::Verified));
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Ok(None),
+        "consumed"
+    );
+
+    // Another workspace's owner, or a non-member, learns nothing of it.
+    issue(&store, &a, asset, 'H', Method::DnsTxt)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        open(&b.principal, &b.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Err(Refused::Unknown)
+    );
+    assert_eq!(
+        open(&b.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Err(Refused::NotOwner)
+    );
+    assert_eq!(
+        open(&a.principal, &a.workspace, NEVER_ISSUED)
+            .await
+            .map_err(fail)?,
+        Err(Refused::Unknown),
+        "no such site"
+    );
+
+    // A removed site has no open challenge to name.
+    assert!(
+        store
+            .remove_site(&a.principal, &a.workspace, asset, CORRELATION)
+            .await
+            .map_err(fail)?
+            .is_ok()
+    );
+    assert_eq!(
+        open(&a.principal, &a.workspace, asset)
+            .await
+            .map_err(fail)?,
+        Err(Refused::Unknown)
+    );
 
     owner.close().await?;
     scratch.drop().await

@@ -600,6 +600,7 @@ Exact against this branch. Secret values go into the deployment's secret store a
    - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
 4. **Database** (one PostgreSQL 16 or 17, the server's):
    - Apply migrations 038 to 045 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
+     - Then, as the owner, run the statements `node scripts/db-role-grants.js statements <runtime role> <owner role> <database>` writes out, and `DATABASE_URL=<the server's> node scripts/db-role-grants.js check`. The schema's default privileges give the runtime role rows on every table a migration creates; only those statements take the native tables back from it, so "the runtime role gets nothing" below holds once they have run.
      - 040 adds two triggers on the identity tables. They take an advisory lock and change no grant, so the server's existing roles need nothing new.
      - 041 (NX-6) adds a finding's evidence and a released file's line count. Both are checked columns on tables the writer already holds.
      - 042 (NX-6) adds the finding-decisions table, under row security. The writer needs it, as below. The runtime role gets nothing.

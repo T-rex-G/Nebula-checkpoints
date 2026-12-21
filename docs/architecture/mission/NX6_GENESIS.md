@@ -917,12 +917,23 @@ session was not given access to them.
   the asset store rolled back the audit row of every refusal it recorded.
 - **Isolation.** On PostgreSQL 16 and 17 and over HTTP: another tenant, a lapsed session and a replayed delivery change
   nothing; row security holds on every table that has it; the worker reaches nothing but its broker.
+- **Final review.** An independent review of the whole candidate, in six lenses (security, data, worker, truth,
+  accessibility, the record), each finding put to a skeptic, raised 35 findings: 5 were refuted and 30 fixed, each with
+  a test that fails without its fix, and a check of those fixes found 4 more, also fixed. Among them: a busy plane failed
+  a scan instead of letting the attempt lapse and retry; a lookup cut by the plane's request timeout stayed charged and
+  never answered; the test-only lookup base accepted a host after `user@`; a refused admission lost its audit row; the
+  findings answer mixed snapshots; a lapsed scan with no attempt left read as scanning, and a healthy retry as stalled
+  (the plane now says when a lease lapsed); unasked packages under a given consent read as "no consent"; due dates
+  disappeared for repositories on the default days (each result now names the days it applied and whose); several
+  controls dropped keyboard focus. The runbook now says to re-run the runtime role's grant statements after migrating:
+  the schema's default privileges give that role rows on every new table until they run.
 - **Final gate.** <FINAL_GATE>
 
 ### 13.11 Owner decisions
 1. Remove the Render API key from the session environment's network secrets; the rotation it served is done (13.3).
-2. Approve applying migrations 043, 044 and 045 to the development database (the writer also gains `DELETE` on the
-   lookup cache, `NX0_RECONCILIATION.md`) and deploying this head to the development service.
+2. Approve applying migrations 043, 044 and 045 to the development database, with the plane stopped, then re-running the
+   runtime role's grant statements and the writer's grants (the writer also gains `DELETE` on the lookup cache;
+   `NX0_RECONCILIATION.md`), and deploying this head to the development service.
 3. Decide whether a hosted deployment may look dependencies up (`NV_DEPENDENCY_LOOKUPS=1`): it sends package names, with
    each owner's consent, to the hosts ADR-114 names.
 4. Approve or decline Uranus 3.0.1 (`URANUS_3.0.1_CANDIDATE.md`).

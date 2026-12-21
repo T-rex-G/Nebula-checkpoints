@@ -2100,7 +2100,7 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `native/crates/nv-authority-pg/tests/scan_races.rs` (`a_component_inventory_names_only_released_files`) | On PostgreSQL: a path not yet released, or outside the tree, is refused; more kept than listed is refused; another lease publishes nothing; the inventory is kept in order with listed and kept; an attempt publishes one; each refusal is audited and keeps nothing; a stopping judge ends the scan |
 | `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP: only the worker posts an inventory; a malformed one is 400; an unreleased path is 422; one is kept, a second refused; a finished scan's lease publishes none |
 | `test/scan-worker.test.js` | The worker sends the engine's components before its findings, only for released files and within 044's grammar, bounded by count and bytes; a refused inventory is logged and the findings still land; a stopped scan publishes nothing |
-| `test/role-grants.test.js`, `test/migrations.test.js` | The runtime role holds nothing on 044's tables; 044 is the latest migration |
+| `test/role-grants.test.js`, `test/migrations.test.js` | The runtime role's grant statements revoke everything on 044's tables; the migrations are listed in order (045 is the latest) |
 
 **Held by tests (§2, §6, the owner's side):**
 

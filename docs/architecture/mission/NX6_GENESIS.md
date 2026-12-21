@@ -927,7 +927,15 @@ session was not given access to them.
   disappeared for repositories on the default days (each result now names the days it applied and whose); several
   controls dropped keyboard focus. The runbook now says to re-run the runtime role's grant statements after migrating:
   the schema's default privileges give that role rows on every new table until they run.
-- **Final gate.** <FINAL_GATE>
+- **Final gate.** Every step of the CI jobs, run locally at `eab3562c` (the vertical slice again at `8075dcea`, which
+  only updates the slice's posture check), all passing: documentation, inventory, the web build's determinism, syntax,
+  lint and types; 451 unit programs on PostgreSQL 17; migrations, database resilience, multi-instance, exposure store,
+  audit history, governance and composition on PostgreSQL; the production audit, the secret check, the staging gate and
+  the release package; the compiled server; native fmt and clippy, 186 native tests on PostgreSQL 17 and the 107 of the
+  asset store and the plane on PostgreSQL 16, cargo-deny, the dependency policy, the release builds and the differential
+  harnesses; the vertical slice; 2,070 browser tests (1,979 passed, 91 skipped, none failed); the restore
+  integration (on PostgreSQL 16, the local `pg_dump`'s version) and the real-browser journey in Chromium. WebKit runs in
+  CI only.
 
 ### 13.11 Owner decisions
 1. Remove the Render API key from the session environment's network secrets; the rotation it served is done (13.3).

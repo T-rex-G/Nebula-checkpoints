@@ -486,7 +486,7 @@ export function earlierAttemptText(scan: Scan): string | null {
 
 /* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going. */
 export function queuedFor(scan: Scan): string | null {
-  return elapsedText(scan.requestedAt, scan.startedAt);
+  return elapsedText(scan.requestedAt, scan.startedAt ?? (scan.state === 'queued' ? scan.observedAt : null));
 }
 export function ranFor(scan: Scan): string | null {
   return scan.startedAt ? elapsedText(scan.startedAt, scan.finishedAt ?? scan.observedAt) : null;

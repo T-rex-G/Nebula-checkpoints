@@ -110,8 +110,11 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           {earlier ? <p className="ws-text ws-muted">{earlier}</p> : null}
           <StageTimeline scan={scan} />
           <dl className="ws-facts ws-scan-times">
-            <div className="ws-fact"><dt className="ws-fact-label">Queued for</dt><dd className="ws-fact-value">{waited ?? (scan.startedAt ? 'Not recorded' : 'It never started')}</dd></div>
-            <div className="ws-fact"><dt className="ws-fact-label">{scan.finishedAt ? 'Ran for' : 'Running for'}</dt><dd className="ws-fact-value">{ran ?? 'It never ran'}</dd></div>
+            <div className="ws-fact"><dt className="ws-fact-label">Queued for</dt><dd className="ws-fact-value">{waited ?? (scan.startedAt || active ? 'Not recorded' : 'It never started')}</dd></div>
+            {/* A scan still queued has not run yet, which its stages say; "never" is only for one that ended so. */}
+            {scan.state === 'queued' ? null : (
+              <div className="ws-fact"><dt className="ws-fact-label">{scan.finishedAt ? 'Ran for' : 'Running for'}</dt><dd className="ws-fact-value">{ran ?? (scan.startedAt ? 'Not recorded' : 'It never ran')}</dd></div>
+            )}
             {scan.lastProgressAt && active ? <div className="ws-fact"><dt className="ws-fact-label">Last progress</dt><dd className="ws-fact-value"><When at={scan.lastProgressAt} /></dd></div> : null}
           </dl>
           {recovery ? <p className="ws-text ws-recovery"><b>What to do: </b>{recovery}</p> : null}

@@ -316,7 +316,9 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(queuedFor(scan()), '5 s');
   assert.equal(ranFor(scan()), '55 s', 'from the start to the finish');
   assert.equal(ranFor(running({ observedAt: '2026-12-15T09:02:05.000Z' })), '2 min', 'a scan still going, to the service\'s clock');
-  assert.equal(queuedFor(scan({ state: 'queued', startedAt: null })), null);
+  assert.equal(queuedFor(scan({ state: 'queued', startedAt: null })), '2 min', 'a scan still queued: waiting so far, to the service\'s clock');
+  assert.equal(queuedFor(scan({ state: 'queued', startedAt: null, observedAt: null })), null, 'no clock given: not said');
+  assert.equal(queuedFor(scan({ state: 'cancelled', startedAt: null })), null, 'an ended scan that never started did not wait to start');
   for (const stage of SCAN_STAGES) assert.ok(stageLabel(stage), `${stage} has words`);
 
   /* Read only as the service writes it: an unknown stage, counts out of order or an attempt that is not a count refuse the scan. */

@@ -317,6 +317,10 @@ const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
+/* A counted result is 'from an earlier scan' only when a later scan has not given one; otherwise it is the latest, just not current. */
+const LATER_SCAN_REASONS: ReadonlySet<StaleReason> = new Set(['newer_scan_unsuccessful', 'scan_in_progress']);
+export const staleLine = (reasons: readonly StaleReason[], earlierPrefix: string): string =>
+  `${reasons.some(reason => LATER_SCAN_REASONS.has(reason)) ? earlierPrefix : 'Not current'}: ${reasons.map(staleLabel).join('; ')}`;
 
 /* The workspace's assets counted now, by status, and the rest reported but not counted. */
 export interface Assessment {

@@ -25,7 +25,7 @@ import {
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLabel } from './standing-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLine } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
@@ -251,7 +251,7 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
     <span className="ws-cell-stack">
       <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
       {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} />{row.latest.attempts > 1 ? ` · attempt ${row.latest.attempts} of ${row.latest.maxAttempts}` : ''}</span> : null}
-      {row.stale.length ? <span className="ws-row-meta ws-stale">Result from an earlier scan: {row.stale.map(staleLabel).join('; ')}</span> : null}
+      {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Result from an earlier scan')}</span> : null}
     </span>
   );
   /* The name starts with the words shown, so a person who speaks to the page can say what they see. */

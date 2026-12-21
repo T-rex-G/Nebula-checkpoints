@@ -273,6 +273,11 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   /* An asset's state for a coverage list: a full read is said as such, never good for less. */
   for (const status of model.ASSET_STATUSES) assert.ok(model.assetCoverageWord(status) && model.assetStatusLook(status).tone);
   assert.ok(model.ASSET_STATUSES.filter(status => model.assetStatusLook(status).tone === 'good').every(status => status === 'findings' || status === 'zero_findings'));
+  /* 'From an earlier scan' only when a later scan has not given a result; a result that is only old is the latest, not current. */
+  assert.match(model.staleLine(['aged'], 'Counted from an earlier scan'), /^Not current: its result is more than \d+ days old$/);
+  assert.match(model.staleLine(['not_selected', 'aged'], 'Counted from an earlier scan'), /^Not current: /);
+  assert.match(model.staleLine(['scan_in_progress', 'aged'], 'Counted from an earlier scan'), /^Counted from an earlier scan: a newer scan/);
+  assert.match(model.staleLine(['newer_scan_unsuccessful'], 'Result from an earlier scan'), /^Result from an earlier scan: /);
 }
 
 console.log('standing model tests passed');

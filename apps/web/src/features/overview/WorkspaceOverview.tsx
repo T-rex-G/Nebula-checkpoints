@@ -19,7 +19,7 @@ import type { Overview } from '../assets/assets-model.ts';
 import { Failed, Meter, Reading, Stat, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, meterOf, severityLabel, shortCommit } from '../code-security/scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, readCurrentStanding, staleLabel } from '../code-security/standing-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, readCurrentStanding, staleLine } from '../code-security/standing-model.ts';
 import type { Standing } from '../code-security/standing-model.ts';
 import type { ScanState } from '../code-security/scan-model.ts';
 import { Posture, SeverityMark } from '../code-security/FindingsPage.tsx';
@@ -133,7 +133,7 @@ function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow
               <th scope="row"><RepoName name={row.fullName} /></th>
               <td><span className="ws-cell-stack"><StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
                 {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} /></span> : null}
-                {row.stale.length ? <span className="ws-row-meta ws-stale">Counted from an earlier scan: {row.stale.map(staleLabel).join('; ')}</span> : null}</span></td>
+                {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Counted from an earlier scan')}</span> : null}</span></td>
               <Counts row={row} />
             </tr>
           ))}
@@ -145,7 +145,7 @@ function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow
             <p className="ws-row-title"><RepoName name={row.fullName} /></p>
             <p className="ws-row-meta"><StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
               {row.latest ? <> · <When at={row.latest.requestedAt} /></> : null}</p>
-            {row.stale.length ? <p className="ws-row-meta ws-stale">Counted from an earlier scan: {row.stale.map(staleLabel).join('; ')}</p> : null}
+            {row.stale.length ? <p className="ws-row-meta ws-stale">{staleLine(row.stale, 'Counted from an earlier scan')}</p> : null}
             {row.open ? (
               <p className="ws-mini-counts">
                 <b>{row.openTotal} open</b>

@@ -126,7 +126,7 @@ async function main() {
     assert.deepEqual(await column(`SELECT migration_id FROM nv_schema_migrations WHERE migration_id LIKE '034%'`), [], 'and is not recorded as applied');
 
     /* 3. The migration itself. */
-    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, ['034_identity_directory', '035_owner_only_decisions', '036_account_workspaces', '037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation', '041_scan_evidence', '042_finding_decisions', '043_scan_progress', '044_dependency_intelligence', '045_audit_finding', '046_lookup_attempts', '047_finding_advisory_binding']);
+    assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, ['034_identity_directory', '035_owner_only_decisions', '036_account_workspaces', '037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation', '041_scan_evidence', '042_finding_decisions', '043_scan_progress', '044_dependency_intelligence', '045_audit_finding', '046_lookup_attempts', '047_finding_advisory_binding', '048_site_assets', '049_scan_claim_order']);
     assert.deepEqual((await runMigrations(setup, { directory: DIRECTORY, ...quiet })).applied, [], 'applied once');
     setup.release();
     migrating = null;

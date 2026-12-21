@@ -10,7 +10,7 @@
 const assert = require('node:assert/strict');
 const {
   MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
-  activityPath, withOlder, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
+  activityPath, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -184,6 +184,14 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.equal(stageNote(event({ stage: 'scan', reason: 'lease_lapsed', scanStage: 'pondering' })), null, 'a stage with no words here is not said');
   assert.equal(reasonLabel('attempts_spent'), 'no attempts left');
   assert.equal(reasonLabel('provider_unavailable'), 'GitHub could not be asked');
+}
+
+/* An older page joins only the list it was asked under: another filter or a newer read of the same drops it. */
+{
+  const asked = { path: '/v1/activity?decision=deny', generation: 3 };
+  assert.equal(olderStillApplies(asked, { ...asked }), true);
+  assert.equal(olderStillApplies(asked, { ...asked, generation: 4 }), false, 'a newer read replaced the list');
+  assert.equal(olderStillApplies(asked, { ...asked, path: '/v1/activity' }), false, 'the filter changed');
 }
 
 console.log('activity model tests passed');

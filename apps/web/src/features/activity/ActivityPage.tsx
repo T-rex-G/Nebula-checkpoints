@@ -20,9 +20,9 @@ import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import type { Look } from '../assets/assets-model.ts';
 import {
   ACTIVITY_STAGES, NO_FACETS, actorLabel, activityPath, arrivals, arrivalsText, byDay, dayHeading, decisionCounts, decisionLabel, decisionLook, eventLink,
-  facetCounts, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, withKeys, withOlder
+  facetCounts, localDay, meaningOf, narrowed, readActivity, reasonLabel, shownText, stageLabel, stageNote, withKeys, olderStillApplies, withOlder
 } from './activity-model.ts';
-import type { Activity, ActivityQuery, Decision, Facets, KeyedEvent } from './activity-model.ts';
+import type { Activity, ActivityQuery, Decision, Facets, KeyedEvent, ShownRead } from './activity-model.ts';
 
 const UNREADABLE = 'The activity could not be read, so none is shown.';
 
@@ -62,12 +62,14 @@ function useActivity(deps: PageDeps, filter: ActivityQuery): Reads {
   const [fresh, setFresh] = useState<ReadonlySet<string> | null>(null);
   const [attempt, setAttempt] = useState(0);
   const held = useRef<{ readonly path: string; readonly keys: ReadonlySet<string> } | null>(null);
+  const shown = useRef<ShownRead>({ path: '', generation: 0 });
   const path = activityPath(filter);
   useEffect(() => {
     let live = true;
     const read = async (): Promise<void> => {
       const answer = await send('GET', path);
       if (!live) return;
+      shown.current = { path, generation: shown.current.generation + 1 };
       const next = loaded(answer, readActivity, UNREADABLE);
       const again = held.current?.path === path;
       setAgainFailed(next.kind === 'failed' && again ? next.said : null);
@@ -85,16 +87,18 @@ function useActivity(deps: PageDeps, filter: ActivityQuery): Reads {
   }, [send, attempt, path]);
   const cursor = activity.kind === 'ready' ? activity.value.nextCursor : null;
   const loadOlder = useCallback(() => {
-    if (!cursor || loadingOlder) return;
+    const asked = shown.current;
+    if (!cursor || loadingOlder || asked.path !== path) return;
     setLoadingOlder(true);
     void (async () => {
       const older = loaded(await send('GET', activityPath({ ...filter, before: cursor })), readActivity, UNREADABLE);
       setLoadingOlder(false);
+      if (!olderStillApplies(asked, shown.current)) return;
       if (older.kind !== 'ready') { setOlderFailed(older.kind === 'failed' ? older.said : null); return; }
       setOlderFailed(null);
       setActivity(now => (now.kind === 'ready' ? { kind: 'ready', value: withOlder(now.value, older.value) } : now));
     })();
-  }, [cursor, loadingOlder, send, filter]);
+  }, [cursor, loadingOlder, send, filter, path]);
   return {
     activity, againFailed, olderFailed, loadingOlder, loadOlder, readAt, fresh,
     reload: useCallback(() => setAttempt(n => n + 1), []),

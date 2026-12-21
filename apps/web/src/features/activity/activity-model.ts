@@ -110,6 +110,11 @@ export function activityPath(query: ActivityQuery = {}): string {
 }
 
 /* An older page below what is shown: each event once, by its id, and the older page's word on what remains. */
+/* The list an older page was asked for: the filter's path and which read of it is shown. */
+export interface ShownRead { readonly path: string; readonly generation: number }
+/* An older page continues only the list it was asked under: another filter or a newer read drops it. */
+export const olderStillApplies = (asked: ShownRead, now: ShownRead): boolean => asked.path === now.path && asked.generation === now.generation;
+
 export function withOlder(shown: Activity, older: Activity): Activity {
   const held = new Set(shown.events.map(event => event.eventId));
   const added = older.events.filter(event => !held.has(event.eventId));

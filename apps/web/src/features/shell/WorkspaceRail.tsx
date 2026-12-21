@@ -102,6 +102,9 @@ export interface RailProps {
   readonly navRef: RefObject<HTMLElement | null>;
 }
 
+/* One name for the narrowing switch; whether it is on is its pressed state, so the two never say opposite things. */
+const NARROW_LABEL = 'Narrow the sidebar to its marks';
+
 export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, onClose, onGo, foot, navRef }: RailProps): ReactElement {
   const [folded, setFolded] = useState<ReadonlySet<NavGroup>>(() => new Set());
   const [closedOpen, setClosedOpen] = useState(false);
@@ -135,8 +138,10 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
     if (dragCloses(event.clientX - from.x, event.timeStamp - from.t, width)) onClose();
   };
 
+  /* Narrowed to its marks (a drawer never is), a group's heading is a rule: nothing to press, so nothing in the tab order. */
+  const marksOnly = collapsed && !drawer;
   const sections = view.sections.map((section, at) => {
-    const foldable = at > 0;
+    const foldable = at > 0 && !marksOnly;
     const isFolded = foldable && folded.has(section.group) && !section.entries.some(one => one.page.path === current);
     const headIndex = index;
     index += 1;
@@ -177,8 +182,8 @@ export function WorkspaceRail({ view, current, collapsed, onCollapse, drawer, on
             <span className="ws-rail-sub">Security workspace</span>
           </span>
         </a>
-        <button type="button" className="ws-rail-collapse" onClick={onCollapse} aria-pressed={collapsed} aria-label={collapsed ? 'Widen the sidebar' : 'Narrow the sidebar to its marks'}
-          title={collapsed ? 'Widen the sidebar' : 'Narrow the sidebar'}>
+        <button type="button" className="ws-rail-collapse" onClick={onCollapse} aria-pressed={collapsed} aria-label={NARROW_LABEL}
+          title={NARROW_LABEL}>
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13.5 7l-5 5 5 5M19 7l-5 5 5 5" /></svg>
         </button>
         <button type="button" className="ws-rail-close" onClick={onClose} aria-label="Close navigation">

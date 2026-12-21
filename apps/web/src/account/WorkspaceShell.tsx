@@ -389,7 +389,7 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
           <span className="ws-crumb">{!target || target.group === 'workspace' ? kind : GROUP_LABELS[target.group]}</span>
           {target ? <><span className="ws-crumb-sep" aria-hidden="true">/</span><span className="ws-crumb ws-crumb-here">{target.label}</span></> : null}
         </p>
-        <button type="button" className="ws-search" onClick={() => setPalette(true)} aria-keyshortcuts="Control+K Meta+K" aria-label="Search the workspace">
+        <button type="button" className="ws-search" onClick={() => setPalette(true)} aria-keyshortcuts="Control+K Meta+K" aria-label="Search or jump to: pages and actions">
           <svg className="ws-search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4.2a6.8 6.8 0 1 0 0 13.6 6.8 6.8 0 0 0 0-13.6zM15.9 15.9l4.4 4.4" /></svg>
           <span className="ws-search-text" aria-hidden="true">Search or jump to…</span>
           <kbd className="ws-kbd ws-search-key" aria-hidden="true">Ctrl K</kbd>
@@ -411,7 +411,9 @@ function Shell({ state, deps }: { readonly state: SignedIn; readonly deps: Works
             preferences={preferences} change={change} forget={forget} />
         </div>
       </main>
-      <CommandPalette open={palette} items={items} onClose={() => setPalette(false)} />
+      {/* What held focus may be gone when the palette closes (Ctrl+K pressed in the drawer): the menu's button, or the page's heading, takes it. */}
+      <CommandPalette open={palette} items={items} onClose={() => setPalette(false)}
+        fallback={() => (menuButton.current?.checkVisibility() ? menuButton.current : heading.current)} />
     </div>
   );
 }

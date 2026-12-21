@@ -164,7 +164,17 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   /* The page's heading is focused by the page so a screen reader says it, not by a key: it alone is let off the ring. */
   const unringed = topRules.filter(rule => NO_OUTLINE.test((rule.decl.outline || '').trim())).flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
   assert.deepEqual(unringed, [HEADING_FOCUS],'the page\'s heading draws a ring, or something else that takes focus is let off it');
-  const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]'];
+  /* A ring drawn is the focus ring's colour, wherever focus lands: never an edge's, which is not the ring the keyboard learns. */
+  const offColour = topRules.filter(rule => rule.decl.outline && !NO_OUTLINE.test(rule.decl.outline.trim()) && !/var\(--focus-ring\)/.test(rule.decl.outline))
+    .flatMap(rule => rule.selectors.map(tidy)).filter(selector => selector.includes(':focus'));
+  assert.deepEqual(offColour, [], 'a focus ring is drawn in another colour than the focus ring');
+  /* A rail list clips what slides, so it leaves room for the ring around an entry: the ring's width and its offset. */
+  const px = value => parseFloat(/(-?[\d.]+)px/.exec(value || '')?.[1] ?? 'NaN');
+  const reach = px(ring.decl.outline) + px(topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-item:focus-visible'))?.decl['outline-offset']);
+  const clips = topRules.find(rule => rule.selectors.map(tidy).includes('.ws-rail-fold>.ws-rail-list'));
+  assert.equal(clips.decl.overflow, 'hidden');
+  assert.ok(px(clips.decl.padding) >= reach && px(clips.decl.margin) === -px(clips.decl.padding), `the rail's ring (${reach}px out) is cut off by the list that clips it`);
+  const SELECTED = ['.ws-finding-row[aria-pressed="true"]', '.ws-row-button[aria-current="true"]', '.ws-account-item[aria-current="page"]'];
   SELECTED.forEach(selector => {
     const own = topRules.filter(rule => rule.selectors.map(tidy).includes(selector));
     assert.ok(own.some(rule => /var\(--border-control\)/.test(rule.decl['box-shadow'] || '')), `${selector} is not ringed in the control edge`);
@@ -175,7 +185,17 @@ check('the keyboard\'s ring reaches the whole workspace, and a selected or curre
   assert.ok(pill.some(rule => (rule.decl.background || '').trim() === 'var(--ink)' && /var\(--ink-contrast\)/.test(rule.decl.color || '')), 'the page in view is not an ink pill in the rail');
   /* And a high-contrast theme draws it in its own highlight, since it paints no ground. */
   const forced = rules(WORKSPACE).filter(rule => rule.within.some(at => /forced-colors:\s*active/.test(at)));
-  assert.ok(forced.some(rule => rule.selectors.map(tidy).includes('.ws-rail-item[aria-current="page"]') && /Highlight/.test(rule.decl.outline || '')), 'the page in view is lost in a high-contrast theme');
+  ['.ws-rail-item[aria-current="page"]', '.ws-account-item[aria-current="page"]'].forEach(selector => {
+    assert.ok(forced.some(rule => rule.selectors.map(tidy).includes(selector) && /Highlight/.test(rule.decl.outline || '')), `${selector}: the page in view is lost in a high-contrast theme`);
+  });
+});
+
+check('a finger reaches every control that stands alone: 44px each way', () => {
+  const coarse = rules(WORKSPACE).filter(rule => rule.within.some(at => squash(at) === 'media(pointer:coarse)') && /^44px$/.test(rule.decl['min-height'] || ''));
+  const held = coarse.flatMap(rule => rule.selectors.map(tidy));
+  ['.ws-copy-chip', '.ws-copy-button', '.ws-ids summary', ':is(.ws-neural-relations,.ws-neural-path) .ws-link-button'].forEach(selector => {
+    assert.ok(held.includes(selector), `${selector} is smaller than a finger on a touch screen`);
+  });
 });
 
 /* A tone map entry. Example: ".ws [data-tone="critical"]" reads "critical"; ".ws-chip[data-tone="pending"]" is not one. */

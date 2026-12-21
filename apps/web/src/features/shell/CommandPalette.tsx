@@ -19,8 +19,10 @@ export interface PaletteItem extends PaletteEntry {
   run(): void;
 }
 
-export function CommandPalette({ open, items, onClose }: {
+export function CommandPalette({ open, items, onClose, fallback }: {
   readonly open: boolean; readonly items: readonly PaletteItem[]; readonly onClose: () => void;
+  /* Where focus goes back to when what held it is no longer shown. */
+  readonly fallback?: () => HTMLElement | null;
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -41,7 +43,8 @@ export function CommandPalette({ open, items, onClose }: {
       input.current?.focus();
     } else if (!open && node.open) {
       node.close();
-      if (from.current instanceof HTMLElement && from.current.isConnected) from.current.focus();
+      const held = from.current instanceof HTMLElement && from.current !== document.body && from.current.checkVisibility() ? from.current : null;
+      (held ?? fallback?.())?.focus();
     }
   }, [open]);
 

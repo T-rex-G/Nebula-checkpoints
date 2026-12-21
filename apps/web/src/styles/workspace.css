@@ -79,6 +79,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-account-item{appearance:none;display:flex;align-items:center;gap:var(--space-3);width:100%;min-height:38px;padding:0 var(--space-2);border:0;border-radius:var(--radius-md);
   background:transparent;color:var(--text-primary);font:inherit;font-size:var(--font-size-sm);text-decoration:none;cursor:pointer;text-align:left}
 .ws-account-item:hover,.ws-account-item[aria-current="page"]{background:var(--surface-hover)}
+/* The page in view is ringed in the control edge, not told by a faint ground alone. */
+.ws-account-item[aria-current="page"]{box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-account-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--text-secondary)}
 .ws-account-end{padding-top:var(--space-1);border-top:1px solid var(--border-subtle)}
 
@@ -124,7 +126,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* A fold is as tall as what it holds, or none of it: its list slides from under its heading. */
 .ws-rail-fold{display:grid;grid-template-rows:1fr}
 .ws-rail-fold[data-open="false"]{grid-template-rows:0fr}
-.ws-rail-fold>.ws-rail-list{min-height:0;overflow:hidden}
+/* The list clips what slides, so it has room for the keyboard's ring around an entry: 2px drawn 3px off it. */
+.ws-rail-fold>.ws-rail-list{min-height:0;overflow:hidden;padding:5px;margin:-5px}
 /* Folded, what it holds is out of sight, out of the tab order and out of the accessibility tree alike. */
 .ws-rail-fold[data-open="false"]>.ws-rail-list{visibility:hidden}
 .ws-rail-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
@@ -625,9 +628,9 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-confidence{max-width:52rem}
 .ws-trace-place{font-size:var(--font-size-xs)}
 .ws-trace-note{flex-basis:100%;color:var(--text-secondary);font-size:var(--font-size-xs)}
-.ws-copy{appearance:none;min-height:28px;padding:0 var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-sm);background:transparent;
+.ws-copy-chip{appearance:none;min-height:28px;padding:0 var(--space-2);border:1px solid var(--border-default);border-radius:var(--radius-sm);background:transparent;
   color:var(--text-secondary);font:inherit;font-size:var(--font-size-2xs);cursor:pointer}
-.ws-copy:hover{color:var(--text-primary);border-color:var(--border-strong)}
+.ws-copy-chip:hover{color:var(--text-primary);border-color:var(--border-strong)}
 .ws-ids summary{cursor:pointer;font-size:var(--font-size-sm);color:var(--text-secondary);width:max-content;max-width:100%}
 .ws-ids[open] summary{margin-bottom:var(--space-3)}
 .ws-id-full{font-size:var(--font-size-xs);overflow-wrap:anywhere}
@@ -675,10 +678,11 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (max-width:479.98px){.ws-timeline-step{grid-template-columns:1rem minmax(0,1fr)}.ws-timeline-when{grid-column:2}}
 /* A finger needs a larger target than a pointer: 44px each way for a control, and for a link that stands alone, not one in a sentence. */
 @media (pointer:coarse){
-  .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option{min-height:44px}
+  .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option,.ws-ids summary{min-height:44px}
   :is(.ws-actions,.ws-card,.ws-block,.ws-card-head,.ws-stepper-action)>.ws-link{display:inline-flex;align-items:center;min-height:44px}
   .ws-menu,.ws-search{min-width:44px;justify-content:center}
-  .ws-rail-collapse,.ws-rail-close,.ws-copy-button,.ws-copy{min-width:44px;min-height:44px}
+  .ws-rail-collapse,.ws-rail-close,.ws-copy-button,.ws-copy-chip{min-width:44px;min-height:44px}
+  :is(.ws-neural-relations,.ws-neural-path) .ws-link-button{display:inline-flex;align-items:center;min-height:44px}
   .ws-rail-head-button{min-height:44px}
 }
 
@@ -725,8 +729,6 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-row[aria-pressed="true"]{background:var(--surface-selected);box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-neural-detail{display:grid;gap:var(--space-3);align-content:start;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-raised);min-width:0}
-.ws-neural-detail h3:focus{outline:none}
-.ws-neural-detail h3:focus-visible{outline:2px solid var(--border-control);outline-offset:2px}
 .ws-neural-relations,.ws-neural-path{margin:0;padding-left:var(--space-4);display:grid;gap:var(--space-2);font-size:var(--font-size-sm);overflow-wrap:anywhere}
 .ws-neural-relation{color:var(--text-secondary)}
 .ws-neural-path li{display:grid;gap:2px;justify-items:start}
@@ -742,7 +744,10 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (forced-colors:active){
   .ws-toggle[aria-pressed="true"],.ws-segment[aria-checked="true"],.ws-switch[aria-checked="true"]{forced-color-adjust:none;background:Highlight;border-color:Highlight;color:HighlightText}
   .ws-timeline-step[data-state="done"] .ws-timeline-dot,.ws-timeline-step[data-state="stopped"] .ws-timeline-dot{forced-color-adjust:none;background:CanvasText;border-color:CanvasText}
-  .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-rail-item[aria-current="page"],.ws-tab[aria-current="page"],.ws-palette-option[aria-selected="true"]{outline:2px solid Highlight;outline-offset:-2px}
+  .ws-finding-row[aria-pressed="true"],.ws-row-button[aria-current="true"],.ws-rail-item[aria-current="page"],.ws-tab[aria-current="page"],.ws-palette-option[aria-selected="true"],
+    .ws-account-item[aria-current="page"]{outline:2px solid Highlight;outline-offset:-2px}
+  /* Where a scan stopped is a square, so it is told from a stage done without its tone. */
+  .ws-timeline-step[data-state="stopped"] .ws-timeline-dot{border-radius:1px}
   .ws-step[data-state="done"] .ws-step-dot,.ws-stepper-step[data-state="done"] .ws-stepper-mark{forced-color-adjust:none;background:CanvasText;border-color:CanvasText;color:Canvas}
   .ws-step[data-state="current"] .ws-step-dot{outline:1px solid CanvasText;outline-offset:2px}
   .ws-neural-row[aria-pressed="true"]{outline:2px solid Highlight;outline-offset:-2px}

@@ -301,19 +301,26 @@ const subjectValue = (value: string | boolean): string => {
 /* A place in the code, with a control that copies it: a reader takes it to their editor, not a link into source the service does not keep. */
 export function CopyText({ text, label }: { readonly text: string; readonly label: string }): ReactElement {
   const [copied, setCopied] = useState(false);
+  /* The outcome, said once to a screen reader: the button's own name stays what it copies. */
+  const [said, setSaid] = useState('');
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
+      setSaid(`${label} copied.`);
       window.setTimeout(() => setCopied(false), COPIED_MS);
     } catch {
       setCopied(false);
+      setSaid(`${label} could not be copied: select it and copy it instead.`);
     }
   };
   return (
-    <button type="button" className="ws-copy" onClick={() => { void copy(); }} aria-label={`${label}: ${text}`}>
-      {copied ? 'Copied' : 'Copy'}
-    </button>
+    <>
+      <button type="button" className="ws-copy-chip" onClick={() => { void copy(); }} aria-label={`${label}: ${text}`}>
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+      <span className="ws-sr" role="status">{said}</span>
+    </>
   );
 }
 const COPIED_MS = 1600;
@@ -573,6 +580,8 @@ function ScopeSummary({ standing, scope }: { readonly standing: Standing; readon
 }
 
 const keyOf = (finding: Tracked): string => `${finding.assetId}/${finding.findingId}`;
+/* From this width a finding opened stands beside the list (workspace.css says the same); below it, it is the page. */
+const SIDE_BY_SIDE = '(min-width: 1200px)';
 
 export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope?: FindingsScope }): ReactElement {
   const send = useSend(deps);
@@ -584,7 +593,12 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   const opened = useRef(false);
   useEffect(() => {
     const search = filtersSearch(scope ? { ...filters, category: NO_FILTERS.category } : filters, selected);
-    if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}${window.location.hash}`);
+    if (search === window.location.search) return;
+    const address = `${window.location.pathname}${search}${window.location.hash}`;
+    /* On a narrow screen a finding opened from the list is a page of its own, so the system's back returns to the list. */
+    const opensPage = selected !== null && addressFilters(window.location.search).finding === null && !window.matchMedia(SIDE_BY_SIDE).matches;
+    if (opensPage) window.history.pushState(window.history.state, '', address);
+    else window.history.replaceState(window.history.state, '', address);
   }, [filters, selected, scope]);
   /*
    * A finding opened: its detail brought into view under the top bar, gliding only for a reader who allows motion,
@@ -594,7 +608,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
   const ready = standing.kind === 'ready';
   useEffect(() => {
     if (!selected || !ready) return;
-    const wide = window.matchMedia('(min-width: 1200px)').matches;
+    const wide = window.matchMedia(SIDE_BY_SIDE).matches;
     if (!wide || !opened.current) document.getElementById('wsFindingDetail')?.scrollIntoView({ block: 'start', behavior: motionAllowed() && opened.current ? 'smooth' : 'auto' });
     document.getElementById('wsFindingTitle')?.focus({ preventScroll: true });
     opened.current = true;
@@ -608,7 +622,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
       row?.focus({ preventScroll: true });
     });
   };
-  if (standing.kind === 'loading') return <Reading what="the workspace's findings" />;
+  if (standing.kind === 'loading') return <Reading what="Reading the workspace's findings…" />;
   if (standing.kind === 'failed') return <Failed said={standing.said} retry={reload} />;
   const value = scope ? { ...standing.value, tracked: standing.value.tracked.filter(one => scope.categories.includes(one.category)) } : standing.value;
   if (value.assetsScanned === 0) {
@@ -699,7 +713,7 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
   const send = useSend(deps);
   const { standing, reload } = useStanding(send);
   const scope = useMemo(() => (standing.kind === 'ready' ? assessmentScope(standing.value, new Date(), workspaceId) : null), [standing, workspaceId]);
-  if (standing.kind === 'loading') return <Reading what="the workspace's findings" />;
+  if (standing.kind === 'loading') return <Reading what="Reading the workspace's findings…" />;
   if (standing.kind === 'failed' || !scope) return <Failed said={standing.kind === 'failed' ? standing.said : UNREADABLE} retry={reload} />;
   const { value } = standing;
   return (

@@ -479,10 +479,13 @@ async function main() {
       hidden: document.querySelector('.ws-split').getAttribute('aria-hidden'),
       legend: [...document.querySelectorAll('.ws-split-legend li')].map(item => item.textContent.trim()),
       fresh: document.querySelectorAll('.ws-tiles .ws-stat')[1].textContent,
+      due: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => tile.textContent).find(text => text.startsWith('Past due')) || null,
       /* Each tile's top and its figure's top: tiles that share a row have their figures on one line. */
       rows: [...document.querySelectorAll('.ws-tiles .ws-stat')].map(tile => [tile.getBoundingClientRect().top, tile.querySelector('dd').getBoundingClientRect().top])
     }));
-    assert.equal(posture.tiles, 5, `the posture is five tiles: ${JSON.stringify(posture)}`);
+    assert.equal(posture.tiles, 6, `the posture is six tiles: ${JSON.stringify(posture)}`);
+    /* The worker published the days it applied, so each open finding's day is known: a figure, never "Not known". */
+    assert(posture.due && /\d/.test(posture.due) && !posture.due.includes('Not known'), `what is past due is counted on known days: ${JSON.stringify(posture.due)}`);
     assert(posture.open >= 1 && posture.parts.reduce((sum, part) => sum + part, 0) === posture.open, `the split's parts sum to what is open: ${JSON.stringify(posture)}`);
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
     assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);

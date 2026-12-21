@@ -14,6 +14,7 @@ import type { WorkspaceContract } from '../../../../../packages/contracts/src/wo
 import type { AccountState } from '../../account/account-flow.ts';
 import { WORKSPACE_PAGES, capabilityOf, coverage, pagesOf, stateLabel } from '../../account/workspace-routes.ts';
 import { clearLegacyHoldings, legacyNotice, queuedCommits, storedHoldings } from '../../account/legacy-browser-data.ts';
+import { MINT_CLOCK_KEY } from '../../account/exchange-lock.ts';
 import type { Cleared, LegacyHoldings } from '../../account/legacy-browser-data.ts';
 import { APPEARANCES, APPEARANCE_LABELS, radioStep } from './appearance.ts';
 import type { AppearanceChoice } from './appearance.ts';
@@ -256,7 +257,7 @@ export function PrivacyPage({ onForgetPreferences }: { readonly onForgetPreferen
           <p className="ws-section-text">What the workspace keeps in this browser for you.</p>
         </div>
         <div className="ws-section-body">
-          <p className="ws-text">Your theme, your motion choice and whether the sidebar is narrowed, under {PREFERENCE_KEYS.map((key, at) => <span key={key}>{at ? ', ' : ''}<code className="ws-mono">{key}</code></span>)}. Nothing from your repositories or findings is kept in this browser.</p>
+          <p className="ws-text">Your theme, your motion choice and whether the sidebar is narrowed, under {PREFERENCE_KEYS.map((key, at) => <span key={key}>{at ? ', ' : ''}<code className="ws-mono">{key}</code></span>)}. When this browser last signed you in to the workspace, the tab that did it and that sign-in's Clerk session id (no token), under <code className="ws-mono">{MINT_CLOCK_KEY}</code>, so your other tabs can share that sign-in; it stays after you sign out. Nothing from your repositories or findings is kept in this browser.</p>
           <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={() => { onForgetPreferences(); setSaid('Your preferences were reset: the theme and motion follow your device again.'); }}>Reset preferences</button></div>
         </div>
       </section>

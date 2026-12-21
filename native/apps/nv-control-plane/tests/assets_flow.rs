@@ -2211,6 +2211,76 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         "{:?}",
         sbom.body
     );
+    // The repository's relationships (ADR-116): one bounded document of what
+    // the store holds for this asset, read under its owner's scope alone.
+    let relationships = format!("/api/code-security/v1/assets/{alpha}/relationships");
+    let document = gate
+        .plane("GET", &relationships, Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            document.status,
+            at(&document.body, &["schema"]),
+            at(&document.body, &["view"]),
+            at(&document.body, &["assetId"]),
+        ),
+        (
+            200,
+            &json!("nv.relationships/1"),
+            &json!("code_security"),
+            &json!(alpha)
+        ),
+        "{:?}",
+        document.body
+    );
+    let names_scan = at(&document.body, &["nodes"])
+        .as_array()
+        .is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| at(node, &["id"]) == &json!(format!("scan:{scan_id}")))
+        });
+    assert!(
+        names_scan,
+        "the document names the scan: {:?}",
+        document.body
+    );
+    let bases: Vec<&Value> = at(&document.body, &["edges"])
+        .as_array()
+        .map_or_else(Vec::new, |edges| {
+            edges.iter().map(|edge| at(edge, &["basis"])).collect()
+        });
+    assert!(
+        bases
+            .iter()
+            .all(|basis| ["observed", "verified", "inferred"]
+                .map(Value::from)
+                .contains(basis)),
+        "every edge says its basis: {bases:?}"
+    );
+    for (cookie, path, status, code) in [
+        (None, relationships.clone(), 401, "ACCOUNT_SIGNED_OUT"),
+        (
+            Some(bob_cookie.as_str()),
+            relationships.clone(),
+            404,
+            "ASSET_NOT_FOUND",
+        ),
+        (
+            Some(alice_cookie.as_str()),
+            "/api/code-security/v1/assets/NOT-AN-ASSET/relationships".to_owned(),
+            404,
+            "ASSET_NOT_FOUND",
+        ),
+    ] {
+        let refused = gate.plane("GET", &path, cookie).await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (status, &json!(code)),
+            "{path}: {:?}",
+            refused.body
+        );
+    }
     // What changed in the tree (D1a): one succeeded scan is not a change.
     // Against an earlier scan of another commit whose listing lacks the last
     // path, holds another blob at the first and one path more, each differs.

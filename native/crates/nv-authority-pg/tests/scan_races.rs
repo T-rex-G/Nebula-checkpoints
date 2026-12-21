@@ -5071,3 +5071,198 @@ async fn admissions_at_once_hold_the_workspace_bound() -> Outcome {
     );
     scratch.drop().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_reads_relationships_of_one_asset_only() -> Outcome {
+    use nv_authority_pg::relationships::{Basis, Relationships, SCHEMA};
+    const WHY: &str = "why-text-kept-out-of-the-neural";
+    const FIX: &str = "fix-text-kept-out-of-the-neural";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2900).await?;
+    let (alice, asset) = (&first.owner, first.asset.as_str());
+
+    // The scan reads its file and publishes two findings of one rule, with an explanation and a fix.
+    read_blob(&store, &first.scan, &first.lease).await?;
+    let explained = |id: &str| Finding {
+        why: WHY.to_owned(),
+        fix: FIX.to_owned(),
+        ..finding(id)
+    };
+    store
+        .publish_scan(
+            &first.scan,
+            &first.lease,
+            RULESET,
+            vec![explained("f-one"), explained("f-two")],
+            serde_json::json!({
+                "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
+                "treeTruncated": false, "complete": true, "limits": []
+            }),
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .decide_finding(
+            &alice.principal,
+            &alice.workspace,
+            Decide {
+                asset_id: asset,
+                finding_id: "f-one",
+                disposition: "false_positive",
+                reason: "a fixture",
+                expires_at: None,
+                idempotency_key: "decide-neural-0001",
+            },
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let read = |principal: &str, workspace: &str, asset: &str| {
+        let (store, principal, workspace, asset) = (
+            store.clone(),
+            principal.to_owned(),
+            workspace.to_owned(),
+            asset.to_owned(),
+        );
+        async move {
+            store
+                .relationships(&principal, &workspace, &asset)
+                .await
+                .map_err(fail)
+        }
+    };
+    let relations = |doc: &Relationships, relation: &str, basis: Basis| {
+        doc.edges
+            .iter()
+            .filter(|edge| edge.relation == relation && edge.basis == basis)
+            .count()
+    };
+
+    let doc = read(&alice.principal, &alice.workspace, asset)
+        .await?
+        .map_err(fail)?;
+    assert_eq!((doc.schema, doc.asset_id.as_str()), (SCHEMA, asset));
+    assert!(
+        doc.as_of.len() == 20 && doc.as_of.ends_with('Z') && doc.as_of.get(10..11) == Some("T"),
+        "asOf is the snapshot's time: {}",
+        doc.as_of
+    );
+    let verified: Vec<_> = doc
+        .edges
+        .iter()
+        .filter(|edge| edge.basis == Basis::Verified)
+        .collect();
+    assert!(
+        verified.len() == 1
+            && verified
+                .iter()
+                .all(|edge| edge.relation == "lists" && edge.evidence.record == "nv_asset_grants"),
+        "only the grant's listing is verified: {verified:?}"
+    );
+    for relation in ["scanned_by", "read", "found", "decided"] {
+        assert!(
+            relations(&doc, relation, Basis::Observed) >= 1,
+            "{relation} is observed"
+        );
+    }
+    assert_eq!(relations(&doc, "found", Basis::Observed), 2);
+    assert_eq!(relations(&doc, "same_rule", Basis::Inferred), 1);
+    let decided = format!("finding:{asset}/f-one");
+    assert!(
+        doc.edges
+            .iter()
+            .any(|edge| edge.relation == "about" && edge.target == decided),
+        "the triage record is joined to its finding by what it names, not by its time"
+    );
+    assert!(
+        doc.limits.iter().all(|bound| !bound.truncated),
+        "{:?}",
+        doc.limits
+    );
+    let text = serde_json::to_string(&doc)?;
+    for kept_out in [WHY, FIX, CORRELATION] {
+        assert!(
+            !text.contains(kept_out),
+            "{kept_out} is not in the document"
+        );
+    }
+
+    // Another workspace's owner, an id that names nothing, and a stranger to the workspace.
+    let mut owner = scratch.owner().await?;
+    let bob = account(&mut owner).await?;
+    let other: String = sqlx::query_scalar(
+        "SELECT asset_id::text FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id <> $2::uuid LIMIT 1",
+    )
+    .bind(&alice.workspace)
+    .bind(asset)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        read(&bob.principal, &bob.workspace, asset).await?.err(),
+        Some(Refused::Unknown)
+    );
+    assert_eq!(
+        read(
+            &alice.principal,
+            &alice.workspace,
+            "00000000-0000-4000-8000-000000000000"
+        )
+        .await?
+        .err(),
+        Some(Refused::Unknown)
+    );
+    assert_eq!(
+        read(&bob.principal, &alice.workspace, asset).await?.err(),
+        Some(Refused::NotOwner)
+    );
+
+    // Another repository of the same workspace holds none of this one's records.
+    let beside = read(&alice.principal, &alice.workspace, &other)
+        .await?
+        .map_err(fail)?;
+    let theirs: Vec<&str> = beside.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert!(
+        theirs.iter().all(|id| !id.contains(first.scan.as_str())
+            && !id.contains("f-one")
+            && !id.contains("f-two")),
+        "{theirs:?}"
+    );
+
+    // Disconnected: the listing is no longer verified, and the history is still read.
+    store
+        .disconnect(
+            &alice.principal,
+            &alice.workspace,
+            &first.connection,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let after = read(&alice.principal, &alice.workspace, asset)
+        .await?
+        .map_err(fail)?;
+    assert!(after.edges.iter().all(|edge| edge.basis != Basis::Verified));
+    assert!(
+        after
+            .unknown
+            .iter()
+            .any(|one| (one.part, one.reason) == ("authority", "no_verified_authority"))
+    );
+    assert_eq!(
+        after
+            .nodes
+            .iter()
+            .filter(|node| node.kind == "finding")
+            .count(),
+        2,
+        "the findings are history, still shown"
+    );
+    scratch.drop().await
+}

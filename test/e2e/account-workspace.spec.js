@@ -915,6 +915,22 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(page.getByRole('heading', { name: 'Weak hash used for a token' })).toBeVisible();
 });
 
+test('code review says when its summary of every repository could not be read, and asks again', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  await expect(heading(page)).toHaveText('Overview');
+  let failing = true;
+  await page.route(url => url.pathname === '/api/code-security/v1/findings', route => (failing
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+  await page.goto('/workspace/security/code');
+  const alert = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Try again' }) });
+  await expect(alert).toContainText('The request was not completed (status 500).');
+  await expect(page.getByRole('region', { name: 'Repositories' })).toHaveCount(0);
+  failing = false;
+  await alert.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('region', { name: 'Repositories' })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+});
+
 test('neural says which reads failed, asks them again, and never calls a workspace it could not read empty', async ({ page }) => {
   await openPopulated(page, '/workspace');
   await expect(heading(page)).toHaveText('Overview');

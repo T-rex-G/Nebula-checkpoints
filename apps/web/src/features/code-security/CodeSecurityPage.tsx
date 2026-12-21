@@ -350,8 +350,8 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   const ids = repositories.map(one => one.assetId).join(' ');
   const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
-  /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The page works without it. */
-  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, '');
+  /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The rest of the page works without it. */
+  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read, so it is not shown.');
   const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
 
@@ -437,6 +437,8 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   return (
     <>
       <Outcome said={said} />
+      {assessment.loaded.kind === 'loading' ? <Reading what="Reading the summary of every repository…" /> : null}
+      {assessment.loaded.kind === 'failed' ? <Failed said={assessment.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
       {summaryRows && summaryRows.length ? (
         <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
       ) : null}

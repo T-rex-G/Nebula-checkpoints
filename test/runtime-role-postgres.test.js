@@ -17,6 +17,9 @@
  *     sign-out, no record written as an operator, no change to the record of
  *     migrations, no rewriting of the evidence chain. Each is refused by the
  *     schema's own rule, also when the privilege is granted on purpose.
+ *   - What the owner defines later gives it nothing, and a default an earlier
+ *     release's statements left it is taken back when they run again. The
+ *     asset store's tables give it nothing, whatever scope its session names.
  *   - It cannot take the rules away: not by disabling a trigger, replacing a
  *     function, switching triggers off for its session, or putting a
  *     temporary table in front of the one a rule reads.
@@ -217,6 +220,36 @@ async function main() {
     for (const statement of statements) await owner.query(statement);
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)), { excess: [], missing: [] }, 'the statements, run again, take back what was given by hand');
     await runtime.query(`INSERT INTO nv_evidence_chain(repo_key,kind,record_id,previous_hash,record_hash,payload_hash) VALUES ('safety:' || $1,'safety-change','r1','0','h1','p1')`, [admitted.scopeKey]);
+
+    /*
+     * What the owner defines later gives the runtime role nothing: a table defined after the statements ran, and one defined
+     * after an earlier release's statements left the role a default on what is made later, once the statements have run again.
+     */
+    const definedLater = async () => {
+      await owner.query('CREATE TABLE nv_future_probe (id int PRIMARY KEY)');
+      try {
+        await assert.rejects(runtime.query('SELECT id FROM nv_future_probe'), DENIED, 'a table the owner defines later gives the runtime role nothing');
+      } finally {
+        await owner.query('DROP TABLE nv_future_probe');
+      }
+    };
+    const defaultsNaming = async role => (await owner.query(
+      'SELECT count(*)::int AS n FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE a.grantee = $1::regrole::oid', [role])).rows[0].n;
+    await definedLater();
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`);
+    assert.equal(await defaultsNaming(RUNTIME), 4);
+    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).excess, ['the owners\' defaults give it 4 privileges on what is made later'],
+      'the check names the default an earlier release left');
+    for (const statement of statements) await owner.query(statement);
+    assert.equal(await defaultsNaming(RUNTIME), 0, 'the statements, run again, take back the default an earlier release left');
+    assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)), { excess: [], missing: [] });
+    await definedLater();
+    /* The asset store's tables give it nothing either, whatever its session says of the scope their row policies read. */
+    const scoped = await runtime.connect();
+    try {
+      await scoped.query(`SET nv.asset_scope = 'system'`);
+      await assert.rejects(scoped.query('DELETE FROM nv_dependency_lookup_cache'), DENIED, 'the runtime role removes no kept lookup answer, whatever scope it names (044)');
+    } finally { scoped.release(true); }
 
     /* 7. The rules cannot be taken away by the role they bind. */
     for (const [what, statement] of [

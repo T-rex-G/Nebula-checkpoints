@@ -3,15 +3,15 @@
  * of each and what each check found relate. Built from the plane's sites alone (sites-model.ts); nothing is joined that
  * a site's record does not name, and nothing is inferred. No DOM here.
  *
- * A site is the hub. A verified site leads to each check read of it -- one an observation or a finding names -- and
- * each check to the findings it produced. A site not verified is drawn as pending and joined to nothing: nothing is
- * read for a name not proven. Every edge is observed: a field of one record names the other. Ids are the kind and the
- * record's own keys, so the same sites build the same graph every time.
+ * A site is the hub. A site proven leads to each check read of it -- one an observation or a finding names -- and each
+ * check to the findings it produced; one whose proof has expired keeps what was last read, and says so. A site never
+ * proven is drawn as pending and joined to nothing: no check is read for it. Every edge is observed: a field of one
+ * record names the other. Ids are the kind and the record's own keys, so the same sites build the same graph every time.
  */
 import type { Look } from '../assets/assets-model.ts';
 import {
   CLASSES, SITES_PAGE, SITE_SEVERITIES, classLabel, explainFinding, findingSummary, groupFindings, kindLabel as siteKindLabel, severityLabel, severityLook,
-  stateLabel, stateLook
+  stateLabel, stateLook, unjudgedText
 } from '../sites/sites-model.ts';
 import type { CheckClass, Site, SiteSeverity } from '../sites/sites-model.ts';
 import type { Columns, WorkspaceEdge } from './workspace-graph.ts';
@@ -38,7 +38,7 @@ export interface AssessmentNode {
   /* The site it is of. */
   readonly assetId: string;
   readonly at: string | null;
-  /* A site not verified: drawn, and joined to nothing. */
+  /* A site not proven: drawn, and joined to nothing. */
   readonly pending: boolean;
   readonly facts: readonly (readonly [string, string])[];
   /* The site in Domains & sites. */
@@ -47,6 +47,8 @@ export interface AssessmentNode {
 export interface AssessmentGraph { readonly nodes: readonly AssessmentNode[]; readonly edges: readonly WorkspaceEdge[] }
 
 const READ: Look = Object.freeze({ tone: 'neutral', glyph: 'check' });
+/* A check read and not judged in full: never the mark of one that found nothing. */
+const UNJUDGED: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
 const siteId = (assetId: string): string => `site:${assetId}`;
 const checkId = (assetId: string, one: CheckClass): string => `check:${assetId}/${one}`;
 const observed = (source: string, target: string, relation: string): WorkspaceEdge => ({ id: `${source}>${target}`, source, target, relation, basis: 'observed', rule: null });
@@ -54,13 +56,13 @@ const newest = (times: readonly string[]): string | null => [...times].sort().at
 const FINDING_WORDS = Object.freeze(['nothing found in what was read', '1 finding']);
 const findingsText = (count: number): string => FINDING_WORDS[count] ?? `${count} findings`;
 
-/* The graph the sites hold: each site, and for a verified one each check read of it and each finding of each check. */
+/* The graph the sites hold: each site, and for one proven, now or before, each check read of it and each finding of each check. */
 export function buildAssessmentGraph(sites: readonly Site[]): AssessmentGraph {
   const nodes = new Map<string, AssessmentNode>();
   const edges: WorkspaceEdge[] = [];
   [...sites].sort((a, b) => a.target.localeCompare(b.target) || a.assetId.localeCompare(b.assetId)).forEach(site => {
     const to = `${SITES_PAGE}?site=${encodeURIComponent(site.assetId)}`;
-    const pending = site.state !== 'verified';
+    const pending = site.state !== 'verified' && site.state !== 'expired';
     const hub = siteId(site.assetId);
     nodes.set(hub, {
       id: hub, kind: 'site', label: site.target, look: stateLook(site.state), severity: null, assetId: site.assetId, at: site.verifiedAt, pending, to,
@@ -72,10 +74,13 @@ export function buildAssessmentGraph(sites: readonly Site[]): AssessmentGraph {
       const check = checkId(site.assetId, one);
       const findings = groupFindings(site.findings.filter(found => found.class === one)).flatMap(group => group.findings);
       const worst = findings[0];
+      const unjudged = site.unjudged.filter(seen => seen.class === one);
+      const quiet = unjudged.length ? UNJUDGED : READ;
       nodes.set(check, {
-        id: check, kind: 'check', label: classLabel(one), look: worst ? severityLook(worst.severity) : READ, severity: null, assetId: site.assetId, pending, to,
+        id: check, kind: 'check', label: classLabel(one), look: worst ? severityLook(worst.severity) : quiet, severity: null, assetId: site.assetId, pending, to,
         at: newest(site.observations.filter(seen => seen.class === one).map(seen => seen.observedAt)),
-        detail: `${site.target} · ${findingsText(findings.length)}`, facts: [['Site', site.target]]
+        detail: `${site.target} · ${findingsText(findings.length)}${unjudged.length ? ', not judged in full' : ''}`,
+        facts: [['Site', site.target], ...unjudged.map(seen => ['Not judged', unjudgedText(seen)] as const)]
       });
       edges.push(observed(hub, check, 'is read by'));
       findings.forEach(found => {

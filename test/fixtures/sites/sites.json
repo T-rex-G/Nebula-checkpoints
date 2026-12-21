@@ -49,7 +49,9 @@
         { "rule": "dmarc_monitor_only", "class": "dns_email_policy", "severity": "low", "evidence": "v=DMARC1; p=none", "observedAt": "2026-12-20T09:01:00Z" },
         { "rule": "framing_unrestricted", "class": "security_headers", "severity": "low", "evidence": "no x-frame-options header and no frame-ancestors directive", "observedAt": "2026-12-20T09:02:00Z" },
         { "rule": "hsts_short", "class": "security_headers", "severity": "low", "evidence": "strict-transport-security: max-age=300", "observedAt": "2026-12-20T09:02:00Z" }
-      ]
+      ],
+      "unjudged": [],
+      "challenge": null
     },
     {
       "assetId": "7d1b2c3d-0000-4000-8000-000000000102",
@@ -63,7 +65,9 @@
       "registeredAt": "2026-12-20T08:05:00Z",
       "policy": null,
       "observations": [],
-      "findings": []
+      "findings": [],
+      "unjudged": [],
+      "challenge": null
     }
   ]
 }

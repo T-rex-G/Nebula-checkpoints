@@ -448,6 +448,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     ...DISPOSITIONS.map(state => ({ value: `finding:${state}`, label: `Findings: ${statusLabel(state).toLowerCase()}` }))
   ].map(one => ({ ...one, count: graph.nodes.filter(n => n.state === one.value).length })).filter(one => one.count > 0 || one.value === filters.state);
   const opened = graph.notes.length;
+  /* The repository chosen in the filter, while its records are not here to show: being read, or not readable. The detail of one in focus says its own. */
+  const chosen = node ? undefined : documents.get(filters.assetId);
   return (
     <section className="ws-card ws-neural" aria-labelledby="wsNeuralTitle">
       <div className="ws-block-head">
@@ -474,7 +476,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
           <label className="ws-field-label" htmlFor={ids.repository}>Repository</label>
           <select id={ids.repository} className="ws-select" value={filters.assetId} onChange={event => {
             set('assetId', event.target.value);
-            if (event.target.value !== ALL) open(event.target.value);
+            /* Choosing it asks again after a read that failed. */
+            if (event.target.value !== ALL) open(event.target.value, documents.get(event.target.value)?.kind === 'failed');
           }}>
             <option value={ALL}>Any</option>
             {repositories.map(one => <option key={one.id} value={one.assetId ?? ''}>{one.label}</option>)}
@@ -488,6 +491,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
           </select>
         </div>
       </div>
+      {chosen?.kind === 'loading' ? <Reading what="Reading how this repository's records relate…" /> : null}
+      {chosen?.kind === 'failed' ? <Failed said={chosen.said} retry={() => open(filters.assetId, true)} /> : null}
       <div className="ws-neural-bar">
         <div className="ws-field">
           <span className="ws-field-label" id={ids.kinds}>Show</span>
@@ -571,7 +576,7 @@ function AssessmentDetail({ graph, node, onSelect, link }: {
       <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
       <div className="ws-actions">{link(node.to, 'Open in Domains & sites', `Open in Domains & sites: ${node.label}`)}</div>
       <dl className="ws-facts">
-        {node.facts.map(([label, value]) => <div className="ws-fact" key={label}><dt className="ws-fact-label">{label}</dt><dd className="ws-fact-value">{value}</dd></div>)}
+        {node.facts.map(([label, value]) => <div className="ws-fact" key={`${label}: ${value}`}><dt className="ws-fact-label">{label}</dt><dd className="ws-fact-value">{value}</dd></div>)}
       </dl>
       <h4 className="ws-field-label">Relations ({relations.length})</h4>
       {relations.length ? (
@@ -637,8 +642,8 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
         <h2 className="ws-card-title" id={ids.title}>How this workspace&apos;s sites are assessed</h2>
         <p className="ws-text ws-muted">
           {count('site')} {assessmentKindLabel('site', count('site')).toLowerCase()} ({pending} not proven), {count('check')} {assessmentKindLabel('check', count('check')).toLowerCase()} read
-          and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each verified site leads to the checks read of it, and each check to what
-          it found. A site not proven is shown pending and joined to nothing, because nothing is read for it.
+          and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each site proven leads to the checks read of it, and each check to what
+          it found. One whose proof has expired keeps what was last read. A site not proven is shown pending and joined to nothing, because no check is read for it.
         </p>
       </div>
       <div className="ws-neural-controls" role="search" aria-label="Narrow the records">

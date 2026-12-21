@@ -3,7 +3,7 @@
 /*
  * Neural's Security Assessments (ADR-119): the graph of a workspace's sites, the checks read of them and what those
  * found, built purely from the plane's site records. Every edge is observed, because a field of one record names the
- * other; a site whose control is not proven stands alone; and the same sites make the same graph in any order.
+ * other; a site whose control was never proven stands alone; and the same sites make the same graph in any order.
  */
 const assert = require('node:assert/strict');
 const { ASSESSMENT_COLUMNS, assessmentFocus, assessmentKindLabel, buildAssessmentGraph } = require('../apps/web/src/features/neural/assessment-graph.ts');
@@ -47,12 +47,23 @@ assert.ok(graph.edges.every(edge => ids.includes(edge.source) && ids.includes(ed
 assert.deepEqual(graph.edges.filter(edge => edge.relation === 'is read by').map(edge => edge.source), [`site:${D}`, `site:${D}`, `site:${D}`]);
 assert.equal(graph.edges.filter(edge => edge.relation === 'found').length, 6);
 
-/* ---- A site whose control is not proven, or no longer, is joined to nothing ---- */
+/* ---- A site never proven is joined to nothing; one whose proof expired keeps what was last read, and says so ---- */
 assert.equal(nodeOf(`site:${H}`).pending, true);
 assert.equal(nodeOf(`site:${H}`).detail, 'Not yet proven: not linked, nothing is read');
 assert.ok(!graph.edges.some(edge => edge.source === `site:${H}` || edge.target === `site:${H}`));
 const lapsed = buildAssessmentGraph([{ ...proven, state: 'expired' }]);
-assert.deepEqual([lapsed.nodes.map(node => node.id), lapsed.edges], [[`site:${D}`], []], 'a proof past its days links nothing, though its facts are kept');
+assert.deepEqual([lapsed.nodes.map(node => node.id), lapsed.edges], [ids.filter(id => id !== `site:${H}`), graph.edges], 'a proof past its days hides no fact read before it');
+assert.deepEqual([lapsed.nodes[0].pending, lapsed.nodes[0].detail], [false, 'Domain · Proof expired. Last read: 2 medium, 4 low']);
+assert.deepEqual(buildAssessmentGraph([{ ...proven, state: 'removed' }]).nodes.map(node => node.id), [`site:${D}`], 'a removed site, were one ever answered, links nothing');
+
+/* ---- A check that could not be judged in full never reads as one that found nothing ---- */
+const partly = buildAssessmentGraph([{ ...proven, findings: [], unjudged: [
+  { class: 'tls_certificate', reason: 'certificate_end' }, { class: 'tls_certificate', reason: 'certificate_names' }
+] }]).nodes.filter(node => node.kind === 'check');
+assert.deepEqual(partly.map(node => [node.detail, node.look.glyph, node.facts.length]), [
+  ['example-fixture.com · nothing found in what was read, not judged in full', 'alert', 3],
+  ['example-fixture.com · nothing found in what was read', 'check', 1], ['example-fixture.com · nothing found in what was read', 'check', 1]
+]);
 
 /* ---- The same sites, the same graph, whatever the order ---- */
 assert.equal(JSON.stringify(buildAssessmentGraph([...sites].reverse())), JSON.stringify(graph));

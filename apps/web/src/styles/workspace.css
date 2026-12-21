@@ -41,7 +41,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-display);font-weight:var(--font-weight-semibold);font-size:var(--font-size-md);letter-spacing:-.01em}
 /* On a wide screen the rail's head carries the brand: the bar says where the person is instead. */
 @media (min-width:1024px){.ws-menu,.ws-brand{display:none}}
-@media (max-width:359.98px){.ws-word{display:none}}
+/* Below 360px the brand's name is read, not shown: the link it names would have no other. */
+@media (max-width:359.98px){.ws-word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 .ws-crumbs{display:none;align-items:center;gap:var(--space-2);margin:0;min-width:0;font-size:var(--font-size-sm);color:var(--text-secondary);white-space:nowrap}
 @media (min-width:720px){.ws-crumbs{display:flex}}
 @media (min-width:720px) and (max-width:1023.98px){.ws-crumbs{padding-left:var(--space-3);border-left:1px solid var(--border-default)}}

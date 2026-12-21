@@ -4,8 +4,9 @@
  *
  * A site goes register -> challenge -> verify -> policy -> observe, and each step is the plane's: the page sends what
  * the person chose and says what came back. A challenge's instructions are shown once, as the plane answers them, and
- * kept only by this view while it is open. Outcomes are said once in a live region; a refusal is said beside the
- * control that met it. A site opened is kept in the address (?site=), so a reload opens the same one.
+ * kept only by this view while that challenge is the open one; the site says whether one is. Outcomes are said once in
+ * a live region; a refusal is said beside the control that met it, and the site is read again after it. A site opened
+ * is kept in the address (?site=), so a reload opens the same one.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, RefObject } from 'react';
@@ -16,12 +17,12 @@ import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, Sta
 import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import {
-  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses, checkPolicy,
-  classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, kindLabel, latestObservations, methodLabel, methodsFor,
-  readAnswer, readChallenge, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, spendsChallenge,
-  stateLabel, stateLook, stateSentence, termsText
+  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, PROOF_LASTS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses,
+  checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, kindLabel, latestObservations, methodLabel, methodsFor,
+  readAnswer, readChallenge, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, stateLabel, stateLook,
+  stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
 } from './sites-model.ts';
-import type { Challenge, CheckClass, Method, Observed, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
+import type { Challenge, CheckClass, Method, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
 
 /* A site id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
@@ -32,6 +33,7 @@ const namedSite = (): string | null => {
 };
 const UNREAD_SITES = 'This workspace\'s sites could not be read, so none of them is shown.';
 const UNREAD_SITE = 'The site could not be read, so nothing about it is shown.';
+const STALE_SITE = 'The site could not be read again, so what is shown here may be out of date.';
 
 /* An answer that succeeded, or the refusal in words; null with the words when no answer came back. */
 function outcomeOf(answer: Answer | null): { readonly answer: Answer | null; readonly said: string | null } {
@@ -85,15 +87,18 @@ function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly on
 
 /* ---- The list --------------------------------------------------------------------------------------------------- */
 
-/* Findings by severity, each in its tone; or what was read, never reading as clean when nothing was. */
+/* Findings by severity, each in its tone, as findingSummary says them; or what was read, never reading as clean when nothing was. */
 function FindingCounts({ site }: { readonly site: Site }): ReactElement {
   const counts = findingCounts(site);
-  if (site.state !== 'verified' || !site.findings.length) return <span>{findingSummary(site)}</span>;
+  if (!wasRead(site) || !site.findings.length) return <span>{findingSummary(site)}</span>;
+  const { before, after } = summaryEnds(site);
   return (
     <>
+      {before}
       {SITE_SEVERITIES.filter(severity => counts[severity] > 0).map((severity, at) => (
         <span key={severity}>{at ? ', ' : null}<StatusMark look={severityLook(severity)}>{counts[severity]} {severityLabel(severity).toLowerCase()}</StatusMark></span>
       ))}
+      {after}
     </>
   );
 }
@@ -134,7 +139,7 @@ function Instructions({ issued, target, heading }: { readonly issued: Challenge;
         {'name' in issued.instructions
           ? `Add a TXT record at the DNS name below, holding the value below, in the DNS of ${target}.`
           : `Serve the contents below, exactly, at the address below on ${target}.`}{' '}
-        Choose Verify only once it can be seen there: a challenge is read once, and a new one has a new value. This one expires <When at={issued.expiresAt} />.
+        Choose Verify once it can be seen there. The challenge stays open until it is proven, it has been read twenty times, or it expires <When at={issued.expiresAt} />.
       </p>
       <dl className="ws-facts">
         {shown.map(([label, value]) => (
@@ -153,11 +158,14 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
   const [problems, setProblems] = useState<Readonly<Partial<Record<PolicyField, string>>>>({});
   const base = useId();
   const id = (field: string): string => `${base}-${field}`;
+  /* Not sent while a field is wrong: focus goes to the first that is, in the order the form asks them. */
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const checked = checkPolicy(form);
     setProblems(checked.ok ? {} : checked.problems);
-    if (checked.ok && !busy) onApprove(form);
+    if (checked.ok) { if (!busy) onApprove(form); return; }
+    const wrong = (['classes', 'intervalHours', 'dailyBudget', 'lifetimeDays'] as const).find(field => checked.problems[field]);
+    if (wrong) document.getElementById(id(wrong === 'classes' ? CLASSES[0] : wrong))?.focus();
   };
   const number = (field: 'intervalHours' | 'dailyBudget' | 'lifetimeDays', label: string): ReactElement => {
     const { min, max } = POLICY_LIMITS[field];
@@ -174,11 +182,11 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
   };
   return (
     <form className="ws-form" noValidate onSubmit={submit}>
-      <div className="ws-field ws-field-grow" role="group" aria-labelledby={id('classes')} aria-describedby={problems.classes ? id('classes-problem') : undefined}>
+      <div className="ws-field ws-field-grow" role="group" aria-labelledby={id('classes')}>
         <p className="ws-field-label" id={id('classes')}>Checks it allows</p>
         {CLASSES.map(one => (
           <label key={one} className="ws-text">
-            <input type="checkbox" checked={form.classes.includes(one)} onChange={event => {
+            <input id={id(one)} type="checkbox" checked={form.classes.includes(one)} aria-describedby={problems.classes ? id('classes-problem') : undefined} onChange={event => {
               const on = event.currentTarget.checked;
               setForm(now => ({ ...now, classes: on ? [...now.classes, one] : now.classes.filter(other => other !== one) }));
             }} /> {classLabel(one)} <span className="ws-muted">{classReads(one)}</span>
@@ -187,7 +195,7 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
         {problems.classes ? <p className="ws-row-meta" id={id('classes-problem')}>{problems.classes}</p> : null}
       </div>
       {number('intervalHours', 'Hours between reads of each check')}
-      {number('dailyBudget', 'Observations a day, in all')}
+      {number('dailyBudget', 'Observations in any 24 hours, in all')}
       {number('lifetimeDays', 'Days the policy lasts')}
       <div className="ws-actions">
         <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" aria-disabled={busy || undefined}>{busy ? 'Approving…' : 'Approve policy'}</button>
@@ -197,15 +205,32 @@ function PolicyFormView({ busy, error, onApprove }: { readonly busy: boolean; re
   );
 }
 
+/* The checks no rule could judge in full, each with why; none, nothing. */
+function UnjudgedView({ site }: { readonly site: Site }): ReactElement | null {
+  if (!site.unjudged.length) return null;
+  return (
+    <Callout tone="warning">
+      <p className="ws-text"><b>Not everything read could be judged, so finding nothing in it is not a clean result.</b></p>
+      <ul>{site.unjudged.map(one => <li key={`${one.class}/${one.reason}`} className="ws-text">{classLabel(one.class)}: {unjudgedText(one)}</li>)}</ul>
+    </Callout>
+  );
+}
+
 function FindingsView({ site }: { readonly site: Site }): ReactElement {
   const groups = groupFindings(site.findings);
   if (!groups.length) {
-    return site.observations.length
-      ? <p className="ws-text ws-muted">Nothing was found in what was read.</p>
-      : <p className="ws-text ws-muted">Nothing has been read, so there are no findings to show. That is not the same as a clean result.</p>;
+    return (
+      <>
+        <UnjudgedView site={site} />
+        <p className="ws-text ws-muted">{site.observations.length
+          ? 'Nothing was found in what was read.'
+          : 'Nothing has been read, so there are no findings to show. That is not the same as a clean result.'}</p>
+      </>
+    );
   }
   return (
     <>
+      <UnjudgedView site={site} />
       {groups.map(({ severity, findings }) => (
         <section key={severity} className="ws-block" aria-label={`${severityLabel(severity)}, ${findings.length}`}>
           <h4 className="ws-subtitle"><StatusMark look={severityLook(severity)}>{severityLabel(severity)}</StatusMark> <span className="ws-muted">{findings.length}</span></h4>
@@ -242,20 +267,28 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   const [errors, setErrors] = useState<Readonly<Partial<Record<Action, string>>>>({});
   const [issued, setIssued] = useState<Challenge | null>(null);
   const [method, setMethod] = useState<Method>('dns_txt');
-  const [results, setResults] = useState<Readonly<Partial<Record<CheckClass, Observed>>>>({});
+  /* The checks whose last try here could not be read: what is shown of them is from before it. */
+  const [unread, setUnread] = useState<ReadonlySet<CheckClass>>(new Set());
+  const [stale, setStale] = useState(false);
   const [asking, setAsking] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const told = useRef<HTMLHeadingElement>(null);
   const focused = useRef(false);
+  /* Moves with every action, so a read asked before one never draws over what it answered. */
+  const turn = useRef(0);
   const methodId = useId();
   const titleId = useId();
+  const reread = useCallback(() => setAttempt(n => n + 1), []);
 
-  /* Read when opened and after each change; what is shown stays until the next answer replaces it. */
+  /* Read when opened and after each action; what is shown stays until the next answer replaces it, and says so when none came. */
   useEffect(() => {
     let live = true;
+    const asked = turn.current;
     void (async () => {
       const read = readAnswer(await send('GET', sitePath(assetId)), readSite, UNREAD_SITE);
-      if (live) setStanding(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
+      if (!live || turn.current !== asked) return;
+      setStale(read.kind === 'failed');
+      setStanding(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
     })();
     return () => { live = false; };
   }, [send, assetId, attempt]);
@@ -268,27 +301,30 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   /* Issued: focus goes to what to publish. */
   useEffect(() => { if (issued) told.current?.focus(); }, [issued]);
 
-  /* One request for one action: its refusal is said beside it, and nothing else is sent while it is out. */
+  /*
+   * One request for one action, which clears what an earlier one said. Its refusal is said beside it, and the site is
+   * read again: what refused it may have changed what is shown. Nothing else is sent while it is out.
+   */
   const act = useCallback(async (action: Action, verb: 'POST' | 'DELETE', path: string, body?: unknown): Promise<Answer | null> => {
+    turn.current += 1;
     setWorking(action);
+    setSaid('');
     setErrors(({ [action]: _gone, ...rest }) => rest);
-    const came = await send(verb, path, body);
-    const { answer, said: refused } = outcomeOf(came);
+    const { answer, said: refused } = outcomeOf(await send(verb, path, body));
     setWorking(null);
-    if (came && spendsChallenge(came)) setIssued(null);
-    if (refused) setErrors(now => ({ ...now, [action]: refused }));
+    if (refused) { setErrors(now => ({ ...now, [action]: refused })); reread(); onChanged(); }
     return answer;
-  }, [send]);
+  }, [send, reread, onChanged]);
   /* A site answered by an action: shown at once, and the list told; an answer not read is read again. */
   const changed = (answer: Answer, words: (site: Site) => string): Site | null => {
     const site = readSite(answer.body);
-    if (site) { setStanding({ kind: 'ready', value: site }); setSaid(words(site)); } else setAttempt(n => n + 1);
+    if (site) { setStale(false); setStanding({ kind: 'ready', value: site }); setSaid(words(site)); } else reread();
     onChanged();
     return site;
   };
 
   if (standing.kind === 'loading') return <Reading what="Reading the site…" />;
-  if (standing.kind === 'failed') return <Failed said={standing.said} retry={() => setAttempt(n => n + 1)} />;
+  if (standing.kind === 'failed') return <Failed said={standing.said} retry={reread} />;
   const site = standing.value;
   const removed = site.state === 'removed';
   const methods = methodsFor(site.kind);
@@ -296,7 +332,9 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   const allowed = checksOff ? [] : allowedClasses(site);
   const latest = latestObservations(site);
   const busy = working !== null;
-  const challengeWord = issued ? 'Issue a new challenge' : 'Issue a challenge';
+  /* What to publish is shown while its challenge is the one open; one open that this page does not hold the value of is said. */
+  const publish = issued && stillOpen(site, issued) ? issued : null;
+  const challengeWord = site.challenge ? 'Issue a new challenge' : 'Issue a challenge';
   const error = (action: Action): ReactElement | null => (errors[action] ? <Callout tone="critical" alert><p className="ws-text">{errors[action]}</p></Callout> : null);
 
   const challenge = async (): Promise<void> => {
@@ -304,8 +342,9 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     const answer = await act('challenge', 'POST', siteActionPath(assetId, 'challenge'), { method: chosen });
     if (!answer) return;
     const read = readChallenge(answer.body);
-    if (!read) { setErrors(now => ({ ...now, challenge: 'The challenge was issued, and its instructions could not be read. Issue a new one.' })); return; }
+    if (!read) { setErrors(now => ({ ...now, challenge: 'The challenge was issued, and its instructions could not be read. Issue a new one.' })); reread(); return; }
     setIssued(read);
+    setStanding({ kind: 'ready', value: { ...site, challenge: { method: read.method, expiresAt: read.expiresAt } } });
     setSaid(`A challenge was issued for ${site.target}. Publish what it shows, then verify.`);
   };
   const verify = async (): Promise<void> => {
@@ -333,10 +372,10 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     if (busy) return;
     const answer = await act(one, 'POST', siteActionPath(assetId, 'observe'), { class: one });
     if (!answer) return;
-    const read = readObserved(answer.body);
-    if (read) setResults(now => ({ ...now, [one]: read }));
-    setSaid(read?.state === 'recorded' ? `${classLabel(one)} of ${site.target} was read.` : `${classLabel(one)} of ${site.target} could not be read.`);
-    setAttempt(n => n + 1);
+    const recorded = readObserved(answer.body)?.state === 'recorded';
+    setUnread(now => new Set([...now].filter(other => other !== one).concat(recorded ? [] : one)));
+    setSaid(`${classLabel(one)} of ${site.target} ${recorded ? 'was read' : 'could not be read'}.`);
+    reread();
     onChanged();
   };
   const remove = async (): Promise<void> => {
@@ -356,18 +395,19 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onClose}>Close</button>
       </div>
       <p className="ws-text">{stateSentence(site.state)}</p>
+      {stale ? <Failed said={STALE_SITE} retry={reread} /> : null}
       <dl className="ws-facts">
         <Fact label="Kind">{kindLabel(site.kind)}</Fact>
         <Fact label="Proven by">{site.verifiedMethod ? methodLabel(site.verifiedMethod) : 'Not yet proven'}</Fact>
         {site.verifiedAt ? <Fact label="Proven"><When at={site.verifiedAt} /></Fact> : null}
-        {site.verifiedUntil ? <Fact label="Proof stands until"><When at={site.verifiedUntil} /></Fact> : null}
+        {site.verifiedUntil ? <Fact label={site.state === 'verified' ? 'Proof stands until' : 'Proof ended'}><When at={site.verifiedUntil} /></Fact> : null}
         <Fact label="Registered"><When at={site.registeredAt} /></Fact>
       </dl>
 
       {removed || checksOff ? null : (
         <div className="ws-block">
           <h3 className="ws-subtitle">Prove control</h3>
-          <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {site.state === 'verified' ? 'Prove it again before the proof ends to keep observing it.' : ''}</p>
+          <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {PROOF_LASTS}</p>
           <div className="ws-form">
             <div className="ws-field">
               <label className="ws-field-label" htmlFor={methodId}>Method</label>
@@ -385,7 +425,13 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
             </div>
           </div>
           {error('challenge')}
-          {issued ? <Instructions issued={issued} target={site.target} heading={told} /> : null}
+          {publish ? <Instructions issued={publish} target={site.target} heading={told} /> : null}
+          {site.challenge && !publish ? (
+            <p className="ws-text">
+              A challenge to prove it by {methodLabel(site.challenge.method)} is open until <When at={site.challenge.expiresAt} />. Its value cannot be shown again: if you published
+              it, choose Verify; if you no longer have it, issue a new one, which replaces it.
+            </p>
+          ) : null}
           {error('verify')}
         </div>
       )}
@@ -409,6 +455,7 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
               {error('revoke')}
             </>
           ) : <p className="ws-text ws-muted">No policy is approved, so nothing about this site is read.</p>}
+          {site.state === 'verified' && site.policy ? <p className="ws-text ws-muted">Approving the terms below replaces this policy.</p> : null}
           {site.state === 'verified'
             ? <PolicyFormView busy={busy} error={errors.approve ?? null} onApprove={form => { void approve(form); }} />
             : <p className="ws-text ws-muted">A policy can be approved once control of the site is proven.</p>}
@@ -422,18 +469,15 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
           {allowed.length || checksOff ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
           <ul className="ws-rows">
             {CLASSES.map(one => {
-              const now = results[one];
               const kept = latest.find(seen => seen.class === one);
-              const facts = now?.result ?? (now ? null : kept?.result ?? null);
               return (
                 <li key={one} className="ws-row">
                   <div className="ws-row-main">
                     <p className="ws-row-title">{classLabel(one)}</p>
                     <p className="ws-row-meta">{classReads(one)}</p>
-                    {now?.state === 'unavailable' ? <p className="ws-text">{UNREADABLE_RESULT}</p> : null}
-                    {!now && kept ? <p className="ws-row-meta">Last read <When at={kept.observedAt} /></p> : null}
-                    {!now && !kept ? <p className="ws-row-meta">Not observed yet.</p> : null}
-                    {facts ? <dl className="ws-facts">{resultFacts(facts).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl> : null}
+                    {unread.has(one) ? <p className="ws-text">{UNREADABLE_RESULT}</p> : null}
+                    <p className="ws-row-meta">{kept ? <>Last read <When at={kept.observedAt} /></> : 'Not observed yet.'}</p>
+                    {kept ? <dl className="ws-facts">{resultFacts(kept.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl> : null}
                     {error(one)}
                   </div>
                   {allowed.includes(one) ? (
@@ -459,7 +503,7 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
           <h3 className="ws-subtitle">Remove</h3>
           <p className="ws-text ws-muted">Removing the site ends its proof and its policy here. Nothing about it is read again.</p>
           <div className="ws-actions">
-            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => setAsking(true)}>Remove site</button>
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { if (!busy) setAsking(true); }}>Remove site</button>
           </div>
           {error('remove')}
         </div>

@@ -541,7 +541,7 @@ const BOUND: Look = Object.freeze({ tone: 'good', glyph: 'check' });
 const SHORT_OF_BOUND: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
 const NOT_BOUND: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
 const BINDING_WORDS: Readonly<Record<AdvisoryBinding, { readonly label: string; readonly look: Look; readonly sentence: string }>> = Object.freeze({
-  not_applicable: { label: 'Not applicable', look: NOT_BOUND, sentence: 'This finding names no advisory of a package version, so there was nothing to check.' },
+  not_applicable: { label: 'Not applicable', look: NOT_BOUND, sentence: 'This finding was published without an advisory id for a package version, so there was nothing to check.' },
   unasked: { label: 'Not asked', look: NOT_BOUND, sentence: 'No lookup of this scan asked about this package version, so the advisories the engine named were not checked.' },
   stale: {
     label: 'Earlier attempt only', look: NOT_BOUND,

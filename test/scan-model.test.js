@@ -393,7 +393,7 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(queued(MOST_AHEAD).queuedAhead, MOST_AHEAD, 'a count is read');
   assert.equal(model.aheadText(queued(MOST_AHEAD)), `${MOST_AHEAD} ahead`);
   assert.equal(model.aheadText(queued(ONE_AHEAD)), `${ONE_AHEAD} ahead`);
-  assert.equal(model.aheadText(queued(NONE_AHEAD)), 'next in line', 'none ahead');
+  assert.equal(model.aheadText(queued(NONE_AHEAD)), 'first of this workspace\'s queued scans', 'none of its own ahead, and nothing claimed of other workspaces\'');
   assert.equal(model.aheadText(queued(undefined)), null, 'a service that does not say says nothing');
   const NOT_COUNTS = [-1, 1.5, '2'];
   for (const bad of NOT_COUNTS) assert.equal(detailOf(bad), null, `${JSON.stringify(bad)} is not a count: the scan is refused, as any malformed field refuses it`);

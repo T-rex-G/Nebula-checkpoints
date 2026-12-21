@@ -15,6 +15,7 @@ const REGISTERED = '7d1b2c3d-0000-4000-8000-000000000103';
 const CHALLENGE_ID = '9f1b2c3d-0000-4000-8000-000000000301';
 const TOKEN = 'Q2hhbGxlbmdlVG9rZW5Ob3RSZWFsMDEyMzQ1Njc4OWF';
 const AT = '2026-12-20T10:20:00Z';
+const OPEN_UNTIL = '2026-12-23T10:00:00Z';
 
 const ok = (status, body) => ({ status, body });
 const refuse = (status, code) => ({ status, body: { error: 'Refused.', code, correlationId: 'nvx-00000000000000ff' } });
@@ -35,22 +36,24 @@ const SHOWN = {
   security_headers: () => null
 };
 
-/* One site's action, as the plane answers it. */
-function act(site, action, method, body, challenged) {
+/* One site's action, as the plane answers it: a challenge stays open until it is proven, whatever a read of it shows short of that. */
+function act(site, action, method, body) {
   if (action === 'challenge') {
     if (site.kind === 'domain' && body?.method !== 'dns_txt') return refuse(400, 'SITE_METHOD_UNFIT');
-    challenged.add(site.assetId);
+    site.challenge = { method: body.method, expiresAt: OPEN_UNTIL };
     return ok(201, {
-      challengeId: CHALLENGE_ID, method: body.method, expiresAt: '2026-12-23T10:00:00Z',
+      challengeId: CHALLENGE_ID, method: body.method, expiresAt: OPEN_UNTIL,
       instructions: body.method === 'dns_txt'
         ? { name: `_nebulavisory-challenge.${site.target}`, value: `nv1=${CHALLENGE_ID}.${TOKEN}` }
         : { url: `https://${site.target}/.well-known/nebulavisory-verification/${CHALLENGE_ID}`, body: TOKEN }
     });
   }
   if (action === 'verify') {
-    if (!challenged.delete(site.assetId)) return refuse(409, 'SITE_CHALLENGE_REQUIRED');
+    if (!site.challenge) return refuse(409, 'SITE_CHALLENGE_REQUIRED');
     if (site.assetId === HOST) return refuse(409, 'SITE_VERIFICATION_ABSENT');
-    Object.assign(site, { state: 'verified', verifiedMethod: 'dns_txt', verifiedAt: '2026-12-20T10:05:00Z', verifiedUntil: '2026-12-27T10:05:00Z', epoch: site.epoch + 1 });
+    Object.assign(site, {
+      state: 'verified', verifiedMethod: site.challenge.method, verifiedAt: '2026-12-20T10:05:00Z', verifiedUntil: '2026-12-27T10:05:00Z', epoch: site.epoch + 1, challenge: null
+    });
     return ok(200, { verdict: 'verified', site });
   }
   if (action === 'policy') {
@@ -71,10 +74,9 @@ function act(site, action, method, body, challenged) {
   return ok(200, { observationId: `o-${site.observations.length}`, class: body.class, state: 'recorded', result: shown.result });
 }
 
-/* The site routes over one test's own copy of the fixture: null for any other address. */
-function siteStore({ empty = false, checks = 'on' } = {}) {
-  const sites = new Map((empty ? [] : FIXTURE.sites).map(one => [one.assetId, structuredClone(one)]));
-  const challenged = new Set();
+/* The site routes over one test's own copy of the fixture, its sites as `change` leaves each: null for any other address. */
+function siteStore({ checks = 'on', change = one => one } = {}) {
+  const sites = new Map(FIXTURE.sites.map(one => [one.assetId, change(structuredClone(one))]));
   const live = () => [...sites.values()].filter(one => one.state !== 'removed');
   return (url, method, body) => {
     const { pathname } = new URL(url, 'http://fixture.test');
@@ -85,7 +87,7 @@ function siteStore({ empty = false, checks = 'on' } = {}) {
       if (live().some(one => one.target === body.target)) return refuse(409, 'SITE_EXISTS');
       const site = {
         assetId: REGISTERED, kind: body.kind, target: body.target, state: 'pending', verifiedMethod: null, verifiedAt: null, verifiedUntil: null,
-        epoch: 1, registeredAt: '2026-12-20T10:00:00Z', policy: null, observations: [], findings: []
+        epoch: 1, registeredAt: '2026-12-20T10:00:00Z', policy: null, observations: [], findings: [], unjudged: [], challenge: null
       };
       sites.set(REGISTERED, site);
       return ok(201, { site });
@@ -95,9 +97,9 @@ function siteStore({ empty = false, checks = 'on' } = {}) {
     const site = sites.get(id);
     if (!site) return refuse(404, 'ASSET_NOT_FOUND');
     if (checks === 'off' && ['challenge', 'verify', 'observe'].includes(action)) return refuse(409, 'SITE_CHECKS_OFF');
-    if (action) return act(site, action, method, body, challenged);
+    if (action) return act(site, action, method, body);
     if (method !== 'DELETE') return ok(200, { site });
-    Object.assign(site, { state: 'removed', policy: null, observations: [], findings: [] });
+    Object.assign(site, { state: 'removed', policy: null, observations: [], findings: [], unjudged: [], challenge: null });
     return ok(200, { state: 'removed' });
   };
 }

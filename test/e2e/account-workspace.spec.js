@@ -1278,19 +1278,22 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
 
   /* A policy outside the plane's bounds never leaves the page; one within them is approved and said. */
   await site.getByRole('spinbutton', { name: /^Hours between reads/ }).fill('0');
-  await site.getByRole('spinbutton', { name: /^Observations a day/ }).fill('25');
+  await site.getByRole('spinbutton', { name: /^Observations in any 24 hours/ }).fill('25');
   await site.getByRole('button', { name: 'Approve policy' }).click();
   await expect(site).toContainText('Enter a whole number from 1 to 168.');
   await expect(site).toContainText('Enter a whole number from 1 to 24.');
+  await expect(site.getByRole('spinbutton', { name: /^Hours between reads/ })).toBeFocused();
   expect(sent.filter(one => one === 'POST policy')).toEqual([]);
   await site.getByRole('spinbutton', { name: /^Hours between reads/ }).fill('24');
-  await site.getByRole('spinbutton', { name: /^Observations a day/ }).fill('3');
+  await site.getByRole('spinbutton', { name: /^Observations in any 24 hours/ }).fill('3');
   await site.getByRole('button', { name: 'Approve policy' }).click();
   await expect(site.getByRole('button', { name: 'Revoke policy' })).toBeVisible();
 
   /* Observed: what was read is shown and judged; what could not be read says so, and concludes nothing. */
   await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
   await expect(site).toContainText('CN=www.new-fixture.com');
+  await expect(site.getByRole('listitem').filter({ hasText: 'CN=www.new-fixture.com' })).toContainText('Last read');
+  await expect(site).toContainText('The certificate last read ends within 14 days');
   await site.getByRole('button', { name: 'Observe now: DNS email policy' }).click();
   await expect(site.getByRole('region', { name: 'Medium, 2' })).toContainText('No SPF record is published');
   await expect(site.getByRole('region', { name: 'Low, 1' })).toContainText('DMARC only monitors');
@@ -1312,27 +1315,96 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   await expect(page.getByRole('heading', { name: 'Your sites' })).toBeFocused();
   await expect(list).not.toContainText('www.new-fixture.com');
 
-  /* A host whose file is not there is told where to put it, and nothing is monitored before it is proven. */
+  /* A host whose file is not there keeps the value it was shown, to publish and verify again; nothing is monitored before it is proven. */
   await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
   const shop = page.getByRole('region', { name: 'shop.example-fixture.com' });
   await shop.getByRole('combobox', { name: 'Method' }).selectOption('https_well_known');
   await shop.getByRole('button', { name: 'Issue a challenge' }).click();
   await expect(shop.getByRole('heading', { name: 'Serve this file over HTTPS' })).toBeFocused();
   await shop.getByRole('button', { name: 'Verify' }).click();
-  await expect(shop.getByRole('alert')).toContainText('Nothing was published where the challenge asks. A challenge is read once, so issue a new one');
-  await expect(shop.getByText(siteFixtures.TOKEN, { exact: false })).toHaveCount(0);
-  await expect(shop.getByRole('button', { name: 'Issue a challenge' })).toBeVisible();
+  await expect(shop.getByRole('alert')).toContainText('Nothing was found where the challenge asks. Publish its value exactly as it was shown');
+  await expect(shop.getByText(siteFixtures.TOKEN, { exact: false })).toBeVisible();
+  await expect(shop.getByRole('button', { name: 'Issue a new challenge' })).toBeVisible();
   await expect(shop.getByRole('button', { name: 'Approve policy' })).toHaveCount(0);
+  /* Left and opened again: the challenge is still open, its value is not shown twice, and the page says both. */
+  await shop.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
+  await expect(shop).toContainText('A challenge to prove it by File served over HTTPS is open until');
+  await expect(shop).toContainText('Its value cannot be shown again');
+  await expect(shop.getByText(siteFixtures.TOKEN, { exact: false })).toHaveCount(0);
+});
+
+/* The site routes answered by a test's own store, over whatever the page was opened with. */
+const serveSites = (page, store) => page.route(url => url.pathname.startsWith('/api/assets/v1/sites'), route => {
+  const request = route.request();
+  const answer = store(request.url(), request.method(), request.postDataJSON());
+  return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+});
+
+test('domains & sites: an ended proof keeps what was last read, and what could not be judged is never a clean result', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  await serveSites(page, siteFixtures.siteStore({
+    change: one => (one.assetId === siteFixtures.DOMAIN ? {
+      ...one, state: 'expired', findings: one.findings.filter(found => found.class === 'dns_email_policy'),
+      unjudged: [{ class: 'security_headers', reason: 'home_page_status' }]
+    } : one)
+  }));
+  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  const list = page.getByRole('region', { name: 'Your sites' });
+  await expect(list).toContainText('Proof expired. Last read: 1 medium, 1 low; 1 check not judged in full');
+  const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site).toContainText('Proof ended');
+  await expect(site).toContainText('Anything shown below was last read while the proof stood.');
+  await expect(site).toContainText('Security headers: Its headers were not judged');
+  await expect(site.getByRole('button', { name: /^Observe now/ })).toHaveCount(0);
+  await noGraveViolation(page);
+  await shoot(page, info, 'sites-expired');
+
+  await page.goto('/workspace/neural');
+  await page.getByRole('group', { name: 'Experience' }).getByRole('button', { name: 'Security Assessments' }).click();
+  const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
+  await expect(card).toContainText('2 sites (1 not proven), 3 checks read and 2 findings.');
+  await card.getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).click();
+  await expect(card.locator('.ws-neural-list')).toContainText('nothing found in what was read, not judged in full');
+});
+
+test('domains & sites: a refusal reads the site again, and a late read never draws over a newer answer', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const store = siteFixtures.siteStore();
+  const where = `/api/assets/v1/sites/${siteFixtures.DOMAIN}`;
+  await serveSites(page, store);
+  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site.getByRole('button', { name: 'Revoke policy' })).toBeVisible();
+
+  /* The read asked for after a refusal is held, as it was answered before the revocation that overtakes it. */
+  let release = null;
+  await page.route(url => url.pathname === where, route => {
+    if (route.request().method() !== 'GET' || release) return route.fallback();
+    const { status, body } = store(where, 'GET');
+    const answered = JSON.stringify(body);
+    return new Promise(resolve => { release = () => resolve(route.fulfill({ status, contentType: 'application/json', body: answered })); });
+  });
+  await page.route(url => url.pathname === `${where}/observe`, route => {
+    const { status, body } = siteFixtures.refuse(429, 'SITE_OBSERVATION_TOO_SOON');
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
+  await expect(site.getByRole('alert')).toContainText('a try counts whether or not it could be read');
+  await expect.poll(() => release !== null).toBe(true);
+  await site.getByRole('button', { name: 'Revoke policy' }).click();
+  await expect(site).toContainText('No policy is approved');
+  const late = page.waitForResponse(answer => new URL(answer.url()).pathname === where && answer.request().method() === 'GET');
+  release();
+  await late;
+  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  await expect(site).toContainText('No policy is approved');
+  await expect(site.getByRole('button', { name: 'Revoke policy' })).toHaveCount(0);
 });
 
 test('domains & sites: where the deployment reads no site, it says so and asks nobody to publish anything', async ({ page }, info) => {
   await openPopulated(page, '/workspace');
-  const dark = siteFixtures.siteStore({ checks: 'off' });
-  await page.route(url => url.pathname.startsWith('/api/assets/v1/sites'), route => {
-    const request = route.request();
-    const answer = dark(request.url(), request.method(), request.postDataJSON());
-    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
-  });
+  await serveSites(page, siteFixtures.siteStore({ checks: 'off' }));
   await page.goto('/workspace/assets/sites');
   const off = 'Site checks are off in this deployment.';
   await expect(page.getByText(off, { exact: false }).first()).toBeVisible();
@@ -1355,7 +1427,7 @@ test('domains & sites: an outage, a lapsed session and an unknown site are each 
     ? route.fulfill({ status: outage.status, contentType: 'application/json', body: JSON.stringify(outage.body) }) : route.fallback()));
   await page.goto('/workspace/assets/sites');
   const alert = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Try again' }) });
-  await expect(alert).toContainText('Sites cannot be reached just now, so nothing changed.');
+  await expect(alert).toContainText('Sites cannot be reached just now, so it is not known whether anything changed.');
   failing = false;
   await alert.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('region', { name: 'Your sites' })).toContainText('example-fixture.com');
@@ -1371,6 +1443,22 @@ test('domains & sites: an outage, a lapsed session and an unknown site are each 
 
   await page.goto('/workspace/assets/sites?site=7d1b2c3d-0000-4000-8000-0000000009ff');
   await expect(page.getByRole('alert')).toContainText('This workspace has no such site.');
+});
+
+test('neural says when the repository chosen in its filter is being read or could not be, and choosing it again asks again', async ({ page }) => {
+  await openPopulated(page, '/workspace/neural');
+  const [, , mobileApp] = fixtures.REPOSITORIES;
+  let asked = 0;
+  await page.route(url => url.pathname === `/api/code-security/v1/assets/${mobileApp.assetId}/relationships`, route => { asked += 1; return route.fallback(); });
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  const repository = card.getByRole('combobox', { name: 'Repository' });
+  await repository.selectOption(mobileApp.assetId);
+  await expect(card.getByRole('alert')).toContainText('Connected assets are unavailable right now.');
+  await repository.selectOption('all');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await repository.selectOption(mobileApp.assetId);
+  await expect.poll(() => asked).toBe(2);
+  await expect(card.getByRole('alert').getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 
 test('neural switches to security assessments, where only proven sites are linked', async ({ page }, info) => {
@@ -1417,9 +1505,11 @@ test('domains & sites and the assessments neural reflow at 390 and 320 pixels', 
     await page.setViewportSize({ width, height });
     await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
     await expect(page.getByRole('heading', { name: 'example-fixture.com', level: 2 })).toBeVisible();
+    await expect(page.getByRole('banner').getByRole('link', { name: 'Nebulavisory', exact: true }), 'the brand link is named at any width').toBeVisible();
     await noSidewaysScroll(page);
     await shoot(page, info, `sites-${size}`);
-    await page.getByRole('button', { name: 'Issue a challenge' }).click();
+    /* The first width's challenge is still open at the second. */
+    await page.getByRole('button', { name: /^Issue a (new )?challenge$/ }).click();
     await expect(page.getByRole('heading', { name: 'Publish this DNS TXT record' })).toBeVisible();
     await noSidewaysScroll(page);
     await shoot(page, info, `sites-challenge-${size}`);

@@ -6,7 +6,7 @@
  * A site is a name this workspace registers, proves it controls, and approves passive checks of. Nothing here reads a
  * site itself: the plane does, and only for a name proven and a check approved. The answers are read strictly, as the
  * asset overview is (assets-model.ts): an answer this page does not understand is not shown as an empty one. A site's
- * observations and findings are optional in the answer, and absent means none were recorded.
+ * observations, findings, checks not judged and open challenge are optional in the answer, and absent means none.
  */
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer, Look } from '../assets/assets-model.ts';
@@ -40,6 +40,10 @@ export interface SitePolicy {
 }
 export interface Observation { readonly class: CheckClass; readonly observedAt: string; readonly result: Readonly<Record<string, unknown>> }
 export interface SiteFinding { readonly rule: string; readonly class: CheckClass; readonly severity: SiteSeverity; readonly evidence: unknown; readonly observedAt: string }
+/* A check that was read and that no rule could judge in full, and why: finding nothing in it is not a clean result. */
+export interface Unjudged { readonly class: CheckClass; readonly reason: string }
+/* The challenge still open to be read: never its value, which was shown once. */
+export interface OpenChallenge { readonly method: Method; readonly expiresAt: string }
 export interface Site {
   readonly assetId: string;
   readonly kind: SiteKind;
@@ -53,6 +57,8 @@ export interface Site {
   readonly policy: SitePolicy | null;
   readonly observations: readonly Observation[];
   readonly findings: readonly SiteFinding[];
+  readonly unjudged: readonly Unjudged[];
+  readonly challenge: OpenChallenge | null;
 }
 
 /* What a challenge asks to be published: a TXT record at a DNS name, or a file's body at an HTTPS address. */
@@ -89,6 +95,12 @@ const readFinding = (one: unknown): SiteFinding | null =>
   (isRecord(one) && isText(one.rule) && oneOf(CLASSES, one.class) && oneOf(SITE_SEVERITIES, one.severity) && isText(one.observedAt)
     ? { rule: one.rule, class: one.class, severity: one.severity, evidence: one.evidence ?? null, observedAt: one.observedAt } : null);
 
+const readUnjudged = (one: unknown): Unjudged | null =>
+  (isRecord(one) && oneOf(CLASSES, one.class) && isText(one.reason) ? { class: one.class, reason: one.reason } : null);
+
+const readOpen = (one: unknown): OpenChallenge | null =>
+  (isRecord(one) && oneOf(METHODS, one.method) && isText(one.expiresAt) ? { method: one.method, expiresAt: one.expiresAt } : null);
+
 /* One site as the plane writes it, or null. */
 export function readSiteRecord(one: unknown): Site | null {
   if (!isRecord(one)) return null;
@@ -98,8 +110,10 @@ export function readSiteRecord(one: unknown): Site | null {
   const policy = one.policy === null ? null : readPolicy(one.policy);
   const observations = every(one.observations, readObservation);
   const findings = every(one.findings, readFinding);
-  if ((one.policy !== null && !policy) || !observations || !findings) return null;
-  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings };
+  const unjudged = every(one.unjudged, readUnjudged);
+  const challenge = readOpen(one.challenge);
+  if ((one.policy !== null && !policy) || !observations || !findings || !unjudged || (!challenge && (one.challenge ?? null) !== null)) return null;
+  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings, unjudged, challenge };
 }
 
 /* The list (`{sites}`), or null. */
@@ -146,9 +160,9 @@ export const KIND_HELP: Readonly<Record<SiteKind, string>> = Object.freeze({
 
 const STATE_LABELS: Readonly<Record<SiteState, string>> = Object.freeze({ pending: 'Not yet proven', verified: 'Verified', expired: 'Proof expired', removed: 'Removed' });
 const STATE_SENTENCES: Readonly<Record<SiteState, string>> = Object.freeze({
-  pending: 'Control of this name has not been proven, so nothing about it is read.',
-  verified: 'This workspace proved it controls this name. Only the checks its monitoring policy allows are read.',
-  expired: 'The proof of control has expired, so nothing about it is read until it is proven again.',
+  pending: 'Control of this name has not been proven. Nothing about it is read but the DNS record or file its challenge names, when you choose Verify.',
+  verified: 'This workspace proved it controls this name. A check its policy allows is read when you choose Observe now, and nothing is read on its own.',
+  expired: 'The proof of control has expired, so no check of it is read until it is proven again. Anything shown below was last read while the proof stood.',
   removed: 'This site was removed from the workspace. Nothing about it is read.'
 });
 const STATE_LOOKS: Readonly<Record<SiteState, Look>> = Object.freeze({
@@ -163,6 +177,13 @@ export const stateLook = (state: SiteState): Look => STATE_LOOKS[state];
 
 const METHOD_LABELS: Readonly<Record<Method, string>> = Object.freeze({ dns_txt: 'DNS TXT record', https_well_known: 'File served over HTTPS' });
 export const methodLabel = (method: string): string => (oneOf(METHODS, method) ? METHOD_LABELS[method] : method);
+
+/* How long a proof stands (nv_authority::asset's proof age for a site), said before it is made. */
+export const PROOF_LASTS = 'A proof lasts seven days. Prove it again before it ends to keep observing the site.';
+
+/* Whether the challenge whose value this page still shows is the one open: false once it ended, or a newer one took its place. */
+export const stillOpen = (site: Site, issued: Challenge): boolean =>
+  site.challenge?.method === issued.method && site.challenge.expiresAt === issued.expiresAt;
 
 /* The ways a kind of site can be proven: a domain only by DNS, a host by DNS or an HTTPS file. */
 export const methodsFor = (kind: SiteKind): readonly Method[] => (kind === 'domain' ? ['dns_txt'] : METHODS);
@@ -185,8 +206,8 @@ export const severityLook = (severity: SiteSeverity): Look => SEVERITY_LOOKS[sev
 /* The product's rules, said where sites are registered and observed. */
 export const SITE_RULES = Object.freeze([
   'Only names this workspace has proven it controls are observed, and only with the checks you approve for each.',
-  'Every observation is a passive read of the site\'s own name: its certificate, its published DNS records, or the headers of its home page. Nothing is sent to it but those reads, and nothing on it is tested.',
-  'No scan of arbitrary addresses is offered: nothing is read for a name this workspace has not proven.'
+  'Every observation is a passive read of the site\'s own name: its certificate, its published DNS records, or the headers of its home page. It is made when you choose Observe now, never on its own. Nothing is sent to the site but those reads, and nothing on it is tested.',
+  'No scan of arbitrary addresses is offered. For a name not yet proven, only the DNS record or file its challenge names is read, when you choose Verify.'
 ]);
 
 /* Said wherever proving or observing would be offered, on a deployment that reads no site. */
@@ -196,11 +217,11 @@ export const CHECKS_OFF = 'Site checks are off in this deployment. You can regis
 
 const HOUR = 3600;
 const DAY = 86_400;
-/* The plane's bounds (nv_authority::site Terms): an interval of an hour to a week, 1 to 24 observations a day, a life of up to 90 days. */
+/* The plane's bounds (nv_authority::site Terms): an interval of an hour to a week, 1 to 24 observations in any 24 hours, a life of up to 90 days. */
 const WEEK_HOURS = 168;
 const MOST_A_DAY = 24;
 const LONGEST_DAYS = 90;
-/* What the form asks, in the units it asks them: hours, observations a day, days. */
+/* What the form asks, in the units it asks them: hours, observations in any 24 hours, days. */
 export const POLICY_LIMITS = Object.freeze({
   intervalHours: { min: 1, max: WEEK_HOURS },
   dailyBudget: { min: 1, max: MOST_A_DAY },
@@ -253,7 +274,7 @@ export function intervalText(seconds: number): string {
 }
 /* A policy's terms in one sentence, its dates left to the page. */
 export const termsText = (policy: SitePolicy): string =>
-  `${policy.classes.map(classLabel).join(', ')}: each at most ${intervalText(policy.intervalSeconds)}, and at most ${plural(policy.dailyBudget, 'observation')} a day in all.`;
+  `${policy.classes.map(classLabel).join(', ')}: each at most ${intervalText(policy.intervalSeconds)}, and at most ${plural(policy.dailyBudget, 'observation')} in any 24 hours in all.`;
 
 /* The checks that may be read now: a verified site's, under a policy that has not ended. */
 export const allowedClasses = (site: Site): readonly CheckClass[] =>
@@ -263,19 +284,35 @@ export const allowedClasses = (site: Site): readonly CheckClass[] =>
 
 const FACT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   subject: 'Subject', issuer: 'Issuer', notBefore: 'Valid from', notAfter: 'Valid until', names: 'Names it covers',
-  spf: 'SPF records', dmarc: 'DMARC records', status: 'Home page answered with status'
+  spf: 'SPF records', dmarc: 'DMARC records', status: 'Home page answered with status', cut: 'Kept only in part'
 });
 const factValue = (value: unknown): string => {
   if (Array.isArray(value)) return value.length ? value.map(String).join(', ') : 'None published';
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value);
 };
-/* A recorded result's facts in words, each header by its own name; a fact this page has no label for is said by its name. */
+const factLabel = (name: string): string => FACT_LABELS[name] ?? name;
+/*
+ * A recorded result's facts in words, each header by its own name; a fact this page has no label for is said by its
+ * name. `cut` lists the facts longer than what is kept, each said by its own label.
+ */
 export function resultFacts(result: Readonly<Record<string, unknown>>): readonly (readonly [string, string])[] {
-  return Object.entries(result).flatMap(([name, value]): (readonly [string, string])[] => (name === 'headers' && isRecord(value)
-    ? Object.entries(value).map(([header, sent]) => [header, factValue(sent)] as const)
-    : [[FACT_LABELS[name] ?? name, factValue(value)] as const]));
+  return Object.entries(result).flatMap(([name, value]): (readonly [string, string])[] => {
+    if (name === 'headers' && isRecord(value)) return Object.entries(value).map(([header, sent]) => [header, factValue(sent)] as const);
+    return [[factLabel(name), name === 'cut' && Array.isArray(value) ? value.map(one => factLabel(String(one))).join(', ') : factValue(value)] as const];
+  });
 }
-export const UNREADABLE_RESULT = 'Could not be read: the site did not answer, or what it answered could not be read. Nothing was concluded from it.';
+export const UNREADABLE_RESULT = 'Could not be read this time: the site did not answer, or what it answered could not be read. Nothing was concluded from it.';
+
+/* Why a check that was read was not judged in full, by the plane's reason; one with no words here is said by its name. */
+const UNJUDGED_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  home_page_status: 'Its headers were not judged: the home page did not answer with success, so what it sent is not what visitors get.',
+  certificate_end: 'Whether the certificate has expired was not judged: its end date was absent or could not be read.',
+  certificate_names: 'Whether the certificate names this site was not judged: its names were absent or could not be read.',
+  fact_cut: 'Not judged in full: what was read is longer than what is kept, and what a rule looks for may be in the part left out.'
+});
+export const unjudgedText = (one: Unjudged): string => UNJUDGED_WORDS[one.reason] ?? `Not judged in full: ${one.reason.replaceAll('_', ' ')}.`;
+/* How many checks were not judged in full: a check with two reasons is one check. */
+export const unjudgedChecks = (site: Site): number => new Set(site.unjudged.map(one => one.class)).size;
 
 /* The newest observation of each check, in the checks' order. */
 export function latestObservations(site: Site): readonly Observation[] {
@@ -289,23 +326,23 @@ export function latestObservations(site: Site): readonly Observation[] {
 
 interface Explained { readonly title: string; readonly why: string; readonly fix: string }
 const FINDINGS: Readonly<Record<string, Explained>> = Object.freeze({
-  certificate_expired: { title: 'The certificate has expired',
-    why: 'The certificate the site presents is past its end date, so browsers warn visitors or refuse to connect.',
-    fix: 'Renew the certificate and install the new one on the server now.' },
-  certificate_expiring: { title: 'The certificate expires soon',
-    why: 'The certificate the site presents ends within the coming weeks.',
-    fix: 'Renew it before it ends, or check that automatic renewal is working.' },
-  certificate_expiring_soon: { title: 'The certificate expires within days',
-    why: 'The certificate the site presents ends within days; once it does, browsers warn visitors or refuse to connect.',
-    fix: 'Renew it and install the new one now.' },
-  certificate_name_mismatch: { title: 'The certificate does not name this site',
-    why: 'The certificate the site presents does not cover this name, so browsers tell visitors the connection is not private.',
-    fix: 'Install a certificate whose names include this one.' },
+  certificate_expired: { title: 'The certificate last read has expired',
+    why: 'The certificate the site presented when it was last read is now past its end date. While it is still in use, browsers warn visitors or refuse to connect.',
+    fix: 'Renew the certificate and install the new one now. If you have already, observe the site again.' },
+  certificate_expiring: { title: 'The certificate last read ends within 14 days',
+    why: 'Once it ends, browsers warn visitors or refuse to connect. Automatic renewal has usually replaced a certificate by now.',
+    fix: 'Renew it and install the new one now. If you have already, observe the site again.' },
+  certificate_expiring_soon: { title: 'The certificate last read ends within 30 days',
+    why: 'It is still valid, and will need to be replaced before it ends.',
+    fix: 'Check that automatic renewal is working, or plan to renew it. If you have already, observe the site again.' },
+  certificate_name_mismatch: { title: 'The certificate last read does not name this site',
+    why: 'The certificate the site presented when it was last read does not cover this name, so browsers tell visitors the connection is not private.',
+    fix: 'Install a certificate whose names include this one. If you have already, observe the site again.' },
   hsts_missing: { title: 'Strict-Transport-Security is not sent',
     why: 'Without it, a browser can be led to reach the site over unencrypted HTTP.',
     fix: 'Send Strict-Transport-Security with a max-age of at least one year (31536000).' },
-  hsts_short: { title: 'Strict-Transport-Security lasts too short a time',
-    why: 'Its max-age is short, so browsers forget to insist on HTTPS soon after a visit.',
+  hsts_short: { title: 'Strict-Transport-Security is too short or cannot be read',
+    why: 'Its max-age is under 180 days, or is missing or not a number. Browsers soon forget to insist on HTTPS after a visit, or never learn to.',
     fix: 'Raise its max-age to at least one year (31536000).' },
   csp_missing: { title: 'No Content-Security-Policy is sent',
     why: 'Nothing limits where the site\'s pages may load scripts and other content from, so injected content runs freely.',
@@ -326,8 +363,11 @@ const FINDINGS: Readonly<Record<string, Explained>> = Object.freeze({
     why: 'The record allows mail for this name from anywhere (for example +all), so it protects nothing.',
     fix: 'List the servers that send your mail and end the record with -all or ~all.' },
   dmarc_missing: { title: 'No DMARC record is published',
-    why: 'Receivers have no policy for mail that fails SPF or DKIM, and you receive no reports of it.',
-    fix: 'Publish a TXT record at _dmarc of this name starting v=DMARC1, with p=none at first to collect reports.' },
+    why: 'This name states no policy for mail that fails SPF or DKIM. For a name under another, receivers fall back to the parent domain\'s policy, if it has one, which was not read here.',
+    fix: 'Unless the parent domain\'s policy covers it, publish a TXT record at _dmarc of this name: v=DMARC1; p=none; rua=mailto: and the address to receive reports at. Tighten p once the reports show your own mail passing.' },
+  dmarc_multiple: { title: 'More than one DMARC record is published',
+    why: 'Receivers that find two or more DMARC records apply none of them, so the name has no working policy.',
+    fix: 'Keep a single v=DMARC1 record at _dmarc of this name.' },
   dmarc_monitor_only: { title: 'DMARC only monitors',
     why: 'The policy is p=none, so mail that fails the checks is still delivered.',
     fix: 'Once reports show your own mail passing, move to p=quarantine, then p=reject.' }
@@ -358,13 +398,23 @@ export const findingCounts = (site: Site): Readonly<Record<SiteSeverity, number>
   ({ high: site.findings.filter(one => one.severity === 'high').length, medium: site.findings.filter(one => one.severity === 'medium').length,
     low: site.findings.filter(one => one.severity === 'low').length });
 
-/* What a site's findings amount to, never reading as clean when nothing was read. */
+/* Whether anything was read of a site: an expired proof keeps what was last read, and a name not proven has none. */
+export const wasRead = (site: Site): boolean => (site.state === 'verified' || site.state === 'expired') && (site.observations.length > 0 || site.findings.length > 0);
+
+/* What is said before and after a site's findings: that its proof ended since they were read, and the checks no rule could judge in full. */
+export function summaryEnds(site: Site): { readonly before: string; readonly after: string } {
+  const unjudged = unjudgedChecks(site);
+  return { before: site.state === 'expired' ? 'Proof expired. Last read: ' : '', after: unjudged ? `; ${plural(unjudged, 'check')} not judged in full` : '' };
+}
+
+/* What a site's findings amount to, never reading as clean when nothing was read or not all of it could be judged. */
 export function findingSummary(site: Site): string {
-  if (site.state !== 'verified') return 'Not observed';
-  if (!site.observations.length && !site.findings.length) return 'Not observed yet';
+  if (!wasRead(site)) return site.state === 'verified' ? 'Not observed yet' : 'Not observed';
   const counts = findingCounts(site);
-  if (!site.findings.length) return 'Nothing found in what was read';
-  return SITE_SEVERITIES.filter(severity => counts[severity] > 0).map(severity => `${counts[severity]} ${severityLabel(severity).toLowerCase()}`).join(', ');
+  const { before, after } = summaryEnds(site);
+  const found = SITE_SEVERITIES.filter(severity => counts[severity] > 0).map(severity => `${counts[severity]} ${severityLabel(severity).toLowerCase()}`).join(', ');
+  const none = before ? 'nothing found' : 'Nothing found in what was read';
+  return `${before}${found || none}${after}`;
 }
 
 /* ---- Refusals ---- */
@@ -387,11 +437,12 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_TARGET_RESERVED: 'That name is reserved and is never a public site, so it cannot be registered.',
   SITE_TARGET_LAB_ONLY: 'Names kept for testing can be registered only in a local lab, not in this workspace.',
   SITE_METHOD_UNFIT: 'A domain can be proven only by a DNS TXT record. Choose DNS TXT record.',
-  SITE_POLICY_TERMS: 'Those terms are outside what a policy allows: each check once, every 1 hour to 7 days, 1 to 24 observations a day, for up to 90 days.',
+  SITE_POLICY_TERMS: 'Those terms are outside what a policy allows: each check once, every 1 hour to 7 days, 1 to 24 observations in any 24 hours, for up to 90 days.',
   SITE_EXISTS: 'This workspace has registered that name already.',
+  SITE_LIMIT: 'This workspace has 100 sites, the most it may have. Remove one before registering another.',
   SITE_NOT_VERIFIED: 'Prove control of the site first: a monitoring policy is approved only for a verified site.',
   SITE_TICKET_USED: 'That observation was recorded already. The site below shows it.',
-  SITE_OBSERVATION_STALE: 'The site or its policy changed while it was being read, so the result was not kept. Observe it again.',
+  SITE_OBSERVATION_STALE: 'The site or its policy changed while it was being read, so the result was not kept. Observe it again once the policy\'s interval has passed.',
   SITE_CHALLENGE_REQUIRED: 'There is no open challenge to verify. Issue a challenge first.',
   SITE_OBSERVATION_SITE_REMOVED: 'The site was removed, so it is not observed.',
   SITE_OBSERVATION_NOT_VERIFIED: 'Prove control of the site before it is observed.',
@@ -399,21 +450,21 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_OBSERVATION_NO_POLICY: 'Approve a monitoring policy before observing the site.',
   SITE_OBSERVATION_POLICY_EXPIRED: 'The monitoring policy has ended. Approve a new one before observing.',
   SITE_CHECKS_OFF: CHECKS_OFF,
-  SITE_VERIFICATION_ABSENT: 'Nothing was published where the challenge asks. A challenge is read once, so issue a new one, publish its value exactly as shown, wait until it can be seen, then verify.',
-  SITE_VERIFICATION_MISMATCH: 'Something was published there, but not this challenge\'s value. A challenge is read once, so issue a new one, replace what is there with its value, then verify.',
+  SITE_VERIFICATION_ABSENT: 'Nothing was found where the challenge asks. Publish its value exactly as it was shown, wait until it can be seen there, then verify again. A challenge can be read twenty times in all.',
+  SITE_VERIFICATION_MISMATCH: 'Something was found there, but not this challenge\'s value. Replace it with the value exactly as it was shown, wait until the change can be seen, then verify again. A challenge can be read twenty times in all.',
   SITE_VERIFICATION_EXPIRED: 'The challenge expired before it was verified. Issue a new challenge.',
   SITE_VERIFICATION_CONSUMED: 'That challenge was used already, or a newer one replaced it. Issue a new challenge.',
   SITE_VERIFICATION_WRONG_TARGET: 'The challenge is for another name or place than this site\'s. Issue a new challenge for this site.',
   SITE_OBSERVATION_SCOPE_EXPANSION: 'An observation reads the site\'s own name and nothing else, and this one would have reached further, so it was refused.',
   SITE_OBSERVATION_CLASS_NOT_ALLOWED: 'The monitoring policy does not include that check. Approve a policy that includes it first.',
   ASSET_OWNER_ONLY: 'Only this workspace\'s owner can manage its sites.',
-  SITE_OBSERVATION_TOO_SOON: 'That check was read less than the policy\'s interval ago. Try again later.',
-  SITE_OBSERVATION_BUDGET_SPENT: 'Today\'s observations under the policy are used up. Try again tomorrow.',
-  SITE_VERIFICATION_UNAVAILABLE: 'The name could not be read just now, so nothing was decided. A challenge is read once, so issue a new one, publish its value, then verify.',
+  SITE_OBSERVATION_TOO_SOON: 'That check was tried less than the policy\'s interval ago, and a try counts whether or not it could be read. Try again once the interval has passed.',
+  SITE_OBSERVATION_BUDGET_SPENT: 'The observations the policy allows in any 24 hours are used up. One more is allowed once the earliest of them is 24 hours old.',
+  SITE_VERIFICATION_UNAVAILABLE: 'The name could not be read just now, so nothing was decided. Leave what you published in place, and verify again in a little while. A challenge can be read twenty times in all.',
   ACCOUNT_SIGNED_OUT: 'You are signed out, so nothing changed. Sign in again, then try again.',
   ACCOUNT_REVERIFY: 'Confirm your sign-in again, then try again. Nothing changed.',
   ASSET_NOT_FOUND: 'This workspace has no such site.',
-  ASSETS_UNAVAILABLE: 'Sites cannot be reached just now, so nothing changed. Try again.'
+  ASSETS_UNAVAILABLE: 'Sites cannot be reached just now, so it is not known whether anything changed. Try again.'
 });
 export const REFUSAL_CODES: readonly string[] = Object.freeze(Object.keys(REFUSALS));
 
@@ -425,10 +476,6 @@ export function refusalText(answer: Answer): string {
   const reference = isText(body.correlationId) ? ` Support reference: ${body.correlationId}.` : '';
   return `The request was not completed (status ${answer.status}), so nothing is known to have changed. Try again.${reference}`;
 }
-
-/* Whether an answer to verifying says its challenge is used up: every verdict of a read does, and an outage or a lapsed session does not. */
-export const spendsChallenge = (answer: Answer): boolean =>
-  isRecord(answer.body) && typeof answer.body.code === 'string' && answer.body.code.startsWith('SITE_VERIFICATION_');
 
 const OK_FROM = 200;
 const OK_BELOW = 300;

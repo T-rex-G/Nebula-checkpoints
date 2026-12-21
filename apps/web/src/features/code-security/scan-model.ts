@@ -363,10 +363,13 @@ export function stageText(scan: Scan): string | null {
   return scan.progress ? `${said}: ${scan.progress.done} of ${scan.progress.total}.` : `${said}.`;
 }
 
-/* Where a queued scan stands in its workspace's queue: "3 ahead", or "next in line"; null for any other scan, or from a service that does not say. */
+/*
+ * Where a queued scan stands among its own workspace's: "3 ahead", or the first of them; null for any other scan, or
+ * from a service that does not say. Workspaces take turns, so the first of one's own may still wait for another's.
+ */
 export function aheadText(scan: Pick<Scan, 'state' | 'queuedAhead'>): string | null {
   if (scan.state !== 'queued' || scan.queuedAhead === undefined) return null;
-  return scan.queuedAhead === 0 ? 'next in line' : `${scan.queuedAhead} ahead`;
+  return scan.queuedAhead === 0 ? 'first of this workspace\'s queued scans' : `${scan.queuedAhead} ahead`;
 }
 
 /* "Attempt 2 of 3", once a worker has taken the scan; null before, or from a service that does not say. */

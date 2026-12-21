@@ -7,6 +7,8 @@
  * own form (test/fixtures/sites/sites.json).
  */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const m = require('../apps/web/src/features/sites/sites-model.ts');
 const fixture = require('./fixtures/sites/sites.json');
 
@@ -21,16 +23,21 @@ assert.equal(proven.policy.classes.length, 3);
 assert.deepEqual([pending.observations, pending.findings], [[], []]);
 assert.deepEqual(m.readSite({ site: raw }), proven);
 assert.deepEqual(m.readSite({ verdict: 'verified', site: raw }), proven, 'a verify answer carries the site');
-const { observations: _o, findings: _f, ...bare } = raw;
+const { observations: _o, findings: _f, unjudged: _u, challenge: _c, ...bare } = raw;
 assert.deepEqual(m.readSiteRecord(bare)?.observations, [], 'absent observations are none recorded');
 assert.deepEqual(m.readSiteRecord(bare)?.findings, [], 'and absent findings none judged');
+assert.deepEqual([m.readSiteRecord(bare)?.unjudged, m.readSiteRecord(bare)?.challenge], [[], null], 'and nothing said not judged, and no challenge open');
+const partly = { ...raw, unjudged: [{ class: 'security_headers', reason: 'home_page_status' }], challenge: { method: 'dns_txt', expiresAt: '2026-12-23T10:00:00Z' } };
+assert.deepEqual([m.readSiteRecord(partly)?.unjudged, m.readSiteRecord(partly)?.challenge], [partly.unjudged, partly.challenge]);
 const [finding] = raw.findings;
 for (const [what, change] of [
   ['an unknown kind', { kind: 'url' }], ['an unknown state', { state: 'active' }], ['a negative epoch', { epoch: -1 }],
   ['an empty target', { target: '' }], ['a time that is no text', { verifiedAt: 7 }],
   ['a class no policy names', { policy: { ...raw.policy, classes: ['port_scan'] } }], ['an expiry that is no flag', { policy: { ...raw.policy, expired: 'no' } }],
   ['observations that are no list', { observations: {} }], ['an observation without a result', { observations: [{ class: 'tls_certificate', observedAt: 'x', result: null }] }],
-  ['a severity the plane has not', { findings: [{ ...finding, severity: 'critical' }] }], ['a class the plane has not', { findings: [{ ...finding, class: 'ports' }] }]
+  ['a severity the plane has not', { findings: [{ ...finding, severity: 'critical' }] }], ['a class the plane has not', { findings: [{ ...finding, class: 'ports' }] }],
+  ['a check not judged for no reason', { unjudged: [{ class: 'tls_certificate' }] }], ['an open challenge of no method', { challenge: { method: 'email', expiresAt: 'x' } }],
+  ['an open challenge that never ends', { challenge: { method: 'dns_txt' } }]
 ]) {
   assert.equal(m.readSites({ sites: [{ ...raw, ...change }] }), null, what);
 }
@@ -70,7 +77,7 @@ const CODES = ['SITE_REQUEST_INVALID', 'SITE_TARGET_EMPTY', 'SITE_TARGET_TOO_LON
   'SITE_VERIFICATION_MISMATCH', 'SITE_VERIFICATION_EXPIRED', 'SITE_VERIFICATION_CONSUMED', 'SITE_VERIFICATION_WRONG_TARGET',
   'SITE_OBSERVATION_SCOPE_EXPANSION', 'SITE_OBSERVATION_CLASS_NOT_ALLOWED', 'ASSET_OWNER_ONLY', 'SITE_OBSERVATION_TOO_SOON',
   'SITE_OBSERVATION_BUDGET_SPENT', 'SITE_VERIFICATION_UNAVAILABLE', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_REVERIFY', 'ASSET_NOT_FOUND',
-  'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF'];
+  'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF', 'SITE_LIMIT'];
 assert.deepEqual([...m.REFUSAL_CODES].sort(), [...CODES].sort(), 'every code the routes answer, and no other');
 const said = CODES.map(code => m.refusalText({ status: 409, body: { code, error: 'the server\'s words', correlationId: 'nvx-00000000000000ff' } }));
 assert.equal(new Set(said).size, CODES.length, 'each code its own sentence');
@@ -78,18 +85,33 @@ for (const sentence of said) {
   assert.ok(sentence.length > 10, sentence);
   assert.doesNotMatch(sentence, /status|the server's words|nvx-/, 'the page\'s words, not the status, the server\'s or the reference');
 }
-assert.equal(m.refusalText({ status: 409, body: { code: 'SITE_VERIFICATION_ABSENT' } }),
-  'Nothing was published where the challenge asks. A challenge is read once, so issue a new one, publish its value exactly as shown, wait until it can be seen, then verify.');
-/* The store uses a challenge up on its first read, whatever it shows: every verdict sends the reader to a new one, and nothing else drops the value shown once. */
-const VERDICTS = CODES.filter(code => code.startsWith('SITE_VERIFICATION_'));
-assert.equal(VERDICTS.length, 6);
-for (const code of VERDICTS) {
-  assert.match(m.refusalText({ status: 409, body: { code } }), /issue a new (one|challenge)/i, code);
-  assert.doesNotMatch(m.refusalText({ status: 409, body: { code } }), /verify again|try again/i, code);
-  assert.equal(m.spendsChallenge({ status: 409, body: { code } }), true, code);
+const sentenceOf = code => m.refusalText({ status: 409, body: { code } });
+/*
+ * A challenge stays open until it is proven, twenty reads prove nothing, or it expires (nv_authority::site Verdict::ends):
+ * a read that proves nothing sends the reader back to what they published, and a verdict that ends it to a new one.
+ */
+const site = fs.readFileSync(path.join(__dirname, '..', 'native', 'crates', 'nv-authority', 'src', 'site.rs'), 'utf8');
+const [, mostReads] = /MAX_CHALLENGE_READS: i32 = (\d+);/.exec(site) ?? [];
+assert.equal(mostReads, '20');
+for (const code of ['SITE_VERIFICATION_ABSENT', 'SITE_VERIFICATION_MISMATCH', 'SITE_VERIFICATION_UNAVAILABLE']) {
+  assert.match(sentenceOf(code), /verify again/, code);
+  assert.match(sentenceOf(code), /read twenty times in all/, code);
+  assert.doesNotMatch(sentenceOf(code), /issue a new/i, code);
 }
-for (const body of [{ code: 'ASSETS_UNAVAILABLE' }, { code: 'ACCOUNT_SIGNED_OUT' }, { code: 'SITE_CHECKS_OFF' }, { verdict: 'verified' }, null]) {
-  assert.equal(m.spendsChallenge({ status: 409, body }), false, JSON.stringify(body));
+for (const code of ['SITE_VERIFICATION_EXPIRED', 'SITE_VERIFICATION_CONSUMED', 'SITE_VERIFICATION_WRONG_TARGET']) {
+  assert.match(sentenceOf(code), /issue a new challenge/i, code);
+}
+const [, mostSites] = /MAX_LIVE_SITES: i64 = (\d+);/.exec(site) ?? [];
+assert.ok(sentenceOf('SITE_LIMIT').includes(` ${mostSites} sites`), 'the cap the plane keeps');
+assert.match(sentenceOf('SITE_OBSERVATION_TOO_SOON'), /a try counts whether or not it could be read/);
+assert.doesNotMatch(sentenceOf('SITE_OBSERVATION_BUDGET_SPENT'), /today|tomorrow/i, 'the budget is of any 24 hours, not of a day');
+assert.match(sentenceOf('ASSETS_UNAVAILABLE'), /not known whether anything changed/, 'an outage does not say what it cannot know');
+/* The value shown once stays shown while its challenge is the one open, and goes when it ended or another replaced it. */
+const shownOnce = m.readChallenge(record);
+const holding = challenge => ({ ...pending, challenge });
+assert.equal(m.stillOpen(holding({ method: 'dns_txt', expiresAt: record.expiresAt }), shownOnce), true);
+for (const other of [null, { method: 'https_well_known', expiresAt: record.expiresAt }, { method: 'dns_txt', expiresAt: '2026-12-22T09:00:00Z' }]) {
+  assert.equal(m.stillOpen(holding(other), shownOnce), false, JSON.stringify(other));
 }
 assert.match(m.CHECKS_OFF, /control of it cannot be proven/);
 assert.match(m.CHECKS_OFF, /Publish nothing/);
@@ -129,7 +151,7 @@ const all = m.checkPolicy({ classes: [], intervalHours: '0', dailyBudget: '25', 
 assert.deepEqual(Object.keys(all.problems).sort(), ['classes', 'dailyBudget', 'intervalHours', 'lifetimeDays']);
 assert.equal(all.problems.classes, 'Choose at least one check.');
 assert.deepEqual([3600, 7200, 86400, 172800, 5400].map(m.intervalText), ['every hour', 'every 2 hours', 'every day', 'every 2 days', 'every 5400 seconds']);
-assert.equal(m.termsText(proven.policy), 'TLS certificate, DNS email policy, Security headers: each at most every day, and at most 3 observations a day in all.');
+assert.equal(m.termsText(proven.policy), 'TLS certificate, DNS email policy, Security headers: each at most every day, and at most 3 observations in any 24 hours in all.');
 assert.deepEqual([...m.allowedClasses(proven)], ['tls_certificate', 'dns_email_policy', 'security_headers']);
 assert.deepEqual([...m.allowedClasses({ ...proven, policy: { ...proven.policy, expired: true } })], [], 'an expired policy allows nothing');
 assert.deepEqual([...m.allowedClasses({ ...proven, state: 'expired' })], [], 'nor does a proof past its days');
@@ -148,12 +170,40 @@ assert.equal(m.findingSummary(proven), '2 medium, 4 low');
 assert.equal(m.findingSummary(pending), 'Not observed');
 assert.equal(m.findingSummary({ ...proven, observations: [], findings: [] }), 'Not observed yet');
 assert.equal(m.findingSummary({ ...proven, findings: [] }), 'Nothing found in what was read');
-assert.equal(m.findingSummary({ ...proven, state: 'expired' }), 'Not observed');
-const RULES = ['certificate_expired', 'certificate_expiring', 'certificate_expiring_soon', 'certificate_name_mismatch', 'hsts_missing', 'hsts_short',
-  'csp_missing', 'nosniff_missing', 'framing_unrestricted', 'spf_missing', 'spf_multiple', 'spf_permissive', 'dmarc_missing', 'dmarc_monitor_only'];
+/* A proof that ended keeps what was last read, said as that; what could not be judged is said with what was found. */
+assert.equal(m.findingSummary({ ...proven, state: 'expired' }), 'Proof expired. Last read: 2 medium, 4 low');
+assert.equal(m.findingSummary({ ...proven, state: 'expired', findings: [] }), 'Proof expired. Last read: nothing found');
+assert.equal(m.findingSummary({ ...proven, state: 'expired', findings: [], observations: [] }), 'Not observed');
+assert.equal(m.findingSummary({ ...proven, state: 'removed' }), 'Not observed');
+const twoReasons = [{ class: 'tls_certificate', reason: 'certificate_end' }, { class: 'tls_certificate', reason: 'certificate_names' }];
+assert.equal(m.findingSummary({ ...proven, findings: [], unjudged: twoReasons }), 'Nothing found in what was read; 1 check not judged in full', 'one check, whatever its reasons');
+assert.equal(m.findingSummary({ ...proven, unjudged: [...twoReasons, { class: 'security_headers', reason: 'fact_cut' }] }), '2 medium, 4 low; 2 checks not judged in full');
+
+/* The rules, their bounds and the reasons are the store's (site_findings.rs), read from its source, so neither can gain one the page has no words for. */
+const judged = fs.readFileSync(path.join(__dirname, '..', 'native', 'crates', 'nv-authority-pg', 'src', 'site_findings.rs'), 'utf8');
+const RULES = [...new Set([...judged.matchAll(/"([a-z_]+)",\s*Severity::/g)].map(([, rule]) => rule))];
+assert.equal(RULES.length, 15, RULES.join(', '));
 const explained = RULES.map(m.explainFinding);
-assert.ok(explained.every(one => one.title && one.why && one.fix), 'every rule the store judges is explained, with what to do');
+assert.ok(explained.every(one => one.title && one.why && one.fix && !one.why.includes('no explanation')), 'every rule the store judges is explained, with what to do');
 assert.equal(new Set(explained.map(one => one.title)).size, RULES.length);
+const numberOf = name => Number((new RegExp(`${name}: \\w+ = ([\\d_]+);`).exec(judged) ?? [])[1]?.replaceAll('_', ''));
+const DAY_SECONDS = 86_400;
+const MICROS = 1e6;
+for (const [rule, bound] of [['certificate_expiring', 'EXPIRING_MICROS'], ['certificate_expiring_soon', 'EXPIRING_SOON_MICROS']]) {
+  assert.ok(m.explainFinding(rule).title.includes(`within ${numberOf(bound) / MICROS / DAY_SECONDS} days`), `${rule} says the days it is judged by`);
+}
+assert.ok(m.explainFinding('hsts_short').why.includes(`under ${numberOf('MIN_HSTS_SECONDS') / DAY_SECONDS} days`));
+for (const rule of RULES.filter(one => one.startsWith('certificate_'))) {
+  assert.match(m.explainFinding(rule).title, /last read/, `${rule} speaks of the certificate that was read, not of the one served now`);
+  assert.match(m.explainFinding(rule).fix, /observe the site again/, rule);
+}
+const REASONS = ['home_page_status', 'certificate_end', 'certificate_names', 'fact_cut'];
+for (const reason of REASONS) {
+  assert.ok(judged.includes(`"${reason}"`), `${reason} is the store's`);
+  assert.doesNotMatch(m.unjudgedText({ class: 'tls_certificate', reason }), /_/, reason);
+}
+assert.equal(new Set(REASONS.map(reason => m.unjudgedText({ class: 'tls_certificate', reason }))).size, REASONS.length);
+assert.equal(m.unjudgedText({ class: 'tls_certificate', reason: 'new_reason' }), 'Not judged in full: new reason.');
 assert.equal(m.explainFinding('new_rule').title, 'new rule');
 assert.equal(m.evidenceText('no SPF record'), 'no SPF record');
 assert.equal(m.evidenceText(null), '');
@@ -168,6 +218,8 @@ assert.deepEqual(m.resultFacts(tls.result), [['Subject', 'CN=example-fixture.com
   ['Valid until', '2026-12-29T00:00:00Z'], ['Names it covers', 'example-fixture.com, www.example-fixture.com']]);
 assert.deepEqual(m.resultFacts(proven.observations.find(one => one.class === 'dns_email_policy').result),
   [['SPF records', 'None published'], ['DMARC records', 'v=DMARC1; p=none']]);
+assert.deepEqual(m.resultFacts({ status: 200, headers: {}, cut: ['content-security-policy', 'names'] }),
+  [['Home page answered with status', '200'], ['Kept only in part', 'content-security-policy, Names it covers']], 'what was cut, by the names shown beside it');
 assert.match(m.UNREADABLE_RESULT, /^Could not be read/);
 
 /* ---- A read that fails says why, in the page's words ---- */
@@ -182,6 +234,10 @@ assert.deepEqual(['pending', 'verified', 'expired', 'removed'].map(m.stateLabel)
 assert.equal(m.SITE_RULES.length, 3);
 assert.match(m.SITE_RULES.join(' '), /proven/);
 assert.match(m.SITE_RULES.join(' '), /No scan of arbitrary addresses/);
+assert.match(m.SITE_RULES.join(' '), /when you choose Observe now, never on its own/);
+assert.match(m.SITE_RULES.join(' '), /For a name not yet proven, only the DNS record or file its challenge names is read/, 'verifying is a read of a name not proven, and is said');
+assert.doesNotMatch(m.stateSentence('pending'), /nothing about it is read/, 'verifying reads the record or file');
+assert.match(m.PROOF_LASTS, /seven days/);
 assert.equal(m.sitePath('a/b'), '/api/assets/v1/sites/a%2Fb');
 assert.equal(m.siteActionPath('x', 'observe'), '/api/assets/v1/sites/x/observe');
 

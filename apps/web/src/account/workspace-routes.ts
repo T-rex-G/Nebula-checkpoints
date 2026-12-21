@@ -43,7 +43,7 @@ export const GROUP_LABELS: Readonly<Record<NavGroup, string>> = Object.freeze({
 
 /* The marks a page is drawn with beside its name (features/shell/WorkspaceRail.tsx draws each). */
 export const PAGE_ICONS = Object.freeze([
-  'overview', 'assets', 'findings', 'activity', 'reports', 'neural', 'code', 'secrets', 'dependencies', 'history', 'assessments', 'defense',
+  'overview', 'assets', 'sites', 'findings', 'activity', 'reports', 'neural', 'code', 'secrets', 'dependencies', 'history', 'assessments', 'defense',
   'agents', 'providers', 'tools', 'integrations', 'policies', 'audit', 'workspace', 'profile', 'sessions', 'appearance', 'privacy'
 ] as const);
 export type PageIcon = (typeof PAGE_ICONS)[number];
@@ -78,6 +78,8 @@ export const WORKSPACE_PAGES: readonly WorkspacePage[] = Object.freeze([
     purpose: 'Where security stands across this workspace, and what to do next.', needs: 'Every signed-in workspace has it.' }),
   page({ path: '/workspace/assets', capability: 'workspace.assets', label: 'Assets', descriptor: 'Repositories you watch', group: 'workspace', icon: 'assets',
     purpose: 'The repositories, services and other assets this workspace watches.', needs: 'Assets open once this deployment serves connected assets.' }),
+  page({ path: '/workspace/assets/sites', capability: 'workspace.assets', label: 'Domains & sites', descriptor: 'Names you have proven', group: 'workspace', icon: 'sites',
+    purpose: 'The domains and hosts this workspace has proven it controls, and the passive checks approved for each.', needs: 'Domains and sites open with Assets.', part: true }),
   page({ path: '/workspace/findings', capability: 'workspace.findings', label: 'Findings', descriptor: 'Everything open, triaged', group: 'workspace', icon: 'findings',
     purpose: 'Security findings across the assets this workspace watches.', needs: 'Findings open once this deployment serves its scanner\'s results.' }),
   page({ path: '/workspace/activity', capability: 'workspace.activity', label: 'Activity', descriptor: 'What happened, and who', group: 'workspace', icon: 'activity',

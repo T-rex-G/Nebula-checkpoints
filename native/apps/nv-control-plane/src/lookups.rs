@@ -441,18 +441,21 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
         ),
         "registry" => {
             let p = *packages()?.first()?;
+            // One canonical subject, as the owner's read names it (PEP 503 for PyPI).
+            let name = if p.ecosystem == "pypi" {
+                pypi_name(&p.name)
+            } else {
+                p.name.clone()
+            };
             let (host, path) = match p.ecosystem.as_str() {
                 "npm" => (
                     "registry.npmjs.org",
-                    match p.name.strip_prefix('@') {
+                    match name.strip_prefix('@') {
                         Some(rest) => format!("/@{}", component(rest)),
-                        None => format!("/{}", component(&p.name)),
+                        None => format!("/{}", component(&name)),
                     },
                 ),
-                "pypi" => (
-                    "pypi.org",
-                    format!("/pypi/{}/json", component(&pypi_name(&p.name))),
-                ),
+                "pypi" => ("pypi.org", format!("/pypi/{}/json", component(&name))),
                 _ => return None,
             };
             (
@@ -462,7 +465,7 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
                     path,
                     body: None,
                 },
-                vec![format!("{}/{}", p.ecosystem, p.name)],
+                vec![format!("{}/{name}", p.ecosystem)],
             )
         }
         _ => return None,
@@ -720,6 +723,12 @@ mod tests {
             licence.path,
             "/v3/systems/pypi/packages/zope-interface/versions/5.0"
         );
+        let (_, pypi, subjects) = lookup(json!({ "kind": "registry", "identifiers": [{ "ecosystem": "pypi", "name": "PyYAML" }] })).ok_or("built")?;
+        assert_eq!(
+            (pypi.path.as_str(), subjects.as_slice()),
+            ("/pypi/pyyaml/json", ["pypi/pyyaml".to_owned()].as_slice()),
+            "one canonical subject, whatever case the worker names it in"
+        );
         let (_, scoped, _) = lookup(json!({ "kind": "registry", "identifiers": [{ "ecosystem": "npm", "name": "@types/node" }] })).ok_or("built")?;
         assert_eq!(
             (scoped.method, scoped.host, scoped.path.as_str()),
@@ -736,6 +745,30 @@ mod tests {
             lookup(json!({ "kind": "kev", "identifiers": [] })).ok_or("built")?;
         assert_eq!((kev.host, subjects.len()), ("www.cisa.gov", 0));
         Ok(())
+    }
+
+    /// The owner's read says `unsupported` for exactly the ecosystems the plane never asks.
+    #[test]
+    fn each_kind_asks_about_the_ecosystems_the_read_says_it_does() {
+        for ecosystem in [
+            "npm",
+            "pypi",
+            "go",
+            "maven",
+            "packagist",
+            "rubygems",
+            "cargo",
+            "nuget",
+        ] {
+            let package = json!([{ "ecosystem": ecosystem, "name": "a", "version": "1.0.0" }]);
+            for kind in ["osv_query", "licence", "registry"] {
+                assert_eq!(
+                    lookup(json!({ "kind": kind, "identifiers": package })).is_some(),
+                    nv_authority_pg::dependencies::asked_about(kind, ecosystem),
+                    "{kind} {ecosystem}"
+                );
+            }
+        }
     }
 
     #[test]

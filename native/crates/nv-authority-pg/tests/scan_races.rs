@@ -3091,13 +3091,38 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
     {
         return Err("another lease is charged nothing".into());
     }
+    let mut lookups = Vec::new();
     for _ in 0..2 {
-        if !matches!(ask(&first.lease, 2).await?, Ok(Asked::Charged(_, None))) {
+        let Ok(Asked::Charged(lookup, None)) = ask(&first.lease, 2).await? else {
             return Err("charged within the quota, nothing cached".into());
-        }
+        };
+        lookups.push(lookup);
     }
     if ask(&first.lease, 2).await? != Ok(Asked::QuotaExhausted) {
         return Err("past the quota nothing is asked".into());
+    }
+    // How each ended: a source that never answered (a timeout, a refused
+    // connection, a body out of bounds) has no time it answered at.
+    let ended = |status: &'static str, http_status: Option<u16>| nv_authority_pg::lookups::Answer {
+        status,
+        from_cache: false,
+        http_status,
+        body: None,
+        body_sha256: None,
+        fetched_at: None,
+        ttl_seconds: 60,
+        incomplete: Vec::new(),
+        answered: Vec::new(),
+    };
+    for (lookup, answer) in lookups
+        .iter()
+        .zip([ended("unavailable", None), ended("rate_limited", Some(429))])
+    {
+        store
+            .record_lookup(lookup, answer)
+            .await
+            .map_err(fail)?
+            .map_err(|r| format!("{r:?}"))?;
     }
     consent("{}").await?;
     if ask(&first.lease, 9).await? != Ok(Asked::NotAsked) {
@@ -3112,6 +3137,22 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
     owner.close().await?;
     if charged != 2 {
         return Err(format!("two charges, never refunded: {charged}").into());
+    }
+    let mut owner = scratch.owner().await?;
+    let answered: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT status, fetched_at IS NOT NULL FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY status",
+    )
+    .bind(&first.scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    if answered
+        != [
+            ("rate_limited".to_owned(), true),
+            ("unavailable".to_owned(), false),
+        ]
+    {
+        return Err(format!("a fetched time only for an HTTP answer: {answered:?}").into());
     }
     let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
     let stopped = store
@@ -3135,7 +3176,9 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
 /// nothing before a scan succeeded; then the latest succeeded scan's
 /// inventory, each component with the status its latest lookup of each kind
 /// ended in (an incomplete answer and an answer no longer held say so, a
-/// spent quota is told apart from a question never asked), the advisories
+/// spent quota is told apart from a question never asked and from a kind
+/// the plane never asks about the ecosystem; a `PyPI` name is matched in its
+/// canonical form, whatever case the inventory keeps), the advisories
 /// OSV's kept answer named for it, and every lookup's provenance and
 /// freshness. A consent is the owner's alone, given or withdrawn, audited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3148,7 +3191,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     let quotas = Quotas {
         osv_query: 2,
         licence: 600,
-        registry: 120,
+        registry: 1,
     };
     let read = || {
         let store = store.clone();
@@ -3214,8 +3257,8 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     if (nowhere, stranger) != (Err(Refused::Unknown), Err(Refused::NotOwner)) {
         return Err("an unknown asset and a stranger are refused".into());
     }
-    // The scan succeeds over a complete coverage with an inventory of four,
-    // and its worker asked three questions.
+    // The scan succeeds over a complete coverage with an inventory of five,
+    // and its worker asked four questions.
     let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{"vulns":[{"id":"GHSA-xvch-5gv4-984h"}]}]}"#;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
@@ -3223,13 +3266,14 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
                 coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
           WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
-         SELECT scan_id, workspace_id, 1, 4, 4 FROM nv_code_scans WHERE scan_id = '{scan}';
+         SELECT scan_id, workspace_id, 1, 5, 5 FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
          SELECT scan_id, workspace_id, 1, c.ordinal, c.ecosystem, c.name, c.version, c.purl, c.source, c.direct, c.dev, 'package-lock.json'
            FROM nv_code_scans, (VALUES (0, 'npm', 'lodash', '4.17.20', 'pkg:npm/lodash@4.17.20', 'lock', true, false),
                                        (1, 'npm', 'minimist', '1.2.5', NULL, 'lock', false, true),
                                        (2, 'pypi', 'Foo_Bar', '1.0', NULL, 'pin', true, false),
-                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false))
+                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false),
+                                       (4, 'packagist', 'monolog/monolog', '2.0.0', NULL, 'lock', true, false))
                 AS c(ordinal, ecosystem, name, version, purl, source, direct, dev)
           WHERE scan_id = '{scan}';
          INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
@@ -3244,7 +3288,8 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
                 (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'checked', false, 200,
                          encode(sha256(convert_to('{body}', 'UTF8')), 'hex'), ARRAY['npm/minimist@1.2.5'], 0),
                         ('osv_query', 'osv', repeat('b', 64), ARRAY['pypi/Foo_Bar@1.0'], 'unavailable', false, NULL, NULL, ARRAY[]::text[], 1),
-                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2))
+                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2),
+                        ('registry', 'registry', repeat('e', 64), ARRAY['pypi/foo-bar'], 'checked', false, 200, repeat('f', 64), ARRAY[]::text[], 3))
                 AS q(kind, source, request_key, subjects, status, from_cache, http_status, sha, incomplete, after)
           WHERE scan_id = '{scan}';",
         scan = first.scan
@@ -3260,7 +3305,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         scan.inventory,
         scan.listed,
         scan.kept,
-    ) != (first.scan.as_str(), COMMIT, true, true, 4, 4)
+    ) != (first.scan.as_str(), COMMIT, true, true, 5, 5)
     {
         return Err(format!("the scan as read: {scan:?}").into());
     }
@@ -3286,7 +3331,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             true,
             ghsa("GHSA-35jh-r3h4-6jhm"),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
         ),
         (
             "minimist",
@@ -3294,7 +3339,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             ghsa("GHSA-xvch-5gv4-984h"),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
         ),
         (
             "Foo_Bar",
@@ -3302,7 +3347,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             Vec::new(),
             "checked",
-            "not_asked",
+            "checked",
         ),
         (
             "express",
@@ -3310,7 +3355,15 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             false,
             Vec::new(),
             "not_asked",
-            "not_asked",
+            "quota_exhausted",
+        ),
+        (
+            "monolog/monolog",
+            "quota_exhausted",
+            false,
+            Vec::new(),
+            "unsupported",
+            "unsupported",
         ),
     ];
     if seen != expected {
@@ -3322,7 +3375,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         != [
             ("checked", 2),
             ("incomplete", 1),
-            ("quota_exhausted", 1),
+            ("quota_exhausted", 2),
             ("unavailable", 1),
         ]
     {
@@ -3346,6 +3399,7 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
             ("osv_query", "checked", true, true, 2),
             ("osv_query", "unavailable", false, false, 1),
             ("licence", "checked", false, false, 1),
+            ("registry", "checked", false, false, 1),
         ]
     {
         return Err(format!("each lookup's provenance: {provenance:?}").into());

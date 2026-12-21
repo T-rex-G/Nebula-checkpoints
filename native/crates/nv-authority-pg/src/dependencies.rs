@@ -63,7 +63,8 @@ pub struct InventoryScan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `checked`, `unknown`, `unavailable`, `rate_limited`, `quota_exhausted` or `not_asked`.
+    /// `checked`, `unknown`, `unavailable`, `rate_limited`, `quota_exhausted`,
+    /// `not_asked`, or `unsupported` (the plane never asks this kind about the ecosystem).
     pub status: &'static str,
     pub lookup_id: Option<String>,
     /// False when the answer left this component incomplete, or is no longer held to read.
@@ -150,9 +151,23 @@ pub fn pypi_name(name: &str) -> String {
     out
 }
 
+/// Whether the plane asks `kind` about a component of `ecosystem` at all (its
+/// `build`); OSV knows every ecosystem the inventory holds (044).
+#[must_use]
+pub fn asked_about(kind: &str, ecosystem: &str) -> bool {
+    match kind {
+        "licence" => matches!(
+            ecosystem,
+            "npm" | "pypi" | "go" | "maven" | "cargo" | "nuget" | "rubygems"
+        ),
+        "registry" => matches!(ecosystem, "npm" | "pypi"),
+        _ => true,
+    }
+}
+
 /// The subject each kind's lookup names a component by, as the plane builds it.
 fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
-    let licence_name = if ecosystem == "pypi" {
+    let canonical = if ecosystem == "pypi" {
         pypi_name(name)
     } else {
         name.to_owned()
@@ -164,8 +179,8 @@ fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
     };
     [
         format!("{ecosystem}/{name}@{version}"),
-        format!("{ecosystem}/{licence_name}@{licence_version}"),
-        format!("{ecosystem}/{name}"),
+        format!("{ecosystem}/{canonical}@{licence_version}"),
+        format!("{ecosystem}/{canonical}"),
     ]
 }
 
@@ -228,13 +243,16 @@ fn check(
     asked: &[Asked],
     by_subject: &HashMap<(&str, &str), usize>,
     kind: &str,
+    ecosystem: &str,
     key: &str,
     quota: u32,
 ) -> Check {
     let Some(one) = by_subject.get(&(kind, key)).and_then(|&i| asked.get(i)) else {
         let spent = asked.iter().filter(|one| one.lookup.kind == kind).count();
         return Check {
-            status: if u32::try_from(spent).unwrap_or(u32::MAX) >= quota {
+            status: if !asked_about(kind, ecosystem) {
+                "unsupported"
+            } else if u32::try_from(spent).unwrap_or(u32::MAX) >= quota {
                 "quota_exhausted"
             } else {
                 "not_asked"
@@ -412,8 +430,31 @@ async fn read(
                 row.try_get("name")?,
                 row.try_get("version")?,
             );
-            let [osv, licence, registry] = subject_keys(&ecosystem, &name, &version);
-            let mut advisory = check(&asked, &by_subject, "osv_query", &osv, quotas.osv_query);
+            let [osv, licence_key, registry_key] = subject_keys(&ecosystem, &name, &version);
+            let mut advisory = check(
+                &asked,
+                &by_subject,
+                "osv_query",
+                &ecosystem,
+                &osv,
+                quotas.osv_query,
+            );
+            let licence = check(
+                &asked,
+                &by_subject,
+                "licence",
+                &ecosystem,
+                &licence_key,
+                quotas.licence,
+            );
+            let registry = check(
+                &asked,
+                &by_subject,
+                "registry",
+                &ecosystem,
+                &registry_key,
+                quotas.registry,
+            );
             let advisories = named.get(&osv).cloned().unwrap_or_default();
             if advisory.status == "checked" && unread.contains(&osv.as_str()) {
                 advisory.complete = false;
@@ -438,8 +479,8 @@ async fn read(
                 path: row.try_get("path")?,
                 advisory,
                 advisories,
-                licence: check(&asked, &by_subject, "licence", &licence, quotas.licence),
-                registry: check(&asked, &by_subject, "registry", &registry, quotas.registry),
+                licence,
+                registry,
             });
         }
     }
@@ -569,7 +610,7 @@ mod tests {
             [
                 "pypi/Foo_Bar.baz@1.0",
                 "pypi/foo-bar-baz@1.0",
-                "pypi/Foo_Bar.baz"
+                "pypi/foo-bar-baz"
             ]
         );
         assert_eq!(subject_keys("go", "x", "1.2.3")[1], "go/x@v1.2.3");

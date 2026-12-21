@@ -177,6 +177,9 @@ fn sources(
             return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
         }
         ("GET", p) if p.starts_with("/api.first.org/data/v1/epss?") => "epss.json".to_owned(),
+        ("HEAD", "/pypi.org/pypi/pyyaml/json") => {
+            return axum::http::StatusCode::OK.into_response();
+        }
         ("GET", "/www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json") => {
             "kev-subset.json".to_owned()
         }
@@ -1535,7 +1538,14 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         json!({ "ecosystem": "npm", "name": "express", "version": "4.17.1", "purl": "pkg:npm/express@4.17.1",
             "source": "range", "direct": true, "dev": false, "path": path })
     };
-    let inventory = |path: &str| json!({ "listed": 1, "components": [express(path)] }).to_string();
+    // PyYAML as requirements.txt declares it; the engine asks PyPI of `pyyaml`.
+    let pyyaml = |path: &str| {
+        json!({ "ecosystem": "pypi", "name": "PyYAML", "version": "6.0.1", "purl": "pkg:pypi/pyyaml@6.0.1",
+            "source": "pin", "direct": true, "dev": false, "path": path })
+    };
+    let inventory = |path: &str| {
+        json!({ "listed": 2, "components": [express(path), pyyaml(path)] }).to_string()
+    };
     let posted = |body: String| {
         let (gate, components, lease) = (&gate, components.clone(), lease.clone());
         async move { gate.worker("POST", &components, Some(&lease), &body).await }
@@ -1706,6 +1716,13 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         json!("not_asked"),
         "the registries need their own consent"
     );
+    let registries = r#"{"sources":["kev","epss","deps_dev","osv"],"registry":true}"#;
+    assert_eq!(give(&alice_cookie, registries).await?.status, 201);
+    let pypi = ask(
+        json!({ "kind": "registry", "identifiers": [{ "ecosystem": "pypi", "name": "pyyaml" }] }),
+    )
+    .await?;
+    assert_eq!(status(&pypi), json!("checked"), "{:?}", pypi.body);
     let kev = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
     assert_eq!(status(&kev), json!("checked"));
     let spent = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
@@ -1745,6 +1762,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             "POST /api.osv.dev/v1/querybatch",
             "GET /api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
             "GET /api.first.org/data/v1/epss?cve=CVE-2021-44906&limit=1",
+            "HEAD /pypi.org/pypi/pyyaml/json",
             "GET /www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
             "GET /api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20",
             "GET /api.deps.dev/v3/systems/npm/packages/moved/versions/1.0.0",
@@ -1775,6 +1793,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             row("osv_query", "checked", true),
             row("osv_record", "checked", false),
             row("epss", "checked", false),
+            row("registry", "checked", false),
             row("kev", "checked", false),
             row("licence", "checked", false),
             row("licence", "unavailable", false),
@@ -1791,7 +1810,8 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             cache("epss", 200),
             cache("kev", 200),
             cache("osv", 200),
-            cache("osv", 200)
+            cache("osv", 200),
+            cache("registry", 200)
         ],
         "only definite answers are kept"
     );
@@ -1916,8 +1936,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         })
     );
     // The asset's dependencies, from what the store holds (ADR-114 §4, §6):
-    // the inventory of the succeeded scan, express never asked about, and
-    // every question the worker asked with its provenance.
+    // the inventory of the succeeded scan, express never asked about, PyYAML
+    // checked by its registry under its canonical name, and every question
+    // the worker asked with its provenance.
     let dependencies = format!("/api/code-security/v1/assets/{alpha}/dependencies");
     let read = gate
         .plane("GET", &dependencies, Some(&alice_cookie))
@@ -1949,10 +1970,23 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             &json!(["osv", "deps_dev", "epss", "kev"]),
             &json!("express"),
             &json!("not_asked"),
-            &json!({ "not_asked": 1 }),
+            &json!({ "not_asked": 2 }),
         ),
         "{:?}",
         read.body
+    );
+    // PyPI was asked of `pyyaml`; the inventory keeps `PyYAML`: one subject.
+    let pyyaml_read = at(&read.body, &["components"])
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        (
+            at(&pyyaml_read, &["name"]),
+            at(&pyyaml_read, &["registry", "status"])
+        ),
+        (&json!("PyYAML"), &json!("checked")),
+        "{pyyaml_read:?}"
     );
     assert_eq!(
         at(&read.body, &["lookups"]).as_array().map(Vec::len),

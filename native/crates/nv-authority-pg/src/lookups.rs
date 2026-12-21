@@ -187,6 +187,7 @@ impl AssetStore {
 
     /// Records how the charged `lookup` ended, once; a definite answer the
     /// source gave (not the cache) is kept for the workspace until its TTL.
+    /// Without an HTTP answer there is no time the source answered at.
     ///
     /// # Errors
     ///
@@ -198,7 +199,9 @@ impl AssetStore {
                 let source: Option<(String, String, String)> = sqlx::query_as(
                     "UPDATE nv_code_scan_lookups
                         SET status = $2, from_cache = $3, http_status = $4, body_sha256 = $5,
-                            fetched_at = COALESCE($6::timestamptz, clock_timestamp()), incomplete = $7, answered = $8
+                            fetched_at = CASE WHEN $4::integer IS NULL THEN NULL
+                                              ELSE COALESCE($6::timestamptz, clock_timestamp()) END,
+                            incomplete = $7, answered = $8
                       WHERE lookup_id = $1::uuid AND status = 'asking'
                       RETURNING workspace_id::text, source, request_key",
                 )

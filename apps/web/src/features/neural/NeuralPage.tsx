@@ -14,7 +14,7 @@ import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
-import { Callout, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { ACTIVITY_PATH, readActivity } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
@@ -44,10 +44,12 @@ interface Reads {
   readonly activity: Loaded<Activity>;
 }
 
-/* The three reads, each on its own: one that fails takes nothing from the others. */
-function useReads(deps: PageDeps): Reads {
+/* The three reads, each on its own: one that fails takes nothing from the others. `again` asks all three again. */
+function useReads(deps: PageDeps): Reads & { readonly again: () => void } {
   const send = useSend(deps);
   const [reads, setReads] = useState<Reads>({ overview: { kind: 'loading' }, standing: { kind: 'loading' }, activity: { kind: 'loading' } });
+  const [asked, setAsked] = useState(0);
+  const again = useCallback(() => setAsked(n => n + 1), []);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -59,8 +61,8 @@ function useReads(deps: PageDeps): Reads {
       });
     })();
     return () => { live = false; };
-  }, [send]);
-  return reads;
+  }, [send, asked]);
+  return { ...reads, again };
 }
 
 const valueOf = <T,>(read: Loaded<T>): T | null => (read.kind === 'ready' ? read.value : null);
@@ -374,11 +376,13 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
 
   if (reads.overview.kind === 'loading' || reads.standing.kind === 'loading' || reads.activity.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   const failed = (['overview', 'standing', 'activity'] as const).flatMap(key => { const read = reads[key]; return read.kind === 'failed' ? [read.said] : []; });
+  /* A read that failed is said with a way to ask again; what it would have held is not known, so nothing is called empty. */
+  const failure = failed.length ? <Failed said={failed.join(' ')} retry={reads.again} /> : null;
   if (!graph.nodes.length) {
+    if (failure) return failure;
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby="wsNeuralEmpty">
         <h2 className="ws-card-title" id="wsNeuralEmpty">Nothing to relate yet</h2>
-        {failed.map(one => <Callout key={one} tone="critical">{one}</Callout>)}
         <p className="ws-text">The map draws what this workspace holds: its GitHub connection, the repositories it lists, their scans, findings, decisions and the records of each. Connect GitHub to start.</p>
         <div className="ws-actions">{link('/workspace/management/integrations', 'Go to Integrations')}</div>
       </section>
@@ -406,7 +410,7 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
           {limits.length ? ` This holds ${limits.join(', ')}: the reads stop there.` : ''}
         </p>
       </div>
-      {failed.map(one => <Callout key={one} tone="critical">{one}</Callout>)}
+      {failure}
       <div className="ws-neural-controls" role="search" aria-label="Narrow the records">
         <div className="ws-field ws-field-grow">
           <label className="ws-field-label" htmlFor={ids.search}>Search</label>

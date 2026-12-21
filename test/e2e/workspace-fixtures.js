@@ -321,6 +321,40 @@ function changes(repo) {
 const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'];
 
 /*
+ * Each repository's relationship document (ADR-116), as the plane writes it (test/fixtures/neural): payments-api a whole
+ * one; website disconnected, its access unknown; infra holding only its newest 20 scans; docs never scanned;
+ * mobile-app's read fails, so the page says so and asks again on request.
+ */
+const NEURAL = require('node:path').join(__dirname, '..', 'fixtures', 'neural');
+const relationshipsOf = (file, assetId) => {
+  const document = JSON.parse(require('node:fs').readFileSync(require('node:path').join(NEURAL, file), 'utf8')
+    .replaceAll(id(1), assetId).replaceAll(id(2), assetId));
+  /* The documents were recorded for another repository's name: each names its own here, as the plane would. */
+  const named = REPOSITORIES.find(one => one.assetId === assetId);
+  document.nodes = document.nodes.map(node => node.kind === 'repository' && named ? { ...node, label: named.fullName }
+    : node.kind === 'connection' ? { ...node, label: OWNER } : node);
+  return document;
+};
+const RELATIONSHIPS = {
+  [id(1)]: relationshipsOf('relationships.json', id(1)),
+  [id(2)]: relationshipsOf('relationships-disconnected.json', id(2)),
+  [id(4)]: (() => {
+    const document = relationshipsOf('relationships.json', id(4));
+    document.limits = document.limits.map(bound => bound.part === 'scans' ? { ...bound, read: bound.cap, truncated: true } : bound);
+    return document;
+  })(),
+  [id(5)]: (() => {
+    const document = relationshipsOf('relationships.json', id(5));
+    const kept = new Set(document.nodes.filter(node => node.kind === 'repository' || node.kind === 'connection').map(node => node.id));
+    document.nodes = document.nodes.filter(node => kept.has(node.id));
+    document.edges = document.edges.filter(edge => kept.has(edge.source) && kept.has(edge.target));
+    document.limits = document.limits.map(bound => ({ ...bound, read: 0, truncated: false }));
+    document.unknown = [{ part: 'findings', reason: 'no_succeeded_scan' }, { part: 'packages', reason: 'no_succeeded_scan' }];
+    return document;
+  })()
+};
+
+/*
  * The answer for an API address, or null when the address is not one of these. `empty` answers as a workspace that
  * has connected nothing yet.
  */
@@ -342,7 +376,15 @@ function answer(url, { empty = false } = {}) {
   const changed = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/changes$/.exec(where.pathname);
   const asset = changed && REPOSITORIES.find(one => one.assetId === changed[1]);
   if (changed) return asset ? ok(changes(asset)) : { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  const related = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/relationships$/.exec(where.pathname);
+  if (related && !empty && related[1] === id(3)) {
+    return { status: 503, body: { code: 'ASSETS_UNAVAILABLE', error: 'Connected assets are unavailable right now.' } };
+  }
+  if (related) {
+    const document = empty ? null : RELATIONSHIPS[related[1]];
+    return document ? ok(document) : { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  }
   return null;
 }
 
-module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, OWNER };
+module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

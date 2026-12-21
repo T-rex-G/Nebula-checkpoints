@@ -1111,79 +1111,113 @@ test('neural says which reads failed, asks them again, and never calls a workspa
   await expect(alert).toHaveCount(0);
 });
 
-test('neural relates the workspace\'s records, and the list is a way through them by keyboard alone', async ({ page }, info) => {
+test('neural opens on the hub, reads a repository only when it is opened, and is a way through by keyboard alone', async ({ page }, info) => {
+  const asked = [];
+  page.on('request', request => {
+    const where = new URL(request.url());
+    if (where.pathname.startsWith('/api/')) asked.push(where.pathname);
+  });
+  const payments = fixtures.REPOSITORIES[0].assetId;
+  const readsOf = assetId => asked.filter(where => where === `/api/code-security/v1/assets/${assetId}/relationships`).length;
   await openPopulated(page, '/workspace/neural');
   const card = page.getByRole('region', { name: 'How this workspace connects' });
-  await expect(card).toContainText('A solid line is observed in the data; a dashed one is inferred by a rule it states.');
+  await expect(card).toContainText('A solid line is recorded in the data, a thick one verified, a dashed one inferred by a rule it states.');
+  await expect(card).toContainText('6 records and 5 relations');
+  /* The hub is the overview alone: no repository's findings, scans, events or relationships are asked for yet. */
+  expect(asked.filter(where => /\/(findings|activity|scans|relationships)(\/|$)/.test(where))).toEqual([]);
+  await shoot(page, info, 'neural-hub');
+
+  /* By keyboard alone: the list view, a repository opened (its relationships read once), a finding, a path asked for. */
   const view = card.getByRole('group', { name: 'View' });
-  if (isPhone(info)) await expect(view.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
-  else {
-    /* The map: every record drawn is a record read; fit and zoom from its own buttons. */
-    await expect(card.locator('.ws-neural-node')).toHaveCount(41);
-    await expect(card.locator('.ws-neural-edge[data-basis="inferred"]')).toHaveCount(1);
-    await noGraveViolation(page);
-    await shoot(page, info, 'neural-map');
-    /* Chosen by the pointer on the map: only what it is part of is drawn, and its detail stands beside it. */
-    await card.locator('.ws-neural-node').filter({ hasText: 'Weak hash used for a' }).click();
-    await expect(card.locator('.ws-neural-node')).toHaveCount(9);
-    await shoot(page, info, 'neural-map-focus');
-    await card.getByRole('button', { name: 'Zoom in' }).click();
-    await card.getByRole('button', { name: 'Fit all' }).click();
-    await card.getByRole('button', { name: 'Show everything' }).click();
-    /* The button goes with what it undid; focus goes to the search, not to the page's end. */
-    await expect(card.getByRole('searchbox', { name: 'Search' })).toBeFocused();
-  }
-  /* By keyboard alone: the list view, a finding, what it is part of, a relation followed, a path asked for. */
   await view.getByRole('button', { name: 'List' }).focus();
   await page.keyboard.press('Enter');
-  const findings = card.getByRole('region', { name: 'Findings, 7' });
-  await findings.getByRole('button', { name: /^Weak hash used for a token/ }).focus();
+  await expect(view.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+  const list = card.locator('.ws-neural-list');
+  /* Chosen in the list, the row keeps focus and the choice is said; the detail stands beside it. */
+  const row = list.getByRole('button', { name: /octo-owner\/payments-api/ }).first();
+  await row.focus();
   await page.keyboard.press('Enter');
-  const detail = page.getByRole('complementary', { name: 'Weak hash used for a token' });
-  await expect(detail).toContainText('Finding');
-  await expect(card).toContainText('Showing what Weak hash used for a token is part of: 9 records.');
-  await expect(detail.getByRole('listitem').filter({ hasText: 'Scan that found this' })).toContainText('Observed');
-  await expect(card.getByRole('region', { name: /^Recorded events, 4$/ })).toBeVisible();
-  await detail.getByRole('button', { name: 'False positive' }).focus();
-  await page.keyboard.press('Enter');
-  const decision = page.getByRole('complementary', { name: 'False positive' });
-  await expect(decision.getByRole('heading', { name: 'False positive' })).toBeFocused();
-  const inferred = decision.getByRole('listitem').filter({ hasText: 'Inferred' });
-  await expect(inferred).toContainText('the same repository, the same decision, within a second');
-  /* How the decision is joined to the repository, step by step, each said observed or inferred: the fewest, through the record of it. */
-  await decision.getByRole('combobox', { name: 'How it is joined to' }).selectOption({ label: 'octo-owner/payments-api' });
-  const path = decision.getByRole('list', { name: 'Path in 2 steps' });
-  await expect(path.getByRole('listitem')).toHaveCount(3);
-  await expect(path.getByRole('listitem').nth(1)).toContainText('Recorded event records the decision (inferred)');
-  await expect(path.getByRole('listitem').nth(2)).toContainText('Recorded event is about the repository (observed)');
-  await path.getByRole('button', { name: 'Repository: octo-owner/payments-api' }).focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('complementary', { name: 'octo-owner/payments-api' }).getByRole('heading', { name: 'octo-owner/payments-api' })).toBeFocused();
-  /* Its scans read by keyboard: a failure is announced and the button keeps focus; what is read takes its place, and focus. */
+  await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await expect(row).toBeFocused();
+  await expect(card.getByRole('status').filter({ hasText: 'Focused on repository octo-owner/payments-api.' })).toHaveCount(1);
   const repository = page.getByRole('complementary', { name: 'octo-owner/payments-api' });
-  const readEvery = repository.getByRole('button', { name: 'Read every scan of it' });
-  const scansAddress = url => url.pathname === '/api/code-security/v1/scans';
-  const refuse = route => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
-  await page.route(scansAddress, refuse);
-  await readEvery.focus();
+  await expect(repository).toContainText('How its records relate is shown');
+  expect(readsOf(payments)).toBe(1);
+  await expect(repository.getByRole('listitem').filter({ hasText: 'Verified' }).first()).toBeVisible();
+
+  await list.getByRole('button', { name: /^Title f-sql-1/ }).first().focus();
   await page.keyboard.press('Enter');
-  await expect(repository.getByRole('alert')).toHaveText('The request was not completed (status 500).');
-  await expect(readEvery).toBeFocused();
-  await page.unroute(scansAddress, refuse);
+  const first = page.getByRole('complementary', { name: 'Title f-sql-1' });
+  await expect(first).toContainText('Rule');
+  await expect(first.getByRole('listitem').filter({ hasText: 'Observed' }).first()).toBeVisible();
+  const inferred = first.getByRole('listitem').filter({ hasText: 'Inferred' });
+  await expect(inferred).toContainText('Findings of the same rule in this repository');
+  /* A relation followed from the detail moves focus to what it leads to. */
+  await inferred.getByRole('button', { name: /Title f-sql-2/ }).focus();
   await page.keyboard.press('Enter');
-  await expect(repository.getByText('2 scans read, newest first, at most 50.')).toBeFocused();
-  await expect(repository.getByRole('alert')).toHaveCount(0);
-  /* Back to everything, then narrowed: a severity keeps the findings of it and what they hang from. */
+  const finding = page.getByRole('complementary', { name: 'Title f-sql-2' });
+  await expect(finding.getByRole('heading', { name: 'Title f-sql-2' })).toBeFocused();
+  /* How the finding is joined to a package, step by step, each said observed, verified or inferred. */
+  const toward = finding.getByRole('combobox', { name: 'How it is joined to' });
+  const lodash = (await toward.locator('option').filter({ hasText: 'lodash' }).first().textContent()) ?? '';
+  await toward.selectOption({ label: lodash.trim() });
+  await expect(finding.getByRole('list', { name: /^Path in \d+ steps?$/ })).toBeVisible();
+
+  /* Opened again, the repository is not read again. */
   await card.getByRole('button', { name: 'Show everything' }).click();
-  await card.getByRole('combobox', { name: 'Severity' }).selectOption({ label: 'Critical (1)' });
-  await expect(card.getByRole('region', { name: 'Finding, 1' })).toContainText('SQL query built from request input');
-  await card.getByRole('combobox', { name: 'Severity' }).selectOption({ label: 'Any' });
-  await card.getByRole('searchbox', { name: 'Search' }).fill('mobile');
-  await expect(card.getByRole('status').filter({ hasText: 'match the search' })).toContainText(/\d+ records match the search\./);
+  await list.getByRole('button', { name: /octo-owner\/payments-api/ }).first().click();
+  await expect(repository).toContainText('How its records relate is shown');
+  expect(readsOf(payments)).toBe(1);
+  /* No identifier is printed but in its copy affordance. */
+  await expect(list).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
   await noGraveViolation(page);
   await shoot(page, info, 'neural-list');
-  /* No identifier is printed but in its copy affordance. */
-  await expect(card.locator('.ws-neural-list')).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  if (!isPhone(info)) {
+    /* The map draws what was read: the grant's listing verified, the same-rule chain inferred. */
+    await card.getByRole('button', { name: 'Show everything' }).click();
+    await view.getByRole('button', { name: 'Map' }).click();
+    await expect(card.locator('.ws-neural-edge[data-basis="inferred"]')).toHaveCount(1);
+    expect(await card.locator('.ws-neural-edge[data-basis="verified"]').count()).toBeGreaterThanOrEqual(1);
+    await noGraveViolation(page);
+    await shoot(page, info, 'neural-map');
+  }
+});
+
+test('neural says what a read left out, and asks again for a read that failed', async ({ page }, info) => {
+  await openPopulated(page, '/workspace/neural');
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  await card.getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).click();
+  const list = card.locator('.ws-neural-list');
+  const choose = async name => {
+    const everything = card.getByRole('button', { name: 'Show everything' });
+    if (await everything.count()) await everything.click();
+    await list.getByRole('button', { name: new RegExp(`octo-owner/${name}`) }).first().click();
+  };
+  await choose('website');
+  await expect(card).toContainText('octo-owner/website is shown in part');
+  await expect(card).toContainText('No verified access covers this repository now');
+  await choose('infra');
+  await expect(card).toContainText('the newest 20 scans');
+  await choose('docs');
+  await expect(card).toContainText('No scan of it has succeeded');
+
+  /* mobile-app's read fails: said beside the button, which keeps focus; asked again, what is read takes its place. */
+  const [, , mobileApp, infra] = fixtures.REPOSITORIES;
+  await choose('mobile-app');
+  const mobile = page.getByRole('complementary', { name: 'octo-owner/mobile-app' });
+  await expect(mobile.getByRole('alert')).toContainText('Connected assets are unavailable right now.');
+  const again = mobile.getByRole('button', { name: 'Read it again' });
+  await expect(again).toBeVisible();
+  const recovered = JSON.stringify(fixtures.RELATIONSHIPS[infra.assetId]).replaceAll(infra.assetId, mobileApp.assetId)
+    .replaceAll(infra.fullName, mobileApp.fullName);
+  await page.route(url => url.pathname === `/api/code-security/v1/assets/${mobileApp.assetId}/relationships`,
+    route => route.fulfill({ status: 200, contentType: 'application/json', body: recovered }));
+  await again.focus();
+  await page.keyboard.press('Enter');
+  await expect(mobile.getByText(/How its records relate is shown/)).toBeFocused();
+  await expect(mobile.getByRole('alert')).toHaveCount(0);
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-partial');
 });
 
 test('reports, activity and neural reflow at 320 pixels and on a phone held sideways, and keep still with reduced motion', async ({ page }, info) => {

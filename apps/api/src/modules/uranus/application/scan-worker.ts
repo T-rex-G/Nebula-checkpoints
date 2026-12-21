@@ -29,7 +29,7 @@ import { setFlagsFromString } from 'node:v8';
 import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
 import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
 import type { AuditTransport } from '../client/advisory-lookup.ts';
-import { lookupTransport } from './scan-lookups.ts';
+import { lookupTransport, type AdvisoryTally } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { componentInventory } from './scan-inventory.ts';
 import { LIMITS, selectFiles, type AuditLimits } from '../domain/audit-files.ts';
@@ -339,13 +339,16 @@ function tracedOf(audit: unknown): { readonly counts: AnalysisCounts; readonly l
   const traced = isObject(audit) && isObject(audit.engine) && isObject(audit.engine.traced) ? audit.engine.traced : null;
   if (!traced) return null;
   const counts = {
-    traced: Object.fromEntries(TRACED_LANGUAGES.map(language => [language, countOf(traced[language])])) as AnalysisCounts['traced'],
+    traced: {
+      javascript: countOf(traced.javascript), python: countOf(traced.python), go: countOf(traced.go),
+      java: countOf(traced.java), php: countOf(traced.php)
+    },
     cut: countOf(traced.cut), truncated: countOf(traced.truncated), failed: countOf(traced.failed)
   };
   return { counts, limit: typeof traced.limit === 'string' && Object.hasOwn(ANALYSIS_LIMITS, traced.limit) ? ANALYSIS_LIMITS[traced.limit] ?? null : null };
 }
 
-export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>): ScanCoverage {
+export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>, advisories?: Readonly<AdvisoryTally>): ScanCoverage {
   const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
   const trace = tracedOf(audit);
   const skipped: Record<string, number> = {};
@@ -358,8 +361,9 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   for (const reason of Object.keys(skipped).sort()) limits.push(`skipped_${reason}`);
   if (unreadable) limits.push('unreadable_files');
   if (trace?.limit) limits.push(trace.limit);
-  /* This slice asks no registry or advisory database: dependencies are inventoried, not checked. */
-  limits.push('dependency_advisories_not_checked');
+  /* Advisories count as checked only where the plane answered an OSV query; a partial answer says so (ADR-114 §4). */
+  if (!advisories?.answered) limits.push('dependency_advisories_not_checked');
+  else if (advisories.missed) limits.push('dependency_advisories_incomplete');
   return {
     filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,
@@ -688,7 +692,7 @@ export async function runOnce(deps: {
   const thread = { ...deps.thread, signal };
   try {
     /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3). */
-    const { transport: lookups } = lookupTransport(broker, scanId, lease);
+    const { transport: lookups, advisories } = lookupTransport(broker, scanId, lease);
     const audit = await (deps.audit || auditRepository)({
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
@@ -699,7 +703,7 @@ export async function runOnce(deps: {
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });
     if (state.halted) return finished(state.halted, state.code);
-    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed), ...classesOf(observed) };
+    const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories), ...classesOf(observed) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
     heard('publishing');
     /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */

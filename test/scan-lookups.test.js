@@ -51,7 +51,7 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
     if (question.kind === 'licence') return { status: 'checked', fromCache: false, statusCode: 200, body: fixture('deps-dev-lodash-4.17.20.json') };
     return { status: 'not_asked' };
   });
-  const { transport, tally } = lookupTransport(broker, SCAN, LEASE);
+  const { transport, tally, advisories } = lookupTransport(broker, SCAN, LEASE);
   const entries = [{ ecosystem: 'npm', name: 'lodash', version: '4.17.20' }, { ecosystem: 'npm', name: 'minimist', version: '1.2.5' }];
   const { ids, unknown } = await queryAdvisoryIds(entries, transport);
   assert.deepEqual([...ids.values()].flat().sort(), ['GHSA-29mw-wpgm-hmr9', 'GHSA-35jh-r3h4-6jhm', 'GHSA-r5fr-rjxr-66jc', 'GHSA-xvch-5gv4-984h', 'GHSA-xxjr-mmjv-4gpg']);
@@ -63,6 +63,7 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
   assert.ok(broker.sent.every(call => call.method === 'POST' && call.route === `/internal/scans/v1/${SCAN}/lookups` && call.lease === LEASE));
   assert.ok(broker.sent.every(call => Object.keys(call.body).sort().join() === 'identifiers,kind'), 'only the kind and the identifiers');
   assert.equal(tally.checked, 3);
+  assert.deepEqual(advisories, { answered: 1, missed: 0 }, 'only the OSV query counts as an advisory question');
 });
 
 test('no consent is unknown to the clients, and the kind is not asked again', async () => {

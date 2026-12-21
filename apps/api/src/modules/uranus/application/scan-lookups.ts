@@ -80,11 +80,16 @@ export function questionOf(input: GuardedFetchInput): LookupQuestion | null {
 
 /* What each kind's questions came to, for the run's log and coverage. */
 export type LookupTally = Record<string, number>;
+/* The advisory questions alone (osv_query): how many the plane answered definitely, and how many it did not. */
+export interface AdvisoryTally { answered: number; missed: number }
 
 /* One transport for every client: each request becomes a question to the plane, under this scan's lease. */
-export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, lease: string): { readonly transport: AuditTransport; readonly tally: Readonly<LookupTally> } {
+export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, lease: string): {
+  readonly transport: AuditTransport; readonly tally: Readonly<LookupTally>; readonly advisories: Readonly<AdvisoryTally>;
+} {
   const settled = new Map<LookupKind, string>();
   const tally: LookupTally = {};
+  const advisories: AdvisoryTally = { answered: 0, missed: 0 };
   const transport: AuditTransport = async (input: GuardedFetchInput) => {
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
@@ -93,9 +98,10 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;
+    if (question.kind === 'osv_query') advisories[body && DEFINITE.has(status) ? 'answered' : 'missed'] += 1;
     if (SETTLED.has(status)) settled.set(question.kind, status);
     if (!body || !DEFINITE.has(status)) throw new Error(`The lookup was ${status}`);
     return { statusCode: Number(body.statusCode), body: typeof body.body === 'string' ? body.body : '' };
   };
-  return { transport, tally };
+  return { transport, tally, advisories };
 }

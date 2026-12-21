@@ -216,6 +216,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual(coverageOf({ coverage: whole, engine: { traced: { javascript: -1, cut: '4', limit: 'toString' } } }, {}).analysis,
       { traced: { javascript: 0, python: 0, go: 0, java: 0, php: 0 }, cut: 0, truncated: 0, failed: 0 }, 'only whole counts are kept');
     assert.equal(coverageOf({ coverage: whole, engine: { traced: { limit: 'toString' } } }, {}).complete, true, 'a limit the engine does not name is not one');
+    /* Advisories are checked only as far as the plane answered OSV queries (ADR-114 §4). */
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 0, missed: 2 }).limits, ['dependency_advisories_not_checked'], 'asked, never answered');
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 2, missed: 0 }).limits, [], 'every advisory query answered');
+    assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 1, missed: 1 }).limits, ['dependency_advisories_incomplete'], 'some answered, some not');
   }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');

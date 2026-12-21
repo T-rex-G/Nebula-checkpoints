@@ -85,7 +85,7 @@ export const WORKSPACE_PAGES: readonly WorkspacePage[] = Object.freeze([
   page({ path: '/workspace/reports', capability: 'workspace.reports', label: 'Reports', descriptor: 'Exports and evidence', group: 'workspace', icon: 'reports',
     purpose: 'Reports drawn from the evidence this workspace keeps.', needs: 'Reports open once this deployment serves findings to export.' }),
   page({ path: '/workspace/neural', capability: 'workspace.neural', label: 'Neural', descriptor: 'How it all connects', group: 'workspace', icon: 'neural',
-    purpose: 'How the connections, repositories, scans, findings and decisions in this workspace relate to one another.',
+    purpose: 'How the connections and repositories in this workspace, and each repository\'s commits, scans, findings, packages and records, relate to one another.',
     needs: 'Neural opens once this deployment serves connected assets, their findings and the control plane\'s record, which it relates.' }),
   page({ path: '/workspace/security/code', capability: 'security.code', label: 'Code review', descriptor: 'Uranus · scans and coverage', group: 'code', icon: 'code',
     purpose: 'Read-only analysis of the source code this workspace is given access to.', needs: CODE_NEEDS }),

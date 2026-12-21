@@ -166,7 +166,7 @@ pub fn asked_about(kind: &str, ecosystem: &str) -> bool {
 }
 
 /// The subject each kind's lookup names a component by, as the plane builds it.
-fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
+pub(crate) fn subject_keys(ecosystem: &str, name: &str, version: &str) -> [String; 3] {
     let canonical = if ecosystem == "pypi" {
         pypi_name(name)
     } else {

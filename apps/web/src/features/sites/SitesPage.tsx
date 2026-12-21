@@ -139,7 +139,7 @@ function Instructions({ issued, target, heading }: { readonly issued: Challenge;
       <dl className="ws-facts">
         {shown.map(([label, value]) => (
           <Fact key={label} label={label}>
-            <span className="ws-mono ws-id-full">{value}</span>{label === 'Record type' ? null : <> <CopyText text={value} label={`The ${label.toLowerCase()}`} /></>}
+            <span className="ws-mono ws-id-full">{value}</span>{label === 'Record type' ? null : <> <CopyText text={value} label={label} /></>}
           </Fact>
         ))}
       </dl>

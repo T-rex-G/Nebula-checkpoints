@@ -15,7 +15,7 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, componentInventory, releasedPaths, MAX_COMPONENTS
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
@@ -39,7 +39,7 @@ const FILES = {
 };
 
 /* A broker of the test's own: what it was asked, and what it answers. */
-function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobDelayMs = 0, publishStatus = 200, publishBody = null, files = FILES, seconds = 600 } = {}) {
+function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobDelayMs = 0, publishStatus = 200, publishBody = null, componentsStatus = 200, componentsBody = { kept: true }, files = FILES, seconds = 600 } = {}) {
   const calls = [];
   const api = {
     calls,
@@ -61,6 +61,7 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
         const file = files[blob[1]];
         return { status: 200, body: file && !file.binary ? { text: file.text } : { binary: true } };
       }
+      if (path.endsWith('/components')) return { status: componentsStatus, body: componentsBody };
       if (path.endsWith('/publish')) return { status: publishStatus, body: publishBody };
       if (path.endsWith('/end')) return { status: 200, body: null };
       return { status: 404, body: null };
@@ -76,6 +77,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   assert(plain.calls.every(call => call.path.startsWith('/internal/scans/v1/')), 'the broker is the only thing asked');
   assert(plain.calls.filter(call => !call.path.endsWith('/claim')).every(call => call.lease === 'lease-token-0123456789abcdef0123456789'), 'every step carries the lease');
   const published = plain.calls.find(call => call.path.endsWith('/publish')).body;
+  /* The inventory (ADR-114 §1): the engine's components, each with the file the broker released, before the findings. */
+  const inventoried = plain.calls.findIndex(call => call.path === '/internal/scans/v1/s1/components');
+  assert(inventoried > 0 && inventoried < plain.calls.findIndex(call => call.path.endsWith('/publish')), 'the inventory goes before the publication');
+  assert.deepEqual(plain.calls[inventoried].body, { listed: 1, components: [
+    { ecosystem: 'npm', name: 'express', version: '4.17.1', purl: 'pkg:npm/express@4.17.1', source: 'pin', direct: true, dev: false, path: 'package.json' }
+  ] });
   assert.equal(published.engine.version, '3.0.0', 'Uranus 3.0.0, unchanged');
   assert.match(RULESET_DIGEST, /^[0-9a-f]{64}$/);
   assert.equal(published.engine.ruleset, RULESET_DIGEST, 'the publication names the ruleset it ran');
@@ -508,6 +515,7 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
             if (body.shas.length > batchLimit) return { status: 413, body: { code: 'SCAN_BATCH_TOO_LARGE' } };
             return { status: 200, body: { blobs: body.shas.map(sha => ({ sha, text: many.find(file => file.sha === sha).text })) } };
           }
+          if (path.endsWith('/components')) return { status: 200, body: { kept: true } };
           if (path.endsWith('/publish')) return { status: 200, body: { state: 'succeeded' } };
           if (path.endsWith('/end')) return { status: 200, body: null };
           return { status: 404, body: null };
@@ -553,6 +561,47 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const unavailable = batchBroker({ batchStatus: 502 });
     assert.equal(await runOnce({ broker: unavailable, worker: 'test-worker', log: () => {} }), 'failed');
     assert.deepEqual(unavailable.calls.find(call => call.path.endsWith('/end')).body, { reason: 'source_unavailable' }, 'a batch GitHub could not serve fails the scan as a file would');
+  }
+
+  /* ---- The component inventory: only released files, 044's grammar, the engine's order, bounded ----------------------- */
+  {
+    const one = (name, extra = {}) => ({ ecosystem: 'npm', name, version: '1.0.0', purl: `pkg:npm/${name}@1.0.0`, source: 'lock', direct: false, dev: true,
+      license: 'MIT', dependsOn: [], path: 'package-lock.json', ...extra });
+    const released = new Set(['package-lock.json', 'requirements.txt']);
+    const kept = componentInventory({ components: [
+      one('kept'),
+      one('unreleased', { path: 'never/given.json' }),
+      one('hex', { ecosystem: 'hex' }),
+      one('two words'),
+      one('spaced', { version: ' 1.0' }),
+      one('ranged', { ecosystem: 'pypi', version: '>=1.0, <2', source: 'range', purl: 'not a purl', path: 'requirements.txt' }),
+      'not a component'
+    ], componentsTruncated: 0 }, released);
+    assert.deepEqual(kept, { listed: 7, components: [
+      { ecosystem: 'npm', name: 'kept', version: '1.0.0', purl: 'pkg:npm/kept@1.0.0', source: 'lock', direct: false, dev: true, path: 'package-lock.json' },
+      { ecosystem: 'pypi', name: 'ranged', version: '>=1.0, <2', purl: null, source: 'range', direct: false, dev: true, path: 'requirements.txt' }
+    ] }, 'a row the broker would refuse is held back here; licence and graph are not sent');
+    assert.deepEqual(componentInventory(null, released), { listed: 0, components: [] }, 'no audit, an empty inventory');
+    const many = Array.from({ length: MAX_COMPONENTS + 10 }, (_, n) => one(`p${n}`));
+    const capped = componentInventory({ components: many, componentsTruncated: 9000 }, released);
+    assert.equal(capped.listed, 9000, 'listed is what the engine counted before its bound');
+    assert.equal(capped.components.length, MAX_COMPONENTS);
+    assert.equal(capped.components.at(-1).name, `p${MAX_COMPONENTS - 1}`, 'in the engine order');
+    const bounded = componentInventory({ components: many }, released, 4096);
+    assert(bounded.components.length > 0 && Buffer.byteLength(JSON.stringify(bounded)) <= 4096, 'held under the body bound');
+    assert.equal(bounded.components.at(-1).name, `p${bounded.components.length - 1}`, 'the last rows are held back first');
+    const observed = { entries: [{ path: 'a.json', sha: 'x1' }, { path: 'b.json', sha: 'x2' }], released: new Set(['x2']), notFollowed: 0 };
+    assert.deepEqual([...releasedPaths(observed)], ['b.json'], 'a path counts as released when its blob was');
+
+    /* A refused inventory is logged and the findings still land; a stopped scan publishes nothing. */
+    const lines = [];
+    const refusing = broker({ componentsStatus: 422, componentsBody: { code: 'SCAN_COMPONENTS_REFUSED', reason: 'components_unreleased' } });
+    assert.equal(await runOnce({ broker: refusing, worker: 'test-worker', log: line => lines.push(line) }), 'published');
+    assert(lines.some(line => line.event === 'scan-components-refused' && line.code === 'SCAN_COMPONENTS_REFUSED'));
+    assert(refusing.calls.find(call => call.path.endsWith('/publish')).body.coverage.limits.includes('dependency_advisories_not_checked'), 'nothing was looked up');
+    const stopping = broker({ componentsStatus: 409, componentsBody: { code: 'SCAN_STOPPED', reason: 'cancelled' } });
+    assert.equal(await runOnce({ broker: stopping, worker: 'test-worker', log: () => {} }), 'stopped');
+    assert(!stopping.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a scan stopped at its inventory publishes and ends nothing');
   }
 
   console.log('scan worker tests passed');

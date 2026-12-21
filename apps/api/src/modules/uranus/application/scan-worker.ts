@@ -386,6 +386,63 @@ export function boundPublication(findings: readonly FindingRow[], coverage: Scan
 }
 
 /*
+ * The component inventory the engine listed (ADR-114 §1), as the broker keeps it: each package version with the manifest
+ * or lockfile that named it, only those whose file the broker released to this run, in the engine's order, at most
+ * MAX_COMPONENTS and under the publication's bound. `listed` is what the engine counted before any bound, so what is held
+ * back shows. Nothing is looked up: the advisories stay unchecked.
+ */
+export const MAX_COMPONENTS = 5000;
+export interface ComponentRow {
+  readonly ecosystem: string;
+  readonly name: string;
+  readonly version: string;
+  readonly purl: string | null;
+  readonly source: string;
+  readonly direct: boolean;
+  readonly dev: boolean;
+  readonly path: string;
+}
+const COMPONENT_ECOSYSTEMS: ReadonlySet<string> = new Set(['npm', 'pypi', 'go', 'maven', 'packagist', 'rubygems', 'cargo', 'nuget']);
+const COMPONENT_SOURCES: ReadonlySet<string> = new Set(['lock', 'pin', 'range']);
+const NAME_MAX = 256;
+const VERSION_MAX = 128;
+const PURL_REST_MAX = 600;
+/* Printable ASCII, no space (044's names): matches "express", "@scope/pkg", "group:artifact"; rejects "two words", "naïve", "". */
+const PRINTABLE = /^[!-~]+$/;
+/* Printable ASCII, inner spaces only (044's versions, a range's): matches "4.17.1", ">=1.0, <2"; rejects " 1.0", "1.0 ", "1.0\t". */
+const VERSION_TEXT = /^[!-~](?:[ -~]*[!-~])?$/;
+function componentRow(value: unknown, released: ReadonlySet<string>): ComponentRow | null {
+  if (!isObject(value)) return null;
+  const { ecosystem, name, version, purl, source } = value;
+  if (typeof ecosystem !== 'string' || !COMPONENT_ECOSYSTEMS.has(ecosystem) || typeof source !== 'string' || !COMPONENT_SOURCES.has(source)) return null;
+  if (typeof name !== 'string' || name.length > NAME_MAX || !PRINTABLE.test(name)) return null;
+  if (typeof version !== 'string' || version.length > VERSION_MAX || !VERSION_TEXT.test(version)) return null;
+  const packageUrl = typeof purl === 'string' && purl.startsWith('pkg:') && purl.length - 4 <= PURL_REST_MAX && PRINTABLE.test(purl.slice(4)) ? purl : null;
+  const path = pathOf(value.path);
+  if (!path || !released.has(path)) return null;
+  return { ecosystem, name, version, purl: packageUrl, source, direct: value.direct === true, dev: value.dev === true, path };
+}
+/* The paths of the tree whose text the broker released to this run (`released` holds their blob ids). */
+export const releasedPaths = (observed: Observed): Set<string> =>
+  new Set(observed.entries.filter(entry => observed.released.has(String(entry.sha))).map(entry => entry.path));
+export function componentInventory(audit: unknown, released: ReadonlySet<string>, limit = PUBLICATION_LIMIT_BYTES): { listed: number; components: ComponentRow[] } {
+  const engine = isObject(audit) && Array.isArray(audit.components) ? audit.components : [];
+  const listed = Math.max(engine.length, countOf(isObject(audit) ? audit.componentsTruncated : 0));
+  const components: ComponentRow[] = [];
+  /* The body's own bytes, then each row's and its comma. */
+  let bytes = Buffer.byteLength(JSON.stringify({ listed, components: [] }));
+  for (const value of engine) {
+    if (components.length >= MAX_COMPONENTS) break;
+    const row = componentRow(value, released);
+    if (!row) continue;
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (bytes > limit) break;
+    components.push(row);
+  }
+  return { listed, components };
+}
+
+/*
  * A 409 from the broker, read: the lease ran out before this step (lapsed), or
  * the scan was cancelled, fenced or ran out of time (stopped). The plane says
  * which in the body's code.
@@ -598,7 +655,7 @@ export function heartbeatEvery(leaseSeconds: unknown, base: number = DEFAULT_HEA
  * line of source, the lease or a secret.
  */
 export interface RunLog {
-  readonly event: 'scan-worker-finished' | 'scan-heartbeat-refused' | 'scan-heartbeat-failed';
+  readonly event: 'scan-worker-finished' | 'scan-heartbeat-refused' | 'scan-heartbeat-failed' | 'scan-components-refused';
   readonly scanId: string;
   readonly outcome: RunOutcome | null;
   readonly code: string | null;
@@ -693,6 +750,10 @@ export async function runOnce(deps: {
     const coverage = { ...coverageOf(cutByTime(audit, window.deferred), notFollowed), ...classesOf(observed) };
     const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
     heard('publishing');
+    /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */
+    const inventoried = await broker.call('POST', `/internal/scans/v1/${scanId}/components`, lease, componentInventory(audit, releasedPaths(observed)));
+    if (inventoried.status === 409) return finished(haltOf(inventoried), codeOf(inventoried));
+    if (inventoried.status !== 200) say('scan-components-refused', null, codeOf(inventoried));
     const published = await broker.call('POST', `/internal/scans/v1/${scanId}/publish`, lease, { engine: DECLARED, ...bounded });
     if (published.status === 200) return finished('published', null);
     if (published.status === 409) return finished(haltOf(published), codeOf(published));

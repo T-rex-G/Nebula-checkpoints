@@ -71,7 +71,17 @@ assert.equal(counted.complete + counted.partial + counted.unsuccessful + counted
 assert.equal(coverageCounts(assets, deselected, NOW).notCounted, 1);
 assert.equal(coverageCounts(null, standing, NOW).listed, null, 'unread connections are not counted as none');
 const unverified = { ...assets, connections: assets.connections.map(one => ({ ...one, state: 'stale' })) };
-assert.equal(coverageCounts(unverified, standing, NOW).listed, 0, 'only a verified connection\'s repositories could be selected');
+/*
+ * A connection fenced to stale keeps its grants and its repositories' presence (assets.rs), and the plane still counts
+ * them selected: listed is counted over the same repositories, so selected is never out of a smaller number.
+ */
+const fenced = coverageCounts(unverified, standing, NOW);
+assert.deepEqual([fenced.selected, fenced.listed], [4, 5], 'selected of listed, over the same repositories');
+/* Next steps count the same: a selected repository no longer listed is not counted selected. */
+const removedSelected = { ...assets, repositories: [...assets.repositories, { ...assets.repositories[0], assetId: 'a-removed', presence: 'removed', selected: true }] };
+const everyPage = { integrations: true, assets: true, code: true, findings: true };
+assert.equal(nextSteps({ open: everyPage, overview: removedSelected, rows, standing })[1].detail,
+  nextSteps({ open: everyPage, overview: assets, rows, standing })[1].detail, 'a removed repository is not counted selected of listed');
 const split = coverageSplit(rows);
 assert.deepEqual(split, { complete: 1, partial: 0, unsuccessful: 2, running: 1, never: 0 });
 assert.equal(Object.values(split).reduce((sum, count) => sum + count, 0), rows.length, 'each repository is in one part');

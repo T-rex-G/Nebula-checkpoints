@@ -52,7 +52,10 @@ export function repositoryRows(standing: Standing, now: Date): readonly Reposito
 /* ---- Coverage, counted ------------------------------------------------------------------- */
 
 export interface CoverageCounts {
-  /* Repositories listed by a verified connection: what could be selected. Null when the connections were not read. */
+  /*
+   * Repositories GitHub lists, under any connection: selected is counted over the same (a connection fenced to stale keeps
+   * its repositories selected, assets.rs). Null when the connections were not read.
+   */
   readonly listed: number | null;
   readonly selected: number;
   /* Selected repositories with a scan that finished with a result, whatever scan came after. */
@@ -74,12 +77,11 @@ export interface CoverageCounts {
 }
 
 export function coverageCounts(overview: Overview | null, standing: Standing, now: Date): CoverageCounts {
-  const verified = new Set((overview?.connections ?? []).filter(one => one.state === 'verified').map(one => one.connectionId));
   const assessment = assess(standing, now);
   const { byStatus } = assessment;
   const stale = standing.assets.filter(isCounted).filter(asset => assetStanding(asset, now).stale).length;
   return {
-    listed: overview ? overview.repositories.filter(one => one.presence === 'listed' && verified.has(one.connectionId)).length : null,
+    listed: overview ? overview.repositories.filter(one => one.presence === 'listed').length : null,
     selected: assessment.counted,
     scanned: assessment.withResult,
     complete: byStatus.zero_findings + byStatus.findings,
@@ -179,7 +181,7 @@ function chooseStep(input: StepInputs): Draft {
   if (!input.open.assets) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
   if (!input.overview) return { ...base, ...notRead(ASSETS) };
   const listed = input.overview.repositories.filter(one => one.presence === 'listed').length;
-  const selected = input.overview.repositories.filter(one => one.selected).length;
+  const selected = input.overview.repositories.filter(one => one.selected && one.presence === 'listed').length;
   if (selected) return { ...base, state: 'done', detail: `${selected} of ${plural(listed, 'listed repository', 'listed repositories')} selected for scanning.`, action: 'Change' };
   return { ...base, state: 'todo', detail: listed ? `None of ${plural(listed, 'listed repository', 'listed repositories')} is selected yet.` : 'Repositories appear here once GitHub lists them.', action: 'Select repositories' };
 }

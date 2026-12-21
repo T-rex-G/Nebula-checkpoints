@@ -27,7 +27,7 @@ import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
 import { lapseOf, scanLook, scanSentence, stateLabel } from '../code-security/scan-model.ts';
 import { ACTIVITY_PATH, actorLabel, decisionLabel, decisionLook, readActivity, reasonLabel, stageLabel, withKeys } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
-import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows } from './workspace-overview.ts';
+import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows, stepsDone } from './workspace-overview.ts';
 import type { AdvisoryCounts, CoverageCounts, NextStep, RecentScan, RepositoryRow, StepState } from './workspace-overview.ts';
 
 export { RepoName };
@@ -53,13 +53,11 @@ const STEP_GLYPHS: Readonly<Record<StepState, string>> = Object.freeze({
 });
 
 function Steps({ steps, link }: { readonly steps: readonly NextStep[]; readonly link: PageLinkOf }): ReactElement {
-  const done = steps.filter(one => one.state === 'done').length;
-  const counted = steps.filter(one => one.state !== 'unavailable').length;
   return (
     <section className="ws-card ws-next" aria-labelledby="wsNextTitle">
       <div className="ws-card-head">
         <h2 className="ws-card-title" id="wsNextTitle">Next steps</h2>
-        <p className="ws-card-meta">{done} of {counted} done</p>
+        <p className="ws-card-meta">{stepsDone(steps)}</p>
       </div>
       <ol className="ws-stepper">
         {steps.map((one, at) => (

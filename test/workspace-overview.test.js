@@ -22,7 +22,7 @@ const { readOverview } = require('../apps/web/src/features/assets/assets-model.t
 const { readStanding } = require('../apps/web/src/features/code-security/standing-model.ts');
 const fixtures = require('./e2e/workspace-fixtures.js');
 
-const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans, advisoryCounts, advisorySentence } = overview;
+const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans, advisoryCounts, advisorySentence, stepsDone } = overview;
 
 const NOW = new Date('2026-12-20T09:45:00Z');
 const assets = readOverview(fixtures.OVERVIEW);
@@ -119,6 +119,11 @@ assert.deepEqual(unread.map(step => step.detail), [
 assert.ok(unread.every(step => step.to === null), 'nothing to do about what is not known');
 assert.deepEqual(said(nextSteps({ open: all, overview: assets, rows: null, standing: null })).slice(2), ['scan:unknown', 'review:unknown'],
   'the findings read failed where the assets read did not');
+/* The steps' count: what was not read is not counted as not done. */
+assert.equal(stepsDone(populated), '2 of 4 done');
+assert.equal(stepsDone(nothingOffered), '0 of 0 done');
+assert.equal(stepsDone(unread), 'Not known how many are done', 'nothing read is not "0 of 4 done"');
+assert.equal(stepsDone(nextSteps({ open: all, overview: assets, rows: null, standing: null })), 'Not known how many are done', 'nor is a failed findings read "2 of 4"');
 /* Only failed scans: nothing assessed, and said so. */
 const onlyFailed = rows.filter(row => row.assetId === mobile.assetId);
 assert.deepEqual([nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].state, nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].detail],

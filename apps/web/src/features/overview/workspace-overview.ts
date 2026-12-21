@@ -222,6 +222,12 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   };
 }
 
+/* How many of the steps offered here are done; while any step's read is out or failed, not known rather than counted not done. */
+export function stepsDone(steps: readonly NextStep[]): string {
+  if (steps.some(one => one.state === 'unknown')) return 'Not known how many are done';
+  return `${steps.filter(one => one.state === 'done').length} of ${steps.filter(one => one.state !== 'unavailable').length} done`;
+}
+
 /*
  * The four steps from connecting GitHub to reviewing findings. The first still to do is the current one; a step that
  * needs attention says so in its own place, and does not hold back the steps after it.

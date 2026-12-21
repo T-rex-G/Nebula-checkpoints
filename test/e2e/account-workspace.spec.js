@@ -1077,6 +1077,10 @@ test('code review says when its summary of every repository could not be read, a
   let failing = true;
   await page.route(url => url.pathname === '/api/code-security/v1/findings', route => (failing
     ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+  /* The overview's next steps: what could not be read is not counted as not done. */
+  await page.goto('/workspace');
+  await expect(page.getByRole('region', { name: 'Next steps' })).toContainText('Not known how many are done');
+  await expect(page.getByRole('region', { name: 'Next steps' })).not.toContainText(/\d+ of \d+ done/);
   await page.goto('/workspace/security/code');
   const alert = page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Try again' }) });
   await expect(alert).toContainText('The request was not completed (status 500).');

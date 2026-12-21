@@ -218,6 +218,22 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   const broken = broker();
   assert.equal(await runOnce({ broker: broken, worker: 'test-worker', audit: async () => { throw new Error('engine'); } }), 'failed');
   assert.deepEqual(broken.calls.find(call => call.path.endsWith('/end')).body, { reason: 'engine_error' });
+  /*
+   * The lookups end in time for the analysis and the publication: a first question that takes their time leaves the rest
+   * unasked and unavailable, and the scan publishes with its advisories said to be unchecked.
+   */
+  {
+    let clock = 0;
+    const slow = broker();
+    const answerOf = slow.call;
+    slow.call = async (method, route, ...rest) => {
+      if (route.endsWith('/lookups')) clock += 400_000;
+      return answerOf(method, route, ...rest);
+    };
+    assert.equal(await runOnce({ broker: slow, worker: 'test-worker', now: () => clock, log: () => {} }), 'published');
+    assert.equal(slow.calls.filter(call => call.path.endsWith('/lookups')).length, 1, 'no question is asked past the lookups\' time');
+    assert(slow.calls.find(call => call.path.endsWith('/publish')).body.coverage.limits.includes('dependency_advisories_not_checked'));
+  }
   const idle = { async call() { return { status: 204, body: null }; } };
   assert.equal(await runOnce({ broker: idle, worker: 'test-worker' }), 'idle');
   /* A broker that will not run this engine or ruleset: refused, and nothing read. */

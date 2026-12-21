@@ -527,7 +527,9 @@ export function readLimits(claim: Readonly<Record<string, unknown>>): AuditLimit
  * rules-only run may each take on the analysis thread, and the publication.
  */
 const PUBLISH_MS = 30_000;
-export const readingReserveMs = (budget: WorkerBudget = BUDGET): number => budget.rulesMs + budget.hardMs + budget.fallbackMs + PUBLISH_MS;
+/* What the analysis (with the interactive audit's trace time), its rules-only run and the publication keep back: the dependency lookups end before it. */
+const analysisReserveMs = (budget: WorkerBudget = BUDGET): number => budget.hardMs + budget.fallbackMs + PUBLISH_MS;
+export const readingReserveMs = (budget: WorkerBudget = BUDGET): number => budget.rulesMs + analysisReserveMs(budget);
 
 /*
  * The analysis thread's bounds for a scan. The interactive audit traces for BUDGET.traceMs; a scan has a clock of its own,
@@ -702,8 +704,9 @@ export async function runOnce(deps: {
   const heard = (stage: string, detail?: Readonly<Record<string, unknown>>): void => { state.progress = progressOf(stage, detail) || state.progress; };
   const thread = { ...deps.thread, signal };
   try {
-    /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3). */
-    const { transport: lookups, advisories } = lookupTransport(broker, scanId, lease);
+    /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3), until the analysis' time. */
+    const lookupsUntil = ends - analysisReserveMs(deps.thread?.budget);
+    const { transport: lookups, advisories } = lookupTransport(broker, scanId, lease, () => now() >= lookupsUntil);
     const audit = await (deps.audit || auditRepository)({
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,

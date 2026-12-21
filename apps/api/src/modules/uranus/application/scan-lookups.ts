@@ -83,8 +83,8 @@ export type LookupTally = Record<string, number>;
 /* The advisory questions alone (osv_query): how many the plane answered `checked`, and how many it did not. */
 export interface AdvisoryTally { answered: number; missed: number }
 
-/* One transport for every client: each request becomes a question to the plane, under this scan's lease. */
-export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, lease: string): {
+/* One transport for every client: each request becomes a question to the plane, under this scan's lease, until `over` says the lookups' time is spent. */
+export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, lease: string, over: () => boolean = () => false): {
   readonly transport: AuditTransport; readonly tally: Readonly<LookupTally>; readonly advisories: Readonly<AdvisoryTally>;
 } {
   const settled = new Map<LookupKind, string>();
@@ -94,8 +94,8 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
     const known = settled.get(question.kind);
-    /* A broker that cannot be reached is an unavailable answer, counted like any other. */
-    const answer = known ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question).catch(() => null);
+    /* A broker that cannot be reached, or a question past the lookups' time, is an unavailable answer, counted like any other. */
+    const answer = known || over() ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question).catch(() => null);
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;

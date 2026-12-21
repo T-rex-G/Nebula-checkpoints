@@ -94,6 +94,20 @@ test('unavailable, rate-limited, exhausted and refused answers throw, so the cli
   assert.equal(unreachable.tally.unavailable, 1);
 });
 
+test('past the lookups\' time nothing is asked: each question is unavailable, an advisory one missed', async () => {
+  const broker = plane(() => ({ status: 'checked', statusCode: 200, body: fixture('osv-querybatch.json') }));
+  let over = false;
+  const { transport, tally, advisories } = lookupTransport(broker, SCAN, LEASE, () => over);
+  const query = { url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"lodash","ecosystem":"npm"},"version":"4.17.20"}]}' };
+  assert.equal((await transport(query)).statusCode, 200);
+  over = true;
+  await assert.rejects(transport(query), /unavailable/);
+  await assert.rejects(transport({ url: 'https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h', method: 'GET' }), /unavailable/);
+  assert.equal(broker.sent.length, 1, 'asked only within the time');
+  assert.deepEqual(advisories, { answered: 1, missed: 1 });
+  assert.equal(tally.unavailable, 2);
+});
+
 test('every recorded fixture matches its provenance', () => {
   const crypto = require('node:crypto');
   const { entries } = JSON.parse(fixture('provenance.json'));

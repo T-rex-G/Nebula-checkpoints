@@ -1,4 +1,5 @@
-node_modules/
+# A directory or a link to one (a worktree may link the checkout's own).
+node_modules
 # Build output: produced by npm run build, attested by digest, never committed.
 dist/
 .env

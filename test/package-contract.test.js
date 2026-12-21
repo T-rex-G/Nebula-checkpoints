@@ -74,8 +74,8 @@ const required = [
 ];
 for (const file of required) assert(fs.existsSync(path.join(root, file)), `missing ${file}`);
 
-const ignore = read('.gitignore');
-for (const value of ['node_modules/', '.env', '*.log', '.DS_Store', '__MACOSX/', 'coverage/', 'tmp/', 'staging/evidence/']) {
+const ignore = read('.gitignore').split('\n');
+for (const value of ['node_modules', '.env', '*.log', '.DS_Store', '__MACOSX/', 'coverage/', 'tmp/', 'staging/evidence/']) {
   assert(ignore.includes(value), `.gitignore missing ${value}`);
 }
 

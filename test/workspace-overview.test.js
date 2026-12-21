@@ -99,6 +99,16 @@ assert.equal(stale[0].state, 'attention', 'a connection that is no longer verifi
 const nothingOffered = nextSteps({ open: { integrations: false, assets: false, code: false, findings: false }, overview: null, rows: null, standing: null });
 assert.deepEqual(said(nothingOffered), ['connect:unavailable', 'choose:unavailable', 'scan:unavailable', 'review:unavailable']);
 assert.ok(nothingOffered.every(step => step.to === null && step.detail === 'Not offered by this deployment.'));
+/* Every page open, and the reads still out or failed: not known, never "not connected" or "nothing scanned". */
+const unread = nextSteps({ open: all, overview: null, rows: null, standing: null });
+assert.deepEqual(said(unread), ['connect:unknown', 'choose:unknown', 'scan:unknown', 'review:unknown']);
+assert.deepEqual(unread.map(step => step.detail), [
+  'Not known: the connected assets have not been read.', 'Not known: the connected assets have not been read.',
+  'Not known: the findings have not been read.', 'Not known: the findings have not been read.'
+]);
+assert.ok(unread.every(step => step.to === null), 'nothing to do about what is not known');
+assert.deepEqual(said(nextSteps({ open: all, overview: assets, rows: null, standing: null })).slice(2), ['scan:unknown', 'review:unknown'],
+  'the findings read failed where the assets read did not');
 /* Only failed scans: nothing assessed, and said so. */
 const onlyFailed = rows.filter(row => row.assetId === mobile.assetId);
 assert.deepEqual([nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].state, nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].detail],

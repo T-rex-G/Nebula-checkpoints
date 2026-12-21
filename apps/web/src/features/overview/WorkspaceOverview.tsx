@@ -49,7 +49,7 @@ function useRead<T>(send: Send, path: string | null, read: (body: unknown) => T 
 }
 
 const STEP_GLYPHS: Readonly<Record<StepState, string>> = Object.freeze({
-  done: 'M3 8.5 6.5 12 13 4.5', attention: 'M8 3.5v5M8 11.5h.01', current: '', upcoming: '', unavailable: 'M4 8h8'
+  done: 'M3 8.5 6.5 12 13 4.5', attention: 'M8 3.5v5M8 11.5h.01', current: '', upcoming: '', unavailable: 'M4 8h8', unknown: ''
 });
 
 function Steps({ steps, link }: { readonly steps: readonly NextStep[]; readonly link: PageLinkOf }): ReactElement {
@@ -79,7 +79,7 @@ function Steps({ steps, link }: { readonly steps: readonly NextStep[]; readonly 
   );
 }
 const STEP_WORDS: Readonly<Record<StepState, string>> = Object.freeze({
-  done: 'done', current: 'the next to take', upcoming: 'to come', attention: 'needs attention', unavailable: 'not offered here'
+  done: 'done', current: 'the next to take', upcoming: 'to come', attention: 'needs attention', unavailable: 'not offered here', unknown: 'not known'
 });
 
 /* Of the repositories with a result; in part and not at all, when any, so the meter's gap is named. */

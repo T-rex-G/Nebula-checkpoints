@@ -133,7 +133,7 @@ export function coverageSplit(rows: readonly RepositoryRow[]): Readonly<Record<C
 
 export const STEP_IDS = Object.freeze(['connect', 'choose', 'scan', 'review'] as const);
 export type StepId = (typeof STEP_IDS)[number];
-export type StepState = 'done' | 'current' | 'upcoming' | 'attention' | 'unavailable';
+export type StepState = 'done' | 'current' | 'upcoming' | 'attention' | 'unavailable' | 'unknown';
 
 export interface NextStep {
   readonly id: StepId;
@@ -158,11 +158,16 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 const NOT_OFFERED = 'Not offered by this deployment.';
 
 interface Draft { readonly id: StepId; readonly title: string; readonly state: Exclude<StepState, 'current' | 'upcoming'> | 'todo'; readonly detail: string; readonly to: string | null; readonly action: string }
+/* A step whose page is open but whose read is still out or failed (the page says which): not known, with nothing to do. */
+const notRead = (what: string): Pick<Draft, 'state' | 'detail' | 'to' | 'action'> => ({ state: 'unknown', detail: `Not known: ${what} have not been read.`, to: null, action: '' });
+const ASSETS = 'the connected assets';
+const FINDINGS = 'the findings';
 
 function connectStep(input: StepInputs): Draft {
   const base = { id: 'connect' as const, title: 'Connect GitHub', to: '/workspace/management/integrations' };
   if (!input.open.integrations) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
-  const connections = input.overview?.connections ?? [];
+  if (!input.overview) return { ...base, ...notRead(ASSETS) };
+  const connections = input.overview.connections;
   const verified = connections.filter(one => one.state === 'verified');
   if (verified.length) return { ...base, state: 'done', detail: `${plural(verified.length, 'connection', 'connections')} verified, read-only.`, action: 'Manage' };
   if (connections.some(one => one.state !== 'revoked')) return { ...base, state: 'attention', detail: 'A connection needs to be verified again.', action: 'Verify in Integrations' };
@@ -172,8 +177,9 @@ function connectStep(input: StepInputs): Draft {
 function chooseStep(input: StepInputs): Draft {
   const base = { id: 'choose' as const, title: 'Choose repositories', to: '/workspace/assets' };
   if (!input.open.assets) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
-  const listed = input.overview?.repositories.filter(one => one.presence === 'listed').length ?? 0;
-  const selected = input.overview?.repositories.filter(one => one.selected).length ?? 0;
+  if (!input.overview) return { ...base, ...notRead(ASSETS) };
+  const listed = input.overview.repositories.filter(one => one.presence === 'listed').length;
+  const selected = input.overview.repositories.filter(one => one.selected).length;
   if (selected) return { ...base, state: 'done', detail: `${selected} of ${plural(listed, 'listed repository', 'listed repositories')} selected for scanning.`, action: 'Change' };
   return { ...base, state: 'todo', detail: listed ? `None of ${plural(listed, 'listed repository', 'listed repositories')} is selected yet.` : 'Repositories appear here once GitHub lists them.', action: 'Select repositories' };
 }
@@ -181,7 +187,8 @@ function chooseStep(input: StepInputs): Draft {
 function scanStep(input: StepInputs): Draft {
   const base = { id: 'scan' as const, title: 'Run a first scan', to: '/workspace/security/code' };
   if (!input.open.code) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
-  const rows = input.rows ?? [];
+  if (!input.rows) return { ...base, ...notRead(FINDINGS) };
+  const { rows } = input;
   const split = coverageSplit(rows);
   const scanned = rows.filter(one => one.result).length;
   if (scanned) {
@@ -201,7 +208,8 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   const base = { id: 'review' as const, title: 'Review findings', to: '/workspace/findings' };
   if (!input.open.findings) return { ...base, state: 'unavailable', detail: NOT_OFFERED, to: null, action: '' };
   const standing = input.standing;
-  if (!standing || !scanned || standing.assetsScanned === 0) return { ...base, state: 'todo', detail: 'Findings are reviewed once a scan has finished.', action: 'Open Findings' };
+  if (!standing) return { ...base, ...notRead(FINDINGS) };
+  if (!scanned || standing.assetsScanned === 0) return { ...base, state: 'todo', detail: 'Findings are reviewed once a scan has finished.', action: 'Open Findings' };
   const open = standing.tracked.filter(one => statusOf(one) === 'open').length;
   const decided = standing.tracked.length - open;
   if (open) return { ...base, state: 'todo', detail: `${plural(open, 'open finding', 'open findings')} to decide on; ${decided} decided.`, action: 'Review findings' };

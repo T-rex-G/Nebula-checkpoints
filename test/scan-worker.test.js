@@ -15,8 +15,9 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, componentInventory, releasedPaths, MAX_COMPONENTS
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
+const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
 
@@ -576,14 +577,14 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       one('spaced', { version: ' 1.0' }),
       one('ranged', { ecosystem: 'pypi', version: '>=1.0, <2', source: 'range', purl: 'not a purl', path: 'requirements.txt' }),
       'not a component'
-    ], componentsTruncated: 0 }, released);
+    ], componentsTruncated: 0 }, released, PUBLICATION_LIMIT_BYTES);
     assert.deepEqual(kept, { listed: 7, components: [
       { ecosystem: 'npm', name: 'kept', version: '1.0.0', purl: 'pkg:npm/kept@1.0.0', source: 'lock', direct: false, dev: true, path: 'package-lock.json' },
       { ecosystem: 'pypi', name: 'ranged', version: '>=1.0, <2', purl: null, source: 'range', direct: false, dev: true, path: 'requirements.txt' }
     ] }, 'a row the broker would refuse is held back here; licence and graph are not sent');
-    assert.deepEqual(componentInventory(null, released), { listed: 0, components: [] }, 'no audit, an empty inventory');
+    assert.deepEqual(componentInventory(null, released, PUBLICATION_LIMIT_BYTES), { listed: 0, components: [] }, 'no audit, an empty inventory');
     const many = Array.from({ length: MAX_COMPONENTS + 10 }, (_, n) => one(`p${n}`));
-    const capped = componentInventory({ components: many, componentsTruncated: 9000 }, released);
+    const capped = componentInventory({ components: many, componentsTruncated: 9000 }, released, PUBLICATION_LIMIT_BYTES);
     assert.equal(capped.listed, 9000, 'listed is what the engine counted before its bound');
     assert.equal(capped.components.length, MAX_COMPONENTS);
     assert.equal(capped.components.at(-1).name, `p${MAX_COMPONENTS - 1}`, 'in the engine order');

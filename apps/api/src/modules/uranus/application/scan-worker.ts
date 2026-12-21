@@ -276,6 +276,14 @@ export interface ScanCoverage {
   readonly policy?: { readonly name: string; readonly ruleset: string };
   readonly classes?: Readonly<Record<string, { readonly inTree: number; readonly released: number }>>;
   readonly ineligible?: Readonly<Record<string, number>>;
+  /* How far the trace went: the files it followed, by language, and the files it cut, truncated or failed on. */
+  readonly analysis?: AnalysisCounts;
+}
+export interface AnalysisCounts {
+  readonly traced: Readonly<Record<(typeof TRACED_LANGUAGES)[number], number>>;
+  readonly cut: number;
+  readonly truncated: number;
+  readonly failed: number;
 }
 
 /*
@@ -318,27 +326,49 @@ export function classesOf(observed: Observed): Pick<ScanCoverage, 'policy' | 'cl
   };
 }
 
+/*
+ * The trace's own ledger (the engine's `engine.traced`): read files are not traced files. A trace the engine stopped at
+ * its deadline or its heap ceiling, or left to a rules-only rerun, says which, and the scan is not complete.
+ */
+export const TRACED_LANGUAGES = Object.freeze(['javascript', 'python', 'go', 'java', 'php'] as const);
+export const ANALYSIS_LIMITS: Readonly<Record<string, string>> = Object.freeze({ time: 'analysis_time_limit', memory: 'analysis_memory_limit' });
+const countOf = (value: unknown): number => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0);
+function tracedOf(audit: unknown): { readonly counts: AnalysisCounts; readonly limit: string | null } | null {
+  const traced = isObject(audit) && isObject(audit.engine) && isObject(audit.engine.traced) ? audit.engine.traced : null;
+  if (!traced) return null;
+  const counts = {
+    traced: Object.fromEntries(TRACED_LANGUAGES.map(language => [language, countOf(traced[language])])) as AnalysisCounts['traced'],
+    cut: countOf(traced.cut), truncated: countOf(traced.truncated), failed: countOf(traced.failed)
+  };
+  return { counts, limit: typeof traced.limit === 'string' && Object.hasOwn(ANALYSIS_LIMITS, traced.limit) ? ANALYSIS_LIMITS[traced.limit] ?? null : null };
+}
+
 export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, number>>): ScanCoverage {
   const coverage = isObject(audit) && isObject(audit.coverage) ? audit.coverage : {};
-  const count = (value: unknown): number => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0);
+  const trace = tracedOf(audit);
   const skipped: Record<string, number> = {};
-  if (isObject(coverage.skipped)) for (const [reason, value] of Object.entries(coverage.skipped)) if (count(value)) skipped[reason] = count(value);
-  for (const [reason, value] of Object.entries(notFollowed)) if (count(value)) skipped[reason] = (skipped[reason] || 0) + count(value);
+  if (isObject(coverage.skipped)) for (const [reason, value] of Object.entries(coverage.skipped)) if (countOf(value)) skipped[reason] = countOf(value);
+  for (const [reason, value] of Object.entries(notFollowed)) if (countOf(value)) skipped[reason] = (skipped[reason] || 0) + countOf(value);
   const treeTruncated = coverage.treeTruncated === true;
-  const unreadable = count(coverage.unreadable);
+  const unreadable = countOf(coverage.unreadable);
   const limits: string[] = [];
   if (treeTruncated) limits.push('tree_truncated');
   for (const reason of Object.keys(skipped).sort()) limits.push(`skipped_${reason}`);
   if (unreadable) limits.push('unreadable_files');
+  if (trace?.limit) limits.push(trace.limit);
   /* This slice asks no registry or advisory database: dependencies are inventoried, not checked. */
   limits.push('dependency_advisories_not_checked');
   return {
-    filesInTree: count(coverage.filesInTree), eligible: count(coverage.eligible), read: count(coverage.read), unreadable,
+    filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,
-    /* Complete only over a whole tree, every entry followed, and something read when there was anything to read: the broker refuses less. */
-    complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => count(notFollowed[reason]) > 0)
-      && (count(coverage.read) > 0 || count(coverage.filesInTree) === 0),
-    limits
+    /*
+     * Complete only over a whole tree, every entry followed, something read when there was anything to read (the broker
+     * refuses less), and a trace no limit stopped.
+     */
+    complete: coverage.complete === true && !Object.keys(notFollowed).some(reason => countOf(notFollowed[reason]) > 0)
+      && (countOf(coverage.read) > 0 || countOf(coverage.filesInTree) === 0) && !trace?.limit,
+    limits,
+    ...(trace && { analysis: trace.counts })
   };
 }
 
@@ -478,6 +508,21 @@ export function readLimits(claim: Readonly<Record<string, unknown>>): AuditLimit
 const PUBLISH_MS = 30_000;
 export const readingReserveMs = (budget: WorkerBudget = BUDGET): number => budget.rulesMs + budget.hardMs + budget.fallbackMs + PUBLISH_MS;
 
+/*
+ * The analysis thread's bounds for a scan. The interactive audit traces for BUDGET.traceMs; a scan has a clock of its own,
+ * shared by its attempts, so it traces until what is left of it (`leftMs`, when the analysis starts), less what the rest of
+ * the analysis may take after the trace (the interactive audit's own allowance, hardMs - traceMs), a rules-only rerun and
+ * the publication: the reading window above keeps at least the interactive audit's time for it. The hard stop moves with the
+ * trace. Tracing also stops past SCAN_TRACE_HEAP_SHARE of the heap cap, below the interactive share: measured on the whole
+ * host at 0.15 CPU and 512 MiB, see docs. Either stop is the engine's, and the coverage names it (ANALYSIS_LIMITS).
+ */
+export const SCAN_TRACE_HEAP_SHARE = 0.7;
+export function scanBudget(leftMs: number, base: WorkerBudget = BUDGET): WorkerBudget {
+  const afterTrace = base.hardMs - base.traceMs;
+  const traceMs = Math.max(0, Math.floor(leftMs) - afterTrace - base.fallbackMs - PUBLISH_MS);
+  return Object.freeze({ ...base, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, SCAN_TRACE_HEAP_SHARE) });
+}
+
 /* Files the time cut off are skipped for time, not unreadable: the broker was never asked for them. */
 export const TIME_SKIP = 'time_budget';
 export function cutByTime(audit: unknown, deferred: number): unknown {
@@ -589,7 +634,9 @@ export async function runOnce(deps: {
   const seconds = deadlineSeconds(claimed.body);
   const now = deps.now || Date.now;
   /* Past the traced set, files are read only until the time the analysis and the publication need. */
-  const window: ReadWindow = { until: now() + Math.max(0, seconds * MS_PER_SECOND - readingReserveMs(deps.thread?.budget)), now, deferred: 0 };
+  const started = now();
+  const ends = started + seconds * MS_PER_SECOND;
+  const window: ReadWindow = { until: started + Math.max(0, seconds * MS_PER_SECOND - readingReserveMs(deps.thread?.budget)), now, deferred: 0 };
   const stop = new AbortController();
   const state: { halted: Halt | null; code: string | null; progress: ScanProgress | null; over: boolean } = { halted: null, code: null, progress: null, over: false };
   const log = deps.log || printLog;
@@ -621,7 +668,7 @@ export async function runOnce(deps: {
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
       /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
-      analyser: async input => posted(await analyseOffThread(input, { ...thread, onStage: stage => heard(stage) }), isAnalysis),
+      analyser: async input => posted(await analyseOffThread(input, { ...thread, budget: scanBudget(ends - now(), deps.thread?.budget), onStage: stage => heard(stage) }), isAnalysis),
       scanner: async input => posted(await scanOffThread(input, thread), isScan),
       onProgress: (update: AuditProgress) => heard(update.stage, update)
     });

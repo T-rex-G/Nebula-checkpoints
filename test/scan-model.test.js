@@ -176,6 +176,13 @@ assert.deepEqual(coverageStatement(coverage({ read: 79, skipped: { sampling: 1 }
   details: ['79 of 80 eligible files were read, from 120 files in the repository\'s tree.', '1 skipped as sampling in the tree was not followed.', 'Limit recorded: new_limit']
 });
 assert.equal(coverageStatement(coverage({ complete: false })).headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.');
+/* Every file read, but the trace stopped at a limit: incomplete, and the limit said in words. */
+for (const [limit, said] of [['analysis_time_limit', /time limit/], ['analysis_memory_limit', /memory limit/]]) {
+  const cut = coverageStatement(coverage({ complete: false, limits: [limit, 'dependency_advisories_not_checked'] }));
+  assert.equal(cut.complete, false, limit);
+  assert.equal(cut.headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.', limit);
+  assert(cut.details.some(line => said.test(line) && /checked against the rules only/.test(line)), `${limit}: ${cut.details}`);
+}
 for (const one of [partial, unfollowed]) assert.doesNotMatch(coverageStatement(one).details.join(' '), /skipped_|unreadable_files|tree_truncated/, 'no code is shown as words');
 
 /* The result in one sentence; never clean over less than complete coverage. */

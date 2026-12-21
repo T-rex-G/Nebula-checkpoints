@@ -14,7 +14,7 @@ const { analyse } = require('../apps/api/src/modules/uranus/application/audit-en
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
-  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY
+  heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
@@ -38,13 +38,13 @@ const FILES = {
 };
 
 /* A broker of the test's own: what it was asked, and what it answers. */
-function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobDelayMs = 0, publishStatus = 200, publishBody = null, files = FILES } = {}) {
+function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobDelayMs = 0, publishStatus = 200, publishBody = null, files = FILES, seconds = 600 } = {}) {
   const calls = [];
   const api = {
     calls,
     async call(method, path, lease, body) {
       calls.push({ method, path, lease, body });
-      if (path.endsWith('/claim')) return { status: 200, body: { scanId: 's1', leaseToken: 'lease-token-0123456789abcdef0123456789', commit: COMMIT, budget: { files: 100, bytes: 1048576, seconds: 60, attempts: 3 } } };
+      if (path.endsWith('/claim')) return { status: 200, body: { scanId: 's1', leaseToken: 'lease-token-0123456789abcdef0123456789', commit: COMMIT, budget: { files: 100, bytes: 1048576, seconds, attempts: 3 } } };
       if (path.endsWith('/heartbeat')) return { status: heartbeat, body: heartbeatBody };
       if (path.endsWith('/tree')) {
         if (treeStatus !== 200) return { status: treeStatus, body: null };
@@ -102,6 +102,26 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   assert.equal(published.coverage.complete, false, 'a symlink and a submodule not followed, and a binary file, leave it incomplete');
   for (const reason of ['skipped_symlink', 'skipped_submodule', 'unreadable_files', 'dependency_advisories_not_checked']) {
     assert(published.coverage.limits.includes(reason), `${reason} in ${published.coverage.limits}`);
+  }
+  /* The trace's own ledger: the one server file traced, nothing cut, and no analysis limit. */
+  assert.deepEqual(published.coverage.analysis, { traced: { javascript: 1, python: 0, go: 0, java: 0, php: 0 }, cut: 0, truncated: 0, failed: 0 });
+  assert(!published.coverage.limits.some(limit => limit.startsWith('analysis_')), `${published.coverage.limits}`);
+
+  /*
+   * ---- A scan with little time left traces what it can, and says the trace was cut ---------------------------
+   * The trace's deadline is what is left of the scan's time less what the rest of the analysis, a rules-only rerun
+   * and the publication may take: a 60-second scan has none to trace in. It still publishes what the rules found,
+   * every file read, and says the trace stopped at its time limit, never complete.
+   */
+  {
+    const short = broker({ seconds: 60 });
+    assert.equal(await runOnce({ broker: short, worker: 'test-worker', log: () => {} }), 'published');
+    const { coverage: cut, findings } = short.calls.find(call => call.path.endsWith('/publish')).body;
+    assert.equal(cut.read, published.coverage.read, 'every file read as before');
+    assert(cut.limits.includes('analysis_time_limit'), `the limit says why: ${cut.limits}`);
+    assert.deepEqual(cut.analysis, { traced: { javascript: 0, python: 0, go: 0, java: 0, php: 0 }, cut: 1, truncated: 0, failed: 0 }, 'the server file cut, not traced');
+    assert(!findings.some(finding => finding.evidence && finding.evidence.kind === 'traced'), 'no traced finding from a trace that never ran');
+    assert(findings.some(finding => finding.path === 'src/server.js'), 'the rules still read the file');
   }
 
   /* ---- The broker says stop: nothing is published ---------------------------------------------- */
@@ -169,6 +189,25 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   assert.deepEqual(kept.subject, { credential: 'AWS access key' }, 'the kind of credential, never a value');
   const cover = coverageOf({ coverage: { filesInTree: 3, eligible: 2, read: 2, unreadable: 0, skipped: {}, treeTruncated: false, complete: true } }, {});
   assert.equal(cover.complete, true);
+  assert.equal(cover.analysis, undefined, 'no ledger from an audit that reports none');
+  /* Read is not traced: the engine's own ledger, and a trace it stopped at a limit is not complete. */
+  {
+    const whole = { filesInTree: 3, eligible: 2, read: 2, unreadable: 0, skipped: {}, treeTruncated: false, complete: true };
+    const ledger = limit => ({ coverage: whole, engine: { traced: { javascript: 3, python: 1, go: 0, java: 2, php: 0, functions: 40, cut: limit ? 5 : 0, truncated: 1, failed: 2, limit, deep: 7 } } });
+    const traced = coverageOf(ledger(null), {});
+    assert.equal(traced.complete, true, 'a trace no limit stopped');
+    assert.deepEqual(traced.analysis, { traced: { javascript: 3, python: 1, go: 0, java: 2, php: 0 }, cut: 0, truncated: 1, failed: 2 }, 'files by language, and the counts the plane holds, nothing else');
+    assert.deepEqual(traced.limits, ['dependency_advisories_not_checked']);
+    for (const [limit, code] of [['time', 'analysis_time_limit'], ['memory', 'analysis_memory_limit']]) {
+      const stopped = coverageOf(ledger(limit), {});
+      assert.equal(stopped.complete, false, `${limit}: every file read, but not every file traced`);
+      assert.deepEqual(stopped.limits, [code, 'dependency_advisories_not_checked'], limit);
+      assert.equal(stopped.analysis.cut, 5);
+    }
+    assert.deepEqual(coverageOf({ coverage: whole, engine: { traced: { javascript: -1, cut: '4', limit: 'toString' } } }, {}).analysis,
+      { traced: { javascript: 0, python: 0, go: 0, java: 0, php: 0 }, cut: 0, truncated: 0, failed: 0 }, 'only whole counts are kept');
+    assert.equal(coverageOf({ coverage: whole, engine: { traced: { limit: 'toString' } } }, {}).complete, true, 'a limit the engine does not name is not one');
+  }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');
   assert.equal(held.coverage.complete, false);
@@ -403,6 +442,21 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual(limitsOf({ remainingFiles: '9', remainingBytes: -1, budget: { files: 50, bytes: 10 * MiB } }), [50, 10 * MiB, 0, 0], 'only a whole number counts');
     assert.equal(readLimits({}).readConcurrency, LIMITS.readConcurrency, 'the rest of the engine\'s limits stand');
     assert.equal(readingReserveMs(), BUDGET.rulesMs + BUDGET.hardMs + BUDGET.fallbackMs + 30_000);
+    /*
+     * A scan traces for what is left of its time, less the rest of the analysis, a rules-only rerun and the publication;
+     * the hard stop follows the trace, and the heap ceiling is the scan's. The interactive audit's own budget is untouched.
+     */
+    const afterTrace = BUDGET.hardMs - BUDGET.traceMs;
+    const margin = afterTrace + BUDGET.fallbackMs + 30_000;
+    const roomy = scanBudget(570_000);
+    assert.equal(roomy.traceMs, 570_000 - margin, 'what is left, less the margin');
+    assert.equal(roomy.hardMs, roomy.traceMs + afterTrace, 'the hard stop moves with the trace');
+    assert.equal(roomy.traceHeapShare, Math.min(BUDGET.traceHeapShare, SCAN_TRACE_HEAP_SHARE));
+    assert.deepEqual([roomy.heapMb, roomy.youngMb, roomy.fallbackMs, roomy.rulesMs, roomy.queue], [BUDGET.heapMb, BUDGET.youngMb, BUDGET.fallbackMs, BUDGET.rulesMs, BUDGET.queue]);
+    assert.equal(scanBudget(readingReserveMs() - BUDGET.rulesMs).traceMs, BUDGET.traceMs, 'once the reading window closes, the interactive audit\'s trace time is left');
+    assert.equal(scanBudget(margin - 1).traceMs, 0, 'no time to trace: nothing is traced');
+    assert.equal(scanBudget(-5).hardMs, afterTrace);
+    assert.equal(BUDGET.traceMs, 45_000, 'the interactive audit keeps its own');
     assert.equal(MAX_TEXTS_PER_QUERY, 100, 'the broker\'s own bound on a batch');
     const cut = cutByTime({ findings: [], coverage: { read: 5, unreadable: 3, skipped: { budget: 1 }, complete: false } }, 2);
     assert.deepEqual(cut.coverage, { read: 5, unreadable: 1, skipped: { budget: 1, time_budget: 2 }, complete: false }, 'files the time cut off are skipped for time');

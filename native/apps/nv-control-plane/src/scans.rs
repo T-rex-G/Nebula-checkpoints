@@ -29,8 +29,8 @@ use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
-    Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding, Listing, Progress,
-    Reserve, Step, TreeFile, Verdict,
+    ANALYSIS_LIMITS, Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding,
+    Listing, Progress, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -1402,9 +1402,32 @@ async fn blobs(
     )
 }
 
+/// The trace's own ledger (T1), when a coverage carries one: files traced, by
+/// language, and files cut, truncated or failed on, exactly these counts and
+/// each one whole and bounded by `small`.
+fn analysis_holds(analysis: &Value, small: &dyn Fn(&Value) -> bool) -> bool {
+    analysis.as_object().is_some_and(|fields| {
+        fields.len() == 4
+            && ["cut", "truncated", "failed"]
+                .into_iter()
+                .all(|key| fields.get(key).is_some_and(small))
+            && fields
+                .get("traced")
+                .and_then(Value::as_object)
+                .is_some_and(|traced| {
+                    traced.len() == TRACED_LANGUAGES.len()
+                        && TRACED_LANGUAGES
+                            .iter()
+                            .all(|language| traced.get(*language).is_some_and(small))
+                })
+    })
+}
+
 /// A worker's coverage, well formed: its counts whole and bounded, its flags
-/// true or false, its skipped reasons and limits short names. What it claims
-/// is then held to the broker's own records in the store.
+/// true or false, its skipped reasons and limits short names (an `analysis_`
+/// limit one of the store's `ANALYSIS_LIMITS`), and its trace ledger, if it
+/// has one, exactly the counts it may hold. What it claims is then held to
+/// the broker's own records in the store.
 fn coverage_holds(coverage: &Value) -> bool {
     let count = |key: &str| {
         coverage
@@ -1428,11 +1451,14 @@ fn coverage_holds(coverage: &Value) -> bool {
                     .iter()
                     .all(|(reason, n)| name(reason) && n.as_u64().is_some_and(|n| n <= 10_000_000))
         });
+    let limit = |text: &str| {
+        name(text) && (!text.starts_with("analysis_") || ANALYSIS_LIMITS.contains(&text))
+    };
     let limits = coverage
         .get("limits")
         .and_then(Value::as_array)
         .is_some_and(|limits| {
-            limits.len() <= 64 && limits.iter().all(|limit| limit.as_str().is_some_and(name))
+            limits.len() <= 64 && limits.iter().all(|one| one.as_str().is_some_and(limit))
         });
     // Coverage by class (NX-6): the policy it is counted under, each
     // eligible class's files in the tree and released, and how many paths
@@ -1468,6 +1494,11 @@ fn coverage_holds(coverage: &Value) -> bool {
             reasons.len() <= 16 && reasons.iter().all(|(reason, n)| name(reason) && small(n))
         })
     });
+    // The trace's own ledger (T1): files traced, by language, and files cut,
+    // truncated or failed on. Optional; exactly these counts when present.
+    let analysis = coverage
+        .get("analysis")
+        .is_none_or(|analysis| analysis_holds(analysis, &small));
     let by_class = match (policy, classes, ineligible) {
         (None, None, None) => true,
         (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
@@ -1489,6 +1520,7 @@ fn coverage_holds(coverage: &Value) -> bool {
                     | "policy"
                     | "classes"
                     | "ineligible"
+                    | "analysis"
             )
         })
     });
@@ -1502,6 +1534,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && skipped
         && limits
         && by_class
+        && analysis
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -1994,5 +2027,61 @@ mod tests {
             !coverage_holds(&extra),
             "the broker's record is the broker's to write"
         );
+    }
+
+    #[test]
+    fn a_cut_trace_is_named_by_a_known_limit_and_counted_whole() {
+        let base = json!({
+            "filesInTree": 3, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": false, "limits": []
+        });
+        let traced = json!({ "javascript": 1, "python": 0, "go": 0, "java": 0, "php": 0 });
+        let ledger = json!({ "traced": traced, "cut": 1, "truncated": 0, "failed": 0 });
+        for limit in ANALYSIS_LIMITS {
+            let mut cut = base.clone();
+            set(
+                &mut cut,
+                "limits",
+                json!([limit, "dependency_advisories_not_checked"]),
+            );
+            set(&mut cut, "analysis", ledger.clone());
+            assert!(coverage_holds(&cut), "{limit}");
+        }
+        let mut unknown = base.clone();
+        set(&mut unknown, "limits", json!(["analysis_cpu_limit"]));
+        assert!(!coverage_holds(&unknown), "an analysis limit nobody named");
+        let mut other = base.clone();
+        set(&mut other, "limits", json!(["skipped_time_budget"]));
+        assert!(coverage_holds(&other), "other limits are names, as before");
+        for (why, wrong) in [
+            (
+                "a count missing",
+                json!({ "traced": traced, "cut": 1, "truncated": 0 }),
+            ),
+            (
+                "a field more",
+                json!({ "traced": traced, "cut": 1, "truncated": 0, "failed": 0, "deep": 2 }),
+            ),
+            (
+                "a language more",
+                json!({ "traced": { "javascript": 1, "python": 0, "go": 0, "java": 0, "php": 0, "rust": 1 }, "cut": 1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "a language missing",
+                json!({ "traced": { "javascript": 1 }, "cut": 1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "not a count",
+                json!({ "traced": traced, "cut": -1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "past the bound",
+                json!({ "traced": traced, "cut": 10_000_001, "truncated": 0, "failed": 0 }),
+            ),
+        ] {
+            let mut claim = base.clone();
+            set(&mut claim, "analysis", wrong);
+            assert!(!coverage_holds(&claim), "{why}");
+        }
     }
 }

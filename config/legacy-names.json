@@ -489,6 +489,9 @@
       ],
       "tests": [
         "test/code-audit-ui.test.js"
+      ],
+      "alsoIn": [
+        "docs/architecture/mission/URANUS_3.0.1_CANDIDATE.md"
       ]
     },
     {

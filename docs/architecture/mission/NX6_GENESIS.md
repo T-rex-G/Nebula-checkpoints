@@ -768,3 +768,165 @@ data exists, and inventing a metric would mislead. Also left out:
 - Severity and trend filters with counts.
 - An appearance switch.
 
+## 13. Continuation: owner acceptance corrections (20–21 December 2026)
+
+The owner used the hosted development deployment from a phone, connected the dedicated GitHub App and ran real scans. The
+foundation held; the product did not. This section records what was found, what changed, and the evidence. Terms:
+**verified** (checked here), **reproduced** (made to happen again locally), **not executed**.
+
+### 13.1 The large scan that failed
+
+- **Observed (production).** Scan `1eabaa9d` of `T-rex-G/Nebula-checkpoints` at `d7191f85` ended `failed / attempts_spent`
+  after three attempts of about 98 s each; the worker logged `scan-worker-finished outcome stopped` three times
+  (16:38:49, 16:40:27, 16:42:05 UTC). 554 blobs and 6,024,046 bytes per attempt; no coverage.
+- **Root cause (reproduced).** Analysis ran synchronously on the worker's main event loop. At 0.15 CPU the loop stayed
+  blocked for 64–68 s, longer than the 60 s lease; the 20 s heartbeat could not fire, the publish was refused as lapsed,
+  and the worker claimed the scan again at once. A lapse left no record and no reason.
+- **Fix.** Analysis and pattern scanning run on the existing analysis thread; the heartbeat follows the lease
+  (at most a third of it) and carries the stage; a lapsed lease is told apart from a stop; each lapse, attempt, cancel
+  and admission failure is audited with the stage it stopped at; a lapsed scan waits `attempts × 30 s` before another
+  attempt; the worker's deadline follows the scan's remaining cumulative budget.
+- **Coverage.** The overflow design (beyond the 600-file traced set) was dead: the broker reader had no batch read. A
+  batch read of up to 100 blobs per step, under every single read's check, now feeds it.
+- **Evidence (exact failed input, whole host in a 0.15 CPU / 512 MiB cgroup, PostgreSQL 17 and the simulator outside):**
+
+| | before (`ca2e4f1e`) | after (`1d8cf3ff`) |
+|---|---|---|
+| outcome | failed, attempts_spent, 254.9 s | succeeded, 1 attempt, 85.4 s |
+| coverage | none | complete: 2,057 of 2,057 eligible files read |
+| findings | none | 12 (4 critical, 7 serious, 1 warning) |
+| memory | worker VmHWM 360 MiB | see 13.2 |
+
+### 13.2 Memory envelope
+Coverage used to count the files a scan *read*, not the files its trace *followed*. At 0.15 CPU the analysis thread
+stopped tracing at its 45 s soft deadline and the scan still said it was complete. Now the worker reads the engine's own
+trace ledger: a trace stopped by its time or memory limit makes the scan incomplete and names the limit
+(`analysis_time_limit` / `analysis_memory_limit`) with traced, cut, truncated and failed counts. A scan traces for what is
+left of its own budget rather than the interactive 45 s.
+
+A full trace of `d7191f85` needs about 560–594 MiB for the whole host. On 512 MiB a trace heap ceiling of 0.6 or 0.7 of
+the thread's heap was killed for memory at 0.5 CPU (so was the old 45 s code): the ceiling bounds the V8 heap, not the
+allocator's arenas. The host now reads its cgroup memory limit and gives it to the worker; a host of 640 MiB or less
+traces at most 0.35 of the thread's heap.
+
+Exact failed input, whole host in a cgroup, PostgreSQL 17 and the simulator outside:
+
+| envelope | outcome | time | coverage | trace | findings | peak |
+|---|---|---|---|---|---|---|
+| 0.15 CPU / 512 MiB | published, 1 attempt | 60.2 s | 2,057/2,057 read; incomplete: `analysis_memory_limit` | 0 of 473 files | 7 | 447 MiB (87%) |
+| 0.5 CPU / 512 MiB | published, 1 attempt | 18.3 s | same, incomplete | 0 of 473 | 7 | 486 MiB (95%) |
+| 1.0 CPU / 1 GiB | published, 1 attempt | 19.2 s | complete | 473 of 473 | 12 | 560 MiB (55%) |
+
+So the free envelope scans this repository and says plainly that its data-flow analysis was limited by memory (5 of 12
+findings depend on it). The smallest envelope measured to analyse it fully is 1 GiB. Residual risk: at 0.5 CPU on
+512 MiB the peak reached 95%; memory without any trace is dominated by the server (about 200 MiB) and the reading and
+rule passes, and a heavier repository could still exceed 512 MiB. No infrastructure was changed.
+
+### 13.3 Credentials rotated without exposure (done 20 Dec, ~18:35–18:42 UTC)
+Three database role passwords (runtime, native reader, native writer), `SESSION_SECRET` and `NV_SNAPSHOT_SIGNING_SECRET`
+had passed through the earlier deploying session's tool calls; all three role passwords were verified still live before
+rotation. A script generated new values in memory; each role changed its own password while connected with its current
+one; the Render variables were set through an API key the session's proxy injected (never seen by the session); the
+snapshot key id moved to `genesis-dev-2` (no signed snapshot existed). Values never appeared in any transcript, log,
+commit or output. Verified after the redeploy (`dep-dck22j4s728c739v6v1g`): the three old passwords are refused; the
+plane reads its database with assets connected; the server connects over TLS 1.3 with SCRAM-SHA-256-PLUS; `/readyz` 200
+at migration 042. New database connections failed for about six minutes between the password change and the deploy.
+Open: the owner removes the Render key from the environment's network secrets.
+
+### 13.4 Assessment truth
+- **Scan state.** Each scan keeps its stage, progress counts and the stage it failed at (migration 043); the heartbeat
+  reports the stage. Progress is counts with their denominators, never a percentage. A lapsed lease, a stop, an attempt,
+  a cancel and an admission failure are each audited with the stage reached. A lapsed scan with attempts left says when
+  it may be tried again (`retryAt`); one with none left says it will end with no result.
+- **One set of repositories.** The findings answer carries a per-repository assessment (`Standing.assets`): each
+  selected repository's latest scan, whatever its end, and its latest succeeded scan. The overview, findings, reports and
+  exports count from it, so they agree. A repository with no finished scan has no counts, not zeros, and nothing read in
+  part is called clean.
+- **Coverage says what was not done.** A trace stopped by its limit, findings held back by the publication bound
+  (`findings_truncated`, by bytes or past the plane's 5,000 rows) and dependency advisories (checked in full, in part or
+  not at all, from the plane's answers and the engine's own count) each make the scan's coverage say so.
+- **Exports.** The assessment export is JSON (`nebulavisory.assessment/1`), CSV and SARIF (one run per engine
+  invocation), over every scoped repository; the findings exports are named by their scope and say they hold findings
+  only.
+- **Deadlines and decisions.** Each open finding's due day comes from its first-seen time and the SLA clock in effect:
+  the repository's own audit policy file (read by the worker as Kepler reads it) or Kepler's defaults, named on screen.
+  An overdue count counts only findings whose day is known. A triage decision in Activity names the finding it concerns
+  (migration 045). Refusals the asset store audits are now kept: the store rolled back every refused answer, its audit
+  row included.
+
+### 13.5 The workspace
+The account (sign-in, profile, the person's menu) is apart from the workspace (its repositories, scans, findings,
+reports, activity). The workspace keeps the legacy interface's rail, which narrows to its marks; on a phone it becomes a
+modal drawer that closes every way a drawer closes. A command palette goes where it is told and gives focus back. Every
+page has an address that survives a reload, back and forward, including a finding opened beside its list. The Overview
+leads with posture and next steps; Scan history says each scan's state, attempt and stages, can cancel and ask again,
+and shows what changed in a repository's files between its two latest succeeded scans; Code review, Secrets and
+Dependencies say what each scan read and claim nothing more; Activity reads day by day and links each record to what it
+is about; Neural relates the workspace's records and is navigable by keyboard alone. Browser tests hold each of these
+on a wide screen and on a phone, at 320 CSS pixels and with reduced motion, with no serious accessibility violation
+(`test/e2e/account-workspace.spec.js`).
+
+### 13.6 Dependency intelligence (ADR-114)
+The worker publishes the component inventory it already computed, under its lease, naming only files it was given
+(migration 044). It asks dependency questions of the plane, never of the internet: the plane builds each request itself
+for an exact list of hosts (OSV, deps.dev, FIRST EPSS, CISA KEV; npm and PyPI only with a second consent), sends no
+credentials, follows no redirect, bounds time, size and a per-scan quota, and caches answers with their source and
+digest. Nothing is asked without the owner's consent for that repository, which is shown, audited and can be withdrawn;
+lookups are off in a deployment unless `NV_DEPENDENCY_LOOKUPS=1`. The Dependencies page shows each repository's
+components with their advisory, licence and registry status, the coverage as counts out of the whole, the consent and a
+CycloneDX 1.5 bill of materials. SPDX is not offered, and joining a finding's advisories to the plane's own answers
+(ADR-114 §5) is not built. Real lookups from a hosted deployment need the owner's approval.
+
+### 13.7 Legacy systems
+Carried over and tested in this candidate: Kepler's SLA clock, read from the repository's own policy file; the tree
+changes between two listed scans (exact counts, the first 100 paths of each kind, and `unknown` with its reason rather
+than a partial count; ADR-115); the bill of materials, now generated from the plane's stored inventory (CycloneDX 1.5);
+Neural's workspace graph, built in the browser from records the workspace already has; and Pulsar's webhook intake, now
+tested at the plane against a replayed delivery and another tenant. Still to pick up: Quasar in the worker under its own
+pin; the server-side Neural relationship read; Recall on real event streams with an independent adjudicator; Corona's
+preview and Recall's push of a change; Parallax's checks of a running site, which a static run cannot reach.
+
+### 13.8 Engine requalification
+Genesis and the legacy path give identical findings (rule, path, line, severity, verdict) on five identical inputs;
+ids differ only for SCR-001, whose id no longer depends on the secret value. Juice Shop 266448a: located 8 (7 distinct),
+classified 7, confirmed and classified 4 of 17 in scope, as §6; reading only the traced set would score 6/5/5/2 — the
+overflow read recovers the two infrastructure key entries. At 0.15 CPU / 512 MiB Juice Shop scans in 72.4 s.
+Uranus 3.0.0 and its digest are unchanged. A 3.0.1 candidate (HYG-003 checks every manifest against its nearest lock
+or workspace root; HYG-009 recognises more test layouts and stops counting HTML as source; Quasar's keystore and
+password-database path rules reported as SCR-001) is recorded, measured and not applied:
+`URANUS_3.0.1_CANDIDATE.md`, with its exact patch. It moves the digest, so it waits for the owner.
+
+### 13.9 Hosted findings adjudicated (verdicts only)
+The owner's hosted scans were read at the exact scanned commits, as data; no target code was run and no source is
+quoted here. `Form-Atlas-Atelier`: SEC-002 is a false positive (a sandboxed frame rendering the project's own static
+content); both SEC-022 findings are false positives (the flagged check is a correct containment guard, in a
+developer-run test server bound to loopback); HYG-003 is an accepted risk to confirm (a vendored reference copy that is
+never installed); HYG-009 is substantially true (no CI and one manually run check). Two engine observations follow: the
+SEC-022 wording should say a check *may* guard the value, a wording change only; HYG-003 and HYG-009 feed the 3.0.1
+candidate. `Polymarket-bot` (SEC-022) and `nebulavisory-website` (one oversize exclusion) were not adjudicated: this
+session was not given access to them.
+
+### 13.10 Reviews, tests and qualification
+- **Independent reviews.** An early read-only review of the new backend raised 13 findings, each confirmed by a
+  separate verifier and each fixed with a test that fails without its fix: among them a publication bound quadratic on
+  the thread the lease's heartbeat runs on, finding ids digested from a secret's value outside JavaScript and Python,
+  a succeeded scan's advisories read from a cache a later lookup overwrote, a lapsed attempt's inventory shown for a
+  succeeded scan, and retry times promised for scans that would never be claimed again. The check of those fixes found
+  five more (a secret baked into an image, JSX text, a cgroup limit above the machine's memory, the plane's 5,000-row
+  bound, a repository with no dependencies called unchecked), also fixed. The isolation tests found one real defect:
+  the asset store rolled back the audit row of every refusal it recorded.
+- **Isolation.** On PostgreSQL 16 and 17 and over HTTP: another tenant, a lapsed session and a replayed delivery change
+  nothing; row security holds on every table that has it; the worker reaches nothing but its broker.
+- **Final gate.** <FINAL_GATE>
+
+### 13.11 Owner decisions
+1. Remove the Render API key from the session environment's network secrets; the rotation it served is done (13.3).
+2. Approve applying migrations 043, 044 and 045 to the development database (the writer also gains `DELETE` on the
+   lookup cache, `NX0_RECONCILIATION.md`) and deploying this head to the development service.
+3. Decide whether a hosted deployment may look dependencies up (`NV_DEPENDENCY_LOOKUPS=1`): it sends package names, with
+   each owner's consent, to the hosts ADR-114 names.
+4. Approve or decline Uranus 3.0.1 (`URANUS_3.0.1_CANDIDATE.md`).
+5. Choose the envelope: the free 512 MiB instance scans `d7191f85` and says its analysis was limited by memory; a full
+   analysis of it needs about 1 GiB (13.2).
+6. Grant this work read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should be
+   adjudicated (13.9).

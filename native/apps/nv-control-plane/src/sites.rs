@@ -709,6 +709,7 @@ async fn observe(
             &correlation,
         ),
         // The probe's result is bounded already; a store that finds it out of range has nothing to keep.
+        // The observation stays admitted until the site's next admission ends it as abandoned.
         Ok(Err(Refused::OutOfRange)) | Err(_) => unavailable(&correlation),
         Ok(Err(refusal)) => refused(refusal, &correlation),
     }

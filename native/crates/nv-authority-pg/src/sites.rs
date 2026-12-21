@@ -27,18 +27,26 @@
 //! random source (`nv_github::codec::random_value(32)`), the store keeps its
 //! SHA-256, and a challenge's token goes back to the owner once, in its
 //! instructions.
+//!
+//! A site as its owner reads it carries the latest recorded observation of
+//! each class and the findings they show at the database's `now()`
+//! ([`crate::site_findings`], ADR-118): derived on read, never stored. An
+//! observation admitted but never recorded (the plane's record failed, or
+//! its request was cut) is ended `unavailable` by the next admission on its
+//! site once it is [`ABANDONED_SECONDS`] old, and audited as abandoned.
 
 use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Admission, Challenge, Class, Evidence, Instructions, LivePolicy, Method, Policy, Refusal,
     SiteKind, SiteState, Terms, Verdict,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit, micros_of};
+use crate::site_findings::{self, SiteFinding};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";
@@ -47,6 +55,11 @@ pub const STAGE: &str = "site";
 /// of a `jsonb` value adds a space after each `:` and `,`, so this leaves
 /// room under 048's bound of 16 KiB on that text.
 pub const MAX_RESULT_BYTES: usize = 8_192;
+
+/// How old an observation still `admitted` is before the next admission on
+/// its site ends it `unavailable`: longer than the plane lets any request run
+/// (10 s, the probe's 5 s inside), so none whose request may still record it is ended.
+pub const ABANDONED_SECONDS: u32 = 120;
 
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
@@ -72,6 +85,22 @@ pub struct SiteView {
     pub registered_at: String,
     /// The policy that is not revoked, if any (it may have expired).
     pub policy: Option<PolicyView>,
+    /// The latest recorded observation of each class, by class; none for a
+    /// removed site. A proof past its seven days keeps its last facts.
+    pub observations: Vec<ObservationView>,
+    /// What those observations show now: high first, then by rule.
+    pub findings: Vec<SiteFinding>,
+}
+
+/// The latest recorded observation of one class, as kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationView {
+    /// `tls_certificate`, `dns_email_policy` or `security_headers`.
+    pub class: String,
+    pub observed_at: String,
+    /// The bounded object the probe kept.
+    pub result: serde_json::Value,
 }
 
 /// A site's monitoring policy.
@@ -125,7 +154,9 @@ pub enum Observed {
     Unavailable,
 }
 
-/// The site with its live policy, as one row.
+/// The site with its live policy and, unless it is removed, the latest
+/// recorded observation of each class (a JSON array, or NULL for none), as
+/// one row.
 const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target,
        CASE WHEN s.state = 'verified' AND s.verified_until <= now() THEN 'expired' ELSE s.state END AS shown_state,
        s.verified_method,
@@ -136,14 +167,27 @@ const VIEW: &str = "SELECT s.asset_id::text AS asset_id, s.kind, s.target,
        p.policy_id::text AS policy_id, p.classes, p.interval_seconds, p.daily_budget,
        to_char(p.approved_at AT TIME ZONE 'UTC', {TIME}) AS policy_approved_at,
        to_char(p.expires_at AT TIME ZONE 'UTC', {TIME}) AS policy_expires_at,
-       p.expires_at <= now() AS policy_expired
+       p.expires_at <= now() AS policy_expired,
+       latest.observations, {NOW} AS now_micros
   FROM nv_asset_sites s
   LEFT JOIN nv_asset_site_policies p
          ON p.asset_id = s.asset_id AND p.workspace_id = s.workspace_id AND p.revoked_at IS NULL
+  LEFT JOIN LATERAL (
+       SELECT jsonb_agg(jsonb_build_object('class', l.class,
+                                           'observedAt', to_char(l.observed_at AT TIME ZONE 'UTC', {TIME}),
+                                           'result', l.result) ORDER BY l.class)::text AS observations
+         FROM (SELECT DISTINCT ON (o.class) o.class, o.observed_at, o.result
+                 FROM nv_asset_site_observations o
+                WHERE o.workspace_id = s.workspace_id AND o.asset_id = s.asset_id
+                  AND o.state = 'recorded' AND s.state <> 'removed'
+                ORDER BY o.class, o.observed_at DESC, o.observation_id) l) latest ON true
  WHERE s.workspace_id = $1::uuid";
 
 fn view_sql(filter: &str) -> String {
-    format!("{} {filter}", VIEW.replace("{TIME}", TIME))
+    format!(
+        "{} {filter}",
+        VIEW.replace("{TIME}", TIME).replace("{NOW}", NOW)
+    )
 }
 
 fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
@@ -159,10 +203,17 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         }),
         None => None,
     };
+    let observations: Vec<ObservationView> =
+        match row.try_get::<Option<String>, _>("observations")? {
+            Some(text) => serde_json::from_str(&text).map_err(|_| decode("an observation"))?,
+            None => Vec::new(),
+        };
+    let target: String = row.try_get("target")?;
+    let findings = site_findings::findings(&target, &observations, now_of(row)?);
     Ok(SiteView {
         asset_id: row.try_get("asset_id")?,
         kind: row.try_get("kind")?,
-        target: row.try_get("target")?,
+        target,
         state: row.try_get("shown_state")?,
         verified_method: row.try_get("verified_method")?,
         verified_at: row.try_get("verified_at")?,
@@ -170,6 +221,8 @@ fn view_of(row: &PgRow) -> Result<SiteView, sqlx::Error> {
         epoch: row.try_get("epoch")?,
         registered_at: row.try_get("registered_at")?,
         policy,
+        observations,
+        findings,
     })
 }
 
@@ -755,6 +808,11 @@ impl AssetStore {
     /// source that the plane keeps to record the result. A denial is audited
     /// and changes nothing else; a ticket already used changes nothing.
     ///
+    /// First, with the site locked and whatever is then decided, every
+    /// observation of the site still `admitted` after [`ABANDONED_SECONDS`]
+    /// is ended `unavailable` and audited as abandoned: its request is over,
+    /// so nothing will record it. It still counts against the day's budget.
+    ///
     /// # Errors
     ///
     /// [`StoreError::Configuration`] for a ticket of another shape; any other
@@ -783,6 +841,20 @@ impl AssetStore {
                 let Some(row) = lock_site(c, &w, &a, false).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
+                let abandoned = sqlx::query(
+                    "UPDATE nv_asset_site_observations SET state = 'unavailable', observed_at = now()
+                      WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state = 'admitted'
+                        AND admitted_at < now() - $3::int8 * interval '1 second'",
+                )
+                .bind(&w)
+                .bind(&a)
+                .bind(i64::from(ABANDONED_SECONDS))
+                .execute(&mut *c)
+                .await?
+                .rows_affected();
+                for _ in 0..abandoned {
+                    audit(c, Some(&w), STAGE, "record", "site_observation_abandoned", &k, None, None, Some(&a)).await?;
+                }
                 let site_target: String = row.try_get("target")?;
                 let epoch: i32 = row.try_get("epoch")?;
                 let policy = live_policy(c, &w, &a).await?;

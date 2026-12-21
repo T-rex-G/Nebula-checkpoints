@@ -1,0 +1,387 @@
+//! What a site's latest passive observations show (mission §6, ADR-118).
+//!
+//! A finding is derived when a site is read, from the latest recorded
+//! observation of each class, and is never stored: the observation is the
+//! fact, and a finding is what it shows at the instant the caller gives.
+//! [`findings`] reads nothing, no clock included; the store hands it the
+//! site's target, the observations it shows the owner and the database's
+//! `now()`.
+//!
+//! A result is read in the shape the plane's probe keeps it (a bounded object
+//! of allow-listed facts). A fact that is absent or not in that shape shows
+//! nothing: a finding says what was seen, never what was not read.
+
+use nv_authority::session::Instant;
+use nv_authority::site::Class;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::sites::ObservationView;
+
+/// The longest evidence a finding carries, in bytes, cut at a character's edge.
+pub const MAX_EVIDENCE_BYTES: usize = 200;
+
+/// The least HSTS `max-age` that is not short: 180 days, in seconds.
+pub const MIN_HSTS_SECONDS: u64 = 15_552_000;
+
+/// A certificate this close to its `notAfter`, or closer, is expiring
+/// (medium): 14 days, in microseconds.
+pub const EXPIRING_MICROS: i64 = 1_209_600_000_000;
+
+/// A certificate this close to its `notAfter`, or closer, is expiring soon
+/// (low): 30 days, in microseconds.
+pub const EXPIRING_SOON_MICROS: i64 = 2_592_000_000_000;
+
+/// How much a finding matters. Ordered high first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    High,
+    Medium,
+    Low,
+}
+
+/// One thing an observation shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteFinding {
+    /// A stable `snake_case` name.
+    pub rule: &'static str,
+    /// The class of the observation that shows it.
+    pub class: &'static str,
+    pub severity: Severity,
+    /// What was seen, at most [`MAX_EVIDENCE_BYTES`].
+    pub evidence: String,
+    /// When that observation was made.
+    pub observed_at: String,
+}
+
+type Shown = (&'static str, Severity, String);
+
+/// The findings `observations` of the site `target` show at `now`: high
+/// first, then by rule. An observation of a class this does not know shows
+/// nothing.
+#[must_use]
+pub fn findings(target: &str, observations: &[ObservationView], now: Instant) -> Vec<SiteFinding> {
+    let mut found: Vec<SiteFinding> = observations
+        .iter()
+        .flat_map(|observation| {
+            let Some(class) = Class::from_text(&observation.class) else {
+                return Vec::new();
+            };
+            let shown = match class {
+                Class::TlsCertificate => certificate(target, &observation.result, now),
+                Class::SecurityHeaders => headers(&observation.result),
+                Class::DnsEmailPolicy => email_policy(&observation.result),
+            };
+            shown
+                .into_iter()
+                .map(|(rule, severity, evidence)| SiteFinding {
+                    rule,
+                    class: class.as_str(),
+                    severity,
+                    evidence: clip(&evidence),
+                    observed_at: observation.observed_at.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    found.sort_by(|a, b| (a.severity, a.rule).cmp(&(b.severity, b.rule)));
+    found
+}
+
+/// Expiry from `notAfter` (one finding at most, the most severe), and whether
+/// `names` covers the target. An unparseable or absent `notAfter`, or absent
+/// `names`, shows nothing of its own.
+fn certificate(target: &str, result: &Value, now: Instant) -> Vec<Shown> {
+    let mut found = Vec::new();
+    if let Some(text) = result.get("notAfter").and_then(Value::as_str)
+        && let Some(not_after) = rfc3339_micros(text)
+    {
+        let left = not_after.saturating_sub(now.micros());
+        let expiry = if left <= 0 {
+            Some(("certificate_expired", Severity::High))
+        } else if left <= EXPIRING_MICROS {
+            Some(("certificate_expiring", Severity::Medium))
+        } else if left <= EXPIRING_SOON_MICROS {
+            Some(("certificate_expiring_soon", Severity::Low))
+        } else {
+            None
+        };
+        if let Some((rule, severity)) = expiry {
+            found.push((rule, severity, format!("notAfter {text}")));
+        }
+    }
+    if let Some(names) = result.get("names").and_then(Value::as_array) {
+        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+        if !names.iter().any(|name| covers(name, target)) {
+            found.push((
+                "certificate_name_mismatch",
+                Severity::High,
+                format!("{target} is not among: {}", names.join(", ")),
+            ));
+        }
+    }
+    found
+}
+
+/// Whether a certificate's `name` covers `target`, ASCII case ignored: the
+/// same name, or `*.parent` for a target exactly one label below `parent`.
+#[must_use]
+pub fn covers(name: &str, target: &str) -> bool {
+    match name.strip_prefix("*.") {
+        Some(parent) => target
+            .split_once('.')
+            .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent)),
+        None => name.eq_ignore_ascii_case(target),
+    }
+}
+
+/// The landing page's security headers, read only when it answered 2xx.
+fn headers(result: &Value) -> Vec<Shown> {
+    let (Some(status), Some(headers)) = (
+        result.get("status").and_then(Value::as_u64),
+        result.get("headers").and_then(Value::as_object),
+    ) else {
+        return Vec::new();
+    };
+    if !(200..300).contains(&status) {
+        return Vec::new();
+    }
+    let header = |name: &str| headers.get(name).and_then(Value::as_str);
+    let mut found = Vec::new();
+    match header("strict-transport-security") {
+        None => found.push((
+            "hsts_missing",
+            Severity::Medium,
+            "no strict-transport-security header".to_owned(),
+        )),
+        Some(value) if hsts_max_age(value).is_none_or(|age| age < MIN_HSTS_SECONDS) => {
+            found.push((
+                "hsts_short",
+                Severity::Low,
+                format!("strict-transport-security: {value}"),
+            ));
+        }
+        Some(_) => {}
+    }
+    let csp = header("content-security-policy");
+    if csp.is_none() {
+        found.push((
+            "csp_missing",
+            Severity::Low,
+            "no content-security-policy header".to_owned(),
+        ));
+    }
+    match header("x-content-type-options") {
+        Some(value) if value.trim().eq_ignore_ascii_case("nosniff") => {}
+        Some(value) => found.push((
+            "nosniff_missing",
+            Severity::Low,
+            format!("x-content-type-options: {value}"),
+        )),
+        None => found.push((
+            "nosniff_missing",
+            Severity::Low,
+            "no x-content-type-options header".to_owned(),
+        )),
+    }
+    let ancestors = csp.is_some_and(|policy| {
+        directive(policy, "frame-ancestors", |c| c.is_ascii_whitespace()).is_some()
+    });
+    if header("x-frame-options").is_none() && !ancestors {
+        found.push((
+            "framing_unrestricted",
+            Severity::Low,
+            "no x-frame-options header and no frame-ancestors directive".to_owned(),
+        ));
+    }
+    found
+}
+
+/// HSTS's `max-age`, quoted or not: `None` when absent or not a number.
+fn hsts_max_age(value: &str) -> Option<u64> {
+    let age = directive(value, "max-age", |c| c == '=')?;
+    let age = age
+        .strip_prefix('"')
+        .and_then(|quoted| quoted.strip_suffix('"'))
+        .unwrap_or(age);
+    if age.is_empty() || !age.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    age.parse().ok()
+}
+
+/// The trimmed value of the first `;`-separated directive of `text` named
+/// `name` (ASCII case ignored), its name ending at `separator`.
+fn directive<'a>(text: &'a str, name: &str, separator: fn(char) -> bool) -> Option<&'a str> {
+    text.split(';').find_map(|part| {
+        let part = part.trim();
+        let (key, value) = part.split_once(separator).unwrap_or((part, ""));
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+/// The domain's SPF and DMARC records, each list read only when it is one.
+fn email_policy(result: &Value) -> Vec<Shown> {
+    let records = |key: &str| -> Option<Vec<&str>> {
+        Some(
+            result
+                .get(key)?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect(),
+        )
+    };
+    let mut found = Vec::new();
+    if let Some(spf) = records("spf") {
+        match spf.len() {
+            0 => found.push(("spf_missing", Severity::Medium, "no SPF record".to_owned())),
+            1 => {}
+            more => found.push((
+                "spf_multiple",
+                Severity::Medium,
+                format!("{more} SPF records"),
+            )),
+        }
+        if let Some(record) = spf.iter().find(|record| spf_permissive(record)) {
+            found.push(("spf_permissive", Severity::High, (*record).to_owned()));
+        }
+    }
+    if let Some(dmarc) = records("dmarc") {
+        if dmarc.is_empty() {
+            found.push((
+                "dmarc_missing",
+                Severity::Medium,
+                "no DMARC record".to_owned(),
+            ));
+        }
+        let monitor_only = |record: &&&str| {
+            directive(record, "p", |c| c == '=').is_some_and(|p| p.eq_ignore_ascii_case("none"))
+        };
+        if let Some(record) = dmarc.iter().find(monitor_only) {
+            found.push(("dmarc_monitor_only", Severity::Low, (*record).to_owned()));
+        }
+    }
+    found
+}
+
+/// Whether an SPF record passes every sender: an `all` term qualified `+`
+/// or not qualified at all (RFC 7208 §5.1: nothing after `all` is tested,
+/// so a bare `all` anywhere passes everything).
+fn spf_permissive(record: &str) -> bool {
+    record
+        .split_ascii_whitespace()
+        .any(|term| term.eq_ignore_ascii_case("+all") || term.eq_ignore_ascii_case("all"))
+}
+
+/// At most [`MAX_EVIDENCE_BYTES`] of `text`, cut at a character's edge.
+fn clip(text: &str) -> String {
+    text.char_indices()
+        .take_while(|(at, c)| at.saturating_add(c.len_utf8()) <= MAX_EVIDENCE_BYTES)
+        .map(|(_, c)| c)
+        .collect()
+}
+
+fn number(part: Option<&str>) -> Option<i64> {
+    let part = part?;
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm), checked.
+/// `nv_github::codec` has the same; the dependency policy keeps it out of reach here.
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let shifted = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = shifted.checked_div_euclid(400)?;
+    let year_of_era = shifted.checked_sub(era.checked_mul(400)?)?;
+    let day_of_year = month
+        .checked_add(9)?
+        .checked_rem(12)?
+        .checked_mul(153)?
+        .checked_add(2)?
+        .checked_div(5)?
+        .checked_add(day)?
+        .checked_sub(1)?;
+    let day_of_era = year_of_era
+        .checked_mul(365)?
+        .checked_add(year_of_era.checked_div(4)?)?
+        .checked_sub(year_of_era.checked_div(100)?)?
+        .checked_add(day_of_year)?;
+    era.checked_mul(146_097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719_468)
+}
+
+/// Microseconds since the Unix epoch of an RFC 3339 instant, read strictly:
+/// `YYYY-MM-DDTHH:MM:SS`, a fraction of 1 to 9 digits or none, then `Z` or
+/// `+HH:MM` / `-HH:MM`. `None` for any other text, or a date or time that
+/// does not exist (a 60th second is taken, as RFC 3339 allows).
+#[must_use]
+pub fn rfc3339_micros(text: &str) -> Option<i64> {
+    let at = |index: usize| text.as_bytes().get(index).copied();
+    let shaped = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')]
+        .iter()
+        .all(|&(index, byte)| at(index) == Some(byte));
+    if !shaped {
+        return None;
+    }
+    let field = |from: usize, to: usize| number(text.get(from..to));
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    let rest = text.get(19..)?;
+    let (fraction, zone) = match rest.strip_prefix('.') {
+        Some(tail) => {
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            if !(1..=9).contains(&digits) {
+                return None;
+            }
+            tail.split_at_checked(digits)?
+        }
+        None => ("", rest),
+    };
+    let offset_minutes = match zone.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let (hours, minutes) = (number(zone.get(1..3))?, number(zone.get(4..6))?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let magnitude = hours.checked_mul(60)?.checked_add(minutes)?;
+            if *sign == b'-' {
+                magnitude.checked_neg()?
+            } else {
+                magnitude
+            }
+        }
+        _ => return None,
+    };
+    let leap =
+        year.checked_rem(4)? == 0 && (year.checked_rem(100)? != 0 || year.checked_rem(400)? == 0);
+    let month_days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if !(1..=month_days).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let micros = format!("{fraction:0<6}").get(..6)?.parse::<i64>().ok()?;
+    days_from_civil(year, month, day)?
+        .checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3_600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?
+        .checked_sub(offset_minutes.checked_mul(60)?)?
+        .checked_mul(1_000_000)?
+        .checked_add(micros)
+}

@@ -1222,8 +1222,19 @@ async fn an_admission_waits_for_a_revocation_that_wrote_first() -> Outcome {
     .bind(&first.asset)
     .fetch_one(&mut owner)
     .await?;
+    let denied: Vec<String> = sqlx::query_scalar(
+        "SELECT reason FROM nv_asset_audit WHERE asset_id = $1::uuid AND stage = 'admission' AND decision = 'deny'",
+    )
+    .bind(&first.asset)
+    .fetch_all(&mut owner)
+    .await?;
     owner.close().await?;
     assert_eq!(queued, 0, "nothing queued");
+    assert_eq!(
+        denied,
+        ["authority_changed"],
+        "the refused admission is audited"
+    );
     scratch.drop().await
 }
 

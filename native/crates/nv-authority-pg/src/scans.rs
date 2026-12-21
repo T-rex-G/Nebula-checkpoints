@@ -639,7 +639,7 @@ impl AssetStore {
                         .bind(&a)
                         .execute(&mut *c)
                         .await?;
-                        return Ok(Err(Refused::AuthorityChanged));
+                        return Ok(Ok(Err(Refused::AuthorityChanged)));
                     }
                     let inserted: Option<String> = sqlx::query_scalar(
                         "INSERT INTO nv_code_scans(scan_id, workspace_id, asset_id, authority_id, authority_epoch, requested_by, idempotency_key,
@@ -682,7 +682,7 @@ impl AssetStore {
                                     .bind(&scan)
                                     .fetch_one(&mut *c)
                                     .await?;
-                                Ok(Ok(view(&row)?))
+                                Ok(Ok(Ok(view(&row)?)))
                             }
                             Some(_) => Ok(Err(Refused::KeyReused)),
                             None => Err(sqlx::Error::RowNotFound),
@@ -707,10 +707,12 @@ impl AssetStore {
                     .bind(&scan)
                     .fetch_one(&mut *c)
                     .await?;
-                Ok(Ok(view(&row)?))
+                Ok(Ok(Ok(view(&row)?)))
             })
         })
         .await
+        // A refusal it audits is committed (`transact` rolls back an `Err`), then given.
+        .map(Result::flatten)
     }
 
     /// The workspace's scans of an asset, newest first (at most fifty).

@@ -201,7 +201,7 @@ export function Failed({ said, retry }: { readonly said: string; readonly retry:
 }
 
 /* A question before something that cannot be undone here: the browser's own modal dialog, focus on the safe answer, and back where it came from. */
-function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, children, confirm, busy, onConfirm, onCancel }: {
   readonly open: boolean; readonly title: string; readonly children: ReactNode; readonly confirm: string; readonly busy: boolean;
   readonly onConfirm: () => void; readonly onCancel: () => void;
 }): ReactElement {

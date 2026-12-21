@@ -45,6 +45,7 @@ import { ScanHistoryPage } from '../features/code-security/ScanHistoryPage.tsx';
 import { DependenciesPage } from '../features/code-security/DependenciesPage.tsx';
 import { ActivityPage } from '../features/activity/ActivityPage.tsx';
 import { NeuralPage } from '../features/neural/NeuralPage.tsx';
+import { SitesPage } from '../features/sites/SitesPage.tsx';
 import { WorkspaceOverview } from '../features/overview/WorkspaceOverview.tsx';
 import { WorkspaceRail } from '../features/shell/WorkspaceRail.tsx';
 import type { RailFoot } from '../features/shell/WorkspaceRail.tsx';
@@ -206,6 +207,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   const pages: Readonly<Record<string, () => ReactElement>> = {
     '/workspace': () => <WorkspaceOverview contract={contract} deps={deps} link={link} />,
     '/workspace/assets': () => <AssetsPage deps={deps} link={link} />,
+    '/workspace/assets/sites': () => <SitesPage deps={deps} />,
     '/workspace/findings': () => <FindingsPage deps={deps} link={link} />,
     '/workspace/activity': () => <ActivityPage deps={deps} link={link} />,
     '/workspace/reports': () => <ReportsPage deps={deps} link={link} workspaceId={contract.workspace.id} />,

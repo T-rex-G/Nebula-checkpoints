@@ -46,14 +46,18 @@ for (const page of WORKSPACE_PAGES) {
 }
 /* The objectives, in their groups. */
 const labels = group => WORKSPACE_PAGES.filter(page => page.group === group).map(page => page.label);
-assert.deepEqual(labels('workspace'), ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.deepEqual(labels('workspace'), ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
 assert.deepEqual(labels('code'), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
 assert.deepEqual(labels('operations'), ['Security Assessments', 'Cyber Defense']);
 assert.deepEqual(labels('management'), ['Integrations', 'Policies & approvals', 'Audit', 'Workspace administration']);
 assert.deepEqual(labels('personal'), ['Profile & security', 'Sessions', 'Appearance', 'Privacy']);
 assert.deepEqual(pagesOf('personal').map(page => page.path), ['/workspace/account', '/workspace/account/sessions', '/workspace/account/appearance', '/workspace/account/privacy']);
 assert.ok(WORKSPACE_PAGES.filter(page => page.group === 'code').every(page => page.capability === 'security.code'), 'Code Security\'s areas are its one capability\'s');
-assert.deepEqual(WORKSPACE_PAGES.filter(page => page.part).map(page => page.path), ['/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
+assert.deepEqual(WORKSPACE_PAGES.filter(page => page.part).map(page => page.path),
+  ['/workspace/assets/sites', '/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
+/* Domains & sites is a part of Assets: open exactly when Assets is, with a mark of its own. */
+assert.equal(resolvePage('/workspace/assets/sites').capability, 'workspace.assets');
+assert.equal(resolvePage('/workspace/assets/sites').icon, 'sites');
 assert.equal(GROUP_LABELS.code, 'Code Security');
 
 /* An address is a page only as the table spells it. */
@@ -146,7 +150,9 @@ assert.ok(!bare.closed.some(one => one.page.part), 'a part of a closed capabilit
 const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'] }))));
 assert.deepEqual(hosted.sections.map(section => section.group), ['workspace', 'code', 'management']);
 assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
-assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label), ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label),
+  ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.ok(!bare.closed.some(one => one.page.path === '/workspace/assets/sites'), 'a part of closed Assets is not listed apart from it');
 assert.deepEqual(hosted.closed.map(one => one.label), ['Security Assessments', 'Cyber Defense', 'Agent Center', 'AI Providers', 'Tools & Skills', 'Policies & approvals', 'Audit']);
 /* Agents only when qualified: offered, Agent Center takes its own group. */
 const agents = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['agent-center'] }))));

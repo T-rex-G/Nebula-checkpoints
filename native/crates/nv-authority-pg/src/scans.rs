@@ -17,6 +17,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::assets::{AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised};
+use crate::lookups::strand;
 
 /// What a scan may spend, and how often it may be tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -927,6 +928,8 @@ impl AssetStore {
                     .execute(&mut *c)
                     .await?;
                 }
+                // Charges stranded `asking`, of any scan, those of scans that ended long ago included.
+                strand(c, None, &k).await?;
                 let row = sqlx::query(
                     "WITH picked AS (
                         SELECT scan_id, state = 'running' AS lapsed, stage AS reached FROM nv_code_scans
@@ -1068,7 +1071,7 @@ impl AssetStore {
                         renew(c, &id, renew_seconds).await?;
                     }
                     Verdict::Stop(ending, reason) => {
-                        end(c, &id, ending, reason).await?;
+                        end(c, &id, ending, reason, &k).await?;
                         audit_step(c, &step, "deny", reason, &k).await?;
                     }
                 }
@@ -1113,16 +1116,17 @@ impl AssetStore {
                 advance(c, &id, "publishing", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(verdict));
                 }
                 let mut coverage = coverage;
                 if let Some(reason) = contradiction(c, &step, &declared, &findings, &mut coverage).await? {
-                    end(c, &id, Ending::Failed, "publication_invalid").await?;
+                    end(c, &id, Ending::Failed, "publication_invalid", &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(Verdict::Stop(Ending::Failed, "publication_invalid")));
                 }
+                strand(c, Some(&id), &k).await?;
                 let version: String = sqlx::query_scalar("SELECT engine_version FROM nv_code_scans WHERE scan_id = $1::uuid")
                     .bind(&id)
                     .fetch_one(&mut *c)
@@ -1616,12 +1620,14 @@ pub(crate) async fn held(
     }))
 }
 
-/// Ends a scan other than in success, keeping the stage it stopped at.
+/// Ends a scan other than in success, keeping the stage it stopped at, and
+/// ends its charges stranded `asking` ([`strand`]).
 pub(crate) async fn end(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
     ending: Ending,
     reason: &str,
+    correlation: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE nv_code_scans SET state = $2, reason = $3, finished_at = now(), lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
@@ -1633,7 +1639,7 @@ pub(crate) async fn end(
     .bind(reason)
     .execute(&mut *c)
     .await?;
-    Ok(())
+    strand(c, Some(scan_id), correlation).await
 }
 
 /// The scan moved on, now, to `stage`: entered anew, its time is now and
@@ -1723,7 +1729,7 @@ impl AssetStore {
                 advance(c, &id, "listing", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok((step, verdict, None)));
                 }
@@ -1834,7 +1840,7 @@ impl AssetStore {
                     .await?;
                     let Some((size, served)) = file else {
                         verdict = Verdict::Stop(Ending::Failed, "outside_tree");
-                        end(c, &id, Ending::Failed, "outside_tree").await?;
+                        end(c, &id, Ending::Failed, "outside_tree", &k).await?;
                         audit_step(c, &step, "deny", "outside_tree", &k).await?;
                         return Ok(Ok((step, verdict, None)));
                     };
@@ -1852,7 +1858,7 @@ impl AssetStore {
                     let bytes = step.served.reserved_bytes.saturating_add(size);
                     if files > u64::from(step.budget.files) || bytes > step.budget.bytes {
                         verdict = Verdict::Stop(Ending::Failed, "budget_exceeded");
-                        end(c, &id, Ending::Failed, "budget_exceeded").await?;
+                        end(c, &id, Ending::Failed, "budget_exceeded", &k).await?;
                         audit_step(c, &step, "deny", "budget_exceeded", &k).await?;
                         return Ok(Ok((step, verdict, None)));
                     }
@@ -1870,7 +1876,7 @@ impl AssetStore {
                     return Ok(Ok((step, verdict, Some(Reserve::Granted))));
                 }
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                 }
                 Ok(Ok((step, verdict, None)))
@@ -1920,7 +1926,7 @@ impl AssetStore {
                 advance(c, &id, "reading", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok((step, verdict, false)));
                 }
@@ -1936,7 +1942,7 @@ impl AssetStore {
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some((size, already)) = file else {
-                    end(c, &id, Ending::Failed, "release_unreserved").await?;
+                    end(c, &id, Ending::Failed, "release_unreserved", &k).await?;
                     audit_step(c, &step, "deny", "release_unreserved", &k).await?;
                     return Ok(Ok((step, Verdict::Stop(Ending::Failed, "release_unreserved"), false)));
                 };
@@ -2037,7 +2043,7 @@ impl AssetStore {
                 advance(c, &id, "reading", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok((step, verdict, None)));
                 }
@@ -2056,7 +2062,7 @@ impl AssetStore {
                 for sha in &shas {
                     let Some((_, size, served)) = listed.iter().find(|(listed, ..)| listed == sha) else {
                         let verdict = Verdict::Stop(Ending::Failed, "outside_tree");
-                        end(c, &id, Ending::Failed, "outside_tree").await?;
+                        end(c, &id, Ending::Failed, "outside_tree", &k).await?;
                         audit_step(c, &step, "deny", "outside_tree", &k).await?;
                         return Ok(Ok((step, verdict, None)));
                     };
@@ -2076,7 +2082,7 @@ impl AssetStore {
                 // end is past it at some blob of it.
                 if files > u64::from(step.budget.files) || bytes > step.budget.bytes {
                     let verdict = Verdict::Stop(Ending::Failed, "budget_exceeded");
-                    end(c, &id, Ending::Failed, "budget_exceeded").await?;
+                    end(c, &id, Ending::Failed, "budget_exceeded", &k).await?;
                     audit_step(c, &step, "deny", "budget_exceeded", &k).await?;
                     return Ok(Ok((step, verdict, None)));
                 }
@@ -2141,7 +2147,7 @@ impl AssetStore {
                 advance(c, &id, "reading", None).await?;
                 let verdict = judge(&step);
                 if let Verdict::Stop(ending, reason) = verdict {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok((step, verdict, Vec::new())));
                 }
@@ -2161,7 +2167,7 @@ impl AssetStore {
                 let mut answered = Vec::with_capacity(delivered.len());
                 for (sha, delivery) in &delivered {
                     let Some((_, size, already)) = reserved.iter().find(|(reserved, ..)| reserved == sha) else {
-                        end(c, &id, Ending::Failed, "release_unreserved").await?;
+                        end(c, &id, Ending::Failed, "release_unreserved", &k).await?;
                         audit_step(c, &step, "deny", "release_unreserved", &k).await?;
                         return Ok(Ok((step, Verdict::Stop(Ending::Failed, "release_unreserved"), Vec::new())));
                     };
@@ -2258,7 +2264,7 @@ impl AssetStore {
                 let Some(step) = held(c, &id, &lease).await? else {
                     return Ok(Err(Refused::Unknown));
                 };
-                end(c, &id, ending, reason).await?;
+                end(c, &id, ending, reason, &k).await?;
                 audit_step(c, &step, "record", reason, &k).await?;
                 Ok(Ok(()))
             })

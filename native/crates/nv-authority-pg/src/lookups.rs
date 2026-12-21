@@ -15,6 +15,11 @@ use crate::scans::{Step, Verdict, audit_step, digest, end, held, renew};
 /// the cache holds little beyond its fresh answers.
 pub const EVICTED: i64 = 100;
 
+/// How old a charge still `asking` is before it is ended `unavailable`:
+/// longer than the plane lets any request run, so no charge whose request
+/// may still answer is ended under it.
+pub const STRANDED_SECONDS: u32 = 60;
+
 /// One question, as the plane built it from the worker's identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -108,7 +113,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 if let Verdict::Stop(ending, reason) = judge(&step) {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(Asked::Stopped(reason)));
                 }
@@ -154,9 +159,11 @@ impl AssetStore {
                 if spent >= i64::from(question.quota) {
                     return Ok(Ok(Asked::QuotaExhausted));
                 }
+                // The attempt that asks: the scan's row is held, so its count is this attempt's.
                 let lookup: String = sqlx::query_scalar(
-                    "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status)
-                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5, $6, 'asking')
+                    "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, attempt)
+                     SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5, $6, 'asking', attempts
+                       FROM nv_code_scans WHERE scan_id = $1::uuid
                      RETURNING lookup_id::text",
                 )
                 .bind(&id)
@@ -279,4 +286,38 @@ impl AssetStore {
         })
         .await
     }
+}
+
+/// Ends up to [`EVICTED`] charges still `asking` past [`STRANDED_SECONDS`],
+/// of `scan` or of any scan, as `unavailable`, not from the cache: a charge
+/// whose answer was never recorded (the plane stopped, its runtime went, the
+/// record failed) does not read `asking` for ever. Each scan that had one is
+/// recorded once in the asset audit. A charge whose record holds its row now
+/// is skipped, never waited on; a record that comes after is refused, so the
+/// first ending stands.
+pub(crate) async fn strand(
+    c: &mut sqlx::PgConnection,
+    scan: Option<&str>,
+    correlation: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH stranded AS (
+           UPDATE nv_code_scan_lookups SET status = 'unavailable', from_cache = false
+            WHERE lookup_id IN (SELECT lookup_id FROM nv_code_scan_lookups
+                                 WHERE status = 'asking' AND asked_at < clock_timestamp() - make_interval(secs => $2)
+                                   AND ($1::uuid IS NULL OR scan_id = $1::uuid)
+                                 ORDER BY asked_at LIMIT $3 FOR UPDATE SKIP LOCKED)
+           RETURNING scan_id)
+         INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, authority_id, asset_id, job_id, scan_stage)
+         SELECT gen_random_uuid(), s.workspace_id, clock_timestamp(), 'scan', 'record', 'lookup_stranded', $4, s.authority_id, s.asset_id,
+                s.scan_id, CASE WHEN s.state IN ('running', 'succeeded') THEN s.stage ELSE s.failed_stage END
+           FROM nv_code_scans s WHERE s.scan_id IN (SELECT scan_id FROM stranded)",
+    )
+    .bind(scan)
+    .bind(f64::from(STRANDED_SECONDS))
+    .bind(EVICTED)
+    .bind(correlation)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
 }

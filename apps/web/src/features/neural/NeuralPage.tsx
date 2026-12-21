@@ -14,7 +14,7 @@ import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
-import { Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { ACTIVITY_PATH, readActivity } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
@@ -246,6 +246,17 @@ function NodeDetail({ graph, shown, node, toward, setToward, onSelect, onReadSca
     moved.current = false;
   }, [node.id]);
   const go = (id: string): void => { moved.current = true; onSelect(id); };
+  /*
+   * Reading its scans, the button keeps focus (aria-disabled, not disabled, which would drop it); a failure is announced
+   * beside it, and what is read takes the button's place, so focus goes to that.
+   */
+  const scansAsked = useRef(false);
+  const scansSaid = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!scansAsked.current || scansRead?.kind !== 'ready') return;
+    scansAsked.current = false;
+    scansSaid.current?.focus();
+  }, [scansRead]);
   const relations = relationsOf(graph.nodes, graph.edges, node.id);
   const path = toward ? pathBetween(graph.nodes, graph.edges, node.id, toward) : null;
   const byId = new Map(graph.nodes.map(one => [one.id, one]));
@@ -257,12 +268,15 @@ function NodeDetail({ graph, shown, node, toward, setToward, onSelect, onReadSca
       {node.to ? <div className="ws-actions">{link(node.to, `Open the ${kindLabel(node.kind).toLowerCase()}`, `Open ${node.label}`)}</div> : null}
       {node.kind === 'repository' && node.assetId ? (
         <div className="ws-actions">
-          {scansRead?.kind === 'ready' ? <p className="ws-text ws-muted">{scansRead.value.length} {scansRead.value.length === 1 ? 'scan' : 'scans'} read, newest first, at most 50.</p> : (
-            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={scansRead?.kind === 'loading'} onClick={() => onReadScans(node.assetId as string)}>
+          {scansRead?.kind === 'ready' ? (
+            <p className="ws-text ws-muted" ref={scansSaid} tabIndex={-1}>{scansRead.value.length} {scansRead.value.length === 1 ? 'scan' : 'scans'} read, newest first, at most 50.</p>
+          ) : (
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={scansRead?.kind === 'loading' || undefined}
+              onClick={() => { if (scansRead?.kind === 'loading') return; scansAsked.current = true; onReadScans(node.assetId as string); }}>
               {scansRead?.kind === 'loading' ? 'Reading its scans…' : 'Read every scan of it'}
             </button>
           )}
-          {scansRead?.kind === 'failed' ? <p className="ws-text ws-muted">{scansRead.said}</p> : null}
+          {scansRead?.kind === 'failed' ? <Callout tone="critical" alert><p className="ws-text">{scansRead.said}</p></Callout> : null}
         </div>
       ) : null}
       <h4 className="ws-field-label">Relations ({relations.length})</h4>

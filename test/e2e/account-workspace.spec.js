@@ -972,6 +972,8 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(items).toHaveCount(4);
   await card.getByRole('button', { name: 'Clear filters' }).click();
   await expect(items).toHaveCount(PAGE);
+  /* The button pressed goes with the filters it cleared: focus goes on to Read again, not to the page's start. */
+  await expect(card.getByRole('button', { name: 'Read again' })).toBeFocused();
   await noGraveViolation(page);
   await shoot(page, info, 'activity');
   /* Older records, below what is shown, each once; then the oldest is said. */
@@ -979,6 +981,8 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(items).toHaveCount(fixtures.ACTIVITY.events.length);
   await expect(card).toContainText(`${fixtures.ACTIVITY.events.length} records, newest first.`);
   await expect(card).toContainText('That is the oldest record kept.');
+  /* The last page read takes the button's place, and focus with it. */
+  await expect(card.getByText('That is the oldest record kept.')).toBeFocused();
   expect(asked.at(-1)).toMatch(/^\?before=\d+_e0a1b2c3-0000-4000-8000-000000000040$/);
   await expect(card.locator('.ws-activity-item').filter({ hasText: 'GitHub delivery: no connection matched' })).toContainText('matched no connection here, so it changed nothing');
   /* One scan's whole history is the plane's to narrow to. */
@@ -1080,6 +1084,20 @@ test('neural relates the workspace\'s records, and the list is a way through the
   await path.getByRole('button', { name: 'Repository: octo-owner/payments-api' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('complementary', { name: 'octo-owner/payments-api' }).getByRole('heading', { name: 'octo-owner/payments-api' })).toBeFocused();
+  /* Its scans read by keyboard: a failure is announced and the button keeps focus; what is read takes its place, and focus. */
+  const repository = page.getByRole('complementary', { name: 'octo-owner/payments-api' });
+  const readEvery = repository.getByRole('button', { name: 'Read every scan of it' });
+  const scansAddress = url => url.pathname === '/api/code-security/v1/scans';
+  const refuse = route => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+  await page.route(scansAddress, refuse);
+  await readEvery.focus();
+  await page.keyboard.press('Enter');
+  await expect(repository.getByRole('alert')).toHaveText('The request was not completed (status 500).');
+  await expect(readEvery).toBeFocused();
+  await page.unroute(scansAddress, refuse);
+  await page.keyboard.press('Enter');
+  await expect(repository.getByText('2 scans read, newest first, at most 50.')).toBeFocused();
+  await expect(repository.getByRole('alert')).toHaveCount(0);
   /* Back to everything, then narrowed: a severity keeps the findings of it and what they hang from. */
   await card.getByRole('button', { name: 'Show everything' }).click();
   await card.getByRole('combobox', { name: 'Severity' }).selectOption({ label: 'Critical (1)' });

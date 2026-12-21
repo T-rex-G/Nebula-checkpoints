@@ -164,6 +164,8 @@ function EventRow({ event, arrived, focusedScan, onScan, link }: {
 
 const TITLE_ID = 'wsActivityTitle';
 const EVERY_SCAN_ID = 'wsActivityEvery';
+const READ_AGAIN_ID = 'wsActivityAgain';
+const OLDEST_ID = 'wsActivityOldest';
 
 export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   /* The plane narrows to one scan, so its whole history is read; stage, decision and repository narrow what was read. */
@@ -175,14 +177,15 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
   const events = useMemo(() => narrowed(keyed, facets), [keyed, facets]);
   /*
    * Narrowing to one scan, or back to every scan, takes away the button pressed: focus goes on to the way back, or to
-   * the records' heading, once they are shown.
+   * the records' heading, once they are shown. Clearing the filters takes Clear filters away, so focus goes to Read
+   * again; the last of the older records takes Read older records' place, and focus with it.
    */
   const handTo = useRef<string | null>(null);
   useEffect(() => {
-    if (activity.kind !== 'ready' || !handTo.current) return;
+    if (activity.kind !== 'ready' || !handTo.current || loadingOlder) return;
     document.getElementById(handTo.current)?.focus();
     handTo.current = null;
-  }, [activity, scan]);
+  }, [activity, scan, facets, loadingOlder]);
   if (activity.kind === 'loading') return <Reading what="Reading the workspace's activity…" />;
   if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
   const { value } = activity;
@@ -254,8 +257,8 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
         <FacetSelect label="Stage" value={facets.stage} options={stageOptions} onChange={stage => narrow({ stage })} />
         <FacetSelect label="Repository" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
         <div className="ws-actions ws-activity-tools">
-          {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={() => narrow(NO_FACETS)}>Clear filters</button> : null}
-          <button type="button" className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
+          {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={() => { handTo.current = READ_AGAIN_ID; narrow(NO_FACETS); }}>Clear filters</button> : null}
+          <button type="button" id={READ_AGAIN_ID} className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>
         </div>
       </div>
       <p className={everything && news === null ? 'ws-sr' : 'ws-text ws-muted'} role="status">
@@ -275,9 +278,12 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
       {olderFailed ? <Callout tone="critical" alert>{olderFailed} The records above are kept.</Callout> : null}
       {value.nextCursor ? (
         <div className="ws-actions">
-          <button type="button" className="ws-btn ws-btn-secondary" disabled={loadingOlder} onClick={loadOlder}>{loadingOlder ? 'Reading older records…' : 'Read older records'}</button>
+          {/* aria-disabled, not disabled, while it reads: a disabled button drops focus. */}
+          <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={loadingOlder || undefined} onClick={() => { handTo.current = OLDEST_ID; loadOlder(); }}>
+            {loadingOlder ? 'Reading older records…' : 'Read older records'}
+          </button>
         </div>
-      ) : <p className="ws-text ws-muted">{value.events.length ? 'That is the oldest record kept.' : ''}</p>}
+      ) : <p className="ws-text ws-muted" id={OLDEST_ID} tabIndex={-1}>{value.events.length ? 'That is the oldest record kept.' : ''}</p>}
     </section>
   );
 }

@@ -3,12 +3,17 @@
 //! The worker names package identifiers; the plane asks a third party about
 //! them only if the asset's owner consented to that source, charges every
 //! question to the scan before it is asked (never refunded), and keeps each
-//! definite answer per workspace with its provenance until it is stale. Here
+//! definite answer per workspace with its provenance while it is fresh. Here
 //! are the two halves around the outbound request: the charge, judged under
 //! the lease in one transaction, and the record of how it ended.
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
+use crate::dependencies::advisories_of;
 use crate::scans::{Step, Verdict, audit_step, digest, end, held, renew};
+
+/// How many stale answers keeping one answer evicts: more than it adds, so
+/// the cache holds little beyond its fresh answers.
+pub const EVICTED: i64 = 100;
 
 /// One question, as the plane built it from the worker's identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,15 +190,23 @@ impl AssetStore {
         .await
     }
 
-    /// Records how the charged `lookup` ended, once; a definite answer the
-    /// source gave (not the cache) is kept for the workspace until its TTL.
-    /// Without an HTTP answer there is no time the source answered at.
+    /// Records how the charged `lookup` ended, once, with the advisory ids an
+    /// OSV batch answer named per subject, so the scan's answer does not
+    /// change with the cache. A definite answer the source gave (not the
+    /// cache) is kept for the workspace until its TTL, and up to [`EVICTED`]
+    /// of the workspace's stale answers from that source go. Without an HTTP
+    /// answer there is no time the source answered at.
     ///
     /// # Errors
     ///
     /// Any [`crate::StoreError`].
     pub async fn record_lookup(&self, lookup_id: &str, answer: Answer) -> Outcome<()> {
         let id = lookup_id.to_owned();
+        let advisories = answer
+            .body
+            .as_deref()
+            .and_then(advisories_of)
+            .and_then(|ids| serde_json::to_string(&ids).ok());
         self.transact(Scope::System, move |c| {
             Box::pin(async move {
                 let source: Option<(String, String, String)> = sqlx::query_as(
@@ -201,7 +214,10 @@ impl AssetStore {
                         SET status = $2, from_cache = $3, http_status = $4, body_sha256 = $5,
                             fetched_at = CASE WHEN $4::integer IS NULL THEN NULL
                                               ELSE COALESCE($6::timestamptz, clock_timestamp()) END,
-                            incomplete = $7, answered = $8
+                            incomplete = $7, answered = $8,
+                            advisories = CASE WHEN kind = 'osv_query' AND $2 = 'checked'
+                                               AND jsonb_array_length($9::jsonb) = cardinality(subjects)
+                                              THEN $9::jsonb END
                       WHERE lookup_id = $1::uuid AND status = 'asking'
                       RETURNING workspace_id::text, source, request_key",
                 )
@@ -213,6 +229,7 @@ impl AssetStore {
                 .bind(&answer.fetched_at)
                 .bind(&answer.incomplete)
                 .bind(&answer.answered)
+                .bind(&advisories)
                 .fetch_optional(&mut *c)
                 .await?;
                 let Some((workspace, source, key)) = source else {
@@ -226,6 +243,20 @@ impl AssetStore {
                     answer.body_sha256,
                     answer.http_status,
                 ) {
+                    sqlx::query(
+                        // Staleness checked again outside the subquery: a row a
+                        // concurrent answer just refreshed is not evicted.
+                        "DELETE FROM nv_dependency_lookup_cache
+                          WHERE workspace_id = $1::uuid AND source = $2 AND expires_at <= now()
+                            AND request_key IN (SELECT request_key FROM nv_dependency_lookup_cache
+                                                 WHERE workspace_id = $1::uuid AND source = $2 AND expires_at <= now()
+                                                 LIMIT $3)",
+                    )
+                    .bind(&workspace)
+                    .bind(&source)
+                    .bind(EVICTED)
+                    .execute(&mut *c)
+                    .await?;
                     sqlx::query(
                         "INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
                          VALUES ($1::uuid, $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4), $5, $6, $7)

@@ -123,7 +123,8 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_dependency_lookup_cache",
-            writes: INSERT_UPDATE,
+            // DELETE: stale answers are evicted as answers are kept (044).
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: true,
         },
         TableGrant {

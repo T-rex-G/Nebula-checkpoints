@@ -11,7 +11,8 @@
 -- object changes. The native asset store is the only writer, under its own
 -- role, given by the operator (ADR-111 §4): SELECT and INSERT on the
 -- inventories, the components, the consents and the finding advisories;
--- SELECT, INSERT and UPDATE on the cache and the scan's lookups. The runtime
+-- SELECT, INSERT and UPDATE on the scan's lookups; SELECT, INSERT, UPDATE
+-- and DELETE on the cache, which it evicts once stale. The runtime
 -- role holds nothing on them (ADR-112, ADR-113). No source text is kept:
 -- names, versions and the paths of files the broker released, and the third
 -- parties' answers. To undo: drop the six tables; nothing else refers to them.
@@ -86,13 +87,17 @@ CREATE INDEX nv_asset_dependency_consents_asset_idx ON nv_asset_dependency_conse
 
 -- 3. The answers the plane was given, per workspace.
 --
--- A source's answer to one request, kept until it is stale: when it was
+-- A source's answer to one request, kept while it is fresh: when it was
 -- fetched, until when it is fresh, the HTTP status and the body (at most
 -- 8 MiB, the KEV catalogue's bound) with its SHA-256. Only a definite answer
 -- is kept (the source answered, or said it has no record); a failure, a
--- refusal or a rate limit is not. The request is known by the SHA-256 of
--- what was sent, never by the names in it. Kept per workspace: a cache
--- shared between workspaces would tell one that another had asked.
+-- refusal or a rate limit is not. A later answer to the same request
+-- replaces it, and each answer kept removes up to 100 of the workspace's
+-- stale answers from the same source. The cache only spares asking again:
+-- what a scan's own lookups answered is kept on them (4). The request is
+-- known by the SHA-256 of what was sent, never by the names in it. Kept per
+-- workspace: a cache shared between workspaces would tell one that another
+-- had asked.
 CREATE TABLE nv_dependency_lookup_cache (
   workspace_id uuid NOT NULL REFERENCES nv_account_workspaces(workspace_id) ON DELETE CASCADE,
   source text NOT NULL CHECK (source IN ('osv', 'deps_dev', 'epss', 'kev', 'registry')),
@@ -113,7 +118,10 @@ CREATE TABLE nv_dependency_lookup_cache (
 -- package versions, names, advisory ids or CVEs), how it ended, whether it
 -- was answered from the cache, when the source answered, the answer's
 -- SHA-256, which subjects its answer left incomplete, and which advisory ids
--- and aliases it named. 'asking' is a charge whose answer was never recorded.
+-- and aliases it named. An OSV batch answer also keeps, per subject in
+-- order, the advisory ids it named (`advisories`): the scan's answer,
+-- whatever the cache later holds; none when the answer did not hold one
+-- result per subject. 'asking' is a charge whose answer was never recorded.
 CREATE TABLE nv_code_scan_lookups (
   lookup_id uuid PRIMARY KEY,
   scan_id uuid NOT NULL,
@@ -129,6 +137,9 @@ CREATE TABLE nv_code_scan_lookups (
   body_sha256 text CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),
   incomplete text[] NOT NULL DEFAULT '{}' CHECK (cardinality(incomplete) <= 250),
   answered text[] NOT NULL DEFAULT '{}' CHECK (cardinality(answered) <= 8192),
+  advisories jsonb CHECK (CASE WHEN jsonb_typeof(advisories) = 'array'
+                               THEN kind = 'osv_query' AND status = 'checked' AND jsonb_array_length(advisories) = cardinality(subjects)
+                               ELSE advisories IS NULL END),
   asked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   FOREIGN KEY (scan_id, workspace_id) REFERENCES nv_code_scans(scan_id, workspace_id) ON DELETE CASCADE,
   CHECK ((status = 'asking') = (from_cache IS NULL))

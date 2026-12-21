@@ -49,6 +49,8 @@ export interface Broker {
 
 /* The control plane's own body bound: a publication is held under it. */
 export const PUBLICATION_LIMIT_BYTES = 2 * 1024 * 1024 - 64 * 1024;
+/* The plane refuses a publication of more findings than this (scans.rs MAX_FINDINGS). */
+export const MAX_PUBLISHED_FINDINGS = 5000;
 const SEVERITIES = Object.freeze(['critical', 'serious', 'warning']);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -344,8 +346,11 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
    */
   const engine = isObject(coverage.advisories) ? coverage.advisories : null;
   const engineGap = !!engine && (engine.inventoryComplete === false || countOf(engine.unknown) > 0 || countOf(engine.notChecked) > 0);
-  if (!advisories?.answered) limits.push('dependency_advisories_not_checked');
-  else if (advisories.missed || engineGap) limits.push('dependency_advisories_incomplete');
+  /* No package declared and no version to ask about, from an inventory read whole: nothing was left unchecked. */
+  const packages = isObject(coverage.packages) ? coverage.packages : null;
+  const nothingToAsk = !!engine && !!packages && engine.inventoryComplete !== false && countOf(engine.versions) === 0 && countOf(packages.declared) === 0;
+  if (!nothingToAsk && !advisories?.answered) limits.push('dependency_advisories_not_checked');
+  else if (!nothingToAsk && (advisories?.missed || engineGap)) limits.push('dependency_advisories_incomplete');
   return {
     filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,
@@ -384,7 +389,7 @@ export function boundPublication(findings: readonly FindingRow[], coverage: Scan
   const kept: FindingRow[] = [];
   for (const row of sorted) {
     total += Buffer.byteLength(JSON.stringify(row)) + (kept.length ? 1 : 0);
-    if (total > limit) break;
+    if (total > limit || kept.length === MAX_PUBLISHED_FINDINGS) break;
     kept.push(row);
   }
   const held = kept.length < sorted.length;

@@ -7,7 +7,7 @@
  */
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
+const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -81,6 +81,10 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
   assert.equal(workerEnvironment({ NV_SCAN_MEMORY_BYTES: '536870912' }, plane, '/s', 1073741824).NV_SCAN_MEMORY_BYTES, '536870912');
   assert.equal(workerEnvironment({ NV_SCAN_MEMORY_BYTES: '2147483648' }, plane, '/s', 1073741824).NV_SCAN_MEMORY_BYTES, '1073741824');
   assert.equal(Object.hasOwn(workerEnvironment({ NV_SCAN_MEMORY_BYTES: 'half' }, plane, '/s'), 'NV_SCAN_MEMORY_BYTES'), false);
+  /* The machine bounds the host: a cgroup limit above its memory does not bind, and no limit at all is the machine's. */
+  assert.equal(hostMemoryBytes(1073741824, 536870912), 536870912, 'a 1 GiB unit on a 512 MiB machine is 512 MiB');
+  assert.equal(hostMemoryBytes(536870912, 8589934592), 536870912);
+  assert.equal(hostMemoryBytes(null, 8589934592), 8589934592, 'no cgroup limit: the machine');
   /* A bounded heap for the worker, the scan worker as written as its program. */
   const [heap, program] = workerArguments();
   assert.equal(heap, `--max-old-space-size=${WORKER_HEAP_MB}`);

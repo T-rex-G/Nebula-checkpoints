@@ -2,6 +2,7 @@
  * Value-free ids for findings whose line carries a secret: split from scan-worker.ts, which publishes them.
  */
 import { createHash } from 'node:crypto';
+import { RULES } from '../domain/audit-catalog.ts';
 import { LEDGER } from '../domain/audit-ledger.ts';
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -17,9 +18,20 @@ const lineOf = (value: unknown): number | null => (Number.isSafeInteger(value) &
  * it the same. SCR-001 is named so in every file, as before.
  */
 const SECRET_RULE = 'SCR-001';
-const SECRET_RULES: ReadonlySet<string> = new Set(LEDGER.find(one => one.id === 'secrets')?.rules ?? [SECRET_RULE]);
-/* The files whose values the engine lexes as literals (code-audit.ts semanticLines): only there is its own id value-free. */
-const LITERAL_LEXED: ReadonlySet<string> = new Set(['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'py']);
+/*
+ * Every rule whose finding sits on a line that may hold a secret: the ledger's secrets class, the catalog's secrets
+ * category, and a secret baked into a container image (IAC-003: a Dockerfile's ENV or ARG value is unquoted).
+ */
+const SECRET_RULES: ReadonlySet<string> = new Set([
+  ...(LEDGER.find(one => one.id === 'secrets')?.rules ?? []),
+  ...Object.entries(RULES).filter(([, definition]) => definition.category === 'secrets').map(([rule]) => rule),
+  SECRET_RULE, 'IAC-003'
+]);
+/*
+ * The files whose values the engine lexes as quoted literals (code-audit.ts semanticLines): only there is its own id
+ * value-free. Not JSX or TSX: their element text lexes as names, so an unquoted value there would be digested.
+ */
+const LITERAL_LEXED: ReadonlySet<string> = new Set(['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'py']);
 const SECRET_ID_VERSION = 'scr-v1';
 const SECRET_ID_HEX = 24;
 const byText = (a: string, b: string): number => Number(a > b) - Number(a < b);

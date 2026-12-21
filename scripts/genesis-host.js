@@ -112,6 +112,11 @@ function memoryLimitBytes(read = file => fs.readFileSync(file, 'utf8')) {
   return v1 === null ? null : bytes(v1);
 }
 
+/* The memory the host may use: its cgroup's limit, never more than the machine has (a limit above RAM does not bind). */
+function hostMemoryBytes(limit = memoryLimitBytes(), machine = os.totalmem()) {
+  return Math.min(limit ?? machine, machine);
+}
+
 /*
  * The worker's own heap, bounded: a scan of d7191f85 (600 files, 6 MB) peaks at 22 MiB of heap on the worker's
  * main thread. The analysis runs on a thread the worker sizes to its own budget (scan-worker.ts, sizeAnalysisThreads).
@@ -242,7 +247,7 @@ async function main(env = process.env) {
   await listening(Number(port), serverProcess, 'the server');
 
   if (assets) {
-    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, memoryLimitBytes() ?? os.totalmem()));
+    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()));
     watch('worker', workerProcess);
   }
   log('host-ready', { port: Number(port), plane: planePort, assets });
@@ -267,4 +272,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, WORKER_HEAP_MB };
+module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB };

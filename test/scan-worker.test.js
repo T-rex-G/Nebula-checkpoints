@@ -15,7 +15,7 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, repositorySla
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
@@ -247,6 +247,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     }
     assert.deepEqual(coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0 } } }, {}, { answered: 2, missed: 0 }).limits, [],
       'every version asked and answered');
+    /* Nothing declared, nothing to ask: no advisory limit. Declared packages without versions, or an unread inventory, are not that. */
+    const none = (packages, advisories) => coverageOf({ coverage: { ...whole, packages, advisories } }, {}, { answered: 0, missed: 0 }).limits;
+    assert.deepEqual(none({ declared: 0 }, { inventoryComplete: true, versions: 0 }), [], 'no dependencies');
+    assert.deepEqual(none({ declared: 3 }, { inventoryComplete: true, versions: 0 }), ['dependency_advisories_not_checked'], 'declared ranges never asked');
+    assert.deepEqual(none({ declared: 0 }, { inventoryComplete: false, versions: 0 }), ['dependency_advisories_not_checked'], 'an inventory not read whole');
+    assert.deepEqual(none(undefined, { inventoryComplete: true, versions: 0 }), ['dependency_advisories_not_checked'], 'an audit that does not say');
   }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');
@@ -270,6 +276,12 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const next = [...many].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))[bounded.findings.length];
     assert(size(bounded.findings) <= PUBLICATION_LIMIT_BYTES && size([...bounded.findings, next]) > PUBLICATION_LIMIT_BYTES, 'as many as fit, measured as published');
     assert.deepEqual(boundPublication(many.slice(0, 40), cover).findings.length, 40, 'what fits is all kept');
+    /* The plane takes at most MAX_PUBLISHED_FINDINGS rows, however small: one more is held back, and the coverage says so. */
+    const small = Array.from({ length: MAX_PUBLISHED_FINDINGS + 1 }, (_, n) => ({ ...rows[0], findingId: `s${n}`, severity: 'warning', evidence: null }));
+    const capped = boundPublication(small, cover);
+    assert.equal(capped.findings.length, MAX_PUBLISHED_FINDINGS);
+    assert(capped.coverage.limits.includes('findings_truncated') && capped.coverage.complete === false);
+    assert.equal(boundPublication(small.slice(0, MAX_PUBLISHED_FINDINGS), cover).coverage, cover, 'exactly the cap is all kept');
     assert.equal(boundPublication(many.slice(0, 40), cover).coverage, cover, 'and the coverage is unchanged');
   }
 
@@ -486,6 +498,22 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const [script] = engine(first).filter(f => f.path === 'src/client.js');
     assert.equal(leaksOf(one)[2][2], script.id, 'in JavaScript the engine\'s own id stands');
     for (const [body, secret] of [[one, first], [other, second]]) assert(!JSON.stringify(body).includes(secret), 'the value is nowhere in the publication');
+  }
+
+  /* A secret baked into an image (IAC-003: a Dockerfile's ENV is unquoted) and one written as JSX text are named the same way. */
+  {
+    const value = () => `Zq${crypto.randomBytes(10).toString('hex')}`;
+    const [first, second] = [value(), value()];
+    const files = secret => ({ [sha(7)]: { path: 'Dockerfile', text: `FROM node:20\nENV DB_PASSWORD=${secret}\nUSER node\n` },
+      [sha(8)]: { path: 'web/page.tsx', text: `export default () => <p>{process.env.NEXT_PUBLIC_API_SECRET} ${secret}</p>;\n` } });
+    const publish = async secret => {
+      const held = broker({ files: files(secret) });
+      assert.equal(await runOnce({ broker: held, worker: 'test-worker', log: () => {} }), 'published');
+      return held.calls.find(call => call.path.endsWith('/publish')).body.findings.filter(f => ['IAC-003', 'SEC-006'].includes(f.ruleId)).map(f => [f.ruleId, f.path, f.findingId]);
+    };
+    const [one, other] = [await publish(first), await publish(second)];
+    assert.deepEqual(one.map(([rule, file]) => [rule, file]).sort(), [['IAC-003', 'Dockerfile'], ['SEC-006', 'web/page.tsx']], JSON.stringify(one));
+    assert.deepEqual(other, one, 'another value, the same ids');
   }
 
   /*

@@ -279,7 +279,7 @@ const ENTRIES = Object.freeze([
     summary: 'For the code security worker only: the file the operator\'s secret store mounts with the secret the control plane\'s NV_SCAN_WORKER_SECRET_FILE also holds. The value is never logged or passed on the command line.' },
   { name: 'NV_SCAN_MEMORY_BYTES', group: 'scanning', requirement: 'optional', fallback: "'' (not small)",
     format: 'bytes, a positive integer',
-    summary: 'For the code security worker only, passed on by scripts/genesis-host.js: its cgroup\'s memory limit (else the machine\'s memory), or the operator\'s value when smaller. A host of 640 MiB or less traces a smaller share of the analysis heap.' },
+    summary: 'For the code security worker only, passed on by scripts/genesis-host.js: the smaller of its cgroup\'s memory limit and the machine\'s memory, or the operator\'s value when smaller still. A host of 640 MiB or less traces a smaller share of the analysis heap.' },
   { name: 'NV_SCAN_WORKER_NAME', group: 'scanning', requirement: 'optional', fallback: "'worker-<pid>'",
     format: 'up to 64 of A-Z a-z 0-9 . _ : -',
     summary: 'For the code security worker only: the name it claims scans under, recorded with each claim.' },

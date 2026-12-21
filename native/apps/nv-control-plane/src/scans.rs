@@ -23,7 +23,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use nv_authority::asset::{Action, Stage};
-use nv_authority::connection::{ScanFacts, ScanVerdict, judge_scan};
+use nv_authority::connection::{
+    PinnedRevision, ProviderFailure, ScanFacts, ScanVerdict, judge_scan,
+};
 use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::StoreError;
 use nv_authority_pg::assets::Authorised;
@@ -35,12 +37,13 @@ use nv_authority_pg::scans::{
     ANALYSIS_LIMITS, Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding,
     Listing, Progress, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
 };
-use nv_github::{GithubError, codec};
+use nv_github::codec;
 use serde_json::{Value, json};
 
 use crate::assets::{Assets, caller, finish, look, refuse, refused, unavailable};
 use crate::lookups::{is_advisory_id, is_cve};
 use crate::mint_correlation_id;
+use crate::provider::{RepositoryProvider, pinned_tree};
 
 pub const PREFIX: &str = "/api/code-security/v1";
 pub const WORKER_PREFIX: &str = "/internal/scans/v1";
@@ -101,7 +104,18 @@ pub(crate) fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -
     }
 }
 
-fn provider_failure(error: GithubError, correlation: &str) -> Response {
+/// The revision a scan's reads hold to: its repository, under this
+/// deployment's provider and issuer, at the commit pinned at admission.
+fn pin_of(
+    assets: &Assets,
+    found: &Authorised,
+    commit: &str,
+) -> Result<PinnedRevision, ProviderFailure> {
+    let identity = assets.identity(found.installation_id, found.provider_repository_id)?;
+    PinnedRevision::new(identity, commit).ok_or(ProviderFailure::Configuration)
+}
+
+fn provider_failure(error: ProviderFailure, correlation: &str) -> Response {
     let _ = error;
     refuse(
         StatusCode::BAD_GATEWAY,
@@ -118,7 +132,7 @@ async fn admission_unavailable(
     assets: &Assets,
     who: &crate::assets::Caller,
     asset: &str,
-    error: GithubError,
+    error: ProviderFailure,
     correlation: &str,
 ) -> Response {
     let _ = assets
@@ -300,26 +314,19 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
             }
         }
     };
-    let token = match assets
-        .repository_token(
-            &who.workspace,
-            found.installation_id,
-            found.provider_repository_id,
-            found.current_epoch,
-        )
-        .await
-    {
-        Ok(token) => token,
-        Err(error) => {
-            return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
-        }
+    // The default branch's commit is pinned here: every read of the scan is of it.
+    let pinned = async {
+        let identity = assets.identity(found.installation_id, found.provider_repository_id)?;
+        let token = assets
+            .repository_token(&who.workspace, &identity, found.current_epoch)
+            .await?;
+        assets
+            .github
+            .pin(&token, &identity, &found.full_name, &found.default_branch)
+            .await
     };
-    let commit = match assets
-        .github
-        .commit(&token, &found.full_name, &found.default_branch)
-        .await
-    {
-        Ok(commit) => commit,
+    let pin = match pinned.await {
+        Ok(pin) => pin,
         Err(error) => {
             return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
         }
@@ -329,7 +336,7 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
         authority_id: &found.grant.authority_id,
         authority_epoch: found.grant.epoch,
         idempotency_key: &key,
-        commit_sha: &commit,
+        commit_sha: pin.revision(),
         engine_version: ENGINE_VERSION,
         ruleset: "uranus-3.0.0",
         budget: Budget::DEFAULT,
@@ -988,18 +995,11 @@ async fn tree(
         return lapsed(&correlation);
     };
     let read = async {
+        let pin = pin_of(&assets, found, &step.commit_sha)?;
         let token = assets
-            .repository_token(
-                &step.workspace_id,
-                found.installation_id,
-                found.provider_repository_id,
-                found.current_epoch,
-            )
+            .repository_token(&step.workspace_id, pin.identity(), found.current_epoch)
             .await?;
-        assets
-            .github
-            .tree(&token, &found.full_name, &step.commit_sha)
-            .await
+        pinned_tree(&assets.github, &token, &pin, &found.full_name).await
     };
     let tree = match read.await {
         Ok(tree) => tree,
@@ -1008,21 +1008,11 @@ async fn tree(
     let files = tree
         .entries
         .into_iter()
-        .filter_map(|entry| {
-            let kind = match (entry.kind.as_str(), entry.mode.as_str()) {
-                ("blob", "100644" | "100755") if entry.size.is_some() => "blob",
-                ("blob", "120000") => "symlink",
-                ("commit", _) => "submodule",
-                ("tree", _) => return None,
-                _ => "unsupported_entry",
-            };
-            let blob = kind == "blob";
-            Some(TreeFile {
-                path: entry.path,
-                kind: kind.to_owned(),
-                sha: blob.then_some(entry.sha),
-                size: if blob { entry.size } else { None },
-            })
+        .map(|entry| TreeFile {
+            path: entry.path,
+            kind: entry.kind.as_str().to_owned(),
+            sha: entry.blob,
+            size: entry.size,
         })
         .collect();
     match recorded(Some(Listing {
@@ -1125,17 +1115,13 @@ async fn blob(
         return lapsed(&correlation);
     };
     let read = async {
+        let pin = pin_of(&assets, found, &step.commit_sha)?;
         let token = assets
-            .repository_token(
-                &step.workspace_id,
-                found.installation_id,
-                found.provider_repository_id,
-                found.current_epoch,
-            )
+            .repository_token(&step.workspace_id, pin.identity(), found.current_epoch)
             .await?;
         assets
             .github
-            .blob(&token, &found.full_name, &sha, FILE_LIMIT_BYTES)
+            .read_blob(&token, &pin, &found.full_name, &sha, FILE_LIMIT_BYTES)
             .await
     };
     let (delivered, text, failure) = match read.await {
@@ -1150,7 +1136,7 @@ async fn blob(
             ),
             Err(_) => (Delivered::NotText, None, None),
         },
-        Err(GithubError::TooLarge) => (Delivered::TooLarge, None, None),
+        Err(ProviderFailure::TooLarge) => (Delivered::TooLarge, None, None),
         Err(error) => (Delivered::Unavailable, None, Some(error)),
     };
     let released = assets
@@ -1180,7 +1166,7 @@ async fn blob(
         // GitHub's failure, bytes that are not the blob, or text of another
         // size than listed: nothing released, and the worker hears why not.
         (Ok(Ok((_, Verdict::Go, _))), _, _) => {
-            provider_failure(failure.unwrap_or(GithubError::Malformed), &correlation)
+            provider_failure(failure.unwrap_or(ProviderFailure::Malformed), &correlation)
         }
         (Ok(Ok((_, Verdict::Stop(_, reason), _))), _, _) => stopped(reason, &correlation),
         (Ok(Err(_)), _, _) => lapsed(&correlation),
@@ -1221,13 +1207,13 @@ fn is_blob_id(sha: &str) -> bool {
 
 /// Whether GitHub's refusal of one blob would be its refusal of every other:
 /// the token, the installation or the rate, not that blob.
-const fn refuses_all(error: GithubError) -> bool {
+const fn refuses_all(error: ProviderFailure) -> bool {
     matches!(
         error,
-        GithubError::Configuration
-            | GithubError::Unauthorized
-            | GithubError::Forbidden
-            | GithubError::RateLimited
+        ProviderFailure::Configuration
+            | ProviderFailure::Unauthorized
+            | ProviderFailure::Forbidden
+            | ProviderFailure::RateLimited
     )
 }
 
@@ -1303,34 +1289,37 @@ async fn blobs(
         .filter(|(_, reserve)| **reserve == Reserve::Granted)
         .map(|(sha, _)| sha.clone())
         .collect();
-    let mut answers: Vec<Option<Result<Vec<u8>, GithubError>>> = vec![None; granted.len()];
+    let mut answers: Vec<Option<Result<Vec<u8>, ProviderFailure>>> = vec![None; granted.len()];
     if !granted.is_empty() {
         let Some(found) = step.authority.as_ref() else {
             return lapsed(&correlation);
         };
-        let token = assets
-            .repository_token(
-                &step.workspace_id,
-                found.installation_id,
-                found.provider_repository_id,
-                found.current_epoch,
-            )
-            .await;
-        match token {
-            Ok(token) => {
+        let credential = async {
+            let pin = pin_of(&assets, found, &step.commit_sha)?;
+            let token = assets
+                .repository_token(&step.workspace_id, pin.identity(), found.current_epoch)
+                .await?;
+            Ok::<_, ProviderFailure>((pin, token))
+        };
+        match credential.await {
+            Ok((pin, token)) => {
                 let mut asked = granted.iter().enumerate();
                 let mut running = tokio::task::JoinSet::new();
                 loop {
                     while running.len() < BATCH_FETCHES {
                         let Some((at, sha)) = asked.next() else { break };
-                        let (github, token, name, sha) = (
+                        let (github, token, pin, name, sha) = (
                             assets.github.clone(),
                             token.clone(),
+                            pin.clone(),
                             found.full_name.clone(),
                             sha.clone(),
                         );
                         running.spawn(async move {
-                            (at, github.blob(&token, &name, &sha, FILE_LIMIT_BYTES).await)
+                            let answer = github
+                                .read_blob(&token, &pin, &name, &sha, FILE_LIMIT_BYTES)
+                                .await;
+                            (at, answer)
                         });
                     }
                     let Some(done) = running.join_next().await else {
@@ -1351,7 +1340,7 @@ async fn blobs(
     let mut delivered = Vec::with_capacity(granted.len());
     let mut refusal = None;
     for (sha, answer) in granted.iter().zip(answers) {
-        let (delivery, text) = match answer.unwrap_or(Err(GithubError::Unavailable)) {
+        let (delivery, text) = match answer.unwrap_or(Err(ProviderFailure::Unavailable)) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => (
                     Delivered::Text(
@@ -1362,7 +1351,7 @@ async fn blobs(
                 ),
                 Err(_) => (Delivered::NotText, None),
             },
-            Err(GithubError::TooLarge) => (Delivered::TooLarge, None),
+            Err(ProviderFailure::TooLarge) => (Delivered::TooLarge, None),
             Err(error) => {
                 if refuses_all(error) {
                     refusal = Some(error);

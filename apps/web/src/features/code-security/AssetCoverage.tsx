@@ -20,7 +20,7 @@ import { lapseOf, meterOf, scanSentence } from './scan-model.ts';
 import { assetCoverageWord, assetStatusLook, isCounted, staleLabel } from './standing-model.ts';
 import type { Standing } from './standing-model.ts';
 
-/* A repository's full name, breaking only between owner and name. */
+/* A repository's full name, breaking between owner and name first, inside a part only when it alone is wider than the line. */
 export function RepoName({ name }: { readonly name: string }): ReactElement {
   const at = name.indexOf('/');
   if (at < 0) return <span className="ws-mono ws-repo">{name}</span>;

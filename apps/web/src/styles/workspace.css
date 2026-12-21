@@ -528,8 +528,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-feed-when{font-size:var(--font-size-xs);color:var(--text-secondary);text-align:right;white-space:nowrap}
 @media (max-width:539.98px){.ws-feed-item{grid-template-columns:minmax(0,1fr)}.ws-feed-when{text-align:left}}
 .ws-repo{font-weight:var(--font-weight-medium)}
-/* A repository's name breaks only between its owner and its name, never inside either. */
-.ws-repo-part{display:inline-block;white-space:nowrap}
+/* A repository's name breaks between its owner and its name first, and inside a part only when it is wider than the line alone. */
+.ws-repo-part{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 /* A compact table where there is room for it; the same rows as short cards where there is not. One is drawn, never both. */
 .ws-only-narrow{display:none}
 @media (max-width:719.98px){.ws-only-wide{display:none}.ws-only-narrow{display:grid}}

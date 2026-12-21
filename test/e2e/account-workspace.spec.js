@@ -537,6 +537,26 @@ test('the shell reflows at 320 CSS pixels and keeps still with reduced motion', 
   await shoot(page, info, '320');
 });
 
+test('a repository\'s long name wraps at 320 CSS pixels instead of running past the page', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  /* A name as long as GitHub allows a part to be, with no hyphen in it: nothing but a break inside it keeps it on the page. */
+  const long = `${fixtures.OWNER}/${'terraform_provider_azurerm_examples_'.repeat(2)}x`;
+  for (const address of ['/workspace/security/code/scans', '/workspace/security/code/dependencies']) {
+    await openPopulated(page, address);
+    await page.route(url => url.pathname.startsWith('/api/') && url.pathname !== '/api/workspaces/current/contract', route => {
+      const fixed = fixtures.answer(route.request().url());
+      if (!fixed) return route.fallback();
+      return route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body).replaceAll(`${fixtures.OWNER}/infra`, long) });
+    });
+    await page.reload();
+    await expect(page.getByRole('region', { name: long, exact: true })).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
+    expect(widths.scroll, `nothing beside ${address} to scroll to`).toBeLessThanOrEqual(widths.view);
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
 /* ---- Investigation, coverage and scan history (NX-6) ----------------------------------------- */
 
 test('a finding opened by its address survives a reload, side by side with the list on a wide screen and alone on a phone', async ({ page }, info) => {

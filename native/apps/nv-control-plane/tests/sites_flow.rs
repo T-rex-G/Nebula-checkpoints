@@ -1,0 +1,1479 @@
+//! The site routes (NX-6 continuation, mission §6) over HTTP, on a real
+//! PostgreSQL (the scratch database of the store's tests), driven as the
+//! browser drives them through the server: an owner registers a domain or a
+//! host, proves control of it, approves passive monitoring, observes it,
+//! revokes and removes it; every refusal reaches the owner with its code;
+//! another workspace and a signed-out caller change nothing; a result that
+//! arrives after a revocation, a removal or a new proof is refused as stale;
+//! and the default deployment reads nothing.
+//!
+//! Three planes serve one store: one with a fixture probe and the local lab's
+//! names, one whose probe holds each read until the test releases it, and one
+//! as production is (nothing read, public names only). Nothing here leaves
+//! the machine; every row and name is synthetic; the database and roles are
+//! dropped at the end.
+
+// Each test is one scenario, read top to bottom.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use nv_authority::site::Policy;
+use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
+use nv_contracts::envelope::CORRELATION_HEADER;
+use nv_control_plane::assets::Assets;
+use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
+use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe};
+use nv_control_plane::sites::Sites;
+use nv_github::{AppConfig, Base, Github};
+use serde_json::{Value, json};
+use sqlx::Connection;
+use tokio::sync::Notify;
+
+#[path = "../../../crates/nv-authority-pg/tests/common/mod.rs"]
+mod common;
+
+use common::{
+    ASSET_WRITES, Account, Failure, Outcome, Scratch, account, new_lineage, session, value_of,
+};
+
+const SITES: &str = "/api/assets/v1/sites";
+/// No GitHub is asked by a site route: the app's addresses lead nowhere.
+const NOWHERE: &str = "http://127.0.0.1:9";
+/// Monitoring of everything a host is observed for, hourly, a few times a day, for a day.
+const HOST_CLASSES: [&str; 2] = ["security_headers", "tls_certificate"];
+/// The lab host most scenarios register.
+const HOST: &str = "www.shop.test";
+
+fn app_key() -> Result<String, Failure> {
+    let made = Command::new("openssl")
+        .args(["genrsa", "-traditional", "2048"])
+        .stderr(Stdio::null())
+        .output()?;
+    if !made.status.success() {
+        return Err("openssl genrsa failed".into());
+    }
+    Ok(String::from_utf8(made.stdout)?)
+}
+
+/// One HTTP/1.1 exchange on a fresh connection.
+#[derive(Debug)]
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Value,
+}
+
+impl Reply {
+    fn at(&self, path: &[&str]) -> &Value {
+        path.iter().fold(&self.body, |value, key| {
+            value.get(*key).unwrap_or(&Value::Null)
+        })
+    }
+
+    fn text(&self, path: &[&str]) -> String {
+        self.at(path).as_str().unwrap_or_default().to_owned()
+    }
+
+    fn code(&self) -> String {
+        self.text(&["code"])
+    }
+
+    fn refusal(&self) -> (u16, String) {
+        (self.status, self.code())
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+async fn http(
+    address: SocketAddr,
+    method: &'static str,
+    target: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> Result<Reply, Failure> {
+    use std::fmt::Write as _;
+    let payload = body.unwrap_or_default();
+    let mut request = format!(
+        "{method} {target} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        payload.len()
+    );
+    if body.is_some() {
+        request.push_str("Content-Type: application/json\r\n");
+    }
+    if let Some(value) = cookie {
+        let _ = write!(request, "Cookie: {ACCOUNT_COOKIE}={value}\r\n");
+    }
+    request.push_str("\r\n");
+    request.push_str(payload);
+    let raw = tokio::task::spawn_blocking(move || -> Result<String, std::io::Error> {
+        let mut stream = TcpStream::connect(address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        stream.write_all(request.as_bytes())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    })
+    .await??;
+    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or("an HTTP status")?;
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    Ok(Reply {
+        status,
+        headers,
+        body: serde_json::from_str(rest.trim()).unwrap_or(Value::Null),
+    })
+}
+
+/// A probe that holds each page and certificate read until the test releases
+/// it, then answers as the fixture does: the window in which an owner revokes,
+/// removes or proves again while an observation is in flight. DNS reads pass
+/// straight through.
+#[derive(Debug, Clone)]
+struct Held {
+    inner: Fixture,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl SiteProbe for Held {
+    fn txt<'a>(&'a self, host: &'a str, name: &'a str) -> Probe<'a, nv_authority::site::Answer> {
+        self.inner.txt(host, name)
+    }
+
+    fn get<'a>(&'a self, host: &'a str, path: &'a str) -> Probe<'a, Option<Fetched>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.get(host, path).await
+        })
+    }
+
+    fn certificate<'a>(&'a self, host: &'a str) -> Probe<'a, Option<Value>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.certificate(host).await
+        })
+    }
+}
+
+/// A signed-in account and its session cookie.
+struct Who {
+    account: Account,
+    cookie: String,
+}
+
+struct Gate {
+    scratch: Scratch,
+    /// The fixture probe, the local lab's names.
+    plane: SocketAddr,
+    /// As production is: nothing read, public names only.
+    dark: SocketAddr,
+    /// The held probe over the same fixture.
+    held: SocketAddr,
+    sites: Fixture,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+/// Serves the plane's routes over `assets`; it must be called within the runtime.
+fn serve(sessions: &AuthorityStore, assets: Assets) -> Result<SocketAddr, Failure> {
+    let listener =
+        nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
+    let address = listener.local_addr()?;
+    let routes =
+        nv_control_plane::router_for(Some(Authority::new(sessions.clone(), false)), Some(assets));
+    tokio::spawn(async move {
+        nv_control_plane::serve(
+            listener,
+            routes,
+            &nv_control_plane::Limits::DEFAULT,
+            std::future::pending(),
+        )
+        .await;
+    });
+    Ok(address)
+}
+
+async fn start() -> Result<(Gate, Who, Who), Failure> {
+    let mut scratch = Scratch::new().await?;
+    let reader = scratch.reader().await?;
+    let writer = scratch.role(&ASSET_WRITES).await?;
+    let mut owner = scratch.owner().await?;
+    let (alice, bob) = (account(&mut owner).await?, account(&mut owner).await?);
+    let (alice_cookie, bob_cookie) = (value_of(None), value_of(None));
+    for (who, cookie) in [(&alice, &alice_cookie), (&bob, &bob_cookie)] {
+        session(
+            &mut owner,
+            who,
+            cookie,
+            &new_lineage(),
+            Some("10 minutes"),
+            "12 hours",
+        )
+        .await?;
+    }
+    owner.close().await?;
+
+    let sessions = AuthorityStore::connect_lazy(&reader, StoreLimits::DEFAULT)
+        .map_err(|e| format!("{e:?}"))?;
+    let store = AssetStore::connect_lazy_in(&writer, "public", StoreLimits::DEFAULT)
+        .map_err(|e| format!("{e:?}"))?;
+    store.verify_role().await.map_err(|e| format!("{e:?}"))?;
+    let key_pem = app_key()?;
+    let nowhere = || Base::parse(NOWHERE, true).ok_or("a base");
+    let config = AppConfig::new(
+        42,
+        "nebulavisory-dev",
+        "Iv1simclient",
+        "sim-client-secret-0123456789",
+        &key_pem,
+        "sim-webhook-secret-0123456789",
+        nowhere()?,
+        nowhere()?,
+    )
+    .ok_or("the app's configuration")?;
+    let github = Github::new(config, Duration::from_secs(2)).map_err(|e| format!("{e:?}"))?;
+    let assets = Assets::new(
+        sessions.clone(),
+        ACCOUNT_COOKIE,
+        store,
+        github,
+        NOWHERE.to_owned(),
+    );
+
+    let sites = Fixture::new();
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let plane = serve(
+        &sessions,
+        assets.clone().with_sites(Sites {
+            probe: Arc::new(sites.clone()),
+            policy: Policy::LocalLab,
+        }),
+    )?;
+    let dark = serve(&sessions, assets.clone())?;
+    let held = serve(
+        &sessions,
+        assets.with_sites(Sites {
+            probe: Arc::new(Held {
+                inner: sites.clone(),
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+            policy: Policy::LocalLab,
+        }),
+    )?;
+    Ok((
+        Gate {
+            scratch,
+            plane,
+            dark,
+            held,
+            sites,
+            entered,
+            release,
+        },
+        Who {
+            account: alice,
+            cookie: alice_cookie,
+        },
+        Who {
+            account: bob,
+            cookie: bob_cookie,
+        },
+    ))
+}
+
+impl Gate {
+    async fn on(
+        &self,
+        plane: SocketAddr,
+        method: &'static str,
+        target: &str,
+        cookie: Option<&str>,
+        body: Option<&Value>,
+    ) -> Result<Reply, Failure> {
+        let body = body.map(Value::to_string);
+        http(plane, method, target, cookie, body.as_deref()).await
+    }
+
+    /// On the main plane, as `who`.
+    async fn ask(
+        &self,
+        who: &Who,
+        method: &'static str,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<Reply, Failure> {
+        self.on(self.plane, method, target, Some(who.cookie.as_str()), body)
+            .await
+    }
+
+    /// One statement on the owner's connection, for the asset `asset`.
+    async fn sql(&self, statement: &'static str, asset: &str) -> Outcome {
+        let mut owner = self.scratch.owner().await?;
+        sqlx::query(statement)
+            .bind(asset)
+            .execute(&mut owner)
+            .await?;
+        owner.close().await?;
+        Ok(())
+    }
+
+    /// One count on the owner's connection, for the asset `asset`.
+    async fn count(&self, query: &'static str, asset: &str) -> Result<i64, Failure> {
+        let mut owner = self.scratch.owner().await?;
+        let found: i64 = sqlx::query_scalar(query)
+            .bind(asset)
+            .fetch_one(&mut owner)
+            .await?;
+        owner.close().await?;
+        Ok(found)
+    }
+
+    /// The site audit of a workspace: decision and reason, in order.
+    async fn audit(&self, workspace: &str) -> Result<Vec<(String, String)>, Failure> {
+        let mut owner = self.scratch.owner().await?;
+        let rows = sqlx::query_as(
+            "SELECT decision, reason FROM nv_asset_audit WHERE workspace_id = $1::uuid AND stage = 'site' ORDER BY at, audit_id",
+        )
+        .bind(workspace)
+        .fetch_all(&mut owner)
+        .await?;
+        owner.close().await?;
+        Ok(rows)
+    }
+
+    async fn register(&self, who: &Who, kind: &str, target: &str) -> Result<String, Failure> {
+        let made = self
+            .ask(
+                who,
+                "POST",
+                SITES,
+                Some(&json!({ "kind": kind, "target": target })),
+            )
+            .await?;
+        assert_eq!(made.status, 201, "{target}: {:?}", made.body);
+        Ok(made.text(&["site", "assetId"]))
+    }
+
+    async fn issue(&self, who: &Who, asset: &str, method: &str) -> Result<Reply, Failure> {
+        let issued = self
+            .ask(
+                who,
+                "POST",
+                &format!("{SITES}/{asset}/challenge"),
+                Some(&json!({ "method": method })),
+            )
+            .await?;
+        assert_eq!(issued.status, 201, "{:?}", issued.body);
+        Ok(issued)
+    }
+
+    /// Publishes what `issued` asks at `target`, beside the site's own pages,
+    /// certificate and email policy.
+    fn publish(&self, target: &str, issued: &Reply) -> Outcome {
+        let mut scenario = site_scenario(target);
+        if issued.text(&["method"]) == "dns_txt" {
+            scenario.txt.insert(
+                issued.text(&["instructions", "name"]),
+                vec![issued.text(&["instructions", "value"])],
+            );
+        } else {
+            let url = issued.text(&["instructions", "url"]);
+            let path = url
+                .strip_prefix(&format!("https://{target}"))
+                .ok_or("a URL on the site itself")?;
+            scenario
+                .well_known
+                .insert(path.to_owned(), issued.text(&["instructions", "body"]));
+        }
+        self.sites.set(target, scenario);
+        Ok(())
+    }
+
+    /// Registers `target`, proves it by `method` on the main plane: its asset id.
+    async fn verified(
+        &self,
+        who: &Who,
+        kind: &str,
+        target: &str,
+        method: &str,
+    ) -> Result<String, Failure> {
+        let asset = self.register(who, kind, target).await?;
+        self.prove(who, &asset, target, method).await?;
+        Ok(asset)
+    }
+
+    async fn prove(&self, who: &Who, asset: &str, target: &str, method: &str) -> Outcome {
+        let issued = self.issue(who, asset, method).await?;
+        self.publish(target, &issued)?;
+        let proven = self
+            .ask(who, "POST", &format!("{SITES}/{asset}/verify"), None)
+            .await?;
+        assert_eq!(
+            (proven.status, proven.text(&["verdict"])),
+            (200, "verified".to_owned()),
+            "{:?}",
+            proven.body
+        );
+        Ok(())
+    }
+
+    async fn approve(
+        &self,
+        who: &Who,
+        asset: &str,
+        classes: &[&str],
+        daily_budget: u32,
+    ) -> Result<Reply, Failure> {
+        self.ask(
+            who,
+            "POST",
+            &format!("{SITES}/{asset}/policy"),
+            Some(&json!({
+                "classes": classes, "intervalSeconds": 3600, "dailyBudget": daily_budget, "lifetimeSeconds": 86_400,
+            })),
+        )
+        .await
+    }
+
+    async fn observe(&self, who: &Who, asset: &str, class: &str) -> Result<Reply, Failure> {
+        self.ask(
+            who,
+            "POST",
+            &format!("{SITES}/{asset}/observe"),
+            Some(&json!({ "class": class })),
+        )
+        .await
+    }
+}
+
+/// What a lab site serves besides a challenge: its landing page's headers,
+/// its certificate, and its email policy.
+fn site_scenario(target: &str) -> Scenario {
+    Scenario {
+        txt: BTreeMap::from([
+            (target.to_owned(), vec!["v=spf1 -all".to_owned()]),
+            (
+                format!("_dmarc.{target}"),
+                vec!["v=DMARC1; p=none".to_owned()],
+            ),
+        ]),
+        headers: BTreeMap::from([
+            (
+                "Strict-Transport-Security".to_owned(),
+                "max-age=63072000".to_owned(),
+            ),
+            ("Server".to_owned(), "lab".to_owned()),
+            ("Set-Cookie".to_owned(), "a=b".to_owned()),
+        ]),
+        certificate: Some(json!({
+            "subject": format!("CN={target}"), "issuer": "CN=Lab CA",
+            "notBefore": "2026-01-01T00:00:00Z", "notAfter": "2027-01-01T00:00:00Z", "names": [target],
+        })),
+        ..Scenario::default()
+    }
+}
+
+/// The reasons of `audit`, in order.
+fn reasons(audit: &[(String, String)]) -> Vec<&str> {
+    audit.iter().map(|(_, reason)| reason.as_str()).collect()
+}
+
+/// Whether `wanted` appears in `seen` in this order, other entries between.
+fn in_order(seen: &[&str], wanted: &[&str]) -> bool {
+    let mut rest = seen.iter();
+    wanted.iter().all(|one| rest.any(|seen| seen == one))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_is_registered_proven_monitored_revoked_and_removed() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+
+    let made = gate
+        .ask(
+            &alice,
+            "POST",
+            SITES,
+            Some(&json!({ "kind": "host", "target": "WWW.Shop.test" })),
+        )
+        .await?;
+    assert_eq!(made.status, 201, "{:?}", made.body);
+    assert_eq!(
+        (
+            made.text(&["site", "target"]),
+            made.text(&["site", "state"]),
+            made.text(&["site", "kind"])
+        ),
+        (HOST.to_owned(), "pending".to_owned(), "host".to_owned()),
+        "lowered, pending"
+    );
+    assert_eq!(made.at(&["site", "policy"]), &Value::Null);
+    assert_eq!(made.at(&["site", "epoch"]), &json!(1));
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    assert!(
+        made.header(CORRELATION_HEADER)
+            .is_some_and(|id| !id.is_empty())
+    );
+    let asset = made.text(&["site", "assetId"]);
+    let one = format!("{SITES}/{asset}");
+
+    let listed = gate.ask(&alice, "GET", SITES, None).await?;
+    assert_eq!(listed.status, 200);
+    assert_eq!(listed.at(&["sites"]).as_array().map(Vec::len), Some(1));
+    let read = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!((read.status, read.at(&["site"])), (200, made.at(&["site"])));
+
+    // The token is given once, in the answer: the store keeps its digest, and no row or audit holds it.
+    let issued = gate.issue(&alice, &asset, "https_well_known").await?;
+    let challenge = issued.text(&["challengeId"]);
+    assert_eq!(
+        issued.text(&["instructions", "url"]),
+        format!("https://{HOST}/.well-known/nebulavisory-verification/{challenge}")
+    );
+    let token = issued.text(&["instructions", "body"]);
+    assert_eq!(token.len(), 43);
+    assert_ne!(issued.text(&["expiresAt"]), "");
+    assert_eq!(issued.header("cache-control"), Some("no-store"));
+    for kept in [
+        "SELECT count(*) FROM nv_asset_site_challenges c WHERE position($1 in c::text) > 0",
+        "SELECT count(*) FROM nv_asset_audit a WHERE position($1 in a::text) > 0",
+    ] {
+        assert_eq!(
+            gate.count(kept, &token).await?,
+            0,
+            "the token is kept nowhere: {kept}"
+        );
+    }
+
+    // Nothing published there: absent, and that challenge is spent.
+    gate.sites.set(HOST, site_scenario(HOST));
+    let verify = format!("{one}/verify");
+    let absent = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        absent.refusal(),
+        (409, "SITE_VERIFICATION_ABSENT".to_owned())
+    );
+    let spent = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(spent.refusal(), (409, "SITE_CHALLENGE_REQUIRED".to_owned()));
+    assert_eq!(
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND outcome = 'absent'",
+            &asset
+        )
+        .await?,
+        1
+    );
+
+    let issued = gate.issue(&alice, &asset, "https_well_known").await?;
+    gate.publish(HOST, &issued)?;
+    let proven = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        (proven.status, proven.text(&["verdict"])),
+        (200, "verified".to_owned())
+    );
+    assert_eq!(
+        (
+            proven.text(&["site", "state"]),
+            proven.text(&["site", "verifiedMethod"])
+        ),
+        ("verified".to_owned(), "https_well_known".to_owned())
+    );
+    assert_ne!(proven.text(&["site", "verifiedUntil"]), "");
+    assert_eq!(
+        proven.at(&["site", "epoch"]),
+        &json!(2),
+        "a proof moves the epoch"
+    );
+
+    let approved = gate.approve(&alice, &asset, &HOST_CLASSES, 2).await?;
+    assert_eq!(approved.status, 200, "{:?}", approved.body);
+    assert_eq!(
+        approved.at(&["site", "policy", "classes"]),
+        &json!(HOST_CLASSES)
+    );
+    assert_eq!(approved.at(&["site", "policy", "expired"]), &json!(false));
+
+    let headers = gate.observe(&alice, &asset, "security_headers").await?;
+    assert_eq!(
+        (headers.status, headers.text(&["state"])),
+        (200, "recorded".to_owned())
+    );
+    assert_eq!(
+        headers.at(&["result"]),
+        &json!({ "status": 200, "headers": { "strict-transport-security": "max-age=63072000" } }),
+        "only the allow-listed headers are kept"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let (state, kept): (String, Option<String>) = sqlx::query_as(
+        "SELECT state, result::text FROM nv_asset_site_observations WHERE observation_id = $1::uuid",
+    )
+    .bind(headers.text(&["observationId"]))
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(state, "recorded");
+    assert_eq!(
+        kept.map(|text| serde_json::from_str::<Value>(&text))
+            .transpose()?
+            .as_ref(),
+        Some(headers.at(&["result"]))
+    );
+
+    let observations = "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid";
+    let before = gate.count(observations, &asset).await?;
+    let again = gate.observe(&alice, &asset, "security_headers").await?;
+    assert_eq!(
+        again.refusal(),
+        (429, "SITE_OBSERVATION_TOO_SOON".to_owned())
+    );
+    assert_eq!(
+        gate.count(observations, &asset).await?,
+        before,
+        "a refusal admits nothing"
+    );
+    let certificate = gate.observe(&alice, &asset, "tls_certificate").await?;
+    assert_eq!(
+        (certificate.status, certificate.text(&["state"])),
+        (200, "recorded".to_owned())
+    );
+    assert_eq!(
+        certificate.text(&["result", "subject"]),
+        format!("CN={HOST}")
+    );
+    let unnamed = gate.observe(&alice, &asset, "dns_email_policy").await?;
+    assert_eq!(
+        unnamed.refusal(),
+        (403, "SITE_OBSERVATION_CLASS_NOT_ALLOWED".to_owned())
+    );
+
+    let policy = format!("{one}/policy");
+    let revoked = gate.ask(&alice, "DELETE", &policy, None).await?;
+    assert_eq!(revoked.status, 200);
+    assert_eq!(revoked.at(&["site", "policy"]), &Value::Null);
+    assert_eq!(
+        revoked.at(&["site", "epoch"]),
+        &json!(3),
+        "a revocation moves the epoch"
+    );
+    let after = gate.observe(&alice, &asset, "tls_certificate").await?;
+    assert_eq!(
+        after.refusal(),
+        (409, "SITE_OBSERVATION_NO_POLICY".to_owned())
+    );
+    let twice = gate.ask(&alice, "DELETE", &policy, None).await?;
+    assert_eq!(twice.refusal(), (404, "ASSET_NOT_FOUND".to_owned()));
+
+    let removed = gate.ask(&alice, "DELETE", &one, None).await?;
+    assert_eq!(
+        (removed.status, removed.body.clone()),
+        (200, json!({ "state": "removed" }))
+    );
+    let gone = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(
+        (gone.status, gone.text(&["site", "state"])),
+        (200, "removed".to_owned())
+    );
+    let listed = gate.ask(&alice, "GET", SITES, None).await?;
+    assert_eq!(listed.at(&["sites"]), &json!([]));
+    let late = gate
+        .ask(
+            &alice,
+            "POST",
+            &format!("{one}/challenge"),
+            Some(&json!({ "method": "dns_txt" })),
+        )
+        .await?;
+    assert_eq!(late.refusal(), (404, "ASSET_NOT_FOUND".to_owned()));
+    let late = gate.observe(&alice, &asset, "tls_certificate").await?;
+    assert_eq!(
+        late.refusal(),
+        (409, "SITE_OBSERVATION_SITE_REMOVED".to_owned())
+    );
+    let anew = gate.register(&alice, "host", HOST).await?;
+    assert_ne!(anew, asset, "registered again, it is another site");
+
+    let audit = gate.audit(&alice.account.workspace).await?;
+    assert!(
+        in_order(
+            &reasons(&audit),
+            &[
+                "site_registered",
+                "site_challenge_issued",
+                "site_verification_absent",
+                "site_challenge_issued",
+                "site_verified",
+                "site_policy_approved",
+                "site_observation_admitted",
+                "site_observation_recorded",
+                "site_observation_too_soon",
+                "site_observation_class_not_allowed",
+                "site_policy_revoked",
+                "site_observation_no_policy",
+                "site_removed",
+                "site_observation_site_removed",
+                "site_registered",
+            ]
+        ),
+        "{audit:?}"
+    );
+    assert!(
+        audit
+            .iter()
+            .filter(|(_, reason)| reason.ends_with("too_soon") || reason.ends_with("absent"))
+            .all(|(decision, _)| decision == "deny"),
+        "a refusal is audited as one: {audit:?}"
+    );
+
+    // A domain is proven by its DNS record, and observed for its email policy.
+    let domain = gate.register(&alice, "domain", "shop.test").await?;
+    let issued = gate.issue(&alice, &domain, "dns_txt").await?;
+    assert_eq!(
+        issued.text(&["instructions", "name"]),
+        "_nebulavisory-challenge.shop.test"
+    );
+    let value = issued.text(&["instructions", "value"]);
+    let token = value
+        .strip_prefix(&format!("nv1={}.", issued.text(&["challengeId"])))
+        .ok_or("nv1=<challenge id>.<token>")?;
+    assert_eq!(token.len(), 43);
+    gate.publish("shop.test", &issued)?;
+    let proven = gate
+        .ask(&alice, "POST", &format!("{SITES}/{domain}/verify"), None)
+        .await?;
+    assert_eq!(proven.text(&["site", "verifiedMethod"]), "dns_txt");
+    assert_eq!(
+        gate.approve(&alice, &domain, &["dns_email_policy"], 1)
+            .await?
+            .status,
+        200
+    );
+    let policy = gate.observe(&alice, &domain, "dns_email_policy").await?;
+    assert_eq!(
+        (policy.status, policy.at(&["result"])),
+        (
+            200,
+            &json!({ "spf": ["v=spf1 -all"], "dmarc": ["v=DMARC1; p=none"] })
+        )
+    );
+
+    gate.scratch.drop().await
+}
+
+/// Starts an observation on the held plane, and waits until its read is under way.
+async fn held_observation(
+    gate: &Gate,
+    who: &Who,
+    asset: &str,
+    class: &str,
+) -> Result<tokio::task::JoinHandle<Result<Reply, Failure>>, Failure> {
+    let (plane, cookie) = (gate.held, who.cookie.clone());
+    let (target, body) = (
+        format!("{SITES}/{asset}/observe"),
+        json!({ "class": class }).to_string(),
+    );
+    let task = tokio::spawn(async move {
+        http(
+            plane,
+            "POST",
+            &target,
+            Some(cookie.as_str()),
+            Some(body.as_str()),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), gate.entered.notified()).await?;
+    Ok(task)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_after_a_revocation_a_removal_or_a_new_proof_is_stale() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let asset = gate
+        .verified(&alice, "host", HOST, "https_well_known")
+        .await?;
+    assert_eq!(
+        gate.approve(&alice, &asset, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let stale = "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND state = 'stale' AND result IS NULL";
+
+    // Revoked while the certificate is read.
+    let task = held_observation(&gate, &alice, &asset, "tls_certificate").await?;
+    let revoked = gate
+        .ask(&alice, "DELETE", &format!("{SITES}/{asset}/policy"), None)
+        .await?;
+    assert_eq!(revoked.status, 200);
+    gate.release.notify_one();
+    let late = task.await??;
+    assert_eq!(late.refusal(), (409, "SITE_OBSERVATION_STALE".to_owned()));
+    assert_eq!(
+        gate.count(stale, &asset).await?,
+        1,
+        "marked stale, nothing kept"
+    );
+
+    // Removed while the headers are read.
+    assert_eq!(
+        gate.approve(&alice, &asset, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let task = held_observation(&gate, &alice, &asset, "security_headers").await?;
+    let removed = gate
+        .ask(&alice, "DELETE", &format!("{SITES}/{asset}"), None)
+        .await?;
+    assert_eq!(removed.status, 200);
+    gate.release.notify_one();
+    let late = task.await??;
+    assert_eq!(late.refusal(), (409, "SITE_OBSERVATION_STALE".to_owned()));
+    assert_eq!(gate.count(stale, &asset).await?, 2);
+
+    // Proven again while the certificate is read: the epoch moved under it.
+    let other = gate
+        .verified(&alice, "host", "api.shop.test", "https_well_known")
+        .await?;
+    assert_eq!(
+        gate.approve(&alice, &other, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let task = held_observation(&gate, &alice, &other, "tls_certificate").await?;
+    gate.prove(&alice, &other, "api.shop.test", "https_well_known")
+        .await?;
+    gate.release.notify_one();
+    let late = task.await??;
+    assert_eq!(late.refusal(), (409, "SITE_OBSERVATION_STALE".to_owned()));
+    assert_eq!(gate.count(stale, &other).await?, 1);
+    let read = gate
+        .ask(&alice, "GET", &format!("{SITES}/{other}"), None)
+        .await?;
+    assert_eq!(
+        read.text(&["site", "state"]),
+        "verified",
+        "the new proof stands"
+    );
+
+    let audit = gate.audit(&alice.account.workspace).await?;
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|(decision, reason)| decision == "deny" && reason == "site_observation_stale")
+            .count(),
+        3,
+        "{audit:?}"
+    );
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let sites_of = "SELECT count(*) FROM nv_asset_sites WHERE workspace_id = $1::uuid";
+
+    // Bodies that are not a registration.
+    for body in [
+        String::new(),
+        "not json".to_owned(),
+        json!({ "kind": "server", "target": "a.test" }).to_string(),
+        json!({ "kind": "host", "target": "a.test", "extra": 1 }).to_string(),
+        json!({ "kind": "host" }).to_string(),
+    ] {
+        let refused = http(
+            gate.plane,
+            "POST",
+            SITES,
+            Some(alice.cookie.as_str()),
+            Some(body.as_str()),
+        )
+        .await?;
+        assert_eq!(
+            refused.refusal(),
+            (400, "SITE_REQUEST_INVALID".to_owned()),
+            "{body}"
+        );
+    }
+    let large = json!({ "kind": "host", "target": "x".repeat(5000) }).to_string();
+    let refused = http(
+        gate.plane,
+        "POST",
+        SITES,
+        Some(alice.cookie.as_str()),
+        Some(&large),
+    )
+    .await?;
+    assert_eq!(refused.status, 413, "a body over 4 KiB: {:?}", refused.body);
+
+    for (target, code) in [
+        (String::new(), "SITE_TARGET_EMPTY"),
+        (format!("{}.test", "a".repeat(250)), "SITE_TARGET_TOO_LONG"),
+        ("u@a.test".to_owned(), "SITE_TARGET_USERINFO"),
+        ("https://a.test/".to_owned(), "SITE_TARGET_PATH"),
+        ("127.0.0.1".to_owned(), "SITE_TARGET_IP_LITERAL"),
+        ("[::1]".to_owned(), "SITE_TARGET_IP_LITERAL"),
+        ("::1".to_owned(), "SITE_TARGET_IP_LITERAL"),
+        ("a.test:443".to_owned(), "SITE_TARGET_PORT"),
+        ("*.a.test".to_owned(), "SITE_TARGET_WILDCARD"),
+        ("a.test.".to_owned(), "SITE_TARGET_TRAILING_DOT"),
+        ("a_b.test".to_owned(), "SITE_TARGET_CHARACTER"),
+        ("a..test".to_owned(), "SITE_TARGET_LABEL_LENGTH"),
+        ("-a.test".to_owned(), "SITE_TARGET_HYPHEN"),
+        ("shop".to_owned(), "SITE_TARGET_SINGLE_LABEL"),
+        ("a.1".to_owned(), "SITE_TARGET_TOP_LEVEL"),
+        ("a.localhost".to_owned(), "SITE_TARGET_RESERVED"),
+    ] {
+        let refused = gate
+            .ask(
+                &alice,
+                "POST",
+                SITES,
+                Some(&json!({ "kind": "host", "target": target })),
+            )
+            .await?;
+        assert_eq!(refused.refusal(), (400, code.to_owned()), "{target}");
+    }
+    // As production is, a testing name is no site; a public one is.
+    let lab = gate
+        .on(
+            gate.dark,
+            "POST",
+            SITES,
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "kind": "host", "target": "a.test" })),
+        )
+        .await?;
+    assert_eq!(lab.refusal(), (400, "SITE_TARGET_LAB_ONLY".to_owned()));
+    assert_eq!(
+        gate.count(sites_of, &alice.account.workspace).await?,
+        0,
+        "no refusal wrote a site"
+    );
+    let public = gate
+        .on(
+            gate.dark,
+            "POST",
+            SITES,
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "kind": "host", "target": "shop.example.com" })),
+        )
+        .await?;
+    assert_eq!(public.status, 201, "{:?}", public.body);
+
+    let host = gate.register(&alice, "host", "www.shop.test").await?;
+    let twice = gate
+        .ask(
+            &alice,
+            "POST",
+            SITES,
+            Some(&json!({ "kind": "host", "target": "www.shop.test" })),
+        )
+        .await?;
+    assert_eq!(twice.refusal(), (409, "SITE_EXISTS".to_owned()));
+    let domain = gate.register(&alice, "domain", "shop.test").await?;
+    let unfit = gate
+        .ask(
+            &alice,
+            "POST",
+            &format!("{SITES}/{domain}/challenge"),
+            Some(&json!({ "method": "https_well_known" })),
+        )
+        .await?;
+    assert_eq!(unfit.refusal(), (400, "SITE_METHOD_UNFIT".to_owned()));
+    let unknown = gate
+        .ask(
+            &alice,
+            "POST",
+            &format!("{SITES}/{domain}/challenge"),
+            Some(&json!({ "method": "ftp" })),
+        )
+        .await?;
+    assert_eq!(unknown.refusal(), (400, "SITE_REQUEST_INVALID".to_owned()));
+
+    // A pending site: nothing to monitor, nothing to verify yet.
+    let pending = gate.approve(&alice, &host, &HOST_CLASSES, 2).await?;
+    assert_eq!(pending.refusal(), (409, "SITE_NOT_VERIFIED".to_owned()));
+    let pending = gate.observe(&alice, &host, "tls_certificate").await?;
+    assert_eq!(
+        pending.refusal(),
+        (409, "SITE_OBSERVATION_NOT_VERIFIED".to_owned())
+    );
+    let pending = gate
+        .ask(&alice, "POST", &format!("{SITES}/{host}/verify"), None)
+        .await?;
+    assert_eq!(
+        pending.refusal(),
+        (409, "SITE_CHALLENGE_REQUIRED".to_owned())
+    );
+
+    // Verdicts: another token, an unreachable site, an expired challenge.
+    let verify = format!("{SITES}/{host}/verify");
+    let issued = gate.issue(&alice, &host, "https_well_known").await?;
+    let path = issued
+        .text(&["instructions", "url"])
+        .strip_prefix("https://www.shop.test")
+        .ok_or("a URL on the site")?
+        .to_owned();
+    let mut other = site_scenario("www.shop.test");
+    other.well_known.insert(path, "B".repeat(43));
+    gate.sites.set("www.shop.test", other);
+    let mismatch = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        mismatch.refusal(),
+        (409, "SITE_VERIFICATION_MISMATCH".to_owned())
+    );
+    gate.issue(&alice, &host, "https_well_known").await?;
+    gate.sites.set(
+        "www.shop.test",
+        Scenario {
+            unavailable: true,
+            ..Scenario::default()
+        },
+    );
+    let unreachable = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        unreachable.refusal(),
+        (502, "SITE_VERIFICATION_UNAVAILABLE".to_owned())
+    );
+    let issued = gate.issue(&alice, &host, "https_well_known").await?;
+    gate.publish("www.shop.test", &issued)?;
+    gate.sql(
+        "UPDATE nv_asset_site_challenges SET issued_at = now() - interval '2 hours', expires_at = now() - interval '1 second'
+          WHERE asset_id = $1::uuid AND consumed_at IS NULL",
+        &host,
+    )
+    .await?;
+    let expired = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(
+        expired.refusal(),
+        (409, "SITE_VERIFICATION_EXPIRED".to_owned())
+    );
+    let outcomes: Vec<String> = {
+        let mut owner = gate.scratch.owner().await?;
+        let found = sqlx::query_scalar(
+            "SELECT outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY consumed_at",
+        )
+        .bind(&host)
+        .fetch_all(&mut owner)
+        .await?;
+        owner.close().await?;
+        found
+    };
+    assert_eq!(outcomes, ["mismatch", "unavailable", "expired"]);
+    let read = gate
+        .ask(&alice, "GET", &format!("{SITES}/{host}"), None)
+        .await?;
+    assert_eq!(
+        read.text(&["site", "state"]),
+        "pending",
+        "no verdict but one proves a site"
+    );
+
+    // Terms out of range, or not terms at all.
+    gate.prove(&alice, &host, "www.shop.test", "https_well_known")
+        .await?;
+    let policy = format!("{SITES}/{host}/policy");
+    let terms = |classes: Value, interval: Value, budget: Value, lifetime: Value| json!({ "classes": classes, "intervalSeconds": interval, "dailyBudget": budget, "lifetimeSeconds": lifetime });
+    for asked in [
+        terms(json!(HOST_CLASSES), json!(60), json!(2), json!(86_400)),
+        terms(json!(HOST_CLASSES), json!(604_801), json!(2), json!(86_400)),
+        terms(json!(HOST_CLASSES), json!(3600), json!(0), json!(86_400)),
+        terms(json!(HOST_CLASSES), json!(3600), json!(25), json!(86_400)),
+        terms(json!(HOST_CLASSES), json!(3600), json!(2), json!(7_776_001)),
+        terms(json!([]), json!(3600), json!(2), json!(86_400)),
+        terms(
+            json!(["tls_certificate", "tls_certificate"]),
+            json!(3600),
+            json!(2),
+            json!(86_400),
+        ),
+    ] {
+        let refused = gate.ask(&alice, "POST", &policy, Some(&asked)).await?;
+        assert_eq!(
+            refused.refusal(),
+            (400, "SITE_POLICY_TERMS".to_owned()),
+            "{asked}"
+        );
+    }
+    for asked in [
+        terms(json!(["port_scan"]), json!(3600), json!(2), json!(86_400)),
+        terms(json!(HOST_CLASSES), json!(-1), json!(2), json!(86_400)),
+        json!({ "classes": HOST_CLASSES }),
+    ] {
+        let refused = gate.ask(&alice, "POST", &policy, Some(&asked)).await?;
+        assert_eq!(
+            refused.refusal(),
+            (400, "SITE_REQUEST_INVALID".to_owned()),
+            "{asked}"
+        );
+    }
+    let observe_invalid = gate
+        .ask(
+            &alice,
+            "POST",
+            &format!("{SITES}/{host}/observe"),
+            Some(&json!({ "class": "port_scan" })),
+        )
+        .await?;
+    assert_eq!(
+        observe_invalid.refusal(),
+        (400, "SITE_REQUEST_INVALID".to_owned())
+    );
+
+    // A budget of one a day: the second class waits for tomorrow.
+    assert_eq!(
+        gate.approve(&alice, &host, &HOST_CLASSES, 1).await?.status,
+        200
+    );
+    assert_eq!(
+        gate.observe(&alice, &host, "security_headers")
+            .await?
+            .status,
+        200
+    );
+    let spent = gate.observe(&alice, &host, "tls_certificate").await?;
+    assert_eq!(
+        spent.refusal(),
+        (429, "SITE_OBSERVATION_BUDGET_SPENT".to_owned())
+    );
+
+    // A policy past its life, then a proof past its seven days.
+    assert_eq!(
+        gate.approve(&alice, &host, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    gate.sql(
+        "UPDATE nv_asset_site_policies SET approved_at = now() - interval '2 hours', expires_at = now() - interval '1 second'
+          WHERE asset_id = $1::uuid AND revoked_at IS NULL",
+        &host,
+    )
+    .await?;
+    let lapsed = gate.observe(&alice, &host, "tls_certificate").await?;
+    assert_eq!(
+        lapsed.refusal(),
+        (409, "SITE_OBSERVATION_POLICY_EXPIRED".to_owned())
+    );
+    gate.sql(
+        "UPDATE nv_asset_sites SET verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
+          WHERE asset_id = $1::uuid",
+        &host,
+    )
+    .await?;
+    let read = gate
+        .ask(&alice, "GET", &format!("{SITES}/{host}"), None)
+        .await?;
+    assert_eq!(read.text(&["site", "state"]), "expired");
+    let lapsed = gate.observe(&alice, &host, "tls_certificate").await?;
+    assert_eq!(
+        lapsed.refusal(),
+        (409, "SITE_OBSERVATION_PROOF_EXPIRED".to_owned())
+    );
+    let lapsed = gate.approve(&alice, &host, &HOST_CLASSES, 4).await?;
+    assert_eq!(lapsed.refusal(), (409, "SITE_NOT_VERIFIED".to_owned()));
+
+    // What the probe cannot read is recorded as such, with nothing kept.
+    let domain_policy = gate
+        .verified(&alice, "host", "api.shop.test", "https_well_known")
+        .await?;
+    assert_eq!(
+        gate.approve(&alice, &domain_policy, &HOST_CLASSES, 4)
+            .await?
+            .status,
+        200
+    );
+    gate.sites.set(
+        "api.shop.test",
+        Scenario {
+            unavailable: true,
+            ..Scenario::default()
+        },
+    );
+    let nothing = gate
+        .observe(&alice, &domain_policy, "tls_certificate")
+        .await?;
+    assert_eq!(
+        (
+            nothing.status,
+            nothing.text(&["state"]),
+            nothing.at(&["result"])
+        ),
+        (200, "unavailable".to_owned(), &Value::Null)
+    );
+    assert_eq!(
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND state = 'unavailable' AND result IS NULL",
+            &domain_policy
+        )
+        .await?,
+        1
+    );
+
+    // An id that is not a site's lowercase uuid names nothing.
+    for id in [
+        "not-a-uuid".to_owned(),
+        host.to_uppercase(),
+        format!("{host}x"),
+    ] {
+        let refused = gate
+            .ask(&alice, "GET", &format!("{SITES}/{id}"), None)
+            .await?;
+        assert_eq!(
+            refused.refusal(),
+            (404, "ASSET_NOT_FOUND".to_owned()),
+            "{id}"
+        );
+    }
+    gate.scratch.drop().await
+}
+
+/// A site's rows as they stand, to compare before and after a refused change.
+async fn snapshot(gate: &Gate, asset: &str) -> Result<String, Failure> {
+    let mut owner = gate.scratch.owner().await?;
+    let site: String = sqlx::query_scalar(
+        "SELECT concat_ws('|', s.state, s.epoch, s.verified_until,
+                (SELECT count(*) FROM nv_asset_site_challenges c WHERE c.asset_id = s.asset_id),
+                (SELECT count(*) FROM nv_asset_site_policies p WHERE p.asset_id = s.asset_id),
+                (SELECT count(*) FROM nv_asset_site_observations o WHERE o.asset_id = s.asset_id),
+                (SELECT count(*) FROM nv_asset_audit a WHERE a.workspace_id = s.workspace_id))
+           FROM nv_asset_sites s WHERE s.asset_id = $1::uuid",
+    )
+    .bind(asset)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(site)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_workspace_and_a_signed_out_caller_change_nothing_at_a_site() -> Outcome {
+    let (gate, alice, bob) = start().await?;
+    let asset = gate.register(&alice, "host", HOST).await?;
+    let issued = gate.issue(&alice, &asset, "https_well_known").await?;
+    let alice_token = issued.text(&["instructions", "body"]);
+    gate.publish(HOST, &issued)?;
+    let proven = gate
+        .ask(&alice, "POST", &format!("{SITES}/{asset}/verify"), None)
+        .await?;
+    assert_eq!(proven.status, 200);
+    assert_eq!(
+        gate.approve(&alice, &asset, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    assert_eq!(
+        gate.observe(&alice, &asset, "tls_certificate")
+            .await?
+            .status,
+        200
+    );
+    let before = snapshot(&gate, &asset).await?;
+
+    let one = format!("{SITES}/{asset}");
+    let routes: [(&'static str, String, Option<Value>); 7] = [
+        ("GET", one.clone(), None),
+        ("DELETE", one.clone(), None),
+        (
+            "POST",
+            format!("{one}/challenge"),
+            Some(json!({ "method": "dns_txt" })),
+        ),
+        ("POST", format!("{one}/verify"), None),
+        (
+            "POST",
+            format!("{one}/policy"),
+            Some(
+                json!({ "classes": ["tls_certificate"], "intervalSeconds": 3600, "dailyBudget": 1, "lifetimeSeconds": 3600 }),
+            ),
+        ),
+        ("DELETE", format!("{one}/policy"), None),
+        (
+            "POST",
+            format!("{one}/observe"),
+            Some(json!({ "class": "tls_certificate" })),
+        ),
+    ];
+    for (method, target, body) in &routes {
+        let refused = gate.ask(&bob, method, target, body.as_ref()).await?;
+        assert_eq!(
+            refused.refusal(),
+            (404, "ASSET_NOT_FOUND".to_owned()),
+            "{method} {target}"
+        );
+    }
+    let listed = gate.ask(&bob, "GET", SITES, None).await?;
+    assert_eq!((listed.status, listed.at(&["sites"])), (200, &json!([])));
+
+    // Signed out, or on a lapsed session: refused before anything is read.
+    let mut owner = gate.scratch.owner().await?;
+    let lapsed = value_of(None);
+    session(
+        &mut owner,
+        &alice.account,
+        &lapsed,
+        &new_lineage(),
+        Some("-1 minute"),
+        "12 hours",
+    )
+    .await?;
+    owner.close().await?;
+    let register = json!({ "kind": "host", "target": "other.shop.test" });
+    for (cookie, code) in [
+        (None, "ACCOUNT_SIGNED_OUT"),
+        (Some("not-a-session"), "ACCOUNT_SIGNED_OUT"),
+        (Some(lapsed.as_str()), "ACCOUNT_REVERIFY"),
+    ] {
+        for (method, target, body) in routes
+            .iter()
+            .map(|(method, target, body)| (*method, target.clone(), body.clone()))
+            .chain([
+                ("GET", SITES.to_owned(), None),
+                ("POST", SITES.to_owned(), Some(register.clone())),
+            ])
+        {
+            let refused = gate
+                .on(gate.plane, method, &target, cookie, body.as_ref())
+                .await?;
+            assert_eq!(
+                refused.refusal(),
+                (401, code.to_owned()),
+                "{method} {target} with {cookie:?}"
+            );
+        }
+    }
+    assert_eq!(
+        snapshot(&gate, &asset).await?,
+        before,
+        "nothing changed at alice's site"
+    );
+
+    // The same name in bob's workspace is bob's to prove: alice's token proves nothing there.
+    let bobs = gate.register(&bob, "host", HOST).await?;
+    let bob_issued = gate.issue(&bob, &bobs, "https_well_known").await?;
+    let path = bob_issued
+        .text(&["instructions", "url"])
+        .strip_prefix(&format!("https://{HOST}"))
+        .ok_or("a URL on the site")?
+        .to_owned();
+    let mut replayed = site_scenario(HOST);
+    replayed.well_known.insert(path, alice_token);
+    gate.sites.set(HOST, replayed);
+    let refused = gate
+        .ask(&bob, "POST", &format!("{SITES}/{bobs}/verify"), None)
+        .await?;
+    assert_eq!(
+        refused.refusal(),
+        (409, "SITE_VERIFICATION_MISMATCH".to_owned())
+    );
+    let alices = gate.ask(&alice, "GET", &one, None).await?;
+    assert_eq!(alices.text(&["site", "state"]), "verified");
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_default_plane_reads_nothing() -> Outcome {
+    const NAME: &str = "shop.example.com";
+    let (gate, alice, _bob) = start().await?;
+    let made = gate
+        .on(
+            gate.dark,
+            "POST",
+            SITES,
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "kind": "domain", "target": NAME })),
+        )
+        .await?;
+    assert_eq!(made.status, 201, "{:?}", made.body);
+    let asset = made.text(&["site", "assetId"]);
+    let issued = gate
+        .on(
+            gate.dark,
+            "POST",
+            &format!("{SITES}/{asset}/challenge"),
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "method": "dns_txt" })),
+        )
+        .await?;
+    assert_eq!(issued.status, 201);
+    // Published where the lab's probe would find it; the default probe reads nothing at all.
+    gate.publish(NAME, &issued)?;
+    let unread = gate
+        .on(
+            gate.dark,
+            "POST",
+            &format!("{SITES}/{asset}/verify"),
+            Some(alice.cookie.as_str()),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        unread.refusal(),
+        (502, "SITE_VERIFICATION_UNAVAILABLE".to_owned())
+    );
+    assert_eq!(
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid AND outcome = 'unavailable'",
+            &asset
+        )
+        .await?,
+        1
+    );
+    let read = gate
+        .on(
+            gate.dark,
+            "GET",
+            &format!("{SITES}/{asset}"),
+            Some(alice.cookie.as_str()),
+            None,
+        )
+        .await?;
+    assert_eq!(read.text(&["site", "state"]), "pending");
+
+    // Proven through the lab's plane, observed through the default one: nothing is read.
+    gate.prove(&alice, &asset, NAME, "dns_txt").await?;
+    let approved = gate
+        .on(
+            gate.dark,
+            "POST",
+            &format!("{SITES}/{asset}/policy"),
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "classes": ["dns_email_policy"], "intervalSeconds": 3600, "dailyBudget": 1, "lifetimeSeconds": 3600 })),
+        )
+        .await?;
+    assert_eq!(approved.status, 200, "{:?}", approved.body);
+    let observed = gate
+        .on(
+            gate.dark,
+            "POST",
+            &format!("{SITES}/{asset}/observe"),
+            Some(alice.cookie.as_str()),
+            Some(&json!({ "class": "dns_email_policy" })),
+        )
+        .await?;
+    assert_eq!(
+        (
+            observed.status,
+            observed.text(&["state"]),
+            observed.at(&["result"])
+        ),
+        (200, "unavailable".to_owned(), &Value::Null)
+    );
+    gate.scratch.drop().await
+}

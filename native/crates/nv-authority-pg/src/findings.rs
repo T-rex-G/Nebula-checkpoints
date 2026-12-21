@@ -526,7 +526,8 @@ impl AssetStore {
         asset_id: Option<&str>,
     ) -> Outcome<Standing> {
         let (w, a) = (workspace.to_owned(), asset_id.map(str::to_owned));
-        self.transact(Scope::Owner { principal, workspace }, move |c| {
+        // One snapshot: a scan that succeeds meanwhile is in every part or none.
+        self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (over_tracked, over_resolved) = (MAX_TRACKED.saturating_add(1), MAX_RESOLVED.saturating_add(1));
                 let mut tracked = sqlx::query(sqlx::AssertSqlSafe(format!(

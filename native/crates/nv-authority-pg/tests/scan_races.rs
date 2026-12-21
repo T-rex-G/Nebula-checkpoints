@@ -1238,6 +1238,55 @@ async fn an_admission_waits_for_a_revocation_that_wrote_first() -> Outcome {
     scratch.drop().await
 }
 
+/// The findings answer is read in one snapshot: a scan that succeeds while it
+/// is read is in all of the answer or in none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_findings_answer_is_read_in_one_snapshot() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2800).await?;
+    // Of the read's statements only the last, the assessment, reads the
+    // grants: held here, the read waits there while the scan succeeds.
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql("BEGIN; LOCK TABLE nv_asset_grants IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut owner)
+        .await?;
+    let reading = {
+        let (store, p, w, a) = (
+            store.clone(),
+            first.owner.principal.clone(),
+            first.owner.workspace.clone(),
+            first.asset.clone(),
+        );
+        tokio::spawn(async move { store.findings(&p, &w, Some(&a)).await })
+    };
+    assert!(
+        someone_waits(&scratch).await?,
+        "the read waits at the assessment"
+    );
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), coverage = '{}'::jsonb,
+                finding_count = 0, lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, stage = 'finished'
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .execute(&mut owner)
+    .await?;
+    sqlx::raw_sql("COMMIT").execute(&mut owner).await?;
+    owner.close().await?;
+    let standing = reading.await.map_err(fail)?.map_err(fail)?.map_err(fail)?;
+    let succeeded = standing
+        .assets
+        .first()
+        .map(|asset| asset.latest_succeeded.is_some());
+    assert_eq!(
+        (standing.assets_scanned, succeeded),
+        (0, Some(false)),
+        "no asset scanned, and none has a succeeded scan"
+    );
+    scratch.drop().await
+}
+
 /// A revocation waiting for one scan's step is not overtaken by another
 /// scan's step under the same installation: the later step queues behind it
 /// and reads what it left. (PostgreSQL grants a share lock past a waiting

@@ -401,6 +401,37 @@ impl AssetStore {
             Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
         >,
     {
+        self.transact_as("BEGIN ISOLATION LEVEL READ COMMITTED", scope, work)
+            .await
+    }
+
+    /// [`Self::transact`], read only and in one snapshot: every statement of
+    /// `work` reads what its first read, so a write that commits meanwhile is
+    /// in all of its answer or in none of it.
+    pub(crate) async fn snapshot<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
+    where
+        F: for<'c> FnOnce(
+            &'c mut sqlx::PgConnection,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
+        >,
+    {
+        self.transact_as(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            scope,
+            work,
+        )
+        .await
+    }
+
+    async fn transact_as<T, F>(&self, begin: &'static str, scope: Scope<'_>, work: F) -> Outcome<T>
+    where
+        F: for<'c> FnOnce(
+            &'c mut sqlx::PgConnection,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
+        >,
+    {
         let run = async {
             let mut custody = Custody {
                 connection: self.pool.acquire().await.map_err(|e| classify(&e))?,
@@ -408,9 +439,7 @@ impl AssetStore {
             };
             let connection: &mut sqlx::PgConnection = &mut custody.connection;
             let result = async {
-                sqlx::raw_sql("BEGIN ISOLATION LEVEL READ COMMITTED")
-                    .execute(&mut *connection)
-                    .await?;
+                sqlx::raw_sql(begin).execute(&mut *connection).await?;
                 if let Some(refused) = Self::enter(connection, scope).await? {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));

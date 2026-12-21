@@ -261,7 +261,13 @@ impl Drop for Unrecorded {
         if let (Some((store, lookup, answer)), Ok(runtime)) =
             (self.0.take(), tokio::runtime::Handle::try_current())
         {
-            runtime.spawn(async move { store.record_lookup(&lookup, answer).await });
+            runtime.spawn(async move {
+                // A refusal means the answer was recorded meanwhile. A store failure leaves the charge `asking`, which the
+                // owner's read reports as unavailable, never as checked: said here, since no request is left to answer.
+                if let Err(error) = store.record_lookup(&lookup, answer).await {
+                    tracing::warn!(?error, "a cut lookup could not be recorded as unavailable");
+                }
+            });
         }
     }
 }

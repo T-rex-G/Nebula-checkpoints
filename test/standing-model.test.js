@@ -369,4 +369,62 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');
 }
 
+/* ---- Advisory binding (ADR-114 §5) ---- */
+{
+  /* lodash 4.17.20's OSV advisory, its CVE alias, and a malicious-package id: the shapes 044 keeps. */
+  const GHSA = 'GHSA-35jh-r3h4-6jhm';
+  const CVE = 'CVE-2021-23337';
+  const MAL = 'MAL-2024-1';
+  const LODASH = { package: 'lodash', version: '4.17.20', ecosystem: 'npm' };
+  const dep = (overrides = {}) => finding({ ruleId: 'DEP-003', category: 'dependencies', severity: 'serious', path: 'package-lock.json', line: 3,
+    evidence: { v: 1, kind: 'fact', trace: [], subject: LODASH }, ...overrides });
+  const read = overrides => model.readStanding(answer([dep(overrides)]));
+  const viewOf = (binding, advisories) => model.advisoryBindingView(read({ advisoryBinding: binding, ...(advisories ? { advisories } : {}) }).tracked[0]);
+
+  for (const absent of [{}, { advisoryBinding: null, advisories: null }]) {
+    const one = read(absent).tracked[0];
+    assert.equal(one.advisoryBinding, null, 'a finding published before 047 has no binding');
+    assert.deepEqual(one.advisories, []);
+    assert.equal(model.advisoryBindingView(one), null, 'and says nothing about one');
+  }
+
+  assert.deepEqual([...model.ADVISORY_BINDINGS], ['not_applicable', 'unasked', 'stale', 'unavailable', 'checked', 'verified'], "047's CHECK, in order");
+  for (const binding of model.ADVISORY_BINDINGS) assert.equal(read({ advisoryBinding: binding }).tracked[0].advisoryBinding, binding, `${binding} is read as written`);
+
+  for (const bad of [{ advisoryBinding: 'maybe' }, { advisoryBinding: 'VERIFIED' }, { advisoryBinding: 1 }, { advisories: 'GHSA' }, { advisories: [GHSA] },
+    { advisories: [{ id: '', cve: null }] }, { advisories: [{ id: GHSA }] }, { advisories: [{ id: GHSA, cve: 7 }] }, { advisories: [{ id: GHSA, cve: '' }] }]) {
+    assert.equal(model.readStanding(answer([dep(bad)])), null, `a binding the plane does not write refuses the answer: ${JSON.stringify(bad)}`);
+    assert.equal(model.readStanding(answer([dep(), dep({ ...bad, findingId: 'f-2' })])), null, 'and no part of it is shown as whole');
+  }
+
+  const kept = [{ id: GHSA, cve: CVE }, { id: MAL, cve: null }];
+  assert.deepEqual(read({ advisoryBinding: 'verified', advisories: kept }).tracked[0].advisories, kept, "kept advisories in the plane's order");
+
+  const looks = {
+    not_applicable: ['Not applicable', 'neutral', 'dash'], unasked: ['Not asked', 'neutral', 'dash'], stale: ['Earlier attempt only', 'neutral', 'dash'],
+    unavailable: ['Unavailable', 'warning', 'alert'], checked: ['Checked, not confirmed', 'warning', 'alert'], verified: ["Verified by this scan's lookups", 'good', 'check']
+  };
+  for (const [binding, [label, tone, glyph]] of Object.entries(looks)) {
+    const view = viewOf(binding);
+    assert.deepEqual([view.label, view.look.tone, view.look.glyph], [label, tone, glyph], `${binding} in plain words and its look`);
+    assert.match(view.sentence, /\S\.$/, `${binding} says a sentence`);
+    if (binding !== 'verified') assert.doesNotMatch(view.sentence, /verified/i, `${binding} never reads as verified`);
+  }
+  assert.match(viewOf('checked').sentence, /did not confirm/);
+
+  for (const binding of model.ADVISORY_BINDINGS) {
+    const listed = viewOf(binding, [{ id: GHSA, cve: CVE }]).advisories;
+    assert.deepEqual(listed, ['checked', 'verified'].includes(binding) ? [{ id: GHSA, cve: CVE }] : [], `${binding}: only a checked or verified binding lists advisories`);
+  }
+
+  assert.equal(model.advisoryText({ id: GHSA, cve: CVE }), `${GHSA} (${CVE})`, 'an advisory with the CVE the plane kept');
+  assert.equal(model.advisoryText({ id: MAL, cve: null }), MAL, 'and without one');
+
+  const standing = model.readStanding(answer([dep({ advisoryBinding: 'verified', advisories: [{ id: GHSA, cve: CVE }] }), finding({ findingId: 'f-2' })]));
+  const json = model.toEvidenceJson(standing, new Date('2026-12-21T00:00:00Z'));
+  const exported = Object.fromEntries(json.findings.map(one => [one.findingId, [one.advisoryBinding, one.advisories]]));
+  assert.deepEqual(exported['f-1'], ['verified', [{ id: GHSA, cve: CVE }]], 'the findings JSON carries the binding as read');
+  assert.deepEqual(exported['f-2'], [null, []], 'and none where none was made');
+}
+
 console.log('standing model tests passed');

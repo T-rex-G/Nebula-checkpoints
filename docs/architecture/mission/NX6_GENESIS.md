@@ -1067,6 +1067,18 @@ is done: the owner revoked the temporary Render API key, removed its network sec
 - **Left as they are**, by choice: a publication refused for a contradicted advisory, and a `verified` binding read back,
   are held by unit tests and not yet on PostgreSQL (ADR-114). Docker is not available here, so the images and
   `compose.yaml` were not built or started; the entrypoint and the worker's firewall rules were run without it.
+- **What the gate itself found**, before it passed. Two upgrade suites still listed the migrations to 047 (`4376392c`),
+  and the route policy suite counted twenty-one bridged routes of thirty-one (`383a15f3`). The production audit refused
+  `parse5` 7.3.0, which throws on two consecutive low surrogates (GHSA-wp8c-jm64-5g84). The site check decodes a page
+  from UTF-8, which cannot produce them, so no page it fetched could reach the fault; `parse5` is 8.1.1 now.
+- **Final gate.** Every step of the CI jobs, run locally at `383a15f3`, all passing: documentation, inventory, the web
+  build's determinism, syntax, lint and types; 456 unit programs on PostgreSQL 17; migrations, database resilience,
+  multi-instance, exposure store, audit history, governance and composition on PostgreSQL; the production audit, the
+  secret check, the staging gate and the release package; the compiled server; native fmt and clippy, 280 native tests
+  on PostgreSQL 17 and the 186 of the asset store and the plane on PostgreSQL 16, cargo-deny, the dependency policy,
+  the release builds and the differential harnesses; the vertical slice, with the plane, the server and the worker as
+  three users; 2,088 browser tests (1,996 passed, 92 skipped, none failed); the restore integration (on PostgreSQL 16,
+  the local `pg_dump`'s version) and the real-browser journey in Chromium. WebKit runs in CI only.
 
 ### 14.7 Owner decisions
 These replace the list in 13.11. None is taken by this branch.

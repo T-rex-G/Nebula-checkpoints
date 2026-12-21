@@ -108,7 +108,7 @@ function checkSarif(log) {
       if (note.descriptor) assert(isText(note.descriptor.id), `${where}: a descriptor reference has an id (3.53.4)`);
     });
     const bases = run.originalUriBaseIds ?? {};
-    Object.values(bases).forEach(base => assert(base.uri.endsWith('/'), `${where}: a base URI ends with a slash (3.14.14)`));
+    Object.values(bases).forEach(base => assert(base.uri === undefined || base.uri.endsWith('/'), `${where}: a base URI ends with a slash (3.14.14)`));
     run.versionControlProvenance.forEach(vcs => {
       assert(isText(vcs.repositoryUri) && new URL(vcs.repositoryUri).protocol === 'https:', `${where}: versionControlDetails.repositoryUri is an absolute URI (3.23.3)`);
     });
@@ -167,6 +167,13 @@ function exportsOf(body, workspace = uuid(999)) {
     assert.equal(csv[at].stale, one.stale ? 'yes' : 'no');
     assert.deepEqual(csv[at].stale_reasons ? csv[at].stale_reasons.split(' ') : [], one.staleReasons);
     assert.equal(csv[at].failure, one.failure ? one.failure.reasonText : '');
+    assert.deepEqual([csv[at].truncated_assets, csv[at].truncated_findings, csv[at].truncated_not_seen],
+      [json.truncated.assets, json.truncated.findings, json.truncated.notSeen].map(cut => (cut ? 'yes' : 'no')), 'each CSV row says what was cut short');
+  });
+  sarif.runs.forEach(run => {
+    assert.deepEqual(run.properties.truncated, json.truncated, 'each SARIF run says what was cut short');
+    /* A repository path resolves to the file at the scanned commit, not to a page GitHub does not serve. */
+    assert.equal(run.originalUriBaseIds.REPOROOT.uri, `https://github.com/${run.properties.asset}/blob/${run.versionControlProvenance[0].revisionId}/`);
   });
 
   /* The same counts: by status, the eight add up to what was assessed, in JSON and in the CSV alike. */
@@ -357,6 +364,10 @@ function exportsOf(body, workspace = uuid(999)) {
 {
   const flagged = exportsOf(answer({ assets: [done(1, 1, 1)], tracked: [finding(1, 1, 'f-1')], trackedTruncated: true, assetsTruncated: true }));
   assert.deepEqual(flagged.json.truncated, { assets: true, findings: true, notSeen: false });
+  assert.deepEqual([flagged.csv[0].truncated_assets, flagged.csv[0].truncated_findings, flagged.csv[0].truncated_not_seen], ['yes', 'yes', 'no'], 'the CSV says it was cut short');
+  const warned = flagged.sarif.runs[0].invocations[0].toolExecutionNotifications.find(note => note.descriptor.id === 'truncated');
+  assert.deepEqual([warned.level, warned.message.text], ['warning', 'The assessment holds only part of the workspace (cut short: repositories, findings), so results may be missing from this run.'], 'SARIF warns that it was cut short');
+  assert.ok(!exportsOf(answer({ assets: [done(1, 1, 0)] })).sarif.runs[0].invocations[0].toolExecutionNotifications.some(note => note.descriptor.id === 'truncated'), 'nothing cut, no warning');
   const many = Array.from({ length: exported.EXPORT_MAX.findings + 2 }, (_, n) => finding(1, 1, `f-${n}`));
   const capped = exportsOf(answer({ assets: [done(1, 1, many.length)], tracked: many }));
   assert.equal(capped.json.findings.length, exported.EXPORT_MAX.findings);

@@ -197,7 +197,8 @@ export const ASSESSMENT_CSV_COLUMNS = Object.freeze([
   'asset', 'asset_id', 'presence', 'selected', 'status', 'stale', 'stale_reasons', 'latest_scan_id', 'latest_scan_state', 'latest_scan_reason',
   'failed_stage', 'failure', 'latest_requested_at', 'latest_started_at', 'latest_finished_at', 'result_scan_id', 'result_commit',
   'result_finished_at', 'engine', 'engine_version', 'ruleset_digest', 'read_in_full', 'eligible', 'read', 'unreadable', 'oversize',
-  'unsupported', 'limits', 'open_critical', 'open_serious', 'open_warning', 'accepted_risk', 'false_positive', 'not_seen'
+  'unsupported', 'limits', 'open_critical', 'open_serious', 'open_warning', 'accepted_risk', 'false_positive', 'not_seen',
+  'truncated_assets', 'truncated_findings', 'truncated_not_seen'
 ]);
 
 const yesNo = (value: boolean): string => (value ? 'yes' : 'no');
@@ -213,7 +214,8 @@ export function toAssessmentCsv(scope: AssessmentScope): string {
       latest?.finishedAt, result?.scanId, result?.commit, result?.finishedAt, result?.engine, result?.engineVersion, result?.rulesetDigest,
       result ? yesNo(coverageComplete(result.coverage)) : '', result?.coverage.eligible, result?.coverage.read, result?.coverage.unreadable,
       result?.coverage.oversize, result?.coverage.unsupported, result?.coverage.limits.join(' '), counts.open.critical, counts.open.serious,
-      counts.open.warning, counts.acceptedRisk, counts.falsePositive, counts.notSeen
+      counts.open.warning, counts.acceptedRisk, counts.falsePositive, counts.notSeen,
+      yesNo(scope.truncated.assets), yesNo(scope.truncated.findings), yesNo(scope.truncated.notSeen)
     ].map(csvCell).join(',');
   });
   return `${[ASSESSMENT_CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
@@ -299,7 +301,19 @@ function notifications(one: AssessedAsset, scan: ScanRecord): Record<string, unk
   return limits;
 }
 
-function run(one: AssessedAsset, scan: ScanRecord): Record<string, unknown> {
+/*
+ * Cut short: the service and the export cut the workspace's lists as a whole, so no run can tell whether its own
+ * repository lost anything; each run then warns that results may be missing.
+ */
+const CUT_WORDS = Object.freeze({ assets: 'repositories', findings: 'findings', notSeen: 'findings no longer seen' });
+function cutShort(truncated: AssessmentScope['truncated']): Record<string, unknown>[] {
+  const cut = (Object.keys(CUT_WORDS) as (keyof typeof CUT_WORDS)[]).filter(key => truncated[key]);
+  if (!cut.length) return [];
+  const text = `The assessment holds only part of the workspace (cut short: ${cut.map(key => CUT_WORDS[key]).join(', ')}), so results may be missing from this run.`;
+  return [{ level: 'warning', descriptor: { id: 'truncated' }, message: { text } }];
+}
+
+function run(one: AssessedAsset, scan: ScanRecord, truncated: AssessmentScope['truncated']): Record<string, unknown> {
   const { fullName } = one.asset;
   const succeeded = scan.state === 'succeeded';
   const notSeen = one.resolved.filter(row => !row.latestComplete);
@@ -310,14 +324,15 @@ function run(one: AssessedAsset, scan: ScanRecord): Record<string, unknown> {
       executionSuccessful: succeeded,
       ...(scan.startedAt ? { startTimeUtc: scan.startedAt } : {}),
       ...(scan.finishedAt ? { endTimeUtc: scan.finishedAt } : {}),
-      toolExecutionNotifications: notifications(one, scan)
+      toolExecutionNotifications: [...notifications(one, scan), ...cutShort(truncated)]
     }],
-    originalUriBaseIds: { [SARIF_BASE]: { uri: `https://github.com/${fullName}/`, description: { text: fullName } } },
+    /* Paths resolve against the scanned commit's tree; without a commit there is nothing to resolve them against. */
+    originalUriBaseIds: { [SARIF_BASE]: { ...(scan.commit ? { uri: `https://github.com/${fullName}/blob/${encodeURIComponent(scan.commit)}/` } : {}), description: { text: fullName } } },
     versionControlProvenance: [{ repositoryUri: `https://github.com/${fullName}`, revisionId: scan.commit, branch: one.asset.defaultBranch }],
     ...(succeeded ? { results: [...one.findings.map(result), ...notSeen.map(notSeenResult)] } : {}),
     properties: {
       assetId: one.asset.assetId, asset: fullName, scanId: scan.scanId, state: scan.state, reason: scan.reason, attempts: scan.attempts,
-      maxAttempts: scan.maxAttempts, assessment: one.status, stale: one.stale, staleReasons: one.staleReasons,
+      maxAttempts: scan.maxAttempts, assessment: one.status, stale: one.stale, staleReasons: one.staleReasons, truncated,
       ...(succeeded && one.asset.latestSucceeded ? { coverage: one.asset.latestSucceeded.coverage } : {})
     }
   };
@@ -334,7 +349,7 @@ export function toAssessmentSarif(scope: AssessmentScope): Record<string, unknow
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
-    runs: scope.assets.flatMap(one => assessedScans(one).map(scan => run(one, scan)))
+    runs: scope.assets.flatMap(one => assessedScans(one).map(scan => run(one, scan, scope.truncated)))
   };
 }
 

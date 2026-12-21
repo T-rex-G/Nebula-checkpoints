@@ -28,6 +28,13 @@
 //! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
 //! that declares that Uranus ruleset.
 //!
+//! `NV_SITE_PROBE` names how the site routes read what a site publishes
+//! (mission §6): `disabled` (the default, and production's only choice) reads
+//! nothing; `fixture` (scenarios from the file `NV_SITE_PROBE_FIXTURES` names,
+//! or none) and `loopback` (a lab's fixture server on
+//! `127.0.0.1:NV_SITE_PROBE_LOOPBACK_PORT`) serve a local lab, and production
+//! refuses them, and either variable, at start.
+//!
 //! The asset store's database must be at the schema this build was made for
 //! (`nv_authority_pg::assets::SCHEMA`, the newest migration applied), with no
 //! migration running, or the service refuses to start. A claim that finds the
@@ -119,6 +126,16 @@ async fn authority() -> Result<Option<AuthorityStore>, String> {
     Ok(Some(store))
 }
 
+/// The probe the site routes read through: production names none (mission §6).
+fn sites() -> Result<nv_control_plane::sites::Sites, String> {
+    nv_control_plane::sites::configured(
+        variable("NV_SITE_PROBE")?.as_deref(),
+        variable("NV_SITE_PROBE_LOOPBACK_PORT")?.as_deref(),
+        variable("NV_SITE_PROBE_FIXTURES")?.as_deref(),
+        production(),
+    )
+}
+
 /// The connected-asset routes, when the deployment configured them all.
 async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, String> {
     let Some(address) = variable("NV_NATIVE_ASSETS_DATABASE_URL")? else {
@@ -188,6 +205,7 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         Some(lookups) => assets.with_lookups(lookups),
         None => assets,
     };
+    let assets = assets.with_sites(sites()?);
     // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
     Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
         Some(_) => {

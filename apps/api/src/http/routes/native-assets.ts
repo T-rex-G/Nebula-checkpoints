@@ -1,6 +1,7 @@
 /*
- * The connected-asset and code-security routes (NX-4, NX-5, ADR-112), bridged
- * to the native control plane, which serves them on a loopback address.
+ * The connected-asset, site and code-security routes (NX-4, NX-5, ADR-112,
+ * mission section 6), bridged to the native control plane, which serves them
+ * on a loopback address.
  *
  * The browser talks only to this server. It keeps one origin and one session
  * cookie, and the pipeline's protections -- same-origin and the app header,
@@ -30,7 +31,7 @@ export interface NativeAssetRouteDeps {
   readonly timeoutMs?: number;
 }
 
-/* 4 KiB: a scan request names one asset, and nothing the page sends comes near this. */
+/* 4 KiB: a scan request names one asset, a site request one name or policy, and nothing the page sends comes near this. */
 const JSON_BODY_LIMIT = 4096;
 /* 1 MiB, the plane's own limit for a delivery (WEBHOOK_LIMIT_BYTES), so a larger one is refused before it travels. */
 const WEBHOOK_LIMIT = 1_048_576;
@@ -150,6 +151,15 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
   app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
   app.post('/api/assets/v1/repositories/:assetId/select', relay);
   app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
+  app.get('/api/assets/v1/sites', relay);
+  app.post('/api/assets/v1/sites', relayJson);
+  app.get('/api/assets/v1/sites/:assetId', relay);
+  app.delete('/api/assets/v1/sites/:assetId', relay);
+  app.post('/api/assets/v1/sites/:assetId/challenge', relayJson);
+  app.post('/api/assets/v1/sites/:assetId/verify', relay);
+  app.post('/api/assets/v1/sites/:assetId/policy', relayJson);
+  app.delete('/api/assets/v1/sites/:assetId/policy', relay);
+  app.post('/api/assets/v1/sites/:assetId/observe', relayJson);
   app.get('/api/code-security/v1/scans', relay);
   app.post('/api/code-security/v1/scans', relayJson);
   app.get('/api/code-security/v1/scans/:scanId', relay);

@@ -30,7 +30,7 @@ impl Instant {
 }
 
 /// The characters of a session value's random part: base64url without padding.
-const fn is_base64url(byte: u8) -> bool {
+pub(crate) const fn is_base64url(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
 }
 
@@ -126,7 +126,7 @@ impl SessionValue {
 }
 
 /// The lower-case hexadecimal digit of a nibble.
-fn hex_digit(nibble: u8) -> char {
+pub(crate) fn hex_digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 

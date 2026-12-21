@@ -61,9 +61,11 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
 {
   const allowed = ACCOUNT_ROUTE_TABLE.filter(rule => rule.decision === 'allow').map(key).sort();
   assert.deepEqual(allowed, [
-    'DELETE /api/account/session', 'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent', 'GET /api/account', 'GET /api/account/keys',
+    'DELETE /api/account/session', 'DELETE /api/assets/v1/sites/:assetId', 'DELETE /api/assets/v1/sites/:assetId/policy',
+    'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent', 'GET /api/account', 'GET /api/account/keys',
     'GET /api/alpha/status', 'GET /api/assets/v1/activity', 'GET /api/assets/v1/connections/github/callback',
-    'GET /api/assets/v1/connections/github/setup', 'GET /api/assets/v1/overview', 'GET /api/capabilities',
+    'GET /api/assets/v1/connections/github/setup', 'GET /api/assets/v1/overview', 'GET /api/assets/v1/sites',
+    'GET /api/assets/v1/sites/:assetId', 'GET /api/capabilities',
     'GET /api/code-security/v1/assets/:assetId/changes', 'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
     'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'GET /api/code-security/v1/assets/:assetId/relationships',
     'GET /api/code-security/v1/findings', 'GET /api/code-security/v1/scans',
@@ -71,7 +73,9 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     'GET /api/workspaces/current', 'GET /api/workspaces/current/contract', 'POST /api/account/session', 'POST /api/alpha/end',
     'POST /api/assets/v1/connections/:connectionId/disconnect', 'POST /api/assets/v1/connections/:connectionId/verify',
     'POST /api/assets/v1/connections/github/start', 'POST /api/assets/v1/repositories/:assetId/deselect',
-    'POST /api/assets/v1/repositories/:assetId/select', 'POST /api/code-security/v1/assets/:assetId/dependencies/consent',
+    'POST /api/assets/v1/repositories/:assetId/select', 'POST /api/assets/v1/sites', 'POST /api/assets/v1/sites/:assetId/challenge',
+    'POST /api/assets/v1/sites/:assetId/observe', 'POST /api/assets/v1/sites/:assetId/policy', 'POST /api/assets/v1/sites/:assetId/verify',
+    'POST /api/code-security/v1/assets/:assetId/dependencies/consent',
     'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/scans',
     'POST /api/code-security/v1/scans/:scanId/cancel'
   ]);

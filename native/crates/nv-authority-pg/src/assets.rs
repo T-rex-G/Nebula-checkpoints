@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 use nv_authority::connection::{ConnectionState, GrantRow, Revoke, proof_fresh};
 use nv_authority::session::Instant;
+use nv_authority::site;
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgRow};
 
@@ -137,6 +138,28 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        // A workspace's sites, their challenges, monitoring policies and
+        // observations (048, sites.rs).
+        TableGrant {
+            table: "nv_asset_sites",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_challenges",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_policies",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_site_observations",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
         TableGrant {
             // Read only: which migration the schema is at ([`AssetStore::verify_schema`]).
             table: "nv_schema_migrations",
@@ -149,7 +172,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "047_finding_advisory_binding";
+pub const SCHEMA: &str = "048_site_assets";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).
@@ -217,6 +240,8 @@ pub enum Refused {
     /// A date outside what the decision allows: an accepted risk lapses on a
     /// day after today and within a year.
     OutOfRange,
+    /// A site operation the site's own rules refuse (`nv_authority::site`).
+    Site(site::Refusal),
 }
 
 impl Refused {
@@ -235,6 +260,7 @@ impl Refused {
             Self::KeyReused => "idempotency_key_reused",
             Self::AuthorityChanged => "authority_changed",
             Self::QueueFull => "scan_queue_full",
+            Self::Site(refusal) => refusal.reason(),
         }
     }
 }

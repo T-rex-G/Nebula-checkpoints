@@ -101,6 +101,11 @@ const ROUTES = [
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
   ['GET', `/api/code-security/v1/assets/${ID}/changes`],
   ['GET', `/api/code-security/v1/assets/${ID}/relationships`],
+  ['GET', '/api/assets/v1/sites'],
+  ['GET', `/api/assets/v1/sites/${ID}`],
+  ['DELETE', `/api/assets/v1/sites/${ID}`],
+  ['POST', `/api/assets/v1/sites/${ID}/verify`],
+  ['DELETE', `/api/assets/v1/sites/${ID}/policy`],
   /* Spelt otherwise, it still goes on as received: the plane, not the bridge, decides what a path names. */
   ['GET', '/API/assets/v1/OVERVIEW?x=%2F']
 ];
@@ -162,6 +167,18 @@ const BROWSER = {
     const consented = native.seen.at(-1);
     assert.deepEqual([consented.method, consented.url, chosen(consented.headers)], ['POST', `/api/code-security/v1/assets/${ID}/dependencies/consent`, ['content-type', 'cookie', CORRELATION_HEADER]]);
     assert.deepEqual(JSON.parse(consented.body.toString('utf8')), consent);
+    /* A site's registration, challenge, scope and observation go on as JSON; the plane decides what a domain or a scope may be. */
+    for (const [route, body] of [
+      ['/api/assets/v1/sites', { domain: 'example.test' }],
+      [`/api/assets/v1/sites/${ID}/challenge`, { method: 'dns_txt' }],
+      [`/api/assets/v1/sites/${ID}/policy`, { paths: ['/'] }],
+      [`/api/assets/v1/sites/${ID}/observe`, {}]
+    ]) {
+      await bridge.ask(route, { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const relayed = native.seen.at(-1);
+      assert.deepEqual([relayed.method, relayed.url, chosen(relayed.headers)], ['POST', route, ['content-type', 'cookie', CORRELATION_HEADER]], route);
+      assert.deepEqual(JSON.parse(relayed.body.toString('utf8')), body, route);
+    }
     /* A client's retry key goes on with it, as it came: the plane decides whether it is well formed. */
     await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json', 'idempotency-key': 'retry-key-0001' }, body: JSON.stringify({ assetId: ID }) });
     const keyed = native.seen.at(-1);

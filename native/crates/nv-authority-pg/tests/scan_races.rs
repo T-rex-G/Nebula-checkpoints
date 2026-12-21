@@ -4352,8 +4352,26 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
                 false, now(), 200, repeat('e', 64), ARRAY[]::text[], now()
            FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve)
-         SELECT scan_id, workspace_id, 'f-rls', 'GHSA-35jh-r3h4-6jhm', NULL FROM nv_code_scans WHERE scan_id = '{scan}';",
-        scan = alpha.scan
+         SELECT scan_id, workspace_id, 'f-rls', 'GHSA-35jh-r3h4-6jhm', NULL FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, verified_method, verified_at, verified_until, epoch, registered_by)
+         SELECT '{site}', workspace_id, 'domain', 'rls.example.com', 'verified', 'dns_txt', now(), now() + interval '7 days', 2, '{principal}'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_site_challenges(challenge_id, workspace_id, asset_id, target, method, purpose, token_digest, issued_by,
+                                              expires_at, consumed_at, outcome)
+         SELECT gen_random_uuid(), workspace_id, '{site}', 'rls.example.com', 'dns_txt', 'control', repeat('b', 64), '{principal}',
+                now() + interval '1 hour', now(), 'verified'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget, approved_by, expires_at)
+         SELECT '{policy}', workspace_id, '{site}', ARRAY['tls_certificate'], 3600, 1, '{principal}', now() + interval '1 day'
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest, state,
+                                                observed_at, result)
+         SELECT gen_random_uuid(), workspace_id, '{site}', '{policy}', 'tls_certificate', 2, repeat('c', 64), 'recorded', now(), '{{}}'
+           FROM nv_code_scans WHERE scan_id = '{scan}';",
+        scan = alpha.scan,
+        principal = alice.principal,
+        site = "5e5e5e5e-0000-4000-8000-000000000048",
+        policy = "5e5e5e5e-0000-4000-8000-000000000049",
     )))
     .execute(&mut owner)
     .await?;

@@ -44,6 +44,24 @@ for (const value of ['1', '0', 'yes', '']) {
   }
 }
 assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin' })), 'unset stays unset: lookups are off');
+/*
+ * The site probe's mode reaches the plane as set, which judges it itself (native sites.rs configured: unset is
+ * disabled, and a production plane refuses fixture and loopback); neither the server nor the worker sees it.
+ */
+for (const [mode, port] of [['fixture', '9'], ['loopback', '65535'], ['disabled', '0'], ['', ''], ['DNS', '-1'], ['loopback', '65536']]) {
+  const env = { NODE_ENV: 'production', PATH: '/usr/bin', NV_SITE_PROBE: mode, NV_SITE_PROBE_FIXTURES: '/f.json', NV_SITE_PROBE_LOOPBACK_PORT: port, DATABASE_URL: 'postgresql://r' };
+  const plane = planeEnvironment(env);
+  assert.deepEqual([plane.NV_SITE_PROBE, plane.NV_SITE_PROBE_FIXTURES, plane.NV_SITE_PROBE_LOOPBACK_PORT], [mode, '/f.json', port],
+    `the plane is given the probe settings as set (${JSON.stringify([mode, port])}) and judges them itself`);
+  for (const [who, given] of [['server', serverEnvironment(env, 'http://127.0.0.1:7810')], ['worker', workerEnvironment(env, 'http://127.0.0.1:7810', '/s')]]) {
+    assert(!Object.keys(given).some(name => name.startsWith('NV_SITE_')), `the ${who} is given no site-probe setting`);
+  }
+}
+assert(!Object.keys(planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin' })).some(name => name.startsWith('NV_SITE_')),
+  'unset stays unset: the probe is disabled');
+for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXTURES_DIR', 'NV_SITE']) {
+  assert(!PLANE_ONLY.test(name), `${name} is not one of the three named settings`);
+}
 
 /*
  * Assets wait for the GitHub App: without the asset store's role the server is given no plane address, so it offers

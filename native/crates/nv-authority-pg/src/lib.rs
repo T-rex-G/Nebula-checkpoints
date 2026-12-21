@@ -50,6 +50,7 @@ pub mod lookups;
 pub mod relationships;
 pub mod role;
 pub mod scans;
+pub mod sites;
 
 pub use role::{RoleProblem, RoleProfile, RoleRefused, TableGrant, Write};
 

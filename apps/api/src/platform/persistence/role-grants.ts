@@ -68,9 +68,10 @@ const SERVICE_TABLES = [
  * them; what an update may then change is the schema's rule, not a privilege.
  *
  * The connected assets (038), the code security scans (039, ADR-113), the
- * decisions about a finding (042) and dependency intelligence (044, ADR-114)
- * are not here: they have one writer, the native asset store under a role of
- * its own (ADR-112), and the runtime role holds nothing on them.
+ * decisions about a finding (042), dependency intelligence (044, ADR-114) and
+ * a workspace's sites (048) are not here: they have one writer, the native
+ * asset store under a role of its own (ADR-112), and the runtime role holds
+ * nothing on them.
  */
 export const RUNTIME_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   nv_schema_migrations: Object.freeze(['SELECT']),

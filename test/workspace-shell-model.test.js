@@ -73,6 +73,5 @@ assert.deepEqual(prefs.dressing({ appearance: 'system', motion: null, railCollap
 assert.deepEqual(prefs.dressing({ appearance: 'system', motion: true, railCollapsed: false }, false), { theme: 'dark', appearance: 'system', motion: 'on', color: '#0A0A0A' });
 assert.deepEqual(prefs.dressing({ appearance: 'dark', motion: false, railCollapsed: true }, true), { theme: 'dark', appearance: 'dark', motion: 'off', color: '#0A0A0A' });
 
-/* Privacy names what the workspace keeps in this browser, the sign-in exchange's record among them (exchange-lock.ts). */
-assert.ok(require('node:fs').readFileSync(require('node:path').join(__dirname, '../apps/web/src/features/shell/AccountPages.tsx'), 'utf8').includes('<code className="ws-mono">{MINT_CLOCK_KEY}</code>'), 'Privacy names nv-account-last-mint');
+/* That Privacy names the sign-in exchange's record (nv-account-last-mint) is held in the browser: test/e2e/account-workspace.spec.js. */
 console.log('workspace shell model tests passed');

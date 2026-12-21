@@ -331,6 +331,8 @@ test('the account menu holds the person\'s own pages, and what they choose is ke
   expect(await page.evaluate(() => window.__calls.signOut)).toBe(1);
   await page.getByRole('navigation', { name: 'Your account' }).getByRole('link', { name: 'Privacy' }).click();
   await expect(page.getByRole('main')).toContainText('It left nothing in this browser.');
+  /* Privacy names what the workspace keeps in this browser, the sign-in exchange's record among them (exchange-lock.ts). */
+  await expect(page.getByRole('main').locator('code', { hasText: /^nv-account-last-mint$/ })).toHaveCount(1);
   await button.click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   expect(await page.evaluate(() => window.__calls.signOut)).toBe(2);

@@ -254,10 +254,20 @@ const waitedFor = [...system.consumed.entries()]
   .map(([code, where]) => `${code} (${[...where].join(', ')})`);
 assert.deepEqual(waitedFor, [], 'nothing sends these codes, so the branches that wait for them never run');
 
-/* The browser suite's mocks speak the server's codes. */
+/*
+ * The browser suite's mocks speak the server's codes. The native control plane is part of the server: the bridge
+ * relays its answers unchanged, so a code it refuses with (a literal written after the answer's status) is one the
+ * server sends.
+ */
+const PLANE = path.join(root, 'native', 'apps', 'nv-control-plane', 'src');
+/* `StatusCode::NOT_FOUND, "ASSET_NOT_FOUND"`, across a line break. */
+const PLANE_CODE = /StatusCode::[A-Z_]+,\s*"([A-Z][A-Z0-9_]+)"/g;
+const planeCodes = new Set(fs.readdirSync(PLANE).filter(name => name.endsWith('.rs'))
+  .flatMap(name => [...fs.readFileSync(path.join(PLANE, name), 'utf8').matchAll(PLANE_CODE)].map(match => match[1])));
+assert(planeCodes.has('ASSET_NOT_FOUND') && planeCodes.has('SCAN_LEASE_LAPSED'), 'the plane\'s refusal codes are read');
 const mocks = gather(walk(path.join(root, 'test', 'e2e')));
 const invented = [...mocks.produced.entries()]
-  .filter(([code, where]) => !isCode(code) && !(Object.hasOwn(MOCK_ONLY_CODES, code) && [...where].every(file => file === MOCK_ONLY_CODES[code])))
+  .filter(([code, where]) => !isCode(code) && !planeCodes.has(code) && !(Object.hasOwn(MOCK_ONLY_CODES, code) && [...where].every(file => file === MOCK_ONLY_CODES[code])))
   .map(([code, where]) => `${code} (${[...where].join(', ')})`);
 assert.deepEqual(invented, [], 'a mock that answers with a code the server never sends tests an answer production cannot give');
 for (const code of Object.keys(MOCK_ONLY_CODES)) {

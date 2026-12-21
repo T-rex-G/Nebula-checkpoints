@@ -14,18 +14,23 @@ import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import {
-  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, loaded, succeeded, useOverview, useSend
+  Callout, Failed, Meter, Outcome, Reading, Stat, StatusChip, StatusMark, ToneIcon, When, formatInstant, loaded, succeeded, useOverview, useSend
 } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
-  readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
-  stateLabel, stateSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
+  lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
+  stateLabel, scanSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
+import { limitShort } from './scan-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLine } from './standing-model.ts';
+import { RepoName } from './AssetCoverage.tsx';
+import { repositoryRows } from '../overview/workspace-overview.ts';
+import type { RepositoryRow } from '../overview/workspace-overview.ts';
 
-function useVisible(): boolean {
+export function useVisible(): boolean {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   useEffect(() => {
     const changed = (): void => setVisible(document.visibilityState === 'visible');
@@ -127,7 +132,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           {/* From the request: the time in the queue is in it. */}
           {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {isActive(scan.state) && scan.lastProgressAt ? <Stat label="Last progress"><When at={scan.lastProgressAt} /></Stat> : null}
-          {retry && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
+          {lapseOf(scan) === 'waiting' && scan.retryAt ? <Stat label="Next try"><When at={scan.retryAt} /></Stat> : null}
           {scan.findingCount !== null ? <Stat label="Findings">{scan.findingCount}</Stat> : null}
           {broker ? (
             <Stat label="Ruleset">
@@ -139,7 +144,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           ) : null}
         </dl>
         {scan.state !== 'succeeded' || why ? (
-          <p className="ws-text ws-muted">{stateSentence(scan.state)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
+          <p className="ws-text ws-muted">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
         ) : null}
         {retry ? <p className="ws-text ws-muted">{retry}</p> : null}
         {recovery ? <p className="ws-text">{recovery}</p> : null}
@@ -216,6 +221,78 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
   );
 }
 
+/*
+ * Each selected repository at a glance: where its latest scan left it, the result its findings are counted from with
+ * how much was read and the limits it recorded, and the engine and ruleset that result was published under. Choosing
+ * one shows its scans below.
+ */
+function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly RepositoryRow[]; readonly chosen: string | null; readonly onChoose: (assetId: string) => void }): ReactElement {
+  const engineOf = (row: RepositoryRow): ReactElement | string => {
+    const scan = row.result ?? row.latest;
+    if (!scan) return 'Not scanned';
+    return (
+      <span className="ws-cell-stack">
+        <span>{scan.engine === 'uranus' ? 'Uranus' : scan.engine} {scan.engineVersion}</span>
+        {scan.rulesetDigest ? <span className="ws-row-meta">ruleset <span className="ws-mono ws-id" title={scan.rulesetDigest}>{shortDigest(scan.rulesetDigest)}</span></span> : null}
+      </span>
+    );
+  };
+  const resultOf = (row: RepositoryRow): ReactElement => {
+    if (!row.result) return <span className="ws-muted">No result yet</span>;
+    const { coverage } = row.result;
+    return (
+      <span className="ws-cell-stack">
+        <span>{coverage.read.toLocaleString()} of {coverage.eligible.toLocaleString()} eligible files<Meter ratio={meterOf(coverage.read, coverage.eligible)} /></span>
+        {coverage.limits.length ? <span className="ws-row-meta">Limits: {coverage.limits.map(limitShort).join(', ')}</span> : null}
+      </span>
+    );
+  };
+  const latestOf = (row: RepositoryRow): ReactElement => (
+    <span className="ws-cell-stack">
+      <StatusMark look={assetStatusLook(row.status)}>{assetCoverageWord(row.status)}</StatusMark>
+      {row.latest ? <span className="ws-row-meta"><When at={row.latest.requestedAt} />{row.latest.attempts > 1 ? ` · attempt ${row.latest.attempts} of ${row.latest.maxAttempts}` : ''}</span> : null}
+      {row.stale.length ? <span className="ws-row-meta ws-stale">{staleLine(row.stale, 'Result from an earlier scan')}</span> : null}
+    </span>
+  );
+  /* The name starts with the words shown, so a person who speaks to the page can say what they see. */
+  const showWord = (shown: boolean): string => (shown ? 'Shown below' : 'Show scans');
+  const show = (row: RepositoryRow): ReactElement => (
+    <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-pressed={row.assetId === chosen} onClick={() => onChoose(row.assetId)}
+      aria-label={`${showWord(row.assetId === chosen)}: ${row.fullName}`}>{showWord(row.assetId === chosen)}</button>
+  );
+  return (
+    <section className="ws-block" aria-labelledby="wsCodeReposTitle">
+      <div className="ws-block-head">
+        <h2 className="ws-section-title" id="wsCodeReposTitle">Repositories</h2>
+        <p className="ws-row-meta">Each one's latest scan, and the result its findings are counted from</p>
+      </div>
+      <table className="ws-table ws-only-wide">
+        <caption className="ws-sr">Each selected repository's latest scan, its counted result and the engine that produced it</caption>
+        <thead><tr><th scope="col">Repository</th><th scope="col">Latest scan</th><th scope="col">Counted result</th><th scope="col">Engine</th><th scope="col"><span className="ws-sr">Scans</span></th></tr></thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.assetId} aria-current={row.assetId === chosen ? 'true' : undefined}>
+              <th scope="row"><RepoName name={row.fullName} /></th>
+              <td>{latestOf(row)}</td><td>{resultOf(row)}</td><td>{engineOf(row)}</td><td className="ws-cell-end">{show(row)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ul className="ws-cards ws-only-narrow" aria-label="Selected repositories">
+        {rows.map(row => (
+          <li key={row.assetId} className="ws-mini" aria-current={row.assetId === chosen ? 'true' : undefined}>
+            <p className="ws-row-title"><RepoName name={row.fullName} /></p>
+            {latestOf(row)}
+            <p className="ws-row-meta">{resultOf(row)}</p>
+            <p className="ws-row-meta">{engineOf(row)}</p>
+            <div>{show(row)}</div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /* A value read from one path, asked again when `again` moves; what was shown stays while the same thing is asked again. */
 function useLoaded<T>(send: Send, path: string | null, again: number, read: (body: unknown) => T | null, unreadable: string) {
   const [standing, setStanding] = useState<{ readonly path: string | null; readonly loaded: Loaded<T> }>({ path: null, loaded: { kind: 'loading' } });
@@ -236,12 +313,29 @@ function useLoaded<T>(send: Send, path: string | null, again: number, read: (bod
   return { loaded: standing.path === path ? standing.loaded : { kind: 'loading' } as const, asking };
 }
 
+/* A repository's or scan's id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" and "ABC" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
+const MINTED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* The repository and the scan the address names (Scan history links here with both); anything else is not one. */
+const named = (name: 'asset' | 'scan'): string | null => {
+  const value = new URLSearchParams(window.location.search).get(name);
+  return value && MINTED.test(value) ? value : null;
+};
+
 export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const { standing: overview, reload: reloadOverview } = useOverview(send);
   const [said, say] = useState('');
-  const [chosen, choose] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  const [chosen, choose] = useState<string | null>(() => named('asset'));
+  const [open, setOpen] = useState<string | null>(() => named('scan'));
+  /* The repository and the scan open are kept in the address, so a reload or a link opens them again. */
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (chosen) params.set('asset', chosen);
+    if (chosen && open) params.set('scan', open);
+    const search = params.toString() ? `?${params.toString()}` : '';
+    if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}`);
+  }, [chosen, open]);
   const [scansAgain, setScansAgain] = useState(0);
   const [detailAgain, setDetailAgain] = useState(0);
   const [starting, setStarting] = useState(false);
@@ -256,6 +350,9 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   const ids = repositories.map(one => one.assetId).join(' ');
   const scans = useLoaded(send, chosen ? scansPath(chosen) : null, scansAgain, readScans, 'The list of scans could not be read, so none is shown.');
   const detail = useLoaded(send, open ? scanPath(open) : null, detailAgain, readScanDetail, 'This scan could not be read, so nothing of it is shown.');
+  /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The page works without it. */
+  const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, '');
+  const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
 
   /* The repository chosen stays chosen while it is selected; otherwise the first selected one is. */
@@ -287,7 +384,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
     const before = was.current;
     was.current = { id: shown.scan.scanId, state: shown.scan.state };
     if (!before || before.id !== shown.scan.scanId || !isActive(before.state) || isActive(shown.scan.state)) return;
-    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? stateSentence(shown.scan.state)}`);
+    say(`Scan of ${shown.scan.fullName}: ${stateLabel(shown.scan.state).toLowerCase()}. ${resultSummary(shown) ?? scanSentence(shown.scan, formatInstant)}`);
     setScansAgain(n => n + 1);
   }, [shown]);
 
@@ -336,9 +433,13 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
       </section>
     );
   }
+  const history = link(chosen ? `/workspace/security/code/scans?repo=${chosen}` : '/workspace/security/code/scans', 'Scan history');
   return (
     <>
       <Outcome said={said} />
+      {summaryRows && summaryRows.length ? (
+        <RepositorySummary rows={summaryRows} chosen={chosen} onChoose={assetId => { choose(assetId); setOpen(null); setStartError(null); setCancelError(null); }} />
+      ) : null}
       <section className="ws-block" aria-labelledby="wsScanStartTitle">
         <h2 className="ws-sr" id="wsScanStartTitle">Start a scan</h2>
         <div className="ws-toolbar">
@@ -357,7 +458,10 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       <section className="ws-block" aria-labelledby="wsScansTitle">
-        <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
+        <div className="ws-block-head">
+          <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
+          <div className="ws-actions">{history}</div>
+        </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
         {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}
         {scans.loaded.kind === 'ready' && scans.loaded.value.length === 0 ? <p className="ws-text ws-muted">This repository has not been scanned.</p> : null}

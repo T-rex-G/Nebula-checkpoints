@@ -1,0 +1,123 @@
+'use strict';
+
+/*
+ * The workspace Overview's figures (apps/web/src/features/overview/workspace-overview.ts), read from the populated
+ * synthetic workspace the browser tests use (test/e2e/workspace-fixtures.js), through the page's own readers:
+ *
+ *   - where each selected repository stands comes from the per-asset assessment of the findings answer: a result read
+ *     in full, read in part, a last scan that failed or stopped, a scan still going, or never scanned; a result kept
+ *     from before a newer scan that did not finish is marked stale, never replaced by nothing;
+ *   - open findings by repository are counted at its latest result, a repository with none has no counts (not
+ *     noughts), and a failed latest scan does not wipe out what an earlier one found;
+ *   - coverage is counted out of what it could be: selected of listed, scanned of selected, read in full of scanned,
+ *     and the rest by why; the bar's parts are each repository once;
+ *   - the next steps take their state from the data, the first still to do is the current one, a step that needs
+ *     attention says so without holding back the rest, a page not offered here is a step not offered, and nothing
+ *     open is never said of what was not read in full;
+ *   - each repository's latest scan, newest first, bounded.
+ */
+const assert = require('node:assert/strict');
+const overview = require('../apps/web/src/features/overview/workspace-overview.ts');
+const { readOverview } = require('../apps/web/src/features/assets/assets-model.ts');
+const { readStanding } = require('../apps/web/src/features/code-security/standing-model.ts');
+const fixtures = require('./e2e/workspace-fixtures.js');
+
+const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans, advisoryCounts, advisorySentence } = overview;
+
+const NOW = new Date('2026-12-20T09:45:00Z');
+const assets = readOverview(fixtures.OVERVIEW);
+const standing = readStanding(fixtures.STANDING);
+assert.ok(assets && standing, 'the fixture is read by the page\'s own readers');
+const [payments, website, mobile, infra] = fixtures.REPOSITORIES;
+
+/* ---- Where each repository stands ---------------------------------------------------- */
+const rows = repositoryRows(standing, NOW);
+assert.deepEqual(rows.map(row => [row.fullName, row.status, coveragePart(row), row.openTotal]), [
+  ['octo-owner/payments-api', 'findings', 'complete', 4],
+  ['octo-owner/website', 'failed', 'unsuccessful', 1],
+  ['octo-owner/infra', 'in_progress', 'running', 0],
+  ['octo-owner/mobile-app', 'failed', 'unsuccessful', 0]
+], 'most open first, then by name; only the repositories selected now');
+assert.deepEqual(rows[0].open, { critical: 1, serious: 2, warning: 1 }, 'accepted and false-positive findings are not open');
+const site = rows.find(row => row.assetId === website.assetId);
+assert.deepEqual([site.complete, site.result.scanId, site.latest.scanId, site.stale], [false, fixtures.SCANS[website.assetId][1].scanId, fixtures.SCANS[website.assetId][0].scanId, ['newer_scan_unsuccessful']],
+  'a scan out of attempts does not replace the partial result before it: that result is kept, and marked stale');
+assert.deepEqual(site.open, { critical: 0, serious: 1, warning: 0 }, 'its findings still count');
+
+/* ---- Dependency advisories, from each latest result's own limits ------------------------- */
+assert.deepEqual(advisoryCounts(rows), { withResult: 2, checked: 0, incomplete: 1, notChecked: 1 }, 'payments in part, website not at all; no result, not counted');
+const limitsOf = limits => ({ result: { coverage: { limits } } });
+assert.deepEqual(advisoryCounts([limitsOf([]), limitsOf(['skipped_budget']), limitsOf(['dependency_advisories_incomplete']), limitsOf(['dependency_advisories_not_checked']), { result: null }]),
+  { withResult: 4, checked: 2, incomplete: 1, notChecked: 1 }, 'checked in full only when neither limit is named');
+assert.match(advisorySentence(advisoryCounts(rows)), /^Dependency advisories, at the latest result of 2 repositories: checked in full for 0, in part for 1, not checked for 1\./);
+assert.equal(advisorySentence(advisoryCounts([])), 'Dependency advisories: no repository has a result yet, so none is checked.');
+assert.equal(rows.find(row => row.assetId === mobile.assetId).open, null, 'a repository with no result has no counts, not noughts');
+assert.equal(rows.find(row => row.assetId === infra.assetId).open, null);
+/* A failed latest scan keeps what the scan before it found: the standing still holds it. */
+const earlierFound = { ...standing, tracked: [...standing.tracked, { ...standing.tracked[0], assetId: mobile.assetId, fullName: mobile.fullName, findingId: 'f-kept' }] };
+const kept = repositoryRows(earlierFound, NOW).find(row => row.assetId === mobile.assetId);
+assert.deepEqual([kept.status, kept.openTotal, kept.open.critical], ['failed', 1, 1]);
+/* Deselected: no longer a row, and counted as not counted. */
+const deselected = { ...standing, assets: standing.assets.map(one => (one.assetId === infra.assetId ? { ...one, selected: false } : one)) };
+assert.ok(!repositoryRows(deselected, NOW).some(row => row.assetId === infra.assetId));
+
+/* ---- Coverage, counted ---------------------------------------------------------------------- */
+const counted = coverageCounts(assets, standing, NOW);
+assert.deepEqual(counted, {
+  listed: 5, selected: 4, scanned: 2, complete: 1, partial: 0, unsuccessful: 2, inProgress: 1, neverScanned: 0, stale: 1, notCounted: 0
+});
+/* Read in full and in part by the latest scan, as the split below counts them: a partial result whose newer scan failed is not also read in part. */
+assert.equal(counted.complete + counted.partial + counted.unsuccessful + counted.inProgress + counted.neverScanned, counted.selected, 'each selected repository is counted once');
+assert.equal(coverageCounts(assets, deselected, NOW).notCounted, 1);
+assert.equal(coverageCounts(null, standing, NOW).listed, null, 'unread connections are not counted as none');
+const unverified = { ...assets, connections: assets.connections.map(one => ({ ...one, state: 'stale' })) };
+assert.equal(coverageCounts(unverified, standing, NOW).listed, 0, 'only a verified connection\'s repositories could be selected');
+const split = coverageSplit(rows);
+assert.deepEqual(split, { complete: 1, partial: 0, unsuccessful: 2, running: 1, never: 0 });
+assert.equal(Object.values(split).reduce((sum, count) => sum + count, 0), rows.length, 'each repository is in one part');
+/* A never-scanned repository is its own part. */
+const fresh = { ...standing, assets: [...standing.assets, { ...standing.assets[0], assetId: fixtures.REPOSITORIES[4].assetId, fullName: 'octo-owner/docs', latestScan: null, latestSucceeded: null }] };
+assert.equal(coverageSplit(repositoryRows(fresh, NOW)).never, 1);
+
+/* ---- The next steps --------------------------------------------------------------------------- */
+const all = { integrations: true, assets: true, code: true, findings: true };
+const said = steps => steps.map(step => `${step.id}:${step.state}`);
+const populated = nextSteps({ open: all, overview: assets, rows, standing });
+assert.deepEqual(said(populated), ['connect:done', 'choose:done', 'scan:attention', 'review:current'],
+  'scans that did not finish and one still going need attention, and do not hold back reviewing what is open');
+/* Each repository in one caveat, by its latest scan: the partial result whose newer scan failed is said once, as not finished. */
+assert.equal(populated[2].detail, '2 of 4 selected repositories scanned; 2 with a last scan that did not finish, 1 scanning.');
+assert.match(populated[3].detail, /^5 open findings to decide on; 2 decided\.$/);
+assert.deepEqual(populated.map(step => step.to), ['/workspace/management/integrations', '/workspace/assets', '/workspace/security/code', '/workspace/findings']);
+
+const empty = readOverview({ provider: { name: 'github', app: '' }, connections: [], repositories: [] });
+const nothing = readStanding({ tracked: [], resolved: [], assetsScanned: 0, trackedTruncated: false, resolvedTruncated: false, assets: [], assetsTruncated: false });
+assert.deepEqual(said(nextSteps({ open: all, overview: empty, rows: [], standing: nothing })),
+  ['connect:current', 'choose:upcoming', 'scan:upcoming', 'review:upcoming'], 'a new workspace starts by connecting GitHub');
+const stale = nextSteps({ open: all, overview: unverified, rows, standing });
+assert.equal(stale[0].state, 'attention', 'a connection that is no longer verified needs attention');
+const nothingOffered = nextSteps({ open: { integrations: false, assets: false, code: false, findings: false }, overview: null, rows: null, standing: null });
+assert.deepEqual(said(nothingOffered), ['connect:unavailable', 'choose:unavailable', 'scan:unavailable', 'review:unavailable']);
+assert.ok(nothingOffered.every(step => step.to === null && step.detail === 'Not offered by this deployment.'));
+/* Only failed scans: nothing assessed, and said so. */
+const onlyFailed = rows.filter(row => row.assetId === mobile.assetId);
+assert.deepEqual([nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].state, nextSteps({ open: all, overview: assets, rows: onlyFailed, standing })[2].detail],
+  ['attention', 'The last scan of 1 repository did not finish, so nothing has been assessed.']);
+/* Nothing open, but not everything read in full: never said as nothing open at the latest scans. */
+const decided = { ...standing, tracked: standing.tracked.map(one => ({ ...one, disposition: { state: 'false_positive', reason: 'x', expiresAt: null, decidedAt: one.firstSeen, lapsed: false } })) };
+const partly = nextSteps({ open: all, overview: assets, rows: repositoryRows(decided, NOW), standing: decided })[3];
+assert.deepEqual([partly.state, partly.detail], ['attention', 'Nothing open in what was read; not every repository was read in full.']);
+const whole = repositoryRows(decided, NOW).filter(row => row.assetId === payments.assetId);
+const done = nextSteps({ open: all, overview: assets, rows: whole, standing: decided })[3];
+assert.deepEqual([done.state, done.detail], ['done', 'Nothing open at the latest scans; 7 decided.']);
+assert.deepEqual([nextSteps({ open: all, overview: assets, rows: whole, standing: decided })[2].state], ['done'], 'one repository read in full is a scan step done');
+
+/* ---- Each repository's latest scan ------------------------------------------------------------ */
+const recent = recentScans(rows);
+assert.deepEqual(recent.map(one => [one.fullName, one.scan.state]), [
+  ['octo-owner/payments-api', 'succeeded'], ['octo-owner/infra', 'running'], ['octo-owner/website', 'failed'], ['octo-owner/mobile-app', 'failed']
+]);
+assert.ok(recent.every((one, at) => at === 0 || Date.parse(recent[at - 1].scan.requestedAt) >= Date.parse(one.scan.requestedAt)), 'newest first');
+assert.equal(recentScans(rows, 2).length, 2, 'bounded');
+
+console.log('workspace overview tests passed');

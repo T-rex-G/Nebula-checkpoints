@@ -9,9 +9,10 @@
 
 const assert = require('node:assert/strict');
 const {
-  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, onlyDecision, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
-  activityPath, withOlder, stageNote, ACTIVITY_STAGES
+  MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
+  activityPath, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
 } = require('../apps/web/src/features/activity/activity-model.ts');
+const { addressFilters } = require('../apps/web/src/features/code-security/findings-address.ts');
 
 const ASSET = '0a1b2c3d-0000-4000-8000-000000000001';
 const SCAN = '0a1b2c3d-0000-4000-8000-000000000002';
@@ -20,7 +21,7 @@ let serial = 0;
 const nextId = () => `0a1b2c3d-0000-4000-8000-${String((serial += 1)).padStart(12, '0')}`;
 const event = (overrides = {}) => ({
   at: '2026-12-17T09:30:00Z', stage: 'triage', decision: 'record', reason: 'accepted_risk', actor: 'you',
-  assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, ...overrides
+  assetId: ASSET, fullName: 'acme/app', scanId: null, eventId: nextId(), scanStage: null, findingId: null, ...overrides
 });
 const CURSOR = `1766256000123456_${ASSET}`;
 
@@ -33,6 +34,9 @@ const CURSOR = `1766256000123456_${ASSET}`;
   assert.deepEqual(readActivity({ events: [], truncated: false }), { events: [], truncated: false, nextCursor: null }, 'an empty workspace reads empty');
   assert.equal(readActivity({ events: [event()], truncated: true, nextCursor: CURSOR }).nextCursor, CURSOR, 'where the older page starts');
   assert.equal(readActivity({ events: [event({ stage: 'scan', scanStage: 'reading' })], truncated: false }).events[0].scanStage, 'reading');
+  assert.equal(readActivity({ events: [event({ stage: 'triage', findingId: 'f-sql_orders' })], truncated: false }).events[0].findingId, 'f-sql_orders',
+    'the finding a triage decision was about');
+  assert.equal(readActivity({ events: [event({ stage: 'triage' })], truncated: false }).events[0].findingId, null, 'an earlier triage row names none');
   assert.equal(readActivity({ events: [event({ assetId: null, fullName: null })], truncated: true }).events[0].fullName, null,
     'an event without an asset names no repository');
 }
@@ -54,6 +58,10 @@ for (const [why, body] of [
   ['no id', { events: [event({ eventId: undefined })], truncated: false }],
   ['an id that is not a uuid', { events: [event({ eventId: 'e1' })], truncated: false }],
   ['a scan stage that is not a code', { events: [event({ scanStage: 'Reading!' })], truncated: false }],
+  ['no finding id said', { events: [event({ findingId: undefined })], truncated: false }],
+  ['a finding id migration 045 refuses', { events: [event({ stage: 'triage', findingId: 'f sql' })], truncated: false }],
+  ['an empty finding id', { events: [event({ stage: 'triage', findingId: '' })], truncated: false }],
+  ['a finding id too long', { events: [event({ stage: 'triage', findingId: 'f'.repeat(129) })], truncated: false }],
   ['a cursor the plane would not write', { events: [], truncated: true, nextCursor: 'yesterday' }]
 ]) {
   assert.equal(readActivity(body), null, `refused: ${why}`);
@@ -70,12 +78,59 @@ assert.equal(reasonLabel('proof_stale'), 'proof stale');
 assert.deepEqual(['allow', 'deny', 'record'].map(decisionLabel), ['Allowed', 'Refused', 'Recorded']);
 assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another member', 'The service']);
 
-/* Narrowing by outcome. */
+/* Narrowing what was read: by stage, decision and repository together; each facet's figures are what choosing a value would show. */
 {
-  const events = [event({ decision: 'deny', reason: 'not_owner' }), event(), event({ decision: 'allow', reason: 'granted' })];
-  assert.equal(onlyDecision(events, 'all').length, 3);
-  assert.deepEqual(onlyDecision(events, 'deny').map(item => item.reason), ['not_owner']);
-  assert.deepEqual(onlyDecision([], 'deny'), []);
+  const OTHER = '0a1b2c3d-0000-4000-8000-0000000000ff';
+  const events = [
+    event({ decision: 'deny', reason: 'not_owner', stage: 'admission' }), event(), event({ decision: 'allow', reason: 'granted', stage: 'select' }),
+    event({ stage: 'scan', decision: 'record', reason: 'published', assetId: OTHER, fullName: 'acme/other' }), event({ stage: 'scan', decision: 'deny', reason: 'source_unavailable' })
+  ];
+  assert.equal(narrowed(events, NO_FACETS).length, 5);
+  assert.deepEqual(narrowed(events, { ...NO_FACETS, decision: 'deny' }).map(one => one.reason), ['not_owner', 'source_unavailable']);
+  assert.deepEqual(narrowed(events, { stage: 'scan', decision: 'deny', assetId: ASSET }).map(one => one.reason), ['source_unavailable'], 'facets narrow together');
+  assert.deepEqual(narrowed([], { ...NO_FACETS, decision: 'deny' }), []);
+  /* A stage's figure keeps the other facets: with refusals chosen, scan holds one and select none (absent, not a nought). */
+  assert.deepEqual([...facetCounts(events, { ...NO_FACETS, decision: 'deny' }, 'stage')], [['admission', 1], ['scan', 1]]);
+  assert.deepEqual([...facetCounts(events, { ...NO_FACETS, stage: 'scan' }, 'stage')], [['admission', 1], ['triage', 1], ['select', 1], ['scan', 2]],
+    'a facet\'s own choice does not narrow its own figures');
+  assert.deepEqual([...facetCounts(events, NO_FACETS, 'assetId')], [[ASSET, 4], [OTHER, 1]]);
+  const counts = decisionCounts(narrowed(events, { ...NO_FACETS, stage: 'scan' }));
+  assert.equal(narrowed(events, { ...NO_FACETS, stage: 'scan', decision: 'deny' }).length, counts.deny, 'a decision shows as many as its figure says');
+}
+
+/* By day: each day once, newest first as read, with a heading in words. */
+{
+  const utcDay = at => at.slice(0, 10);
+  const days = byDay([event({ at: '2026-12-20T09:00:00Z' }), event({ at: '2026-12-20T01:00:00Z' }), event({ at: '2026-12-19T23:00:00Z' }), event({ at: '2026-12-17T08:00:00Z' })], utcDay);
+  assert.deepEqual(days.map(one => [one.day, one.events.length]), [['2026-12-20', 2], ['2026-12-19', 1], ['2026-12-17', 1]]);
+  assert.deepEqual(byDay([], utcDay), []);
+  assert.equal(dayHeading('2026-12-20', '2026-12-20', '2026-12-19'), 'Today');
+  assert.equal(dayHeading('2026-12-19', '2026-12-20', '2026-12-19'), 'Yesterday');
+  assert.match(dayHeading('2026-12-17', '2026-12-20', '2026-12-19'), /17/, 'an older day is its date');
+}
+
+/* What a record means and where it leads: a failure says what followed, a refusal that nothing was done; ids only in the address. */
+{
+  assert.match(meaningOf(event({ stage: 'scan', decision: 'record', reason: 'attempts_spent' })), /failed with no result.*still stands, marked not current/);
+  assert.match(meaningOf(event({ stage: 'admission', decision: 'deny', reason: 'provider_unavailable' })), /no scan was started/);
+  assert.equal(meaningOf(event({ stage: 'connect', decision: 'deny', reason: 'some_new_reason' })), 'Refused, so nothing it asked for was done.');
+  assert.equal(meaningOf(event({ stage: 'select', decision: 'allow', reason: 'granted' })), null, 'a reason that says it all gets nothing more');
+  assert.deepEqual(eventLink(event({ stage: 'scan', scanId: SCAN })), { to: `/workspace/security/code?asset=${ASSET}&scan=${SCAN}`, text: 'Open the scan' });
+  assert.deepEqual(eventLink(event({ stage: 'triage' })), { to: `/workspace/findings?repo=${ASSET}&status=all`, text: 'Open its findings' },
+    'a triage row that names no finding leads to its repository\'s decisions, never to a finding');
+  /* A triage decision that names its finding opens that finding, by the address the findings page reads, whatever its status. */
+  const decided = eventLink(event({ stage: 'triage', findingId: 'f-md5-token' }));
+  assert.deepEqual(decided, { to: `/workspace/findings?status=all&repo=${ASSET}&finding=${ASSET}%2Ff-md5-token`, text: 'Open the finding' });
+  assert.equal(addressFilters(decided.to.slice(decided.to.indexOf('?'))).finding, `${ASSET}/f-md5-token`, 'the findings page opens it');
+  /* Every id activity accepts (migration 045) is one the findings page opens, an engine's own "_x" and "-x" included. */
+  for (const id of ['_x', '-x', 'A'.repeat(128)]) {
+    const link = eventLink(event({ stage: 'triage', findingId: id }));
+    assert.equal(addressFilters(link.to.slice(link.to.indexOf('?'))).finding, `${ASSET}/${id}`, id);
+  }
+  assert.equal(eventLink(event({ stage: 'triage', findingId: 'f-1', assetId: null, fullName: null })), null, 'no repository, no address for the finding');
+  assert.equal(eventLink(event({ stage: 'select', reason: 'granted' })).to, `/workspace/security/code?asset=${ASSET}`);
+  assert.deepEqual(eventLink(event({ stage: 'verify', assetId: null, fullName: null })), { to: '/workspace/management/integrations', text: 'Open Integrations' });
+  assert.equal(eventLink(event({ stage: 'some_new_stage', assetId: null, fullName: null })), null, 'nowhere to lead, no link');
 }
 
 /* How a decision is drawn beside its word: a refusal is critical, an allowance good, a record only information; each its own shape. */
@@ -89,7 +144,7 @@ assert.equal(new Set(['deny', 'allow', 'record'].map(decision => decisionLook(de
   assert.deepEqual({ ...decisionCounts([]) }, { all: 0, deny: 0, allow: 0, record: 0 });
   const counts = decisionCounts(events);
   assert.equal(counts.deny + counts.allow + counts.record, counts.all, 'the decisions add up to everything read');
-  assert.equal(onlyDecision(withKeys(events), 'record').length, counts.record, 'a filter shows as many as its figure says');
+  assert.equal(narrowed(withKeys(events), { ...NO_FACETS, decision: 'record' }).length, counts.record, 'a filter shows as many as its figure says');
 }
 
 /* Keys: each record's own id, so alike events are told apart and a read with newer records above keeps every key the read before gave. */
@@ -148,6 +203,14 @@ assert.equal(shownText(3, MAX_EVENTS, true), `3 of ${MAX_EVENTS} shown.`);
   assert.equal(stageNote(event({ stage: 'scan', reason: 'lease_lapsed', scanStage: 'pondering' })), null, 'a stage with no words here is not said');
   assert.equal(reasonLabel('attempts_spent'), 'no attempts left');
   assert.equal(reasonLabel('provider_unavailable'), 'GitHub could not be asked');
+}
+
+/* An older page joins only the list it was asked under: another filter or a newer read of the same drops it. */
+{
+  const asked = { path: '/v1/activity?decision=deny', generation: 3 };
+  assert.equal(olderStillApplies(asked, { ...asked }), true);
+  assert.equal(olderStillApplies(asked, { ...asked, generation: 4 }), false, 'a newer read replaced the list');
+  assert.equal(olderStillApplies(asked, { ...asked, path: '/v1/activity' }), false, 'the filter changed');
 }
 
 console.log('activity model tests passed');

@@ -274,7 +274,7 @@ const STATE_LABELS: Readonly<Record<ScanState, string>> = Object.freeze({
 
 const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
   queued: 'Waiting to start.',
-  running: 'Reading the repository at this commit.',
+  running: 'Scanning the repository at this commit.',
   succeeded: 'The scan finished.',
   failed: 'The scan failed, so it has no result.',
   cancelled: 'The scan was cancelled, so it has no result.',
@@ -283,6 +283,24 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
+/*
+ * A running scan whose last attempt stopped answering, which the service says by giving retryAt: waiting to try again
+ * while attempts remain, or with none left (the scans answer still gives the time, the findings answer gives none)
+ * spent, and it will end with no result -- never "waiting". Null for any other scan, a running one the service did not
+ * say has lapsed included.
+ */
+type Lapsed = Pick<Scan, 'state' | 'retryAt'> & { readonly attempts: number | null; readonly maxAttempts: number | null };
+export function lapseOf(scan: Lapsed): 'waiting' | 'spent' | null {
+  if (scan.state !== 'running' || !scan.retryAt) return null;
+  return scan.attempts !== null && scan.maxAttempts !== null && scan.attempts >= scan.maxAttempts ? 'spent' : 'waiting';
+}
+const SPENT_SENTENCE = 'No attempt is left, so the scan will end with no result.';
+/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or spent; not scanning. */
+export function scanSentence(scan: Lapsed, time: (at: string) => string): string {
+  const lapse = lapseOf(scan);
+  if (lapse === 'spent') return SPENT_SENTENCE;
+  return lapse === 'waiting' && scan.retryAt ? `Waiting to try again, from ${time(scan.retryAt)}.` : STATE_SENTENCES[scan.state];
+}
 
 /*
  * A scan's state as it is drawn beside its word. A finished scan is neutral,
@@ -345,11 +363,17 @@ export function attemptText(scan: Scan): string | null {
   return `Attempt ${scan.attempts} of ${scan.maxAttempts}`;
 }
 
-/* A running scan whose last attempt stopped answering; when it will be tried again is scan.retryAt. */
+/*
+ * A running scan whose last attempt stopped answering: tried again from scan.retryAt while attempts remain, or none is
+ * left. scanSentence, said beside it, says when, or that the scan will end with no result, so neither is said twice.
+ */
 export function retryText(scan: Scan): string | null {
-  if (scan.state !== 'running' || !scan.retryAt) return null;
+  const lapse = lapseOf(scan);
+  if (!lapse) return null;
   const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
-  return `The last attempt stopped answering${where}. It will be tried again if attempts remain.`;
+  return lapse === 'spent'
+    ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}.`
+    : `The last attempt stopped answering${where}. It will be tried again.`;
 }
 
 /* Where a scan that did not succeed stopped; null when it succeeded, is still going, or the stage was not recorded. */
@@ -375,6 +399,74 @@ export function recoveryText(scan: Scan): string | null {
   if (scan.state === 'succeeded' || isActive(scan.state)) return null;
   if (scan.state === 'fenced') return FENCED_RECOVERY;
   return (scan.reason ? RECOVERIES[scan.reason] : undefined) ?? 'Scan again to get a result.';
+}
+
+/*
+ * A scan's way through its stages, each with the time the store recorded for it where it kept one: the request
+ * (queued), the first claim (claimed), the tree listed (listing), the stage it is at now (stageAt), and the end. A scan
+ * that did not succeed stops at the stage its latest attempt reached; the stages after it were not reached, and when
+ * that stage was not recorded the rest is said to be unrecorded, never done.
+ */
+export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded'] as const);
+export type TimelineState = (typeof TIMELINE_STATES)[number];
+export interface TimelineStage { readonly stage: ScanStage; readonly state: TimelineState; readonly at: string | null }
+const END = 'finished';
+const WORK = SCAN_STAGES.filter(stage => stage !== END);
+
+function recordedAt(scan: Scan, stage: ScanStage): string | null {
+  if (stage === 'queued') return scan.requestedAt;
+  if (stage === 'claimed') return scan.startedAt;
+  if (stage === 'listing') return scan.listedAt;
+  if (stage === END) return scan.finishedAt;
+  return stage === scan.stage ? scan.stageAt : null;
+}
+
+function reachedAt(scan: Scan): number {
+  if (isActive(scan.state)) {
+    const fallback = scan.startedAt ? 'claimed' : 'queued';
+    return WORK.indexOf(scan.stage && scan.stage !== END ? scan.stage : fallback);
+  }
+  if (scan.failedStage && scan.failedStage !== END) return WORK.indexOf(scan.failedStage);
+  return scan.startedAt ? -1 : 0;
+}
+
+export function stageTimeline(scan: Scan): readonly TimelineStage[] {
+  const at = (stage: ScanStage, state: TimelineState): TimelineStage => Object.freeze({ stage, state, at: recordedAt(scan, stage) });
+  if (scan.state === 'succeeded') return [...WORK.map(stage => at(stage, 'done')), at(END, 'done')];
+  const reached = reachedAt(scan);
+  if (isActive(scan.state)) {
+    /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress until the next attempt. */
+    const reachedState: TimelineState = scan.state === 'running' && scan.retryAt ? 'stopped' : 'current';
+    return [...WORK.map((stage, index) => {
+      if (index < reached) return at(stage, 'done');
+      return at(stage, index === reached ? reachedState : 'next');
+    }), at(END, 'next')];
+  }
+  /* Ended without a result: where it stopped, if recorded, and what it never reached; the end is the stop. */
+  if (reached < 0) {
+    const claimed = WORK.indexOf('claimed');
+    return [...WORK.map((stage, index) => at(stage, index <= claimed ? 'done' : 'unrecorded')), at(END, 'stopped')];
+  }
+  return [...WORK.map((stage, index) => {
+    if (index < reached) return at(stage, 'done');
+    return at(stage, index === reached ? 'stopped' : 'skipped');
+  }), at(END, 'stopped')];
+}
+
+const TIMELINE_WORDS: Readonly<Record<TimelineState, string>> = Object.freeze({
+  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded'
+});
+export const timelineWord = (state: TimelineState): string => TIMELINE_WORDS[state];
+const STAGE_TITLES: Readonly<Record<ScanStage, string>> = Object.freeze({
+  queued: 'Queued', claimed: 'Claimed by a worker', listing: 'Files listed', reading: 'Files read', analysing: 'Code analysed',
+  scanning: 'Rules checked', publishing: 'Result published', finished: 'Ended'
+});
+export const stageTitle = (stage: ScanStage): string => STAGE_TITLES[stage];
+
+/* An earlier attempt of a scan still going stopped somewhere: said once a later attempt runs, and not while it waits to retry (retryText says that). */
+export function earlierAttemptText(scan: Scan): string | null {
+  if (!isActive(scan.state) || scan.retryAt || !scan.failedStage || (scan.attempts ?? 0) < 2) return null;
+  return `An earlier attempt stopped while ${stageLabel(scan.failedStage)}; this is attempt ${scan.attempts}${scan.maxAttempts ? ` of ${scan.maxAttempts}` : ''}.`;
 }
 
 /* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going. */
@@ -426,7 +518,10 @@ const SCAN_REASONS: Readonly<Record<string, string>> = Object.freeze({
   source_unavailable: 'The repository\'s files could not be read from GitHub.',
   worker_failed: 'The worker running it failed.',
   cancel_requested: 'Cancelling it was asked for.',
-  proof_stale: 'Its connection was last verified more than a day ago.'
+  proof_stale: 'Its connection was last verified more than a day ago.',
+  requester_not_member: 'The person who asked for it is no longer a member of this workspace.',
+  no_authority: 'The workspace no longer has access to the repository.',
+  authority_changed: 'Access to the repository changed while it waited or ran.'
 });
 export function scanReasonText(reason: string | null): string | null {
   if (!reason || ECHOES.has(reason)) return null;
@@ -475,7 +570,7 @@ export const categoryLabel = (category: string): string => CATEGORY_LABELS[categ
 
 export function verdictLabel(verdict: string): string {
   if (verdict === 'confirmed') return 'Confirmed';
-  if (verdict === 'needs-validation') return 'To confirm';
+  if (verdict === 'needs-validation') return 'Needs validation';
   return verdict || 'Not stated';
 }
 
@@ -528,11 +623,19 @@ const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object
 const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
 const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
+  dependency_advisories_incomplete: 'Some dependency advisory lookups were not answered, so the advisory check is incomplete.',
   findings_truncated: 'Not every finding could be published: the least severe were held back.',
   analysis_time_limit: 'The data-flow trace stopped at its time limit: files it did not reach were checked against the rules only.',
   analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
+/* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */
+const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
+  skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
+  unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked',
+  dependency_advisories_incomplete: 'advisory check incomplete', findings_truncated: 'least severe findings held back'
+});
+export const limitShort = (limit: string): string => LIMIT_SHORT[limit] ?? limit.replaceAll('_', ' ');
 
 /* The engine's selection classes, by what they hold; a class with no label here is shown as named. */
 const CLASS_LABELS: Readonly<Record<string, string>> = Object.freeze({

@@ -41,7 +41,7 @@ export interface Palette {
 }
 
 /* What a hue means on the map: the solid status colours of styles/tokens.css, as the dark page and the plate hold them. */
-export const TONE = Object.freeze({ critical: '#F87171', serious: '#F2B75B', good: '#34D399' });
+export const TONE = Object.freeze({ critical: '#FB7185', serious: '#FBBF24', good: '#6EE7B7' });
 /* The ink of a kind that is only itself: neither a threat, an exposure nor a safeguard. */
 export const INK = '#D4D4D4';
 

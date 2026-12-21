@@ -9,11 +9,13 @@
  * scanned. A finding the latest scan did not see over incomplete coverage is
  * "not seen", never "fixed". An accepted risk past its day is open again.
  *
- * Exports are built from the same reading: SARIF 2.1.0 for code-scanning
- * tools, CSV for spreadsheets, JSON for evidence. Each names the engine and
- * ruleset the findings were published under and carries no source text,
- * because the answer holds none.
+ * The findings-only exports are built from the same reading: CSV for
+ * spreadsheets and JSON for evidence, each of findings alone, and saying so.
+ * What was assessed -- every repository in scope, its scans, coverage and
+ * failures, and SARIF with one run per scan -- is assessment-export.ts's.
+ * Neither carries source text, because the answer holds none.
  */
+import type { Look } from '../assets/assets-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
 import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel } from './scan-model.ts';
 
@@ -82,11 +84,18 @@ export interface ScanRecord {
   readonly engineVersion: string; readonly ruleset: string; readonly rulesetDigest: string | null; readonly attempts: number;
   readonly maxAttempts: number; readonly requestedAt: string; readonly startedAt: string | null; readonly finishedAt: string | null;
   readonly findingCount: number | null; readonly failedStage: ScanStage | null;
+  /* For a running scan whose last attempt stopped answering with attempts left: when it may be tried again. Else null. */
+  readonly retryAt: string | null;
 }
-/* What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were. */
+/* Days to act on an open finding, by severity: a repository's own (its policy file), each a whole number from 1 to 365. */
+export type Sla = Readonly<Record<Severity, number>>;
+/*
+ * What a succeeded scan read, in its coverage's own numbers. unsupported is null for a scan counted before classes were;
+ * sla is null when the repository set no days, or the scan was published before they were kept.
+ */
 export interface CoverageSummary {
   readonly complete: boolean; readonly limits: readonly string[]; readonly eligible: number; readonly read: number;
-  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number;
+  readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number; readonly sla: Sla | null;
 }
 export interface SucceededScan extends ScanRecord { readonly coverage: CoverageSummary }
 /* An asset in scope: selected now or scanned before, with its latest scan whatever its end, and its latest that succeeded. */
@@ -179,24 +188,40 @@ function readResolved(one: unknown): Resolved | null {
 
 const textOrNullOk = (value: unknown): value is string | null => value === null || isText(value);
 const countOrNull = (value: unknown): value is number | null => value === null || isCount(value);
+/* The plane's UTC instant: "2026-12-20T09:45:30Z" matches; "2026-12-20 09:45" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-20T09%3A45%3A30Z%0A2026-12-20%2009%3A45 */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const instantOrNull = (value: unknown): value is string | null => value === null || (typeof value === 'string' && INSTANT.test(value));
+const SLA_MAX_DAYS = 365;
+const isSlaDays = (value: unknown): value is number => isCount(value) && value >= 1 && value <= SLA_MAX_DAYS;
 
 function readScanRecord(one: unknown): ScanRecord | null {
   if (!isRecord(one) || !isText(one.scanId) || !oneOf(SCAN_STATES, one.state) || !isText(one.reason) || !isText(one.commit)) return null;
-  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage } = one;
+  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt } = one;
   if (!isText(engine) || !isText(engineVersion) || !isText(ruleset) || !textOrNullOk(rulesetDigest) || !isCount(attempts) || !isCount(maxAttempts)) return null;
   if (!isText(requestedAt) || !textOrNullOk(startedAt) || !textOrNullOk(finishedAt) || !countOrNull(findingCount)) return null;
-  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage))) return null;
+  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage)) || !instantOrNull(retryAt)) return null;
   return {
     scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts,
-    requestedAt, startedAt, finishedAt, findingCount, failedStage
+    requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt
   };
+}
+
+/* A repository's days, null when it set none, or undefined when they are not what the plane writes, which refuses the answer. */
+function readSla(one: unknown): Sla | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { critical, serious, warning } = one;
+  return isSlaDays(critical) && isSlaDays(serious) && isSlaDays(warning) ? { critical, serious, warning } : undefined;
 }
 
 function readCoverageSummary(one: unknown): CoverageSummary | null {
   if (!isRecord(one) || typeof one.complete !== 'boolean' || !Array.isArray(one.limits) || !one.limits.every(isText)) return null;
   const { eligible, read, unsupported, oversize, unreadable } = one;
   if (!isCount(eligible) || !isCount(read) || !countOrNull(unsupported) || !isCount(oversize) || !isCount(unreadable)) return null;
-  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable };
+  const sla = readSla(one.sla);
+  if (sla === undefined) return null;
+  return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable, sla };
 }
 
 function readAssessment(one: unknown): AssetAssessment | null {
@@ -232,18 +257,18 @@ export function readStanding(body: unknown): Standing | null {
 /* ---- Each asset's standing ----------------------------------------------------------- */
 
 /*
- * Where an asset stands, from its latest scan: not scanned; a scan still going; one that failed, was cancelled or was
+ * Where an asset stands, from its latest scan: not scanned; a scan queued or running; one that failed, was cancelled or was
  * stopped (fenced); or a result, which is partial when its coverage was not complete, whatever it found, and otherwise
  * zero findings or findings. Incomplete coverage is never read as clean.
  */
-export const ASSET_STATUSES = Object.freeze(['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
+export const ASSET_STATUSES = Object.freeze(['not_scanned', 'queued', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
 export type AssetStatus = (typeof ASSET_STATUSES)[number];
 /*
  * Why what is shown for an asset may not be current: it is no longer selected or listed, a newer scan did not
  * succeed or is still going (what is shown is from an older one), or its result is older than STALE_AFTER_DAYS. The
  * branch's head commit is not stored, so a newer commit is not something this can tell.
  */
-export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_in_progress', 'aged'] as const);
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'aged'] as const);
 export type StaleReason = (typeof STALE_REASONS)[number];
 export const STALE_AFTER_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -263,12 +288,12 @@ export const isCounted = (asset: AssetAssessment): boolean => asset.selected && 
 export const coverageComplete = (coverage: CoverageSummary): boolean =>
   coverage.complete && coverage.read >= coverage.eligible && coverage.unreadable === 0;
 const UNSUCCESSFUL: ReadonlySet<ScanState> = new Set(['failed', 'cancelled', 'fenced']);
-const STILL_GOING: ReadonlySet<ScanState> = new Set(['queued', 'running']);
 
 function statusOfAsset(asset: AssetAssessment): AssetStatus {
   const latest = asset.latestScan;
   if (!latest) return 'not_scanned';
-  if (STILL_GOING.has(latest.state)) return 'in_progress';
+  if (latest.state === 'queued') return 'queued';
+  if (latest.state === 'running') return 'in_progress';
   if (latest.state !== 'succeeded') return latest.state as AssetStatus;
   const result = asset.latestSucceeded;
   if (!result || !coverageComplete(result.coverage)) return 'partial';
@@ -283,7 +308,8 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
     [!asset.selected, 'not_selected'],
     [asset.presence !== LISTED, 'removed'],
     [Boolean(result && latest && UNSUCCESSFUL.has(latest.state)), 'newer_scan_unsuccessful'],
-    [Boolean(result && latest && STILL_GOING.has(latest.state)), 'scan_in_progress'],
+    [Boolean(result && latest?.state === 'queued'), 'scan_queued'],
+    [Boolean(result && latest?.state === 'running'), 'scan_in_progress'],
     [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged']
   ];
   const staleReasons = reasons.filter(([applies]) => applies).map(([, reason]) => reason);
@@ -291,15 +317,34 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
 }
 
 const STATUS_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
-  not_scanned: 'Not scanned', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  not_scanned: 'Not scanned', queued: 'Scan queued', in_progress: 'Scan in progress', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
   fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'No findings, read in full', findings: 'Findings'
 });
 export const assetStatusLabel = (status: AssetStatus): string => STATUS_WORDS[status];
+/*
+ * An asset's state as a coverage list says it: what the latest scan came to, with a result read in full said as such
+ * whatever it found (the counts say what), and a look that is never good for less than a full read.
+ */
+const COVERAGE_WORDS: Readonly<Record<AssetStatus, string>> = Object.freeze({
+  not_scanned: 'Not scanned', queued: 'Queued', in_progress: 'Scanning', failed: 'Last scan failed', cancelled: 'Last scan cancelled',
+  fenced: 'Last scan stopped', partial: 'Partly read', zero_findings: 'Read in full', findings: 'Read in full'
+});
+export const assetCoverageWord = (status: AssetStatus): string => COVERAGE_WORDS[status];
+const ASSET_LOOKS: Readonly<Record<AssetStatus, Look>> = Object.freeze({
+  not_scanned: { tone: 'pending', glyph: 'ring' }, queued: { tone: 'info', glyph: 'ring' }, in_progress: { tone: 'info', glyph: 'dot' }, failed: { tone: 'critical', glyph: 'cross' },
+  cancelled: { tone: 'neutral', glyph: 'dash' }, fenced: { tone: 'serious', glyph: 'stop' }, partial: { tone: 'serious', glyph: 'alert' },
+  zero_findings: { tone: 'good', glyph: 'check' }, findings: { tone: 'good', glyph: 'check' }
+});
+export const assetStatusLook = (status: AssetStatus): Look => ASSET_LOOKS[status];
 const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed by its installation', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
-  scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
+  scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
+/* A counted result is 'from an earlier scan' only when a later scan has not given one; otherwise it is the latest, just not current. */
+const LATER_SCAN_REASONS: ReadonlySet<StaleReason> = new Set(['newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress']);
+export const staleLine = (reasons: readonly StaleReason[], earlierPrefix: string): string =>
+  `${reasons.some(reason => LATER_SCAN_REASONS.has(reason)) ? earlierPrefix : 'Not current'}: ${reasons.map(staleLabel).join('; ')}`;
 
 /* The workspace's assets counted now, by status, and the rest reported but not counted. */
 export interface Assessment {
@@ -308,6 +353,8 @@ export interface Assessment {
   readonly withResult: number;
   readonly complete: number;
   readonly byStatus: Readonly<Record<AssetStatus, number>>;
+  /* The counted assets with no result read in full (counted - complete), by status: a last scan that failed after one read in full is not here. */
+  readonly shortByStatus: Readonly<Record<AssetStatus, number>>;
   /* Selected before, or scanned, and no longer selected or listed: shown with their status, not counted. */
   readonly notCounted: number;
   readonly truncated: boolean;
@@ -316,12 +363,13 @@ export interface Assessment {
 export function assess(standing: Standing, now: Date): Assessment {
   const all = standing.assets.map(asset => assetStanding(asset, now));
   const counted = all.filter(one => one.counted);
-  const byStatus = Object.fromEntries(ASSET_STATUSES.map(status => [status, counted.filter(one => one.status === status).length])) as Record<AssetStatus, number>;
+  const tally = (rows: readonly AssetStanding[]): Record<AssetStatus, number> =>
+    Object.fromEntries(ASSET_STATUSES.map(status => [status, rows.filter(one => one.status === status).length])) as Record<AssetStatus, number>;
   const withResult = counted.filter(one => one.asset.latestSucceeded);
+  const short = counted.filter(one => !one.asset.latestSucceeded || !coverageComplete(one.asset.latestSucceeded.coverage));
   return {
-    counted: counted.length, withResult: withResult.length,
-    complete: withResult.filter(one => one.asset.latestSucceeded && coverageComplete(one.asset.latestSucceeded.coverage)).length,
-    byStatus, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
+    counted: counted.length, withResult: withResult.length, complete: counted.length - short.length,
+    byStatus: tally(counted), shortByStatus: tally(short), notCounted: all.length - counted.length, truncated: standing.assetsTruncated
   };
 }
 
@@ -339,6 +387,11 @@ export function currentStanding(standing: Standing): Standing {
     assetsScanned: Math.max(0, standing.assetsScanned - excluded.filter(asset => asset.latestSucceeded).length)
   };
 }
+/* The answer read and counted as it stands now: how every page that counts findings reads it. */
+export const readCurrentStanding = (body: unknown): Standing | null => {
+  const read = readStanding(body);
+  return read ? currentStanding(read) : null;
+};
 
 const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
 
@@ -356,10 +409,11 @@ export function nothingOpenText(assessment: Assessment): string {
 
 /* What is missing from the numbers, or null when every counted repository was read in full. */
 export function coverageCaveat(assessment: Assessment): string | null {
-  const { byStatus, counted, complete } = assessment;
+  const { shortByStatus, counted, complete } = assessment;
   if (counted === complete && !assessment.truncated) return null;
-  const parts = ASSET_STATUSES.filter(status => status !== 'zero_findings' && status !== 'findings' && byStatus[status] > 0)
-    .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
+  /* Only the statuses of the repositories short of a full read, so the parts add up to the count they explain. */
+  const parts = ASSET_STATUSES.filter(status => shortByStatus[status] > 0)
+    .map(status => `${shortByStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   const which = parts.length ? ` (${parts.join(', ')})` : '';
   const cut = assessment.truncated ? ' Only the first 1,000 repositories were assessed.' : '';
   return `${counted - complete} of ${repositories(counted)} ${counted - complete === 1 ? 'has' : 'have'} no scan that read it in full${which}: findings there may be missing.${cut}`;
@@ -368,10 +422,23 @@ export function coverageCaveat(assessment: Assessment): string | null {
 /* When no counted repository has a result: what happened instead, so a failed scan never reads as nothing to see. */
 export function noResultText(assessment: Assessment): string {
   const { byStatus } = assessment;
-  const tried = (['in_progress', 'failed', 'cancelled', 'fenced'] as const).filter(status => byStatus[status] > 0)
+  const tried = (['queued', 'in_progress', 'failed', 'cancelled', 'fenced'] as const).filter(status => byStatus[status] > 0)
     .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   if (!tried.length) return 'No repository has been scanned yet, so there is no posture to show. That is not a clean result.';
   return `No scan has finished with a result yet: ${tried.join(', ')}. That is not a clean result.`;
+}
+
+/*
+ * Said when the address names a finding ("assetId/findingId") that is not listed, so a link that opens nothing says
+ * so: not seen by its repository's latest scan when the plane lists it so, else not among those listed, which may be
+ * past the first 5,000 the service returned. No other reason is given, as none is known.
+ */
+export function unlistedText(standing: Standing, key: string): string {
+  if (standing.resolved.some(one => `${one.assetId}/${one.findingId}` === key)) {
+    return 'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.';
+  }
+  const cut = standing.trackedTruncated ? ' The service returned only its first 5,000 findings, most severe first, so it may be past them.' : '';
+  return `The finding this address names is not among the findings listed here, so nothing is opened.${cut}`;
 }
 
 function readDecision(one: unknown): Decision | null {
@@ -415,6 +482,20 @@ const KIND_SENTENCES: Readonly<Record<EvidenceKind, string>> = Object.freeze({
   surface: 'An endpoint: the surface map found a route and how it is guarded.'
 });
 export const kindSentence = (kind: EvidenceKind): string => KIND_SENTENCES[kind];
+/*
+ * What stops a lead being confirmed, as the engine wrote it, with one wording made honest. The tracer counts any earlier
+ * test that mentions the value as a guard, whichever branch it takes (an equality, includes, startsWith...), so the
+ * line it names may be no security check at all: the page says a check there may guard this, to be validated.
+ * GUARDED: "A test on the value runs first (src/files.ts:12); whether it rejects every unsafe value decides this."
+ * matches; "A guard may cover this from src/app.ts" does not.
+ * https://regex101.com/?flavor=javascript&regex=%5EA%20test%20on%20the%20value%20runs%20first%20%5C((.%2B)%3A(%5Cd%2B)%5C)%3B%20whether%20it%20rejects%20every%20unsafe%20value%20decides%20this%5C.%24&testString=A%20test%20on%20the%20value%20runs%20first%20(src%2Ffiles.ts%3A12)%3B%20whether%20it%20rejects%20every%20unsafe%20value%20decides%20this.
+ */
+const GUARDED = /^A test on the value runs first \((.+):(\d+)\); whether it rejects every unsafe value decides this\.$/;
+export function blockerText(blocker: string): string {
+  const guard = GUARDED.exec(blocker);
+  if (!guard) return blocker;
+  return `A check on line ${guard[2]} (${guard[1]}) may guard this — validate it. Any earlier test that mentions the value counts here, whichever branch it takes, so that line may not be a security check at all.`;
+}
 const ROLE_LABELS: Readonly<Record<StepRole, string>> = Object.freeze({ entrypoint: 'Enters', propagation: 'Passes', sink: 'Used' });
 export const roleLabel = (role: StepRole): string => ROLE_LABELS[role];
 const AUTH_LABELS: Readonly<Record<string, string>> = Object.freeze({
@@ -430,15 +511,26 @@ export function cweUrl(cwe: string): string | null {
   return number ? `https://cwe.mitre.org/data/definitions/${number}.html` : null;
 }
 
+/*
+ * How sure the engine is, apart from how severe: a confirmed finding was proved from what the scan read; one that
+ * needs validation is a lead the engine could not settle, whatever its severity.
+ */
+export const VERDICTS = Object.freeze(['confirmed', 'needs-validation'] as const);
+export type Verdict = (typeof VERDICTS)[number];
+
 export interface Filters {
   readonly query: string;
   readonly severity: Severity | 'all';
+  readonly verdict: Verdict | 'all';
   readonly status: Status | 'all';
   readonly trend: Trend | 'all';
   readonly assetId: string | 'all';
   readonly category: string | 'all';
 }
-export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
+export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', verdict: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
+/* Whether the filters let fewer than every finding through: any word, or any choice but 'all' (the page opens on open ones). */
+export const narrows = (filters: Filters): boolean => filters.query.trim() !== ''
+  || [filters.severity, filters.verdict, filters.status, filters.trend, filters.assetId, filters.category].some(one => one !== 'all');
 
 /* The findings the filters let through, in the service's order (most severe first). */
 export function filterFindings(findings: readonly Tracked[], filters: Filters): readonly Tracked[] {
@@ -446,6 +538,7 @@ export function filterFindings(findings: readonly Tracked[], filters: Filters): 
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return findings.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
+    && (filters.verdict === 'all' || one.verdict === filters.verdict)
     && (filters.status === 'all' || statusOf(one) === filters.status)
     && (filters.trend === 'all' || one.trend === filters.trend)
     && (filters.assetId === 'all' || one.assetId === filters.assetId)
@@ -513,6 +606,54 @@ export function severitySplit(summary: Summary): readonly SplitPart[] | null {
   return SEVERITIES.map(severity => ({ severity, count: summary.openBySeverity[severity] })).filter(part => part.count > 0);
 }
 
+/* ---- Days to act ------------------------------------------------------------------ */
+
+/*
+ * Kepler's days (DEFAULT_SLA, apps/api/src/modules/kepler/domain/code-audit-policy.ts), which apply to a repository whose
+ * result names none. The page may not import the server, so test/standing-model.test.js pins the two equal.
+ */
+export const DEFAULT_SLA: Sla = Object.freeze({ critical: 7, serious: 30, warning: 90 });
+export type ClockSource = 'repository' | 'default';
+export interface Clock { readonly sla: Sla; readonly source: ClockSource }
+
+/* The days a repository's open findings run on, from its latest result; null when the answer holds no result of it, so they are not known. */
+export function clockOf(standing: Standing, assetId: string): Clock | null {
+  const sla = standing.assets.find(one => one.assetId === assetId)?.latestSucceeded?.coverage.sla;
+  if (sla === undefined) return null;
+  return sla ? { sla, source: 'repository' } : { sla: DEFAULT_SLA, source: 'default' };
+}
+
+export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number; readonly source: ClockSource }
+/* When an open finding is due: when it was first seen, plus its severity's days. Null when it is not open, or its days or first sighting are not known. */
+export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | null {
+  const clock = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId) : null;
+  const seen = Date.parse(finding.firstSeen);
+  if (!clock || !Number.isFinite(seen)) return null;
+  const days = clock.sla[finding.severity];
+  const due = seen + days * DAY_MS;
+  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days, source: clock.source };
+}
+
+/* Open findings past their day, those whose day is not known (never counted as on time), and whose days they ran on. */
+export interface Overdue { readonly overdue: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
+export function overdueOf(standing: Standing, now: Date): Overdue {
+  const dues = standing.tracked.filter(one => statusOf(one) === 'open').map(one => dueOf(standing, one, now));
+  const known = dues.filter((one): one is Due => one !== null);
+  const sources = (['repository', 'default'] as const).filter(source => known.some(one => one.source === source));
+  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length, sources };
+}
+
+const daysText = (sla: Sla): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
+/* Whose days a due date is on: the repository's audit policy file, or the defaults, with the days. */
+export function clockText(clock: Clock): string {
+  return clock.source === 'repository' ? `the repository's audit policy file: ${daysText(clock.sla)} days` : `the default days: ${daysText(clock.sla)}`;
+}
+/* Whose days an overdue count is on, said with it. */
+export function clocksText(sources: readonly ClockSource[]): string {
+  if (sources.length > 1) return "on each repository's audit policy file, or the default days where it has none";
+  return sources[0] === 'repository' ? "on the repositories' audit policy files" : `on the default days (${daysText(DEFAULT_SLA)})`;
+}
+
 /* ---- Decisions ------------------------------------------------------------------- */
 
 export const REASON_MAX = 1000;
@@ -561,82 +702,8 @@ export function decisionBody(request: DecisionRequest, key: string): Record<stri
 
 /* ---- Exports ----------------------------------------------------------------------- */
 
-const SARIF_LEVELS: Readonly<Record<Severity, string>> = Object.freeze({ critical: 'error', serious: 'error', warning: 'warning' });
-
-/* A repository path as a SARIF URI reference: each segment percent-encoded, the slashes kept. */
-export const uriOf = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
-const SARIF_BASE = 'REPOROOT';
-
-/*
- * SARIF 2.1.0: one run per repository, engine and ruleset, each with the repository as its URI base and the
- * scanned commit as its revision; each result with its place, its trace as a code flow, and a decision as a
- * suppression.
- */
-export function toSarif(findings: readonly Tracked[]): Record<string, unknown> {
-  const runs = new Map<string, Tracked[]>();
-  findings.forEach(one => {
-    const key = `${one.assetId} ${one.commit} ${one.engineVersion} ${one.ruleset}`;
-    runs.set(key, [...(runs.get(key) ?? []), one]);
-  });
-  return {
-    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
-    version: '2.1.0',
-    runs: [...runs.values()].map(group => {
-      const first = group[0] as Tracked;
-      const rules = [...new Map(group.map(one => [one.ruleId, one])).values()].map(one => ({
-        id: one.ruleId,
-        shortDescription: { text: one.title },
-        fullDescription: { text: one.why || one.title },
-        help: { text: one.fix || one.why || one.title },
-        properties: {
-          category: one.category,
-          tags: [one.evidence?.standards?.cwe, one.evidence?.standards?.owasp].filter((tag): tag is string => Boolean(tag))
-        }
-      }));
-      return {
-        tool: { driver: { name: 'Uranus', version: first.engineVersion, rules, properties: { ruleset: first.ruleset } } },
-        originalUriBaseIds: { [SARIF_BASE]: { uri: `https://github.com/${first.fullName}/`, description: { text: first.fullName } } },
-        versionControlProvenance: [{ repositoryUri: `https://github.com/${first.fullName}`, revisionId: first.commit }],
-        results: group.map(one => ({
-          ruleId: one.ruleId,
-          level: SARIF_LEVELS[one.severity],
-          message: { text: one.why ? `${one.title}. ${one.why}` : one.title },
-          ...(one.path ? {
-            locations: [{
-              physicalLocation: {
-                artifactLocation: { uri: uriOf(one.path), uriBaseId: SARIF_BASE },
-                ...(one.line ? { region: { startLine: one.line } } : {})
-              }
-            }]
-          } : {}),
-          ...(one.evidence && one.evidence.trace.length ? {
-            codeFlows: [{
-              threadFlows: [{
-                locations: one.evidence.trace.map(step => ({
-                  location: {
-                    physicalLocation: { artifactLocation: { uri: uriOf(step.path), uriBaseId: SARIF_BASE }, region: { startLine: step.line } },
-                    message: { text: `${roleLabel(step.role)}: ${step.note}` }
-                  }
-                }))
-              }]
-            }]
-          } : {}),
-          partialFingerprints: { 'nebulavisory/findingId': one.findingId },
-          ...(statusOf(one) !== 'open' && one.disposition ? {
-            suppressions: [{ kind: 'external', status: 'accepted', justification: `${statusLabel(statusOf(one))}: ${one.disposition.reason}` }]
-          } : {}),
-          properties: {
-            severity: one.severity, verdict: one.verdict, asset: one.fullName, commit: one.commit, trend: one.trend,
-            firstSeen: one.firstSeen, occurrences: one.occurrences, evidence: one.evidence?.kind ?? null
-          }
-        }))
-      };
-    })
-  };
-}
-
 /* A spreadsheet cell: quoted, and a leading formula character neutralised so a spreadsheet does not run it. */
-function cell(value: unknown): string {
+export function csvCell(value: unknown): string {
   const text = value === null || value === undefined ? '' : String(value);
   /* A cell a spreadsheet would run: matches "=SUM(A1)" and "@cmd", refuses "SUM".
      https://regex101.com/?flavor=javascript&regex=%5E%5B%3D%2B%5C-%40%5Ct%5Cr%5D&testString=%3DSUM%28A1%29%0A%40cmd%0ASUM */
@@ -648,32 +715,43 @@ function cell(value: unknown): string {
 
 export const CSV_COLUMNS = Object.freeze([
   'severity', 'status', 'title', 'rule', 'category', 'cwe', 'owasp', 'asset', 'location', 'commit', 'trend', 'first_seen',
-  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until'
+  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until', 'scope'
 ]);
 
-export function toCsv(findings: readonly Tracked[]): string {
+/* What a findings export holds: those shown under the page's filters, or every finding the service returned. */
+export type FindingsExportScope = 'shown' | 'all';
+const FINDINGS_SCOPES: Readonly<Record<FindingsExportScope, string>> = Object.freeze({
+  shown: 'findings only: those shown under the page\'s filters', all: 'findings only: every finding the service returned'
+});
+
+export function toCsv(findings: readonly Tracked[], scope: FindingsExportScope): string {
   const rows = findings.map(one => [
     severityLabel(one.severity), statusLabel(statusOf(one)), one.title, one.ruleId, categoryLabel(one.category), one.evidence?.standards?.cwe ?? '',
     one.evidence?.standards?.owasp ?? '', one.fullName, locationOf(one) ?? '', one.commit, trendLabel(one.trend), one.firstSeen, one.occurrences,
     one.verdict, one.evidence?.kind ?? '', `Uranus ${one.engineVersion}`, one.findingId, one.disposition?.reason ?? '',
-    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : ''
-  ].map(cell).join(','));
-  return `${[CSV_COLUMNS.map(cell).join(','), ...rows].join('\r\n')}\r\n`;
+    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : '', FINDINGS_SCOPES[scope]
+  ].map(csvCell).join(','));
+  return `${[CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
 }
 
 /*
- * The evidence as JSON: the standing as read, with what it is and when it was taken. Given the findings shown
- * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see.
+ * The findings as JSON (findings only): the standing as read, with what it is and when it was taken. Given the findings shown
+ * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see: its summary
+ * has no notSeen or resolved count, as none was counted, rather than a nought.
  */
+const UNSEEN_COUNTS: ReadonlySet<string> = new Set(['notSeen', 'resolved']);
 export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: readonly Tracked[] | null = null): Record<string, unknown> {
   const held = shown ? { ...standing, tracked: shown, resolved: [] } : standing;
+  const summary = summarise(held);
   return {
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
-    scope: shown ? 'findings shown under the page\'s filters' : 'every finding the service returned',
+    scope: shown
+      ? FINDINGS_SCOPES.shown
+      : `${FINDINGS_SCOPES.all}. What was assessed, finding or not, is the nebulavisory.assessment/1 export.`,
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
-    summary: summarise(held),
+    summary: shown ? Object.fromEntries(Object.entries(summary).filter(([key]) => !UNSEEN_COUNTS.has(key))) : summary,
     findings: held.tracked,
     ...(shown ? {} : { notSeenInLatestScan: standing.resolved })
   };

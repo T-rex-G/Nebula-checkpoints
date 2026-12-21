@@ -138,7 +138,7 @@ assert.equal(locationOf(findings[1]), 'src/db.js:12');
 assert.equal(locationOf(findings[3]), 'b.js');
 assert.equal(locationOf(findings[4]), null);
 assert.equal(severityLabel('serious'), 'Serious');
-assert.equal(verdictLabel('needs-validation'), 'To confirm');
+assert.equal(verdictLabel('needs-validation'), 'Needs validation');
 assert.equal(verdictLabel('confirmed'), 'Confirmed');
 assert.equal(categoryLabel('supply-chain'), 'Supply chain');
 assert.equal(categoryLabel('new-category'), 'new-category');
@@ -183,6 +183,9 @@ for (const [limit, said] of [['analysis_time_limit', /time limit/], ['analysis_m
   assert.equal(cut.headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.', limit);
   assert(cut.details.some(line => said.test(line) && /checked against the rules only/.test(line)), `${limit}: ${cut.details}`);
 }
+/* Advisories asked and not all answered: said as incomplete, never as checked. */
+assert.deepEqual(coverageStatement(coverage({ limits: ['dependency_advisories_incomplete'] })).details.slice(-1),
+  ['Some dependency advisory lookups were not answered, so the advisory check is incomplete.']);
 for (const one of [partial, unfollowed]) assert.doesNotMatch(coverageStatement(one).details.join(' '), /skipped_|unreadable_files|tree_truncated/, 'no code is shown as words');
 
 /* The result in one sentence; never clean over less than complete coverage. */
@@ -274,7 +277,19 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(attemptText(scan({ attempts: null, maxAttempts: null })), null, 'nothing said when the service says nothing');
   assert.equal(retryText(running()), null, 'a running scan answering is not waiting to retry');
   assert.equal(retryText(running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing' })),
-    'The last attempt stopped answering while analysing the code. It will be tried again if attempts remain.');
+    'The last attempt stopped answering while analysing the code. It will be tried again.');
+  /* The scans answer gives a lapsed scan's time even with no attempt left: it is spent and will end, never waiting. */
+  const spentLapse = running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing', attempts: 3 });
+  assert.equal(retryText(spentLapse),
+    'The last attempt stopped answering while analysing the code, and it was the last of 3.', 'scanSentence, said beside it, says it will end');
+  assert.equal(model.lapseOf(spentLapse), 'spent');
+  assert.equal(model.scanSentence(spentLapse, at => at), 'No attempt is left, so the scan will end with no result.');
+  assert.ok(!/wait/i.test(model.scanSentence(spentLapse, at => at)), 'a spent scan is never said to be waiting');
+  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: 2 })), 'waiting', 'an attempt left: waiting');
+  assert.equal(model.lapseOf(running({ retryAt: '2026-12-15T09:03:00Z', attempts: null, maxAttempts: null })), 'waiting', 'the time given, attempts not said');
+  assert.equal(model.lapseOf(running()), null, 'no time given: not lapsed, whatever the attempts');
+  assert.equal(model.lapseOf(running({ attempts: 3 })), null, 'the last attempt still answering is scanning');
+  assert.equal(model.lapseOf(scan({ retryAt: '2026-12-15T09:03:00Z' })), null, 'only a running scan waits');
   const failed = over => scan({ state: 'failed', reason: 'attempts_spent', attempts: 3, failedStage: 'analysing', ...over });
   assert.equal(stoppedText(failed()), 'It stopped while analysing the code.');
   assert.equal(stoppedText(scan({ state: 'cancelled', reason: 'cancelled', startedAt: null, attempts: 0, failedStage: 'queued' })), 'It never started running.');
@@ -297,6 +312,50 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   }
   const { stage, progress, ...older } = running();
   assert.deepEqual(readScans({ scans: [older] })[0].stage, null, 'a service that does not say the stage: none, not a guess');
+}
+
+
+/* ---- A scan's stages, as a timeline: what was done, where it is or stopped, what it never reached ---- */
+{
+  const { stageTimeline, stageTitle, timelineWord, earlierAttemptText, limitShort, TIMELINE_STATES } = model;
+  const states = one => stageTimeline(one).map(step => `${step.stage}:${step.state}`).join(' ');
+  const at = (one, stage) => stageTimeline(one).find(step => step.stage === stage).at;
+  const done = scan();
+  assert.equal(states(done), 'queued:done claimed:done listing:done reading:done analysing:done scanning:done publishing:done finished:done');
+  assert.deepEqual([at(done, 'queued'), at(done, 'claimed'), at(done, 'listing'), at(done, 'finished')],
+    [done.requestedAt, done.startedAt, done.listedAt, done.finishedAt], 'each stage keeps the time the store recorded for it');
+  assert.equal(at(done, 'reading'), null, 'and none is made up where none was recorded');
+  const going = scan({ state: 'running', finishedAt: null, stage: 'analysing', stageAt: '2026-12-15T09:00:40.000Z' });
+  assert.equal(states(going), 'queued:done claimed:done listing:done reading:done analysing:current scanning:next publishing:next finished:next');
+  assert.equal(at(going, 'analysing'), '2026-12-15T09:00:40.000Z', 'the stage it is at, from when it got there');
+  /* Waiting to try again: the last attempt stopped at its stage; nothing is in progress, and the sentence says it waits. */
+  const waiting = scan({ state: 'running', finishedAt: null, stage: 'analysing', failedStage: 'analysing', retryAt: '2026-12-15T09:03:00.000Z' });
+  assert.equal(states(waiting), 'queued:done claimed:done listing:done reading:done analysing:stopped scanning:next publishing:next finished:next');
+  assert.equal(model.scanSentence(waiting, at => `[${at}]`), 'Waiting to try again, from [2026-12-15T09:03:00.000Z].', 'with when it may, as the page writes times');
+  assert.equal(model.scanSentence(going, at => at), 'Scanning the repository at this commit.', 'a running scan is not said to be reading when it analyses');
+  assert.equal(model.scanSentence(scan(), at => at), model.stateSentence('succeeded'));
+  assert.equal(states(scan({ state: 'queued', startedAt: null, listedAt: null, finishedAt: null, stage: 'queued' })),
+    'queued:current claimed:next listing:next reading:next analysing:next scanning:next publishing:next finished:next');
+  assert.equal(states(scan({ state: 'running', stage: null, finishedAt: null })).split(' ')[1], 'claimed:current', 'a service that does not say the stage: claimed, from when it started');
+  /* Ended without a result: where it stopped, what it never reached; never "done" past the stop. */
+  const spent = scan({ state: 'failed', reason: 'attempts_spent', failedStage: 'analysing', findingCount: null });
+  assert.equal(states(spent), 'queued:done claimed:done listing:done reading:done analysing:stopped scanning:skipped publishing:skipped finished:stopped');
+  assert.equal(states(scan({ state: 'fenced', startedAt: null, listedAt: null, failedStage: null, findingCount: null })),
+    'queued:stopped claimed:skipped listing:skipped reading:skipped analysing:skipped scanning:skipped publishing:skipped finished:stopped', 'stopped before it started');
+  assert.equal(states(scan({ state: 'cancelled', failedStage: null, findingCount: null })),
+    'queued:done claimed:done listing:unrecorded reading:unrecorded analysing:unrecorded scanning:unrecorded publishing:unrecorded finished:stopped',
+    'where it stopped was not recorded: said so, not guessed');
+  assert.ok(TIMELINE_STATES.every(state => timelineWord(state)) && model.SCAN_STAGES.every(stage => stageTitle(stage)));
+  /* An earlier attempt that stopped, said once a later attempt runs; while it waits to retry, retryText says it. */
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 2, failedStage: 'reading' })),
+    'An earlier attempt stopped while reading files; this is attempt 2 of 3.');
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 2, failedStage: 'reading', retryAt: '2026-12-15T09:03:00.000Z' })), null);
+  assert.equal(earlierAttemptText(scan({ state: 'running', finishedAt: null, attempts: 1, failedStage: 'reading' })), null);
+  assert.equal(earlierAttemptText(spent), null, 'an ended scan says where it stopped instead');
+  assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
+  assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
+  assert.equal(limitShort('dependency_advisories_incomplete'), 'advisory check incomplete');
+  assert.match(model.scanReasonText('authority_changed'), /^Access to the repository changed/);
 }
 
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

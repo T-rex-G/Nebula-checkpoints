@@ -523,7 +523,7 @@ async function main() {
     await shoot(first.page, 'findings-dark');
     await first.page.emulateMedia({ colorScheme: 'light' });
     await first.page.goto('/workspace/reports');
-    await first.page.getByRole('heading', { level: 2, name: 'Findings report' }).waitFor();
+    await first.page.getByRole('heading', { level: 2, name: 'Assessment report' }).waitFor();
     await accessible(first.page, 'Reports');
     await shoot(first.page, 'reports');
     await first.page.goto('/workspace');

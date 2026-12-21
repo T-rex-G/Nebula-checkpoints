@@ -10,6 +10,8 @@
 
 import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
+import { filtersSearch } from '../code-security/findings-address.ts';
+import { NO_FILTERS } from '../code-security/standing-model.ts';
 
 export const ACTIVITY_PATH = '/api/assets/v1/activity';
 
@@ -29,6 +31,8 @@ export interface ActivityEvent {
   readonly eventId: string;
   /* For a scan's own steps: the stage the scan had reached (migration 043). */
   readonly scanStage: string | null;
+  /* For a triage decision recorded since migration 045: the finding it was about. Null on other stages and earlier rows. */
+  readonly findingId: string | null;
 }
 
 export interface Activity {
@@ -51,6 +55,9 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
+/* A finding id as migration 045 checks it: "f-sql-orders" matches; "f sql" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B1%2C128%7D%24&testString=f-sql-orders%0Af%20sql */
+const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME_MAX = 200;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
@@ -73,10 +80,11 @@ function readEvent(value: unknown): ActivityEvent | null {
   const scanId = optional(value.scanId, text => ID.test(text));
   const fullName = optional(value.fullName, text => text.length > 0 && text.length <= NAME_MAX);
   const scanStage = optional(value.scanStage ?? null, text => CODE.test(text));
+  const findingId = optional(value.findingId, text => FINDING_ID.test(text));
   const { eventId } = value;
-  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined) return null;
+  if (assetId === undefined || scanId === undefined || fullName === undefined || scanStage === undefined || findingId === undefined) return null;
   if (typeof eventId !== 'string' || !ID.test(eventId)) return null;
-  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage });
+  return Object.freeze({ at, stage, decision: decision as Decision, reason, actor: actor as Actor, assetId, fullName, scanId, eventId, scanStage, findingId });
 }
 
 /* The plane's answer, or null when any part of it is not what the plane sends. */
@@ -110,6 +118,11 @@ export function activityPath(query: ActivityQuery = {}): string {
 }
 
 /* An older page below what is shown: each event once, by its id, and the older page's word on what remains. */
+/* The list an older page was asked for: the filter's path and which read of it is shown. */
+export interface ShownRead { readonly path: string; readonly generation: number }
+/* An older page continues only the list it was asked under: another filter or a newer read drops it. */
+export const olderStillApplies = (asked: ShownRead, now: ShownRead): boolean => asked.path === now.path && asked.generation === now.generation;
+
 export function withOlder(shown: Activity, older: Activity): Activity {
   const held = new Set(shown.events.map(event => event.eventId));
   const added = older.events.filter(event => !held.has(event.eventId));
@@ -179,10 +192,6 @@ const DECISION_LOOKS: Readonly<Record<Decision, Look>> = Object.freeze({
 });
 export const decisionLook = (decision: Decision): Look => DECISION_LOOKS[decision];
 
-/* Events narrowed to one decision, or all of them. */
-export const onlyDecision = <T extends ActivityEvent>(events: readonly T[], decision: Decision | 'all'): readonly T[] =>
-  decision === 'all' ? events : events.filter(event => event.decision === decision);
-
 /* How many of the events read are each decision, and how many there are in all: never a figure for more than was read. */
 export function decisionCounts(events: readonly ActivityEvent[]): Readonly<Record<Decision | 'all', number>> {
   const count = (decision: Decision): number => events.filter(event => event.decision === decision).length;
@@ -216,4 +225,105 @@ export function arrivalsText(arrived: number, read: number, truncated: boolean):
 export function shownText(shown: number, read: number, truncated: boolean): string {
   if (shown < read) return `${shown} of ${read} shown.`;
   return truncated ? `All ${read} records read are shown.` : 'Every record shown.';
+}
+
+/* ---- Narrowing what was read, by facet, with how many each holds ------------------------------------------ */
+
+/* What the reader narrows the records read to: a stage, a decision, a repository, or none of each. */
+export interface Facets {
+  readonly stage: string | null;
+  readonly decision: Decision | null;
+  readonly assetId: string | null;
+}
+export const NO_FACETS: Facets = Object.freeze({ stage: null, decision: null, assetId: null });
+const FACET_KEYS = Object.freeze(['stage', 'decision', 'assetId'] as const);
+type FacetKey = (typeof FACET_KEYS)[number];
+
+const holds = (event: ActivityEvent, facets: Facets, except: FacetKey | null): boolean =>
+  FACET_KEYS.every(key => key === except || facets[key] === null || event[key] === facets[key]);
+
+/* The events every facet lets through, in the order read. */
+export const narrowed = <T extends ActivityEvent>(events: readonly T[], facets: Facets): readonly T[] => events.filter(event => holds(event, facets, null));
+
+/*
+ * How many of the events read each value of one facet would show, the other facets kept: what choosing it would leave.
+ * Never a figure for more than was read.
+ */
+export function facetCounts(events: readonly ActivityEvent[], facets: Facets, key: 'stage' | 'assetId'): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  events.forEach(event => {
+    const value = event[key];
+    if (value !== null && holds(event, facets, key)) out.set(value, (out.get(value) ?? 0) + 1);
+  });
+  return out;
+}
+
+/* ---- By day ------------------------------------------------------------------------------------------------- */
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+/* The day an instant falls on where the reader is, as YYYY-MM-DD. */
+export const localDay = (at: string): string => {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+};
+export interface Day<T> { readonly day: string; readonly events: readonly T[] }
+/* The events, newest first, in a run of days; each day once, in the order its first event was read. */
+export function byDay<T extends ActivityEvent>(events: readonly T[], dayOf: (at: string) => string = localDay): readonly Day<T>[] {
+  const days = new Map<string, T[]>();
+  events.forEach(event => {
+    const day = dayOf(event.at);
+    days.set(day, [...(days.get(day) ?? []), event]);
+  });
+  return [...days].map(([day, held]) => ({ day, events: held }));
+}
+/* A day as its heading says it: today, yesterday, or the date in the reader's own words. */
+export function dayHeading(day: string, today: string, yesterday: string): string {
+  if (day === today) return 'Today';
+  if (day === yesterday) return 'Yesterday';
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year ?? 0, (month ?? 1) - 1, date ?? 1).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+/* ---- What a record means, and where to look ------------------------------------------------------------------ */
+
+/* What followed from a record, where its reason alone does not say; a refusal with no words here changed nothing it asked for. */
+const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
+  attempt_started: 'A worker took the scan up.',
+  lease_lapsed: 'An earlier attempt stopped answering before it finished; the scan was taken up again.',
+  attempts_spent: 'No attempt was left, so the scan failed with no result. An earlier result of the repository, if there is one, still stands, marked not current.',
+  tree_listed: 'The repository\'s files at the scanned commit were listed.',
+  published: 'The scan finished and its result was published.',
+  cancel_requested: 'Cancelling was asked for; the scan stops at its next step.',
+  cancelled: 'The scan stopped with no result.',
+  source_unavailable: 'GitHub did not serve the files, so the scan has no result.',
+  provider_unavailable: 'GitHub could not be asked, so no scan was started.',
+  publication_invalid: 'The result contradicted itself and was refused; nothing was published.',
+  engine_error: 'The scan has no result.',
+  budget_exceeded: 'The scan has no result.',
+  time_budget: 'The scan has no result.',
+  not_owner: 'Only the workspace\'s owner may do this; nothing was changed.',
+  unmatched: 'A delivery from GitHub matched no connection here, so it changed nothing.'
+});
+export function meaningOf(event: ActivityEvent): string | null {
+  const said = own(MEANINGS, event.reason);
+  if (said) return said;
+  return event.decision === 'deny' ? 'Refused, so nothing it asked for was done.' : null;
+}
+
+const FINDINGS_PAGE = '/workspace/findings';
+const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
+/*
+ * Where a record leads: its scan, the finding a triage decision named (opened whatever its status while it is listed;
+ * the findings page says so when it is not), its repository's finding decisions when it named none, its repository, or
+ * its connection. Ids go only into the address.
+ */
+export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
+  const asset = event.assetId ? encodeURIComponent(event.assetId) : null;
+  if (event.assetId && event.stage === 'triage' && event.findingId) {
+    return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
+  }
+  if (asset && event.scanId) return { to: `/workspace/security/code?asset=${asset}&scan=${encodeURIComponent(event.scanId)}`, text: 'Open the scan' };
+  if (asset && event.stage === 'triage') return { to: `${FINDINGS_PAGE}?repo=${asset}&status=all`, text: 'Open its findings' };
+  if (asset) return { to: `/workspace/security/code?asset=${asset}`, text: 'Open the repository\'s scans' };
+  return CONNECTION_STAGES.has(event.stage) ? { to: '/workspace/management/integrations', text: 'Open Integrations' } : null;
 }

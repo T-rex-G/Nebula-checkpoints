@@ -10,12 +10,15 @@
  *   - counts are over the assets with a finished scan, and a finding the
  *     latest scan missed over incomplete coverage is not seen, not fixed;
  *   - a decision is checked as the plane checks it before it is sent;
- *   - SARIF, CSV and JSON carry the engine and ruleset, a decision as a
- *     suppression, the trace as a code flow, and neutralise spreadsheet
- *     formulas.
+ *   - the findings-only CSV and JSON carry the engine and ruleset, say they
+ *     are findings only, and neutralise spreadsheet formulas (SARIF and the
+ *     assessment are test/assessment-export.test.js's).
  */
 const assert = require('node:assert/strict');
 const model = require('../apps/web/src/features/code-security/standing-model.ts');
+const scanModel = require('../apps/web/src/features/code-security/scan-model.ts');
+/* Kepler's default days, which the page duplicates because it may not import the server. */
+const kepler = require('../apps/api/src/modules/kepler/domain/code-audit-policy.ts');
 
 const RULESET = 'a'.repeat(64);
 const finding = (overrides = {}) => ({
@@ -133,43 +136,24 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     finding(),
     finding({ findingId: 'fp', title: '=HYPERLINK("x")', disposition: { state: 'false_positive', reason: 'Fixture "only"', expiresAt: null, decidedAt: '2026-12-02T00:00:00Z', lapsed: false } })
   ]));
-  const sarif = model.toSarif(standing.tracked);
-  assert.equal(sarif.version, '2.1.0');
-  const [run] = sarif.runs;
-  assert.deepEqual([run.tool.driver.name, run.tool.driver.version, run.tool.driver.properties.ruleset], ['Uranus', '3.0.0', RULESET]);
-  assert.deepEqual(run.tool.driver.rules[0].properties.tags, ['CWE-78', 'A05:2025']);
-  const [first, second] = run.results;
-  assert.equal(first.level, 'error');
-  assert.equal(first.locations[0].physicalLocation.region.startLine, 5);
-  assert.equal(first.codeFlows[0].threadFlows[0].locations.length, 2, 'the trace is a code flow');
-  assert.equal(first.suppressions, undefined, 'an open finding is not suppressed');
-  assert.equal(second.suppressions[0].justification, 'False positive: Fixture "only"');
-  const csv = model.toCsv(standing.tracked);
+  const csv = model.toCsv(standing.tracked, 'shown');
   const lines = csv.trim().split('\r\n');
   assert.equal(lines.length, 3);
   assert(lines[0].startsWith('"severity","status","title"'));
   assert(lines[2].includes('"\'=HYPERLINK(""x"")"'), `a formula is neutralised and quotes doubled: ${lines[2]}`);
   assert(lines[1].includes('"Uranus 3.0.0"'));
+  assert(lines[0].endsWith('"scope"') && lines.slice(1).every(line => line.endsWith('"findings only: those shown under the page\'s filters"')), 'each row says what the file holds');
+  assert(model.toCsv(standing.tracked, 'all').trim().split('\r\n')[1].endsWith('"findings only: every finding the service returned"'));
   const json = model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z'));
   assert.equal(json.schema, 'nebulavisory.findings/1');
   assert.equal(json.summary.open, 1);
   assert(!JSON.stringify(json).includes('exec('), 'no source text');
   assert.deepEqual(json.truncated, { findings: false, notSeenInLatestScan: false });
-  assert.ok('notSeenInLatestScan' in json && /every finding/.test(json.scope));
+  assert.ok('notSeenInLatestScan' in json && /^findings only: every finding/.test(json.scope));
   const shownOnly = model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z'), [standing.tracked[0]]);
   assert.equal(shownOnly.findings.length, 1);
   assert.equal(shownOnly.summary.open + shownOnly.summary.falsePositive, 1, 'the summary covers the findings shown alone');
   assert.ok(!('notSeenInLatestScan' in shownOnly) && /shown/.test(shownOnly.scope), 'a filtered export says so and leaves out what it cannot filter');
-
-  /* SARIF: a path is a URI reference; each repository and commit is its own run, with its own base and revision. */
-  const odd = model.readStanding(answer([finding({ path: 'src/a b#c%.js' })]));
-  const [oddRun] = model.toSarif(odd.tracked).runs;
-  assert.equal(oddRun.results[0].locations[0].physicalLocation.artifactLocation.uri, 'src/a%20b%23c%25.js');
-  assert.equal(oddRun.results[0].locations[0].physicalLocation.artifactLocation.uriBaseId, 'REPOROOT');
-  assert.match(oddRun.originalUriBaseIds.REPOROOT.uri, /^https:\/\/github\.com\/.+\/$/);
-  assert.equal(oddRun.versionControlProvenance[0].revisionId, odd.tracked[0].commit);
-  const twoRepos = model.readStanding(answer([finding(), finding({ assetId: 'asset-2', fullName: 'acme/other', findingId: 'f2' })]));
-  assert.equal(model.toSarif(twoRepos.tracked).runs.length, 2, 'two repositories are two runs');
 
   /* Truncation: the service says when it stopped at its cap, and an answer without the flags is not read. */
   assert.equal(model.readStanding(answer([finding()], [], 1, true)).trackedTruncated, true);
@@ -188,9 +172,9 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const record = (over = {}) => ({
     scanId: 'scan-1', state: 'succeeded', reason: 'published', commit: 'c'.repeat(40), engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
     rulesetDigest: RULESET, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
-    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, ...over
+    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, ...over
   });
-  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, ...over });
+  const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
   const asset = (name, over = {}) => ({
     assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, latestScan: null, latestSucceeded: null, ...over
@@ -212,6 +196,12 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const statusOf = name => model.assetStanding(standing.assets.find(one => one.fullName === `acme/${name}`), NOW);
   assert.deepEqual(['never', 'running', 'failed', 'cancelled', 'fenced', 'partial', 'clean', 'found', 'gone'].map(name => statusOf(name).status),
     ['not_scanned', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings', 'zero_findings']);
+  const queued = model.assetStanding(asset('queued', { ...done(0), latestScan: record({ state: 'queued', reason: 'queued', startedAt: null, finishedAt: null, findingCount: null }) }), NOW);
+  assert.equal(queued.status, 'queued');
+  assert.equal(model.assetCoverageWord(queued.status), 'Queued', 'a queued scan is said queued, not scanning');
+  assert.equal(model.assetStatusLabel(queued.status), 'Scan queued');
+  assert.deepEqual(queued.staleReasons, ['scan_queued']);
+  assert.match(model.staleLine(queued.staleReasons, 'Counted from an earlier scan'), /^Counted from an earlier scan: a newer scan is queued$/);
   assert.equal(statusOf('partial').status, 'partial', 'no findings over incomplete coverage is partial, not clean');
   assert.equal(model.assetStanding(asset('lied', done(0, { complete: true, read: 19 })), NOW).status, 'partial', 'complete is held to its own numbers');
   assert.equal(model.assetStanding(asset('partly-found', done(3, { complete: false, read: 10 })), NOW).status, 'partial', 'findings over partial coverage: still partial');
@@ -227,11 +217,17 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
     counted: 8, withResult: 3, complete: 2, notCounted: 1, truncated: false,
-    byStatus: { not_scanned: 1, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 }
+    byStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 1, findings: 1 },
+    shortByStatus: { not_scanned: 1, queued: 0, in_progress: 1, failed: 1, cancelled: 1, fenced: 1, partial: 1, zero_findings: 0, findings: 0 }
   });
   assert.match(model.nothingOpenText(assessment), /^No open findings in what was read, but 6 of 8 repositories have no scan that read it in full, so this is not a clean result\.$/);
   assert.ok(!/Nothing is open/.test(model.nothingOpenText(assessment)), 'incomplete coverage is never called clean');
   assert.match(model.coverageCaveat(assessment), /6 of 8 repositories have no scan that read it in full \(1 not scanned, 1 scan in progress, 1 last scan failed, 1 last scan cancelled, 1 last scan stopped, 1 partly read\)/);
+
+  /* A last scan that failed after one read in full: read in full by its result, so the caveat neither counts nor names it. */
+  const retried = model.assess(model.readStanding(answer([], [], 2, false, [olderResult, asset('partly', done(0, { complete: false, read: 10 }))])), NOW);
+  assert.deepEqual([retried.complete, retried.byStatus.failed, retried.shortByStatus.failed], [1, 1, 0]);
+  assert.equal(model.coverageCaveat(retried), '1 of 2 repositories has no scan that read it in full (1 partly read): findings there may be missing.');
 
   /* The owner's website case: one repository, a result that skipped one oversize file. Not clean. */
   const website = model.assess(model.readStanding(answer([], [], 1, false, [asset('website', done(0, { complete: false, read: 19, oversize: 1 }))])), NOW);
@@ -255,6 +251,11 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.deepEqual(current.tracked.map(one => one.assetId), [finding().assetId]);
   assert.equal(current.assetsScanned, 1);
   assert.equal(model.currentStanding(model.readStanding(answer([finding()]))).tracked.length, 1, 'nothing to leave out, nothing left out');
+  /* The reader the Overview, Findings and Neural share counts the same way, so no page counts a deselected repository. */
+  const shared = model.readCurrentStanding(answer([finding(), finding({ assetId: 'asset-gone', fullName: 'acme/gone', findingId: 'f2' })], [], 2, false,
+    [asset('one', { ...done(1), assetId: 'asset-1', fullName: 'acme/api' }), asset('gone', { ...done(1), selected: false })]));
+  assert.deepEqual([shared.tracked.map(one => one.assetId), shared.assetsScanned], [[finding().assetId], 1]);
+  assert.equal(model.readCurrentStanding({ tracked: 'no' }), null, 'an unreadable answer stays unread');
 
   /* Read only as the service writes it. */
   for (const bad of [
@@ -262,8 +263,89 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'maybe' }) })]),
     answer([], [], 1, false, [asset('x', { latestScan: record(), latestSucceeded: record() })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ failedStage: 'thinking' }) })]),
-    answer([], [], 1, false, [asset('x', done(0, { eligible: -1 }))])
+    answer([], [], 1, false, [asset('x', done(0, { eligible: -1 }))]),
+    /* When a lapsed scan may be tried again: the plane's UTC instant or null, and always said. */
+    answer([], [], 1, false, [asset('x', { latestScan: { ...record(), retryAt: undefined } })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: 'soon' }) })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20 10:05' }) })]),
+    /* A repository's days: three whole numbers from 1 to 365, or null, and always said. */
+    answer([], [], 1, false, [asset('x', done(0, { sla: undefined }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 0, serious: 30, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 366, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7.5, serious: 30, warning: 90 } }))]),
+    answer([], [], 1, false, [asset('x', done(0, { sla: [7, 30, 90] }))])
   ]) assert.equal(model.readStanding(bad), null, `${JSON.stringify(bad).slice(0, 120)} is refused`);
+  const lapsed = model.readStanding(answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20T10:05:30Z' }) })]));
+  assert.equal(lapsed.assets[0].latestScan.retryAt, '2026-12-20T10:05:30Z', 'when a lapsed scan may be tried again is kept');
+  assert.equal(scanModel.scanSentence(lapsed.assets[0].latestScan, at => at), 'Waiting to try again, from 2026-12-20T10:05:30Z.');
+  /* The findings answer gives no time once the attempts are spent: the scan is not said to wait. */
+  assert.equal(scanModel.lapseOf(record({ state: 'running', attempts: 3, retryAt: null })), null);
+
+  /* ---- Days to act: from first seen, on the repository's own days or Kepler's defaults, never a day not known ---- */
+  assert.deepEqual(model.DEFAULT_SLA, kepler.DEFAULT_SLA, "the page's default days are Kepler's");
+  const own = { critical: 2, serious: 10, warning: 40 };
+  const seen = '2026-12-10T00:00:00Z';
+  const slaStanding = model.readStanding(answer([
+    finding({ findingId: 'f-own', assetId: 'asset-own', severity: 'critical', firstSeen: seen }),
+    finding({ findingId: 'f-own-late', assetId: 'asset-own', severity: 'warning', firstSeen: seen }),
+    finding({ findingId: 'f-default', assetId: 'asset-default', severity: 'serious', firstSeen: seen }),
+    finding({ findingId: 'f-unknown', assetId: 'asset-elsewhere', severity: 'critical', firstSeen: seen }),
+    finding({ findingId: 'f-accepted', assetId: 'asset-own', severity: 'critical', firstSeen: seen,
+      disposition: { state: 'accepted_risk', reason: 'Tracked elsewhere.', expiresAt: null, decidedAt: seen, lapsed: false } })
+  ], [], 2, false, [asset('own', done(5, { sla: own })), asset('default', done(1))]));
+  assert.ok(slaStanding, 'an answer with a repository\'s days and one with none is read');
+  const at = id => slaStanding.tracked.find(one => one.findingId === id);
+  assert.deepEqual(model.clockOf(slaStanding, 'asset-own'), { sla: own, source: 'repository' });
+  assert.deepEqual(model.clockOf(slaStanding, 'asset-default'), { sla: model.DEFAULT_SLA, source: 'default' }, 'no days set: the defaults');
+  assert.equal(model.clockOf(slaStanding, 'asset-elsewhere'), null, 'no result of the repository here: its days are not known');
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, days: 2, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, days: 40, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, at('f-default'), NOW), { dueAt: '2027-01-09T00:00:00.000Z', overdue: false, days: 30, source: 'default' });
+  assert.equal(model.dueOf(slaStanding, at('f-unknown'), NOW), null, 'a day not known is not made up');
+  assert.equal(model.dueOf(slaStanding, at('f-accepted'), NOW), null, 'only an open finding is due');
+  assert.equal(model.dueOf(slaStanding, at('f-default'), new Date('2027-01-09T00:00:00Z')).overdue, false, 'due on the day is not yet overdue');
+  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 1, unknown: 1, sources: ['repository', 'default'] }, 'a day not known is not counted on time');
+  assert.equal(model.clocksText(['repository', 'default']), "on each repository's audit policy file, or the default days where it has none");
+  assert.equal(model.clocksText(['default']), 'on the default days (critical 7, serious 30, warning 90)');
+  assert.equal(model.clocksText(['repository']), "on the repositories' audit policy files");
+  assert.equal(model.clockText(model.clockOf(slaStanding, 'asset-own')), "the repository's audit policy file: critical 2, serious 10, warning 40 days");
+  assert.equal(model.clockText(model.clockOf(slaStanding, 'asset-default')), 'the default days: critical 7, serious 30, warning 90');
+}
+
+
+/* ---- Confidence apart from severity, and the engine's guard wording made honest ---- */
+{
+  const lead = finding({ findingId: 'lead', verdict: 'needs-validation' });
+  const proved = finding({ findingId: 'proved', verdict: 'confirmed' });
+  const only = verdict => model.filterFindings([lead, proved], { ...model.NO_FILTERS, verdict }).map(one => one.findingId);
+  assert.deepEqual([only('all'), only('confirmed'), only('needs-validation')], [['lead', 'proved'], ['proved'], ['lead']]);
+  assert.deepEqual(model.VERDICTS, ['confirmed', 'needs-validation']);
+  const guard = 'A test on the value runs first (src/files/download.ts:21); whether it rejects every unsafe value decides this.';
+  assert.match(model.blockerText(guard), /^A check on line 21 \(src\/files\/download\.ts\) may guard this — validate it\./);
+  assert.doesNotMatch(model.blockerText(guard), /runs first/);
+  const other = 'The receiver could not be identified as an object that interprets HTML.';
+  assert.equal(model.blockerText(other), other, 'any other reason is the engine\'s own words');
+  assert.equal(model.blockerText('A test on the value runs first (x); whether it rejects every unsafe value decides this.'), 'A test on the value runs first (x); whether it rejects every unsafe value decides this.', 'no line, no rewording');
+  /* An asset's state for a coverage list: a full read is said as such, never good for less. */
+  for (const status of model.ASSET_STATUSES) assert.ok(model.assetCoverageWord(status) && model.assetStatusLook(status).tone);
+  assert.ok(model.ASSET_STATUSES.filter(status => model.assetStatusLook(status).tone === 'good').every(status => status === 'findings' || status === 'zero_findings'));
+  /* 'From an earlier scan' only when a later scan has not given a result; a result that is only old is the latest, not current. */
+  assert.match(model.staleLine(['aged'], 'Counted from an earlier scan'), /^Not current: its result is more than \d+ days old$/);
+  assert.match(model.staleLine(['not_selected', 'aged'], 'Counted from an earlier scan'), /^Not current: /);
+  assert.match(model.staleLine(['scan_in_progress', 'aged'], 'Counted from an earlier scan'), /^Counted from an earlier scan: a newer scan/);
+  assert.match(model.staleLine(['newer_scan_unsuccessful'], 'Result from an earlier scan'), /^Result from an earlier scan: /);
+}
+
+/* ---- A finding the address names that is not listed: said, with only a reason the plane gave ---- */
+{
+  const ASSET = '11111111-1111-4111-8111-111111111111';
+  const gone = { findingId: 'f-gone', assetId: ASSET };
+  assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: true }, `${ASSET}/f-gone`),
+    'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.');
+  assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: false }, `${ASSET}/f-other`),
+    'The finding this address names is not among the findings listed here, so nothing is opened.', 'no reason the plane did not give');
+  assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');
 }
 
 console.log('standing model tests passed');

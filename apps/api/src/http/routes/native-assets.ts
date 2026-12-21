@@ -161,6 +161,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
   app.get('/api/code-security/v1/assets/:assetId/dependencies/sbom', relay);
   app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);
   app.delete('/api/code-security/v1/assets/:assetId/dependencies/consent', relay);
+  app.get('/api/code-security/v1/assets/:assetId/changes', relay);
 }
 
 /*

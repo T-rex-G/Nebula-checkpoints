@@ -99,6 +99,7 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
   ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
   ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
+  ['GET', `/api/code-security/v1/assets/${ID}/changes`],
   /* Spelt otherwise, it still goes on as received: the plane, not the bridge, decides what a path names. */
   ['GET', '/API/assets/v1/OVERVIEW?x=%2F']
 ];

@@ -94,6 +94,7 @@ const INTENDED_CHANGES = Object.freeze({
       'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions',
       'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
       'POST /api/code-security/v1/assets/:assetId/dependencies/consent', 'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent',
+      'GET /api/code-security/v1/assets/:assetId/changes',
       'POST /integrations/github/webhook'
     ].map(route => [route, Object.freeze({
       guards: Object.freeze([]), publicByPosition: route.endsWith('/webhook'), heldBy: 'test/native-assets-bridge.test.js',

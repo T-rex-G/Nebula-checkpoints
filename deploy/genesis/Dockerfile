@@ -17,6 +17,19 @@
 # once the GitHub App is set up, NV_NATIVE_ASSETS_DATABASE_URL for its
 # writer), the Clerk settings, and the GitHub App's settings with its secrets
 # as files (NV_GITHUB_*_FILE) mounted from the platform's secret files.
+#
+# The host runs as root, to supervise only: it runs the plane, the server and
+# the worker as three system users of their own (nv-plane 10001, nv-server
+# 10002, nv-worker 10003, the USERS of scripts/genesis-host.js), so none may
+# read another's environment, signal it or open its secrets, and it gives each
+# its own copy of its secret files. The code and the plane's binary are root's,
+# so no process may change them. Run the container with no more than the host
+# needs to do that:
+#   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+#   --cap-add KILL --security-opt no-new-privileges
+# Without these capabilities the host cannot change users, and a production
+# host with connected assets refuses to start. The three still share one
+# kernel and one network; the worker's egress is not confined here.
 
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS native
 WORKDIR /build
@@ -39,9 +52,14 @@ ENV NODE_ENV=production
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+RUN groupadd --system --gid 10001 nv-plane \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin nv-plane \
+ && groupadd --system --gid 10002 nv-server \
+ && useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin nv-server \
+ && groupadd --system --gid 10003 nv-worker \
+ && useradd --system --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin nv-worker
 WORKDIR /app
-COPY --from=web --chown=node:node /app /app
-COPY --from=native --chown=node:node /build/target/release/nv-control-plane /app/bin/nv-control-plane
-USER node
+COPY --from=web /app /app
+COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane
 EXPOSE 10000
 CMD ["node", "scripts/genesis-host.js"]

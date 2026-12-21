@@ -254,6 +254,27 @@ order, each waiting for the one before to listen. If any one exits, the
 host stops the others and exits non-zero. SIGTERM stops them in reverse
 order.
 
+A host that runs as root, as the image's does, runs the three as three
+system users (`nv-plane` 10001, `nv-server` 10002, `nv-worker` 10003). None
+may then read another's environment (`/proc/<pid>/environ`), signal it or
+open its secrets. Each secret is a copy of its own, mode 0400 and owned by
+the process that reads it, in root's directories, which the others may not
+list: the GitHub App's files for the plane alone, its paths rewritten, and
+the worker's secret once for the plane and once for the worker. The host
+removes the copies when it exits. A host that is not root cannot change
+users: it logs `host-isolation` with `users: false`, and in production it
+refuses connected assets rather than run the worker, which reads untrusted
+code, as the plane's and the server's user. `test/genesis-host.test.js`
+checks this on real users when it runs as root, and says it skipped that
+case when it does not (CI's runner is not root).
+
+The limits of that. The three still share one kernel and one network
+namespace: the worker's own code reaches nothing but its broker, but the
+operating system does not yet confine its egress (phase 2). The originals
+of the secret files stay where the platform mounted them, readable by
+whoever it allowed. The host itself runs as root and holds the whole
+environment.
+
 The plane refuses the asset store's role without the GitHub App. So until
 the deployment names that role (`NV_NATIVE_ASSETS_DATABASE_URL`), the host
 runs accounts only:
@@ -268,7 +289,12 @@ run of `native-slice` exercises it.
 
 `deploy/genesis/Dockerfile` builds one image from the repository's pins:
 the plane in Rust 1.100.1, then the web build and runtime dependencies on
-Node 26.15.0. It runs as `node`. This session has no Docker daemon, so the
+Node 26.15.0. Its host runs as root, to supervise only, and the image
+makes the three users; the code and the plane's binary are root's, so no
+process may change them. Run it with only what the host needs to change
+users and stop them: `--cap-drop ALL`, then `SETUID`, `SETGID`, `CHOWN` and
+`KILL`, and `no-new-privileges`. Nebula's own rule IAC-001 (a container
+that runs as root) flags the image for that. This session has no Docker daemon, so the
 image is first built by Render (§5.5). The runtime stage installs
 `ca-certificates`: the slim Node image purges them after installing Node,
 and the plane verifies its databases and GitHub against the platform's
@@ -916,7 +942,8 @@ session was not given access to them.
   bound, a repository with no dependencies called unchecked), also fixed. The isolation tests found one real defect:
   the asset store rolled back the audit row of every refusal it recorded.
 - **Isolation.** On PostgreSQL 16 and 17 and over HTTP: another tenant, a lapsed session and a replayed delivery change
-  nothing; row security holds on every table that has it; the worker reaches nothing but its broker.
+  nothing; row security holds on every table that has it; the worker's code reaches nothing but its broker (the operating system
+  does not yet confine it, §5.1).
 - **Final review.** An independent review of the whole candidate, in six lenses (security, data, worker, truth,
   accessibility, the record), each finding put to a skeptic, raised 35 findings: 5 were refuted and 30 fixed, each with
   a test that fails without its fix, and a check of those fixes found 4 more, also fixed. Among them: a busy plane failed

@@ -16,6 +16,16 @@
  * those; the worker gets the broker's address and its secret, and nothing
  * more, and a bounded heap. Secrets are passed as files, never as values.
  *
+ * A host that runs as root (deploy/genesis/Dockerfile) runs the three as three
+ * users (USERS), so none may read another's environment (/proc/<pid>/environ),
+ * signal it or open its secret files: each secret is a copy of its own, 0400
+ * and owned by the one process that reads it (custody), removed when the host
+ * exits. A host that is not root cannot, and says so (host-isolation); in
+ * production it refuses connected assets rather than run the worker, which
+ * reads untrusted code, as the plane's and the server's own user. The three
+ * still share one kernel and one network: the worker's egress is not yet
+ * confined by the operating system.
+ *
  * Connected assets need the GitHub App: the plane refuses to start with the
  * asset store's role and no App. Until the deployment names that role
  * (NV_NATIVE_ASSETS_DATABASE_URL), the host runs accounts only: the plane
@@ -44,6 +54,8 @@ const GRACE_MS = 10_000;
 const READY_MS = 60_000;
 const POLL_MS = 200;
 const SECRET_BYTES = 48;
+/* Each process's user and group when the host is root: deploy/genesis/Dockerfile makes them. */
+const USERS = { plane: 10001, server: 10002, worker: 10003 };
 
 /*
  * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, and whether it may
@@ -160,9 +172,24 @@ async function listening(port, child, what) {
   throw new Error(`${what} did not listen within ${READY_MS / 1000} s`);
 }
 
-/* A process's lines on the host's own output, each marked with its name. */
-function start(name, command, args, env) {
-  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+/*
+ * A secret in custody: written to <dir>/<owner>/<name>, mode 0400, and given to its process's user when the host is
+ * root (chown), so no other process's user may open it. The directories stay root's and 0711: a process may reach its
+ * own file by name, none may list what the others hold, and the host may remove them all without reading any.
+ */
+function custody(dir, owner, name, text, chown = null) {
+  const home = path.join(dir, owner);
+  fs.mkdirSync(home, { recursive: true });
+  fs.chmodSync(home, 0o711);
+  const file = path.join(home, name);
+  fs.writeFileSync(file, text, { mode: 0o400, flag: 'wx' });
+  if (chown) chown(file, USERS[owner], USERS[owner]);
+  return file;
+}
+
+/* A process's lines on the host's own output, each marked with its name; run as the user given (uid and gid), if any. */
+function start(name, command, args, env, run = spawn, user = {}) {
+  const child = run(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], ...user });
   for (const stream of [child.stdout, child.stderr]) {
     let rest = '';
     stream.setEncoding('utf8');
@@ -186,7 +213,7 @@ function memoryOf(pid) {
   }
 }
 
-async function main(env = process.env) {
+async function main(env = process.env, { root = process.getuid() === 0, run = spawn, chown = fs.chownSync } = {}) {
   const port = env.PORT;
   /* A TCP port as decimal digits, 1 to 65535: "10000" is one, "0", "65536" and "ten" are not. */
   if (!/^\d{1,5}$/.test(String(port ?? '')) || Number(port) < 1 || Number(port) > 65535) {
@@ -196,15 +223,34 @@ async function main(env = process.env) {
     throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL names the plane\'s authority role');
   }
   const assets = connectsAssets(env);
+  log('host-isolation', { users: root });
+  if (!root && assets && env.NODE_ENV === 'production') {
+    throw new Error('connected assets in production need a root host, to run the worker as a user of its own');
+  }
+  const as = name => (root ? { uid: USERS[name], gid: USERS[name] } : {});
   const planeBinary = env.NV_HOST_PLANE_BINARY || path.join(ROOT, 'bin', 'nv-control-plane');
   const planePort = Number(env.NV_HOST_PLANE_PORT) || await freePort();
   const plane = `http://127.0.0.1:${planePort}`;
-  let workerSecret = env.NV_SCAN_WORKER_SECRET_FILE;
-  if (assets && !workerSecret) {
+  /*
+   * The plane's secret files and the worker's secret, each in custody: the GitHub App's files copied for the plane
+   * alone, its paths rewritten to the copies; the worker's secret, the operator's or one made here, copied once for
+   * the plane and once for the worker. The originals stay where the platform put them.
+   */
+  const github = Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]);
+  const planeFiles = {};
+  let workerSecret = null;
+  if (assets || github.length) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-'));
-    fs.chmodSync(dir, 0o700);
-    workerSecret = path.join(dir, 'worker-secret');
-    fs.writeFileSync(workerSecret, crypto.randomBytes(SECRET_BYTES).toString('hex'), { mode: 0o600 });
+    /* On stop, on a refusal, on any exit. */
+    process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.chmodSync(dir, 0o711);
+    const keep = (owner, name, text) => custody(dir, owner, name, text, root ? chown : null);
+    for (const name of github) planeFiles[name] = keep('plane', name, fs.readFileSync(env[name]));
+    if (assets) {
+      const secret = env.NV_SCAN_WORKER_SECRET_FILE ? fs.readFileSync(env.NV_SCAN_WORKER_SECRET_FILE) : crypto.randomBytes(SECRET_BYTES).toString('hex');
+      planeFiles.NV_SCAN_WORKER_SECRET_FILE = keep('plane', 'worker-secret', secret);
+      workerSecret = keep('worker', 'worker-secret', secret);
+    }
   }
 
   const children = [];
@@ -236,20 +282,18 @@ async function main(env = process.env) {
   process.once('SIGTERM', () => { log('host-stopping', { signal: 'SIGTERM' }); void stop(0); });
   process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
 
-  const planeProcess = start('plane', planeBinary, [], {
-    ...planeEnvironment(env), NV_NATIVE_LISTEN: `127.0.0.1:${planePort}`, ...(assets ? { NV_SCAN_WORKER_SECRET_FILE: workerSecret } : {})
-  });
+  const planeProcess = start('plane', planeBinary, [], { ...planeEnvironment(env), ...planeFiles, NV_NATIVE_LISTEN: `127.0.0.1:${planePort}` }, run, as('plane'));
   watch('plane', planeProcess);
   await listening(planePort, planeProcess, 'the control plane');
 
   /* The server as written, or the compiled one the deployment built (scripts/build-server.js). */
   const serverEntry = env.NV_HOST_SERVER_ENTRY || path.join(ROOT, 'apps', 'api', 'src', 'main.ts');
-  const serverProcess = start('server', process.execPath, [serverEntry], serverEnvironment(env, plane));
+  const serverProcess = start('server', process.execPath, [serverEntry], serverEnvironment(env, plane), run, as('server'));
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
   if (assets) {
-    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()));
+    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()), run, as('worker'));
     watch('worker', workerProcess);
   }
   log('host-ready', { port: Number(port), plane: planePort, assets });
@@ -274,4 +318,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB };
+module.exports = { main, USERS, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB };

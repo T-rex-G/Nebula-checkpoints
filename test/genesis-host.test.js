@@ -6,8 +6,14 @@
  * slice (native/slice/vertical-slice.cjs) runs the whole stack through it.
  */
 const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
-const { main, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
+const { PassThrough } = require('node:stream');
+const { main, USERS, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -122,6 +128,115 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
       /ENOENT/, 'an unwritable temporary directory refuses the host');
   } finally {
     if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
+  }
+
+  /*
+   * Three users and secrets in custody, with the spawn and the chown injected. A root host runs the plane, the server
+   * and the worker each as its own user, and gives each its own copy of its secrets: the GitHub App's files to the plane
+   * alone, its paths rewritten; the worker's secret once for the plane and once for the worker. A host that is not root
+   * runs them as itself, and in production refuses connected assets rather than run the worker as the others' user.
+   */
+  {
+    const servers = [];
+    const fake = calls => (command, args, options) => {
+      calls.push(options);
+      const port = options.env.NV_NATIVE_LISTEN ? options.env.NV_NATIVE_LISTEN.split(':')[1] : options.env.PORT;
+      if (port) servers.push(net.createServer(socket => socket.end()).listen(Number(port), '127.0.0.1'));
+      return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill() {} });
+    };
+    const free = () => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+    const originals = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-test-'));
+    const key = path.join(originals, 'key.pem');
+    fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
+    const env = async () => ({ PORT: String(await free()), NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1',
+      NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production', DATABASE_URL: 'postgresql://r' });
+    try {
+      const calls = [];
+      const owned = [];
+      await main(await env(), { root: true, run: fake(calls), chown: (file, uid, gid) => owned.push([file, uid, gid]) });
+      assert.deepEqual(calls.map(({ uid, gid }) => [uid, gid]), [[10001, 10001], [10002, 10002], [10003, 10003]], 'plane, server and worker, each its own user');
+      assert.deepEqual(USERS, { plane: 10001, server: 10002, worker: 10003 });
+      const [plane, server, worker] = calls.map(options => options.env);
+      const copy = plane.NV_GITHUB_PRIVATE_KEY_FILE;
+      assert.notEqual(copy, key, 'the plane reads a copy of the GitHub App\'s key, not the original');
+      assert.equal(fs.readFileSync(copy, 'utf8'), 'PRIVATE KEY');
+      const dir = path.dirname(path.dirname(copy));
+      assert.equal(path.dirname(copy), path.join(dir, 'plane'));
+      assert.equal(path.dirname(plane.NV_SCAN_WORKER_SECRET_FILE), path.join(dir, 'plane'));
+      assert.equal(path.dirname(worker.NV_SCAN_WORKER_SECRET_FILE), path.join(dir, 'worker'), 'the worker\'s copy of its secret is not the plane\'s');
+      assert.equal(fs.readFileSync(worker.NV_SCAN_WORKER_SECRET_FILE, 'utf8'), fs.readFileSync(plane.NV_SCAN_WORKER_SECRET_FILE, 'utf8'));
+      assert.match(fs.readFileSync(worker.NV_SCAN_WORKER_SECRET_FILE, 'utf8'), /^[0-9a-f]{96}$/);
+      for (const file of [copy, plane.NV_SCAN_WORKER_SECRET_FILE, worker.NV_SCAN_WORKER_SECRET_FILE]) assert.equal(fs.statSync(file).mode & 0o777, 0o400, file);
+      for (const at of [dir, path.join(dir, 'plane'), path.join(dir, 'worker')]) assert.equal(fs.statSync(at).mode & 0o777, 0o711, `${at}: passable, not listable`);
+      assert.deepEqual(owned, [[copy, 10001, 10001], [plane.NV_SCAN_WORKER_SECRET_FILE, 10001, 10001], [worker.NV_SCAN_WORKER_SECRET_FILE, 10003, 10003]], 'each copy is its reader\'s');
+      assert(!Object.keys(server).some(name => name.endsWith('_FILE')), 'the server is given no secret file');
+      assert(!Object.keys(worker).some(name => name.startsWith('NV_GITHUB_')), 'nor is the worker the GitHub App\'s');
+
+      /* Not root: the processes run as the host, no copy changes hands; in production, connected assets are refused. */
+      const mine = [];
+      await assert.rejects(main(await env(), { root: false, run: fake(mine), chown: () => assert.fail('no chown') }), /root host/);
+      assert.equal(mine.length, 0, 'refused before anything starts');
+      await main({ ...(await env()), NODE_ENV: 'test' }, { root: false, run: fake(mine), chown: () => assert.fail('no chown') });
+      assert.deepEqual(mine.map(options => [options.uid, options.gid]), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+    } finally {
+      for (const server of servers) server.close();
+      fs.rmSync(originals, { recursive: true, force: true });
+    }
+  }
+
+  /*
+   * The same on real files and real users, where the tests run as root (CI's runner is not: there this case is
+   * skipped, and says so). The host runs as root; its plane is a stub that prints what it was given and waits. The
+   * plane runs as its own user; the worker's user cannot open the plane's secrets, read its environment or signal it,
+   * and can open its own copy; SIGTERM stops the host, and the copies go with it.
+   */
+  if (process.getuid() !== 0) {
+    console.log('genesis host: the case on real users needs root, and is skipped');
+  } else {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-test-'));
+    let host = null;
+    try {
+      fs.chmodSync(bin, 0o755);
+      const stub = path.join(bin, 'plane');
+      fs.writeFileSync(stub, '#!/bin/sh\necho "pid=$$ uid=$(id -u) key=$NV_GITHUB_PRIVATE_KEY_FILE secret=$NV_SCAN_WORKER_SECRET_FILE"\nexec sleep 60\n', { mode: 0o755 });
+      const key = path.join(bin, 'key.pem');
+      fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
+      host = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'genesis-host.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: {
+        PATH: '/usr/bin:/bin', PORT: '1', NV_HOST_PLANE_BINARY: stub, NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://plane:authority@db/nv',
+        NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://plane:assets@db/nv', NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production' } });
+      const said = await new Promise((resolve, reject) => {
+        let out = '';
+        host.stdout.on('data', chunk => { out += chunk; const line = /\[plane\] (pid=.*)\n/.exec(out); if (line) resolve(line[1]); });
+        host.once('exit', code => reject(new Error(`the host exited (${code}) before the plane spoke: ${out}`)));
+      });
+      const given = Object.fromEntries(said.split(' ').map(pair => pair.split('=')));
+      assert.equal(given.uid, String(USERS.plane), 'the plane runs as its own user');
+      const as = (who, command) => spawnSync('/bin/sh', ['-c', command], { uid: USERS[who], gid: USERS[who], encoding: 'utf8' });
+      const denied = (who, command, what) => {
+        const tried = as(who, command);
+        assert.notEqual(tried.status, 0, `${what}: ${tried.stdout}`);
+        assert.match(tried.stderr, /Permission denied|Operation not permitted/, what);
+      };
+      denied('worker', `cat ${given.key}`, 'the worker cannot open the GitHub App\'s key');
+      denied('worker', `cat ${given.secret}`, 'nor the plane\'s copy of the broker secret');
+      denied('worker', `cat /proc/${given.pid}/environ`, 'nor read the plane\'s environment');
+      denied('worker', `kill -0 ${given.pid}`, 'nor signal it');
+      denied('server', `cat /proc/${given.pid}/environ`, 'nor may the server');
+      const dir = path.dirname(path.dirname(given.key));
+      denied('worker', `ls ${dir} ${dir}/plane`, 'nor list what the others hold');
+      const own = as('worker', `cat ${path.join(dir, 'worker', 'worker-secret')}`);
+      assert.equal(own.status, 0, own.stderr);
+      assert.equal(own.stdout, as('plane', `cat ${given.secret}`).stdout, 'each reads its own copy of the one secret');
+      assert.match(as('plane', `tr '\\0' '\\n' < /proc/${given.pid}/environ`).stdout, /^NV_NATIVE_AUTHORITY_DATABASE_URL=postgresql:\/\/plane:authority@db\/nv$/m, 'the plane itself may');
+      assert.equal(fs.statSync(given.key).uid, USERS.plane);
+      host.kill('SIGTERM');
+      assert.equal(await new Promise(resolve => host.once('exit', resolve)), 0);
+      assert(!fs.existsSync(dir), 'stopped, the host leaves no secret behind');
+    } finally {
+      /* A failed case still stops the host, so that it stops the plane and removes its copies. */
+      if (host && host.exitCode === null) host.kill('SIGTERM');
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   }
   console.log('genesis host tests passed');
 })().catch(error => { console.error(error); process.exit(1); });

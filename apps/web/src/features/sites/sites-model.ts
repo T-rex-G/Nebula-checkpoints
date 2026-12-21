@@ -8,6 +8,7 @@
  * asset overview is (assets-model.ts): an answer this page does not understand is not shown as an empty one. A site's
  * observations and findings are optional in the answer, and absent means none were recorded.
  */
+import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer, Look } from '../assets/assets-model.ts';
 
 export const SITES_PATH = '/api/assets/v1/sites';
@@ -411,4 +412,15 @@ export function refusalText(answer: Answer): string {
   if (Object.hasOwn(REFUSALS, code)) return REFUSALS[code] ?? '';
   const reference = isText(body.correlationId) ? ` Support reference: ${body.correlationId}.` : '';
   return `The request was not completed (status ${answer.status}), so nothing is known to have changed. Try again.${reference}`;
+}
+
+const OK_FROM = 200;
+const OK_BELOW = 300;
+export type SiteRead<T> = { readonly kind: 'ready'; readonly value: T } | { readonly kind: 'failed'; readonly said: string };
+/* A read's answer as a value, or why there is none in this page's words: no answer, a refusal, or an answer that could not be read. */
+export function readAnswer<T>(answer: Answer | null, read: (body: unknown) => T | null, unreadable: string): SiteRead<T> {
+  if (!answer) return { kind: 'failed', said: NO_ANSWER };
+  if (answer.status < OK_FROM || answer.status >= OK_BELOW) return { kind: 'failed', said: refusalText(answer) };
+  const value = read(answer.body);
+  return value === null ? { kind: 'failed', said: unreadable } : { kind: 'ready', value };
 }

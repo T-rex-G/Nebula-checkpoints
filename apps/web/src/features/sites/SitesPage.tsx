@@ -12,13 +12,13 @@ import type { FormEvent, ReactElement, RefObject } from 'react';
 
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
-import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import {
   CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses, checkPolicy,
   classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, kindLabel, latestObservations, methodLabel, methodsFor,
-  readChallenge, readObserved, readSite, readSites, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, stateLabel, stateLook,
+  readAnswer, readChallenge, readObserved, readSite, readSites, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, stateLabel, stateLook,
   stateSentence, termsText
 } from './sites-model.ts';
 import type { Challenge, CheckClass, Method, Observed, PolicyField, PolicyForm, Site, SiteKind } from './sites-model.ts';
@@ -254,7 +254,7 @@ function SiteDetail({ send, assetId, onChanged, onRemoved, onClose }: {
   useEffect(() => {
     let live = true;
     void (async () => {
-      const read = loaded(await send('GET', sitePath(assetId)), readSite, UNREAD_SITE);
+      const read = readAnswer(await send('GET', sitePath(assetId)), readSite, UNREAD_SITE);
       if (live) setStanding(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
     })();
     return () => { live = false; };
@@ -485,7 +485,7 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
   useEffect(() => {
     let live = true;
     void (async () => {
-      const read = loaded(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
+      const read = readAnswer(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
       if (live) setList(read);
     })();
     return () => { live = false; };

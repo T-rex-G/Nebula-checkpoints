@@ -38,7 +38,7 @@ import { boundText, readRelationships, relationshipsPath, unknownText } from './
 import type { Relationships } from './relationships-model.ts';
 import { ASSESSMENT_COLUMNS, assessmentFocus, assessmentKindLabel, buildAssessmentGraph } from './assessment-graph.ts';
 import type { AssessmentGraph, AssessmentNode } from './assessment-graph.ts';
-import { SITES_PAGE, SITES_PATH, readSites } from '../sites/sites-model.ts';
+import { SITES_PAGE, SITES_PATH, readAnswer, readSites } from '../sites/sites-model.ts';
 import type { Site } from '../sites/sites-model.ts';
 
 const UNREAD_OVERVIEW = 'The repositories and connections could not be read, so none of them is shown.';
@@ -601,7 +601,7 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   useEffect(() => {
     let live = true;
     void (async () => {
-      const read = loaded(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
+      const read = readAnswer(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
       if (live) setSites(read);
     })();
     return () => { live = false; };

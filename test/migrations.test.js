@@ -104,10 +104,11 @@ class FakeClient {
    */
   const gateQuery = call => /AS leased/.test(call.sql);
   for (const [writers, refusal] of [
-    [[{ leased: 1, sessions: 0 }], /1 leased scans, 0 plane sessions/],
-    [[{ leased: 0, sessions: 2 }], /0 leased scans, 2 plane sessions/],
-    [[], /undefined leased scans/],
-    [[{ leased: '0', sessions: 0 }], /Native writers are active/]
+    [[{ leased: 1, sessions: 0 }], /1 leased scans, 0 plane sessions\): no plane is connected, so the leases end within a minute/],
+    [[{ leased: 0, sessions: 2 }], /0 leased scans, 2 plane sessions\): stop the native plane/],
+    [[{ leased: 1, sessions: 1 }], /1 leased scans, 1 plane sessions\): stop the native plane/],
+    [[], /undefined leased scans.*stop the native plane/],
+    [[{ leased: '0', sessions: 0 }], /Native writers are active.*stop the native plane/]
   ]) {
     const busy = new FakeClient(new Map(), { writers });
     await assert.rejects(() => runMigrations(busy, { directory: dir, logger: { info() {} } }), refusal);
@@ -117,10 +118,15 @@ class FakeClient {
   const idle = new FakeClient(new Map(), { writers: [{ leased: 0, sessions: 0 }] });
   assert.deepStrictEqual((await runMigrations(idle, { directory: dir, logger: { info() {} } })).applied, ['001_first', '002_second']);
   const overridden = new FakeClient(new Map(), { writers: [{ leased: 1, sessions: 1 }] });
-  const forced = await runMigrations(overridden, { directory: dir, logger: { info() {} }, allowActiveWriters: true });
+  const told = [];
+  const forced = await runMigrations(overridden, { directory: dir, logger: { info: line => told.push(line) }, allowActiveWriters: true });
   assert.deepStrictEqual(forced.applied, ['001_first', '002_second']);
   assert(!overridden.calls.some(gateQuery), 'the override asks nothing');
+  assert.match(told[0], /^Active-writer check overridden/, 'and is said before anything is applied');
   const current = new FakeClient(new Map(migrations.map(m => [m.id, m.checksum])), { writers: [{ leased: 1, sessions: 1 }] });
+  told.length = 0;
+  assert.deepStrictEqual((await runMigrations(current, { directory: dir, logger: { info: line => told.push(line) }, allowActiveWriters: true })).applied, []);
+  assert.deepStrictEqual(told, [], 'with nothing pending there was no check to override');
   assert.deepStrictEqual((await runMigrations(current, { directory: dir, logger: { info() {} } })).applied, []);
   assert(!current.calls.some(gateQuery), 'nothing pending asks nothing');
 

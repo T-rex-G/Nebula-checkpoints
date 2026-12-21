@@ -273,7 +273,9 @@ async function main() {
      * looked at again on the mismatch's cadence, so the owner running the
      * statements again recovers it without a restart. What the role lacks is
      * said and refuses nothing. A role that cannot be read is no ready store.
-     * A mismatch, and apply mode, read nothing of the role.
+     * A mismatch reads nothing of the role. In apply mode the server is the
+     * owner: its role is counted and said, or said to be unread, and refused
+     * nothing; outside production it is not read.
      */
     {
       reset();
@@ -332,12 +334,22 @@ async function main() {
       await behind.settle('verify', { ...matching, ok: false, missing: ['023_exposure_verifications'] });
       assert.strictEqual(await mismatched, false);
       assert.strictEqual(state(behind.lifecycle), 'migration-mismatch');
-      const owner = harness({ privilegeDifferences: async () => { throw new Error('apply mode reads nothing of the role'); } });
-      const applied = owner.lifecycle.ready();
-      await owner.settle('connect');
-      await owner.settle('run', { applied: [], total: 23 });
-      assert.strictEqual(await applied, true);
-      assert(![...behind.calls, ...owner.calls].some(call => call[0] === 'privileges'));
+      assert(!behind.calls.some(call => call[0] === 'privileges'));
+      const applying = async options => {
+        reset();
+        const owner = harness(options);
+        const applied = owner.lifecycle.ready();
+        await owner.settle('connect');
+        await owner.settle('run', { applied: [], total: 23 });
+        assert.strictEqual(await applied, true, 'apply mode is ready whatever its role holds');
+        return said();
+      };
+      const apply = { t: undefined, event: 'database-role-privileges', mode: 'apply', enforced: false };
+      assert.deepStrictEqual(await applying({ privilegeDifferences: async () => ({ excess: ['the role is CREATEROLE', 'TRUNCATE on nv_sessions'], missing: [] }) }),
+        [{ ...apply, ok: false, excessCount: 2, missingCount: 0 }]);
+      assert.deepStrictEqual(await applying({ privilegeDifferences: async () => { throw Object.assign(new Error('permission denied'), { code: '42501' }); } }),
+        [{ ...apply, ok: false, unread: '42501' }]);
+      assert.deepStrictEqual(await applying({ enforceRoleStanding: false, privilegeDifferences: async () => { throw new Error('read outside production'); } }), []);
     }
 
     /* A store lost while it was a mismatch is unavailable, and says waking when it is dialled again. */

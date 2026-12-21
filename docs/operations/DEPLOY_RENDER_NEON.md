@@ -324,9 +324,12 @@ schema, so it does not rest on the grants alone.
    CREATE ROLE <runtime role> LOGIN PASSWORD '<generated, 32 or more random characters>';
    ```
 
-2. `node scripts/db-role-grants.js statements <runtime role> <owner role> <database>`
-   writes out the statements. Read them, and run them as the owner. Run
-   again, they leave the same privileges.
+2. `node scripts/db-role-grants.js sql <runtime role> <owner role> <database> > grants.sql`
+   writes the statements out as a file. Read it, and run it whole as the owner:
+   `psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f grants.sql`.
+   Run again, it leaves the same privileges. Its last statements set the runtime
+   role's own settings: the owner may, having created the role in step 1.
+   (`statements` prints the same as JSON, for a program to read.)
 3. Give the service the runtime role's address as `DATABASE_URL`, and deploy.
 4. `DATABASE_URL=<the service's own> node scripts/db-role-grants.js check`
    exits 0 when the credential may do nothing the runtime role must not and

@@ -247,6 +247,19 @@ function ownershipDependencies(overrides = {}) {
     await assert.rejects(() => withBackupSchema(sourceDatabaseUrl, {}, async () => { throw new Error('dump interrupted'); }, dependencies), /dump interrupted/);
     assert.deepStrictEqual(calls.slice(-2), ['SELECT pg_advisory_unlock($1)', 'end']);
   }
+  /* A first install's database is empty, or holds the record of migrations with nothing in it; relations nobody recorded are refused. */
+  const observing = (state, rows = []) => withBackupSchema(sourceDatabaseUrl, {}, async version => version, { connectDatabaseImpl: async () => ({
+    async query(sql) {
+      if (/AS versioned/.test(sql)) return { rows: [state] };
+      if (/^SELECT migration_id/.test(sql)) { assert.notStrictEqual(state.versioned, false, 'a record that is not there is not read'); return { rows }; }
+      return { rows: [] };
+    },
+    async end() {}
+  }) });
+  assert.strictEqual(await observing({ versioned: false, others: 0 }), '000_empty');
+  assert.strictEqual(await observing({ versioned: true, others: 0 }), '000_empty', 'a first migration that failed left the record alone');
+  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '049_scan_claim_order' }]), '049_scan_claim_order');
+  for (const state of [{ versioned: false, others: 3 }, { versioned: true, others: 60 }, {}]) await assert.rejects(observing(state), /versioned database, or an empty one/);
   const observedVerificationOptions = [];
   const fakeClient = {
     async query() {
@@ -258,9 +271,12 @@ function ownershipDependencies(overrides = {}) {
     observedVerificationOptions.push(options);
     return fakeClient;
   };
-  await migrateCommand({ backupManifest: '/tmp/nvx-backups/backup.nvxbackup.json' }, {
+  /* Migrate refuses an active plane unless the operator says otherwise, and then its result says so. */
+  const overrides = [];
+  for (const override of [{}, { NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: '1' }]) await migrateCommand({ backupManifest: '/tmp/nvx-backups/backup.nvxbackup.json' }, {
     DATABASE_URL: sourceDatabaseUrl,
-    NV_BACKUP_KEY_BASE64: 'fixture-key'
+    NV_BACKUP_KEY_BASE64: 'fixture-key',
+    ...override
   }, {
     decodeBackupKeyImpl: () => Buffer.alloc(32),
     readBackupRecordImpl: async () => ({
@@ -270,12 +286,16 @@ function ownershipDependencies(overrides = {}) {
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
     connectDatabaseImpl,
     runMigrationsImpl: async (_client, options) => {
-      assert.strictEqual(options.allowActiveWriters, false, 'migrate refuses an active plane unless the operator says otherwise');
+      overrides.push(options.allowActiveWriters);
       return { applied: [] };
     },
     verifyMigrationsImpl: async () => ({ ok: true, expectedLatest: '015_alpha_privacy' }),
-    printResultImpl() {}
+    printResultImpl(result) { overrides.push(result); }
   });
+  assert.deepStrictEqual(overrides, [
+    false, { command: 'migrate', applied: [], migration: '015_alpha_privacy' },
+    true, { command: 'migrate', applied: [], migration: '015_alpha_privacy', activeWriterCheck: 'overridden' }
+  ]);
   await restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
     manifest: '/tmp/nvx-backups/backup.nvxbackup.json'
@@ -300,7 +320,7 @@ function ownershipDependencies(overrides = {}) {
     verifyMigrationsImpl: async () => ({ ok: true, expectedLatest: '015_alpha_privacy' }),
     printResultImpl() {}
   });
-  assert.strictEqual(observedVerificationOptions.length, 2);
+  assert.strictEqual(observedVerificationOptions.length, 3);
   for (const options of observedVerificationOptions) {
     assert.deepStrictEqual(options, DATABASE_VERIFICATION_OPTIONS,
       'migrate and restore must inject the finite database verification timeouts');

@@ -116,7 +116,9 @@ openssl x509 -req -in pg-server.csr -CA pg-ca.crt -CAkey pg-ca.key -CAcreateseri
 
 Copy `pg_server_key`, `pg-server.crt` and `pg-ca.crt` into `secrets/`. `postgres` is the
 name the app connects to. `localhost` serves the operator's tunnel (§8). Then set owners
-and modes. The containers see each file with its owner and mode on the VPS.
+and modes, now and after any secret written later. The containers see each file with its
+owner and mode on the VPS, and the app refuses to start while anybody but root may open a
+file under `secrets/env/`.
 
 ```bash
 chown -R root:root secrets && chmod -R go-rwx secrets
@@ -291,15 +293,18 @@ the service runs as").
    host too.
 4. **Migrate with the gate.**
    `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"` refuses
-   without a fresh backup that decrypts. It applies the migrations and verifies them, and
-   prints what it applied and the latest migration.
-5. **Re-run the grants**, as the owner. The schema's default privileges give the runtime
-   role rows on every new table until this runs.
-   `node scripts/db-role-grants.js statements <runtime> <owner> nebulavisory > grants.sql`.
-   Read the file, then run `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f grants.sql`.
-   Then run the reader's and the writer's grants from
+   without a fresh backup that decrypts, and while the plane is at work: a scan's lease
+   outlives a stopped plane by up to a minute, and then it says to run it again. It applies
+   the migrations and verifies them, and prints what it applied and the latest migration.
+5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
+   `node scripts/db-role-grants.js sql <runtime> <owner> nebulavisory > grants.sql`. Read
+   the file: it holds statements and no secret. Its last statements set the runtime role's
+   own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
+   runs it, through the container's own socket, and it applies whole or not at all:
+   `ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 psql -U postgres -d nebulavisory -v ON_ERROR_STOP=1 --single-transaction' < grants.sql`.
+   Then, as the owner through the tunnel, run the reader's and the writer's grants from
    [NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md) item 4, with whatever the new
-   migration's header adds, and `REVOKE TEMPORARY ON DATABASE nebulavisory FROM PUBLIC`.
+   migration's header adds.
 6. **Check the runtime role**, with the service's own credential:
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.
@@ -312,10 +317,14 @@ the service runs as").
 runtime, reader and writer roles, each
 `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`. Set each password
 with `\password <role>` so that it never appears on a command line. Then run
-`CREATE DATABASE nebulavisory OWNER <owner>`. Write the URL files (§1, "Secrets"). Run
-`docker compose up -d app-net`: step 6 runs the app in `app-net`'s network namespace, and
-`--no-deps` does not start it. Then follow steps 2 to 8. The backup in step 3 is of the
-empty database, and the gate asks for it all the same.
+`CREATE DATABASE nebulavisory OWNER <owner>`. Write the URL files (§1, "Secrets"), then run
+the block that sets owners and modes at the end of §1 again, as after any secret written
+later: the app's entrypoint refuses to start while anybody but root may open a file under
+`secrets/env/`. Run `docker compose up -d app-net`: step 6 runs the app in `app-net`'s
+network namespace, and `--no-deps` does not start it. Then follow steps 2 to 8. The backup
+in step 3 is of the empty database, and the gate asks for it all the same: its schema
+version reads `000_empty`. A database that holds tables but no recorded migration is
+refused.
 
 ## 9. Moving from Neon and Render
 

@@ -163,6 +163,24 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
     return enforced && excess.length > 0;
   }
 
+  /*
+   * In apply mode the server runs as the owner, so its role does more than
+   * the runtime role and is refused nothing for it. In production it is
+   * counted and said all the same: the log shows whose credential the
+   * deployment runs on. A role that cannot be read is said to be unread.
+   */
+  async function reportOwnerStanding(client: PoolClient): Promise<void> {
+    if (!deps.privilegeDifferences || deps.enforceRoleStanding === false) return;
+    const said = { t: new Date().toISOString(), event: 'database-role-privileges', mode: 'apply', enforced: false };
+    try {
+      const { excess, missing } = await deps.privilegeDifferences(client);
+      console.log(JSON.stringify({ ...said, ok: excess.length === 0 && missing.length === 0, excessCount: excess.length, missingCount: missing.length }));
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      console.log(JSON.stringify({ ...said, ok: false, unread: SQLSTATE.test(String(code || '')) ? code : 'DB_ROLE_UNREAD' }));
+    }
+  }
+
   /* How the connection reached the store, said once it is ready: never a host, a user or a secret, which the transport does not hold. */
   function reportTransport(client: PoolClient): void {
     if (!deps.transport) return;
@@ -223,6 +241,7 @@ export function createDatabaseLifecycle<P extends LifecyclePool>(deps: DatabaseL
       });
       reportTransport(client);
       await reportSettings(client);
+      await reportOwnerStanding(client);
       return true;
     }, { operation: 'database-initialize', afterwards: migrationMode === 'apply' ? 'close' : 'keep' });
   }

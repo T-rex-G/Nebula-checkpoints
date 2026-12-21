@@ -21,7 +21,7 @@
  * signal it or open the copies of its secret files: each secret is a copy of
  * its own, 0400 and owned by the one process that reads it (custody), removed
  * when the host exits. The originals stay as the platform mounted them: one
- * that others, or a group other than root's, may read is logged
+ * that others, a group other than root's, or one of the three may read is logged
  * (host-secret-exposed), and in production with connected assets the host
  * refuses to start rather than leave it to the worker. A host that is not root cannot change users, and says so
  * (host-isolation); in production it refuses connected assets rather than run
@@ -192,10 +192,13 @@ function custody(dir, owner, name, text, chown = null) {
   return file;
 }
 
-/* Whether a secret's original is open to more than its owner and root: its mode lets others read it, or a group that is not root's. */
+/*
+ * Whether one of the host's processes may open a secret's original: its mode lets others read it, or a group that is
+ * not root's, or it belongs to one of their users. Another owner is not refused: which one a platform gives is its own.
+ */
 function exposed(file) {
-  const { mode, gid } = fs.statSync(file);
-  return Boolean(mode & 0o004) || (Boolean(mode & 0o040) && gid !== 0);
+  const { mode, uid, gid } = fs.statSync(file);
+  return Boolean(mode & 0o004) || (Boolean(mode & 0o040) && gid !== 0) || Object.values(USERS).includes(uid);
 }
 
 /* A process's lines on the host's own output, each marked with its name; run as the user given (uid and gid), if any. */
@@ -246,13 +249,14 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
    * The plane's secret files and the worker's secret, each in custody: the GitHub App's files copied for the plane
    * alone, its paths rewritten to the copies; the worker's secret, the operator's or one made here, copied once for
    * the plane and once for the worker. The originals stay where the platform put them, so a root host checks that
-   * neither others nor a group other than root's may read them: the copies protect nothing if the worker may open one.
+   * neither others, nor a group other than root's, nor one of the three may read them: the copies protect nothing if
+   * the worker may open one.
    */
   const github = Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]);
   const originals = [...github, ...(assets && env.NV_SCAN_WORKER_SECRET_FILE ? ['NV_SCAN_WORKER_SECRET_FILE'] : [])];
   for (const name of root ? originals.filter(name => exposed(env[name])) : []) {
     log('host-secret-exposed', { name });
-    if (assets && env.NODE_ENV === 'production') throw new Error(`${name} may be read by others or by a group other than root's: make it 0400 or 0600`);
+    if (assets && env.NODE_ENV === 'production') throw new Error(`${name} may be read by others, by a group other than root's, or by one of the host's own processes: make it root's, 0400 or 0600`);
   }
   const planeFiles = {};
   let workerSecret = null;

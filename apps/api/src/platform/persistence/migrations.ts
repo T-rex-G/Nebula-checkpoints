@@ -80,8 +80,11 @@ async function refuseActiveWriters(client: Queryable): Promise<void> {
           AND pid <> pg_backend_pid())::int AS sessions`);
   const { leased, sessions } = result.rows?.[0] || {};
   if (leased === 0 && sessions === 0) return;
-  throw new Error(`Native writers are active (${String(leased)} leased scans, ${String(sessions)} plane sessions): ` +
-    'stop the native plane before migrating, or set NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1');
+  /* The plane's leases stand a minute (LEASE_SECONDS, scans.rs), and with no session of the plane nothing renews one. */
+  const remedy = sessions === 0 && Number.isInteger(leased)
+    ? 'no plane is connected, so the leases end within a minute: run this again then'
+    : 'stop the native plane before migrating, or set NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1';
+  throw new Error(`Native writers are active (${String(leased)} leased scans, ${String(sessions)} plane sessions): ${remedy}`);
 }
 
 function migrationsDirectory(options: unknown): string {
@@ -108,8 +111,11 @@ export async function runMigrations(client: Queryable, options: MigrationOptions
     )`);
     const existingResult = await client.query('SELECT migration_id, checksum FROM nv_schema_migrations ORDER BY migration_id');
     const existing = appliedChecksums(existingResult.rows);
-    if (options.allowActiveWriters !== true && migrations.some(migration => !existing.has(migration.id))) {
-      await refuseActiveWriters(client);
+    if (migrations.some(migration => !existing.has(migration.id))) {
+      if (options.allowActiveWriters !== true) await refuseActiveWriters(client);
+      else if (logger && typeof logger.info === 'function') {
+        logger.info('Active-writer check overridden (NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS=1): migrating without asking whether the native plane is at work');
+      }
     }
 
     for (const migration of migrations) {

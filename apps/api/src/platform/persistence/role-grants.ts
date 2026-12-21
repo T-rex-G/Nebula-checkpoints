@@ -21,11 +21,12 @@
  * and any table a later migration adds until the list names it and the
  * statements are run again. A table the service needs and was not given
  * fails where it is used. What the check reads (readRuntimeStanding) is the
- * role's attributes, memberships and ownership, the owners' defaults, and
- * what it may do on the schema's nv_ relations, on a whole table or on a
- * column of it; anything there beyond the list keeps a production server in
- * verify mode from being ready (database-lifecycle.ts). Sequences, and relations of
- * other schemas or not named nv_, are not read.
+ * role's attributes, memberships and ownership, the owners' defaults to it
+ * and to everybody, whether it may switch triggers off, and what it may do on
+ * the schema's nv_ relations, on a whole table or on a column of it; anything
+ * there beyond the list keeps a production server in verify mode from being
+ * ready (database-lifecycle.ts). Sequences, and relations of other schemas or
+ * not named nv_, are not read.
  *
  * Granting is the operator's act, with the owner's credential
  * (scripts/db-role-grants.js writes the statements out and checks a
@@ -41,8 +42,8 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/;
 /* What the runtime role holds on a table the service reads and changes freely. */
 export const RUNTIME_TABLE_PRIVILEGES: readonly string[] = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
 
-/* What no table gives it. */
-export const RUNTIME_REFUSED_PRIVILEGES: readonly string[] = Object.freeze(['TRUNCATE', 'REFERENCES', 'TRIGGER']);
+/* What no table gives it. MAINTAIN is PostgreSQL 17's: a lock, a rewrite and a refresh, none of them the service's. */
+export const RUNTIME_REFUSED_PRIVILEGES: readonly string[] = Object.freeze(['TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']);
 
 /* The tables of apps/api/src the service reads and changes freely. */
 const SERVICE_TABLES = [
@@ -157,8 +158,10 @@ export interface RuntimeStanding {
   readonly ownsDirectory: boolean;
   readonly mayRemoveRetiredRows: boolean;
   readonly functionsReadingTheSessionPath: number;
-  /* Privileges the owners' defaults give it on what is made later, in any schema. */
+  /* Privileges the owners' defaults give it, or everybody, on what is made later, in any schema: to everybody, only on tables, sequences and schemas, where PostgreSQL gives none of its own. */
   readonly defaultPrivileges: number;
+  /* Whether it may set session_replication_role, which stops the schema's rules from firing for its session. */
+  readonly mayDisableTriggers: boolean;
   /* Each relation of the schema named nv_ -- table, view or materialized view -- and what it may do there, on the whole of it or on a column. */
   readonly tables: Readonly<Record<string, readonly string[]>>;
 }
@@ -179,9 +182,12 @@ const STANDING = `
          (SELECT count(*)::int FROM pg_proc p
            WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'nv\\_%' AND p.prokind = 'f'
              AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) AS setting WHERE setting LIKE 'search_path=%')) AS unpinned,
-         (SELECT count(*)::int FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE a.grantee = r.oid) AS defaults,
+         (SELECT count(*)::int FROM pg_default_acl d, aclexplode(d.defaclacl) a
+           WHERE a.grantee = r.oid OR (a.grantee = 0 AND d.defaclobjtype IN ('r', 'S', 'n'))) AS defaults,
+         has_parameter_privilege(current_user, 'session_replication_role', 'SET') AS may_disable_triggers,
          (SELECT coalesce(jsonb_object_agg(c.relname, ARRAY(
-                   SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS privilege
+                   SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']
+                                                || CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ARRAY['MAINTAIN'] ELSE ARRAY[]::text[] END) AS privilege
                     WHERE has_table_privilege(current_user, c.oid, privilege)
                        OR (privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') AND has_any_column_privilege(current_user, c.oid, privilege)))), '{}'::jsonb)
             FROM pg_class c
@@ -210,6 +216,7 @@ export async function readRuntimeStanding(db: Queryable): Promise<RuntimeStandin
     mayRemoveRetiredRows: row.may_remove === true,
     functionsReadingTheSessionPath: Number(row.unpinned),
     defaultPrivileges: Number(row.defaults),
+    mayDisableTriggers: row.may_disable_triggers === true,
     tables: Object.freeze(tables)
   });
 }
@@ -218,6 +225,9 @@ export async function readRuntimeStanding(db: Queryable): Promise<RuntimeStandin
 export function runtimePrivilegesOf(table: string): readonly string[] {
   return (Object.hasOwn(RUNTIME_TABLES, table) && RUNTIME_TABLES[table]) || [];
 }
+
+/* Said of a role that may set session_replication_role, by the reading here and by the attempt scripts/db-role-grants.js makes. */
+export const TRIGGERS_OFF = 'it may switch triggers off for its own session';
 
 /*
  * Where a credential is not the runtime role's: `excess` is what it may do
@@ -237,6 +247,7 @@ export function runtimeDifferences(standing: RuntimeStanding): { readonly excess
   if (standing.ownsDirectory) excess.push('the schema takes it for the owner, so it may make an operator\'s decisions');
   if (standing.mayRemoveRetiredRows) excess.push('it may run the removal of a retired scope\'s rows');
   if (standing.functionsReadingTheSessionPath > 0) excess.push(`${standing.functionsReadingTheSessionPath} functions of the schema read the session's search path`);
+  if (standing.mayDisableTriggers) excess.push(TRIGGERS_OFF);
   if (standing.defaultPrivileges > 0) excess.push(`the owners' defaults give it ${standing.defaultPrivileges} privileges on what is made later`);
   for (const [table, held] of Object.entries(standing.tables)) {
     const allowed = runtimePrivilegesOf(table);

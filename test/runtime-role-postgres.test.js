@@ -37,7 +37,7 @@ const { Client, Pool } = require('pg');
 const { freePort } = require('./helpers/free-port');
 const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { hashJson } = require('../apps/api/src/platform/values/stable-hash.ts');
-const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, RUNTIME_TABLES, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { createIdentityDirectory, legacyNameKeys, providerIdentityKey, providerSubject } = require('../apps/api/src/modules/identity-access/index.ts');
 const grantsTool = require('../scripts/db-role-grants.js');
 const { main: operator } = require('../scripts/identity-directory.js');
@@ -93,7 +93,8 @@ async function main() {
     await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
     const statements = (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements;
     for (const statement of statements) await owner.query(statement);
-    for (const statement of statements) await owner.query(statement);
+    /* Again, whole and in one transaction, as psql --single-transaction runs the file the tool writes. */
+    await owner.query((await grantsTool.main(['sql', RUNTIME, OWNER, DATABASE])).sql);
     runtime = new Pool({ connectionString: urlAs(RUNTIME, runtimePassword), max: 3 });
     runtime.on('error', () => {});
     assert.equal((await runtime.query('SELECT current_user AS role')).rows[0].role, RUNTIME);
@@ -121,6 +122,24 @@ async function main() {
     await owner.query(`REVOKE UPDATE ON nv_sessions FROM ${RUNTIME}`);
     assert.deepEqual(runtimeDifferences(await readRuntimeStanding(runtime)).missing, ['UPDATE on nv_sessions']);
     await owner.query(`GRANT UPDATE ON nv_sessions TO ${RUNTIME}`);
+    /* So is what reaches it another way: the owner's defaults to everybody, the setting that stops triggers, and PostgreSQL 17's MAINTAIN. */
+    const excess = async () => runtimeDifferences(await readRuntimeStanding(runtime)).excess;
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO PUBLIC`);
+    assert.deepEqual(await excess(), ['the owners\' defaults give it 2 privileges on what is made later']);
+    await owner.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER} IN SCHEMA public REVOKE SELECT, INSERT ON TABLES FROM PUBLIC`);
+    await onAdmin(admin => admin.query(`GRANT SET ON PARAMETER session_replication_role TO ${RUNTIME}`));
+    try {
+      assert.deepEqual(await excess(), [TRIGGERS_OFF]);
+      assert.deepEqual((await grantsTool.main(['check'], { DATABASE_URL: urlAs(RUNTIME, runtimePassword) })).excess, [TRIGGERS_OFF]);
+    } finally {
+      await onAdmin(admin => admin.query(`REVOKE SET ON PARAMETER session_replication_role FROM ${RUNTIME}`));
+    }
+    if (Number((await owner.query('SHOW server_version_num')).rows[0].server_version_num) >= 170000) {
+      await owner.query(`GRANT MAINTAIN ON nv_sessions TO ${RUNTIME}`);
+      assert.deepEqual(await excess(), ['MAINTAIN on nv_sessions']);
+      await owner.query(`REVOKE MAINTAIN ON nv_sessions FROM ${RUNTIME}`);
+    }
+    assert.deepEqual(await excess(), []);
 
     /* 3. The key a provider's ids derive, worked out by the database, is the one the service works out. */
     const derived = async account => {

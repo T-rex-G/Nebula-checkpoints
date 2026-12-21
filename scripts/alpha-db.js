@@ -603,14 +603,22 @@ async function connectDatabase(databaseUrl, options = {}, env = process.env) {
 
 // Hold the same lock as the migration runner until the dump is complete. The
 // manifest describes the source DB (including a pre-upgrade 015 backup), not
-// whichever migration happens to be bundled with this CLI.
+// whichever migration happens to be bundled with this CLI. A first install's
+// database holds nothing, or the record of migrations with nothing in it: the
+// gate asks for its backup all the same, and it is named 000_empty. Relations
+// with no migration recorded are somebody's, and are refused.
 async function withBackupSchema(databaseUrl, env, operation, dependencies = {}) {
   const client = await (dependencies.connectDatabaseImpl || connectDatabase)(databaseUrl, DATABASE_VERIFICATION_OPTIONS, env);
   try {
     await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_ID]);
-    const result = await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1');
-    const version = result.rows[0]?.migration_id;
-    if (!/^\d{3}_[a-z0-9_-]+$/.test(String(version || ''))) throw new Error('Backup requires a versioned database');
+    const { versioned, others } = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned,
+      (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','v','m','S','f')
+          AND c.relname <> 'nv_schema_migrations') AS others`)).rows[0] || {};
+    const version = versioned === false ? undefined
+      : (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id;
+    if (version === undefined && others === 0) return await operation('000_empty');
+    if (!/^\d{3}_[a-z0-9_-]+$/.test(String(version || ''))) throw new Error('Backup requires a versioned database, or an empty one');
     return await operation(version);
   } finally {
     await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_ID]).catch(() => {});
@@ -634,11 +642,12 @@ async function migrateCommand(args, env, dependencies = {}) {
     DATABASE_VERIFICATION_OPTIONS,
     env
   );
+  /* Pending migrations are refused while the native plane is at work, unless the operator says so (migrations.ts): then the result says it. */
+  const allowActiveWriters = env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS === '1';
   try {
     const migration = await (dependencies.runMigrationsImpl || runMigrations)(client, {
       directory: path.join(__dirname, '..', 'db', 'migrations'),
-      /* Pending migrations are refused while the native plane is at work, unless the operator says so (migrations.ts). */
-      allowActiveWriters: env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS === '1',
+      allowActiveWriters,
       logger: { info() {} }
     });
     const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, {
@@ -648,7 +657,8 @@ async function migrateCommand(args, env, dependencies = {}) {
     (dependencies.printResultImpl || printResult)({
       command: 'migrate',
       applied: migration.applied,
-      migration: verification.expectedLatest
+      migration: verification.expectedLatest,
+      ...(allowActiveWriters ? { activeWriterCheck: 'overridden' } : {})
     });
   } finally {
     await client.end().catch(() => {});

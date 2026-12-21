@@ -15,6 +15,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { USERS } = require('../scripts/genesis-host.js');
 
@@ -195,6 +196,40 @@ for (const entry of services.app.secrets) {
   assert.match(entry.target, /^\/run\/secrets\/(env\/[A-Z][A-Z0-9_]*|github\/[a-z.-]+)$/, `${entry.source} lands outside env/ and github/`);
 }
 assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh']);
+/*
+ * The entrypoint itself, with its directory, the owner it asks for and the host it starts put in its place: a value is
+ * exported from a file only its owner may open, an empty file is left out, and a file open to anybody else, by its mode
+ * or by its owner, stops the start without its value being written anywhere.
+ */
+{
+  const secrets = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-entrypoint-'));
+  const script = read('app-entrypoint.sh');
+  const enter = owner => {
+    const placed = script.replace('/run/secrets/env/*', `${secrets}/*`).replace('! -user root', `! -user ${owner}`).replace('exec node scripts/genesis-host.js', 'exec env');
+    assert(placed.includes(secrets) && placed.includes(`! -user ${owner} `) && placed.endsWith('exec env\n'), 'the entrypoint is no longer as this test places it');
+    return spawnSync('/bin/sh', ['-c', placed], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  };
+  try {
+    fs.writeFileSync(path.join(secrets, 'NV_FIXTURE'), 'fixture-value', { mode: 0o600 });
+    fs.writeFileSync(path.join(secrets, 'NV_EMPTY'), '', { mode: 0o644 });
+    const started = enter(process.getuid());
+    assert.equal(started.status, 0, started.stderr);
+    assert.match(started.stdout, /^NV_FIXTURE=fixture-value$/m);
+    assert(!started.stdout.includes('NV_EMPTY'));
+    const refusal = result => {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /NV_FIXTURE may be opened by others than root/);
+      assert(!`${result.stdout}${result.stderr}`.includes('fixture-value'));
+    };
+    refusal(enter(process.getuid() + 1));
+    for (const mode of [0o640, 0o604, 0o620]) {
+      fs.chmodSync(path.join(secrets, 'NV_FIXTURE'), mode);
+      refusal(enter(process.getuid()));
+    }
+  } finally {
+    fs.rmSync(secrets, { recursive: true, force: true });
+  }
+}
 
 /* The worker's rules hold the host's uid and port, and end by refusing whatever the one accept did not let through. */
 const rules = read('worker-egress.nft');

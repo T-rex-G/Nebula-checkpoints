@@ -11,6 +11,13 @@
  *     with a password of the operator's own:
  *       CREATE ROLE <runtime role> LOGIN PASSWORD '<generated>';
  *
+ *   node scripts/db-role-grants.js sql <runtime role> <owner role> <database> > grants.sql
+ *     The same statements as a file psql runs, and nothing else on the output:
+ *       psql --single-transaction -v ON_ERROR_STOP=1 -f grants.sql
+ *     The last ones set the runtime role's own settings, which PostgreSQL
+ *     allows a superuser, or a role with CREATEROLE that administers it. Where
+ *     the owner is neither, a superuser runs the file.
+ *
  *   node scripts/db-role-grants.js check
  *     Connects with DATABASE_URL -- the service's own credential -- and reads
  *     what that role holds. Exits 1 where it may do anything the runtime role
@@ -19,7 +26,7 @@
  *     Changes nothing.
  */
 
-const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
 
 async function check(env, connect) {
   const url = String(env.DATABASE_URL || '').trim();
@@ -36,16 +43,18 @@ async function check(env, connect) {
       triggersOff = true;
     } catch { /* refused, as it should be */ }
     await client.query('ROLLBACK');
-    const all = triggersOff ? [...excess, 'it may switch triggers off for its own session'] : [...excess];
+    const all = triggersOff && !excess.includes(TRIGGERS_OFF) ? [...excess, TRIGGERS_OFF] : [...excess];
     return { command: 'check', ok: all.length === 0 && missing.length === 0, role: standing.role, excess: all, missing };
   } finally { await client.end(); }
 }
 
 async function main(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
   const [command, ...rest] = argv;
-  if (command === 'statements' && rest.length === 3) {
+  if ((command === 'statements' || command === 'sql') && rest.length === 3) {
     const [runtime, owner, database] = rest;
-    return { command, ok: true, runtime, owner, database, statements: runtimeGrantStatements({ runtime, owner, database }) };
+    const statements = runtimeGrantStatements({ runtime, owner, database });
+    if (command === 'statements') return { command, ok: true, runtime, owner, database, statements };
+    return { command, ok: true, sql: `-- Run whole: psql --single-transaction -v ON_ERROR_STOP=1 -f <this file>\n${statements.map(statement => `${statement};\n`).join('')}` };
   }
   if (command === 'check' && rest.length === 0) {
     return check(env, dependencies.connect || (async url => {
@@ -55,12 +64,12 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
       return client;
     }));
   }
-  throw new TypeError('Usage: db-role-grants.js statements <runtime role> <owner role> <database> | check');
+  throw new TypeError('Usage: db-role-grants.js statements|sql <runtime role> <owner role> <database> | check');
 }
 
 if (require.main === module) {
   main().then(result => {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    process.stdout.write(result.command === 'sql' ? result.sql : `${JSON.stringify(result, null, 2)}\n`);
     if (!result.ok) process.exitCode = 1;
   }).catch(error => {
     /* The message of a connection failure can carry the address it was given: only its code is written. */

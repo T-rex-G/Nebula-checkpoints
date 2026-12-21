@@ -218,11 +218,22 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
         fs.chmodSync(key, 0o600);
         await assert.rejects(main({ ...(await env()), NV_SCAN_WORKER_SECRET_FILE: secret }, { root: true, run: fake(refused), chown: () => {} }),
           /NV_SCAN_WORKER_SECRET_FILE may be read/, 'the operator\'s worker secret is checked too');
+        /* A file the worker's user owns is the worker's to read, whatever its mode; one another account owns is the platform's affair. */
+        const { statSync } = fs;
+        const ownedBy = uid => { fs.statSync = (file, ...rest) => (file === key ? { mode: 0o100600, uid, gid: 0 } : statSync(file, ...rest)); };
+        try {
+          ownedBy(USERS.worker);
+          await assert.rejects(main(await env(), { root: true, run: fake(refused), chown: () => {} }), /NV_GITHUB_PRIVATE_KEY_FILE may be read by .*one of the host's own processes/);
+          assert.equal(refused.length, 0);
+          ownedBy(1000);
+          await main(await env(), { root: true, run: fake(started), chown: () => {} });
+          assert.equal(started.length, 6);
+        } finally { fs.statSync = statSync; }
       } finally {
         process.stdout.write = write;
       }
       const exposed = heard.filter(line => line.startsWith('{"component":"host"')).map(line => JSON.parse(line)).filter(entry => entry.event === 'host-secret-exposed').map(entry => entry.name);
-      assert.deepEqual(exposed, ['NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_SCAN_WORKER_SECRET_FILE']);
+      assert.deepEqual(exposed, ['NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_SCAN_WORKER_SECRET_FILE', 'NV_GITHUB_PRIVATE_KEY_FILE']);
     } finally {
       for (const server of servers) server.close();
       fs.rmSync(originals, { recursive: true, force: true });

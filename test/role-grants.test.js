@@ -7,13 +7,14 @@
  */
 const assert = require('node:assert/strict');
 const {
-  RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES,
+  RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES, TRIGGERS_OFF,
   runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimePrivilegesOf
 } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { roleSettingStatements } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const tool = require('../scripts/db-role-grants.js');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
@@ -108,9 +109,9 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   assert.equal(asKept.replace(ownersRule, ''), asWritten, 'and the rest is the function as 034 wrote it');
   assert.match(asKept, /^[^\n]*\nLANGUAGE plpgsql AS \$\$\nDECLARE [^\n]*\nBEGIN\n {2}IF NOT nv_role_owns_directory\(\) THEN\n/, 'at its head, before anything is read or removed');
 
-  /* What a table gives: rows on the tables named, less on some, nothing on any other; never the three that reach past rows. */
+  /* What a table gives: rows on the tables named, less on some, nothing on any other; never the four that reach past rows. */
   assert.deepEqual(RUNTIME_TABLE_PRIVILEGES, ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
-  assert.deepEqual(RUNTIME_REFUSED_PRIVILEGES, ['TRUNCATE', 'REFERENCES', 'TRIGGER']);
+  assert.deepEqual(RUNTIME_REFUSED_PRIVILEGES, ['TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']);
   assert.deepEqual(runtimePrivilegesOf('nv_sessions'), RUNTIME_TABLE_PRIVILEGES);
   assert.deepEqual(runtimePrivilegesOf('nv_schema_migrations'), ['SELECT']);
   for (const table of [...NATIVE, 'nv_unknown', 'constructor', '__proto__']) assert.deepEqual(runtimePrivilegesOf(table), [], `${table} gives nothing`);
@@ -120,7 +121,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   /* What is read back, and the account given of it. */
   const row = {
     role: 'nv_runtime', attributes: [], member_of: [], database_create: false, database_temporary: false, schema_create: false, relations_owned: 0, functions_owned: 0,
-    owns_directory: false, may_remove: false, unpinned: 0, defaults: 0,
+    owns_directory: false, may_remove: false, unpinned: 0, defaults: 0, may_disable_triggers: false,
     tables: { ...Object.fromEntries(Object.entries(RUNTIME_TABLES).map(([table, held]) => [table, [...held]])), nv_code_scans: [], nv_future: [] }
   };
   const asked = [];
@@ -129,12 +130,13 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   assert.equal(asked.length, 1);
   assert.match(asked[0].sql, /FROM pg_roles r WHERE r\.rolname = current_user/);
   assert(!/\b(INSERT|UPDATE|DELETE|GRANT|REVOKE|ALTER|CREATE|DROP)\s/.test(asked[0].sql.replace(/'[^']*'/g, '')), 'reading a role\'s standing changes nothing');
+  for (const privilege of [...RUNTIME_TABLE_PRIVILEGES, ...RUNTIME_REFUSED_PRIVILEGES]) assert(asked[0].sql.includes(`'${privilege}'`), `${privilege} is asked about`);
   assert.deepEqual(runtimeDifferences(standing), { excess: [], missing: [] });
   assert.deepEqual(Object.keys(standing.tables), Object.keys(row.tables).sort());
   await assert.rejects(readRuntimeStanding(reading(null)), /could not be read/);
   const differing = await readRuntimeStanding(reading({
     ...row, attributes: ['CREATEROLE', 'BYPASSRLS'], member_of: ['neon_superuser'], database_create: true, database_temporary: true, schema_create: true,
-    relations_owned: 60, functions_owned: 12, owns_directory: true, may_remove: true, unpinned: 2, defaults: 6,
+    relations_owned: 60, functions_owned: 12, owns_directory: true, may_remove: true, unpinned: 2, defaults: 6, may_disable_triggers: true,
     tables: { ...row.tables, nv_sessions: ['SELECT', 'INSERT', 'DELETE', 'TRUNCATE'], nv_schema_migrations: ['SELECT', 'INSERT'], nv_evidence_chain: ['SELECT'],
       nv_code_scans: ['SELECT', 'INSERT'], nv_future: ['SELECT'] }
   }));
@@ -142,7 +144,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
     excess: ['the role is CREATEROLE', 'the role is BYPASSRLS', 'the role is a member of neon_superuser', 'it may create a schema in the database', 'it may create temporary tables',
       'it may define a table or a function in the schema', 'it owns 60 relations of the schema', 'it owns 12 functions of the schema',
       'the schema takes it for the owner, so it may make an operator\'s decisions', 'it may run the removal of a retired scope\'s rows',
-      '2 functions of the schema read the session\'s search path', 'the owners\' defaults give it 6 privileges on what is made later',
+      '2 functions of the schema read the session\'s search path', TRIGGERS_OFF, 'the owners\' defaults give it 6 privileges on what is made later',
       'SELECT on nv_code_scans', 'INSERT on nv_code_scans', 'SELECT on nv_future', 'INSERT on nv_schema_migrations', 'TRUNCATE on nv_sessions'],
     missing: ['INSERT on nv_evidence_chain', 'UPDATE on nv_sessions']
   });
@@ -152,7 +154,15 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   /* The tool: statements with no connection; a check that reads, tries the one thing it can only try, and rolls it back. */
   const written = await tool.main(['statements', 'nv_runtime', 'nv_owner', 'nvdb'], {}, { connect: () => { throw new Error('statements connect to nothing'); } });
   assert.deepEqual([written.ok, written.statements], [true, statements]);
+  /* The same statements as a file psql runs: what `sql` writes is SQL and nothing else, each statement ended, its first line a comment that says how. */
+  const file = await tool.main(['sql', 'nv_runtime', 'nv_owner', 'nvdb'], {}, { connect: () => { throw new Error('sql connects to nothing'); } });
+  const [how, ...lines] = file.sql.trimEnd().split('\n');
+  assert.match(how, /^-- .*psql --single-transaction -v ON_ERROR_STOP=1/);
+  assert.deepEqual(lines, statements.map(statement => `${statement};`));
+  const printed = spawnSync(process.execPath, [path.join(root, 'scripts/db-role-grants.js'), 'sql', 'nv_runtime', 'nv_owner', 'nvdb'], { encoding: 'utf8' });
+  assert.deepEqual([printed.status, printed.stdout], [0, file.sql], 'the output is the file, not an account of it');
   await assert.rejects(tool.main(['statements', 'nv_runtime']), /Usage/);
+  await assert.rejects(tool.main(['sql', 'nv_runtime']), /Usage/);
   await assert.rejects(tool.main(['check'], {}), /DATABASE_URL is required/);
   const session = allowTriggersOff => {
     const sent = [];
@@ -167,8 +177,12 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   assert.deepEqual([refused.sent.slice(1), refused.ended], [['BEGIN', 'SET LOCAL', 'ROLLBACK'], true], 'the attempt is made inside a transaction that is rolled back');
   const allowed = session(true);
   assert.deepEqual(await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => allowed }),
-    { command: 'check', ok: false, role: 'nv_runtime', excess: ['it may switch triggers off for its own session'], missing: [] });
+    { command: 'check', ok: false, role: 'nv_runtime', excess: [TRIGGERS_OFF], missing: [] });
   assert.equal(allowed.sent.at(-1), 'ROLLBACK');
+  const both = session(true);
+  const plain = both.query.bind(both);
+  both.query = async sql => (/FROM pg_roles/.test(sql) ? { rows: [{ ...row, may_disable_triggers: true }] } : plain(sql));
+  assert.deepEqual((await tool.main(['check'], { DATABASE_URL: 'postgresql://fixture' }, { connect: async () => both })).excess, [TRIGGERS_OFF], 'read and tried, it is said once');
   const lacking = { sent: [], async query(sql) {
     if (/^SET LOCAL/.test(sql)) throw Object.assign(new Error('permission denied'), { code: '42501' });
     return { rows: /FROM pg_roles/.test(sql) ? [{ ...row, tables: { ...row.tables, nv_sessions: ['SELECT'] } }] : [] };

@@ -29,8 +29,8 @@ use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::scans::{
-    Admitted, Budget, Counted, Delivered, Ending, Evidence, Finding, Listing, Progress, Reserve,
-    Step, TreeFile, Verdict,
+    Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding, Listing, Progress,
+    Reserve, Step, TreeFile, Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -45,6 +45,15 @@ pub const ENGINE_VERSION: &str = "3.0.0";
 const LEASE_SECONDS: u32 = 60;
 /// The most one file may be.
 const FILE_LIMIT_BYTES: usize = 1024 * 1024;
+/// The most blobs one batched read may name (the worker's
+/// `MAX_TEXTS_PER_QUERY`, scan-worker.ts), the most listed bytes the blobs
+/// it is granted may come to, and how many of them GitHub is asked for at
+/// once. A batch's texts are held here until they are sent.
+const BATCH_BLOBS: usize = 100;
+const BATCH_BYTES: u64 = 4 * 1024 * 1024;
+const BATCH_FETCHES: usize = 8;
+/// A batched read's body: a hundred quoted blob ids, and room around them.
+const BATCH_REQUEST_LIMIT_BYTES: usize = 8192;
 /// The control plane's own body bound (`BODY_LIMIT_BYTES`): the worker sends
 /// at most this many findings, and says in its coverage when it held some back.
 const PUBLISH_LIMIT_BYTES: usize = crate::BODY_LIMIT_BYTES;
@@ -787,6 +796,9 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
                 "budget": claimed.budget,
                 // The budget's time is the scan's, not the attempt's: what is left of it.
                 "remainingSeconds": claimed.remaining_seconds,
+                // Likewise its files and bytes: what every attempt's reads have left.
+                "remainingFiles": claimed.remaining_files,
+                "remainingBytes": claimed.remaining_bytes,
             }))
             .into_response(),
             &correlation,
@@ -1158,6 +1170,238 @@ async fn blob(
     }
 }
 
+/// The blobs one batched read names: a JSON object `{"shas": [...]}` of 1 to
+/// `BATCH_BLOBS` distinct git blob ids, and nothing else.
+fn shas_of(body: &[u8]) -> Option<Vec<String>> {
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
+        return None;
+    };
+    let shas: Vec<String> = fields
+        .get("shas")?
+        .as_array()?
+        .iter()
+        .map(|sha| {
+            sha.as_str()
+                .filter(|sha| is_blob_id(sha))
+                .map(str::to_owned)
+        })
+        .collect::<Option<_>>()?;
+    let distinct = shas
+        .iter()
+        .enumerate()
+        .all(|(at, sha)| shas.get(..at).is_some_and(|before| !before.contains(sha)));
+    (fields.len() == 1 && (1..=BATCH_BLOBS).contains(&shas.len()) && distinct).then_some(shas)
+}
+
+/// A git blob id: 40 lowercase hexadecimal characters.
+fn is_blob_id(sha: &str) -> bool {
+    sha.len() == 40
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether GitHub's refusal of one blob would be its refusal of every other:
+/// the token, the installation or the rate, not that blob.
+const fn refuses_all(error: GithubError) -> bool {
+    matches!(
+        error,
+        GithubError::Configuration
+            | GithubError::Unauthorized
+            | GithubError::Forbidden
+            | GithubError::RateLimited
+    )
+}
+
+/// Many blobs' texts in one request, each as [`blob`] answers one, under the
+/// same checks: the batch is reserved in one step (each blob only of the
+/// recorded tree, within the file bound and the scan's budget, charged by its
+/// listed size; one blob outside the tree or past the budget ends the scan and
+/// nothing of the batch is charged), GitHub is asked for the blobs granted, a
+/// few at a time, with one token for this repository and each answer checked
+/// against its git id, and the answers are recorded and the step judged again
+/// in one step, whose commit releases the texts. Nothing is sent before that
+/// commit, and only what it released.
+///
+/// Each blob is answered in the order asked: its text, or what it is
+/// (binary, too large, or unavailable: GitHub did not give that blob), so the
+/// worker counts it as not analysed. A refusal from GitHub that would refuse
+/// every blob (the token, the installation, the rate) refuses the batch, as
+/// a single read is refused. Nothing of it is stored.
+#[allow(clippy::too_many_lines)] // one batch, each refusal at the step that finds it
+async fn blobs(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path(scan_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
+        Ok(lease) => lease,
+        Err(response) => return response,
+    };
+    let Some(shas) = shas_of(&body) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "SCAN_REQUEST_INVALID",
+            "Name 1 to 100 distinct blob ids as shas.",
+            &correlation,
+        );
+    };
+    let judge = |issuer: Arc<str>| {
+        move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer)
+    };
+    let file_limit = u64::try_from(FILE_LIMIT_BYTES).unwrap_or(u64::MAX);
+    let (step, reserved) = match assets
+        .store
+        .reserve_blobs(
+            &scan_id,
+            &lease,
+            LEASE_SECONDS,
+            &shas,
+            file_limit,
+            BATCH_BYTES,
+            judge(assets.issuer.clone()),
+            &correlation,
+        )
+        .await
+    {
+        Ok(Ok((step, Verdict::Go, Some(Batch::Reserved(reserved))))) => (step, reserved),
+        Ok(Ok((_, Verdict::Go, Some(Batch::TooMuch)))) => {
+            return refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "SCAN_BATCH_TOO_LARGE",
+                "Ask for fewer bytes in one batch.",
+                &correlation,
+            );
+        }
+        Ok(Ok((_, Verdict::Stop(_, reason), _))) => return stopped(reason, &correlation),
+        Ok(Ok((_, Verdict::Go, None)) | Err(_)) => return lapsed(&correlation),
+        Err(_) => return unavailable(&correlation),
+    };
+    let granted: Vec<String> = shas
+        .iter()
+        .zip(&reserved)
+        .filter(|(_, reserve)| **reserve == Reserve::Granted)
+        .map(|(sha, _)| sha.clone())
+        .collect();
+    let mut answers: Vec<Option<Result<Vec<u8>, GithubError>>> = vec![None; granted.len()];
+    if !granted.is_empty() {
+        let Some(found) = step.authority.as_ref() else {
+            return lapsed(&correlation);
+        };
+        let token = assets
+            .repository_token(
+                &step.workspace_id,
+                found.installation_id,
+                found.provider_repository_id,
+                found.current_epoch,
+            )
+            .await;
+        match token {
+            Ok(token) => {
+                let mut asked = granted.iter().enumerate();
+                let mut running = tokio::task::JoinSet::new();
+                loop {
+                    while running.len() < BATCH_FETCHES {
+                        let Some((at, sha)) = asked.next() else { break };
+                        let (github, token, name, sha) = (
+                            assets.github.clone(),
+                            token.clone(),
+                            found.full_name.clone(),
+                            sha.clone(),
+                        );
+                        running.spawn(async move {
+                            (at, github.blob(&token, &name, &sha, FILE_LIMIT_BYTES).await)
+                        });
+                    }
+                    let Some(done) = running.join_next().await else {
+                        break;
+                    };
+                    if let Some((slot, answer)) = done
+                        .ok()
+                        .and_then(|(at, answer)| Some((answers.get_mut(at)?, answer)))
+                    {
+                        *slot = Some(answer);
+                    }
+                }
+            }
+            Err(error) => answers.fill(Some(Err(error))),
+        }
+    }
+    let mut texts = Vec::with_capacity(granted.len());
+    let mut delivered = Vec::with_capacity(granted.len());
+    let mut refusal = None;
+    for (sha, answer) in granted.iter().zip(answers) {
+        let (delivery, text) = match answer.unwrap_or(Err(GithubError::Unavailable)) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => (
+                    Delivered::Text(
+                        u64::try_from(text.len()).unwrap_or(u64::MAX),
+                        lines_of(&text),
+                    ),
+                    Some(text),
+                ),
+                Err(_) => (Delivered::NotText, None),
+            },
+            Err(GithubError::TooLarge) => (Delivered::TooLarge, None),
+            Err(error) => {
+                if refuses_all(error) {
+                    refusal = Some(error);
+                }
+                (Delivered::Unavailable, None)
+            }
+        };
+        delivered.push((sha.clone(), delivery));
+        texts.push(text);
+    }
+    let released = if delivered.is_empty() {
+        Ok(Ok((step, Verdict::Go, Vec::new())))
+    } else {
+        assets
+            .store
+            .release_blobs(
+                &scan_id,
+                &lease,
+                LEASE_SECONDS,
+                &delivered,
+                judge(assets.issuer.clone()),
+                &correlation,
+            )
+            .await
+    };
+    let released = match released {
+        Ok(Ok((_, Verdict::Go, released))) => released,
+        Ok(Ok((_, Verdict::Stop(_, reason), _))) => return stopped(reason, &correlation),
+        Ok(Err(_)) => return lapsed(&correlation),
+        Err(_) => return unavailable(&correlation),
+    };
+    if let Some(error) = refusal {
+        return provider_failure(error, &correlation);
+    }
+    let mut given = delivered.iter().zip(texts).zip(released);
+    let answered: Vec<Value> = shas
+        .iter()
+        .zip(&reserved)
+        .map(|(sha, reserve)| {
+            if *reserve == Reserve::TooLarge {
+                return json!({ "sha": sha, "tooLarge": true });
+            }
+            match given.next() {
+                Some((((_, _), Some(text)), true)) => json!({ "sha": sha, "text": text }),
+                Some((((_, Delivered::NotText), _), _)) => json!({ "sha": sha, "binary": true }),
+                Some((((_, Delivered::TooLarge), _), _)) => json!({ "sha": sha, "tooLarge": true }),
+                // GitHub's failure, bytes that are not the blob, or text of another size than listed.
+                _ => json!({ "sha": sha, "unavailable": true }),
+            }
+        })
+        .collect();
+    finish(
+        Json(json!({ "blobs": answered })).into_response(),
+        &correlation,
+    )
+}
+
 /// A worker's coverage, well formed: its counts whole and bounded, its flags
 /// true or false, its skipped reasons and limits short names. What it claims
 /// is then held to the broker's own records in the store.
@@ -1471,6 +1715,10 @@ pub fn routes(assets: Assets) -> Router {
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/blob/{{sha}}"),
                 get(blob),
+            )
+            .route(
+                &format!("{WORKER_PREFIX}/{{scan_id}}/blobs"),
+                post(blobs).layer(DefaultBodyLimit::max(BATCH_REQUEST_LIMIT_BYTES)),
             )
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/publish"),

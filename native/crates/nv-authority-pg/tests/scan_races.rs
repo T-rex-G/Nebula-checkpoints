@@ -19,8 +19,8 @@ use nv_authority::connection::{
 };
 use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
 use nv_authority_pg::scans::{
-    Admitted, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
-    RETRY_BACKOFF_SECONDS, Step, TreeFile, Verdict,
+    Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
+    RETRY_BACKOFF_SECONDS, Reserve, Step, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, StoreError};
 use sqlx::Connection;
@@ -179,6 +179,38 @@ async fn scan_of(
     installation: u64,
     repository: u64,
 ) -> Result<Ready, Failure> {
+    let budget = Budget {
+        files: 10,
+        bytes: 10_000,
+        seconds: 600,
+        attempts: 3,
+    };
+    let files = vec![TreeFile {
+        path: "a.js".to_owned(),
+        kind: "blob".to_owned(),
+        sha: Some(BLOB.to_owned()),
+        size: Some(6),
+    }];
+    scan_with(
+        store,
+        alice,
+        connection,
+        (installation, repository),
+        budget,
+        files,
+    )
+    .await
+}
+
+/// [`scan_of`] under this budget, with this tree.
+async fn scan_with(
+    store: &AssetStore,
+    alice: Account,
+    connection: String,
+    (installation, repository): (u64, u64),
+    budget: Budget,
+    files: Vec<TreeFile>,
+) -> Result<Ready, Failure> {
     let named = format!("octo-{installation}/repo-{repository}");
     let asset = store
         .overview(&alice.principal, &alice.workspace)
@@ -215,12 +247,7 @@ async fn scan_of(
         commit_sha: COMMIT,
         engine_version: "3.0.0",
         ruleset: "uranus-3.0.0",
-        budget: Budget {
-            files: 10,
-            bytes: 10_000,
-            seconds: 600,
-            attempts: 3,
-        },
+        budget,
     };
     let judge = |now: Option<&Authorised>| now.map(|_| ()).ok_or("authority_changed");
     let scan = store
@@ -245,12 +272,7 @@ async fn scan_of(
         return Err("the claim is the scan just queued".into());
     }
     let listing = Listing {
-        files: vec![TreeFile {
-            path: "a.js".to_owned(),
-            kind: "blob".to_owned(),
-            sha: Some(BLOB.to_owned()),
-            size: Some(6),
-        }],
+        files,
         truncated: false,
     };
     let (_, recorded, _) = store
@@ -1003,16 +1025,7 @@ async fn reservations_at_once_hold_the_budget() -> Outcome {
     ];
     let granted = answers
         .iter()
-        .filter(|answer| {
-            matches!(
-                answer,
-                Ok((
-                    _,
-                    Verdict::Go,
-                    Some(nv_authority_pg::scans::Reserve::Granted)
-                ))
-            )
-        })
+        .filter(|answer| matches!(answer, Ok((_, Verdict::Go, Some(Reserve::Granted)))))
         .count();
     let exceeded = answers
         .iter()
@@ -2370,6 +2383,472 @@ async fn the_assessment_and_the_activity_read_back_every_asset_and_event() -> Ou
             ))
             .collect::<Vec<_>>(),
         [("scan", "allow", "published")]
+    );
+    scratch.drop().await
+}
+
+/// A blob id of the batch tests: its digit, forty times.
+fn blob(digit: u8) -> String {
+    format!("{digit:x}").repeat(40)
+}
+
+/// A tree of blobs, each `f<digit>.js` with its id and listed size.
+fn tree(sizes: &[(u8, u64)]) -> Vec<TreeFile> {
+    sizes
+        .iter()
+        .map(|(digit, size)| TreeFile {
+            path: format!("f{digit}.js"),
+            kind: "blob".to_owned(),
+            sha: Some(blob(*digit)),
+            size: Some(*size),
+        })
+        .collect()
+}
+
+type FileRecord = (String, bool, bool, Option<String>, Option<i32>, Option<i32>);
+
+/// What the broker recorded of a scan: its four counts, and each file's path,
+/// served, withheld, delivery, released attempt and lines, by path.
+async fn record(
+    scratch: &Scratch,
+    scan: &str,
+) -> Result<((i64, i64, i64, i64), Vec<FileRecord>), Failure> {
+    let mut owner = scratch.owner().await?;
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT files_served::int8, bytes_served, files_released::int8, bytes_released FROM nv_code_scans WHERE scan_id = $1::uuid",
+    )
+    .bind(scan)
+    .fetch_one(&mut owner)
+    .await?;
+    let files: Vec<FileRecord> = sqlx::query_as(
+        "SELECT path, served, withheld, delivery, released_attempt, lines FROM nv_code_scan_files WHERE scan_id = $1::uuid ORDER BY path",
+    )
+    .bind(scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok((counts, files))
+}
+
+/// How many times the scan's audit records this decision and reason.
+async fn recorded(
+    scratch: &Scratch,
+    scan: &str,
+    decision: &str,
+    reason: &str,
+) -> Result<i64, Failure> {
+    let mut owner = scratch.owner().await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_audit WHERE job_id = $1::uuid AND decision = $2 AND reason = $3",
+    )
+    .bind(scan)
+    .bind(decision)
+    .bind(reason)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(count)
+}
+
+const ROOMY: Budget = Budget {
+    files: 10,
+    bytes: 10_000,
+    seconds: 600,
+    attempts: 3,
+};
+const BATCH_BYTES: u64 = 1 << 20;
+
+/// A batch is answered and charged as the same reads one at a time are:
+/// the same grants, the same releases, the same counts and the same record
+/// of every file (one of two paths of a blob, one too large to ask for, one
+/// not text, one GitHub did not give, one of another size than listed, one
+/// GitHub found too large). Released again, it counts the file once, as a
+/// read again does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_is_answered_and_charged_as_single_reads_are() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (alice, connection) = bound(&store, &scratch, 960, &[101, 102]).await?;
+    let mut files = tree(&[(1, 6), (2, 7), (3, 8), (4, 9), (5, 2000), (6, 10)]);
+    files.push(TreeFile {
+        path: "same-as-f1.js".to_owned(),
+        kind: "blob".to_owned(),
+        sha: Some(blob(1)),
+        size: Some(6),
+    });
+    let one = scan_with(
+        &store,
+        alice.clone(),
+        connection.clone(),
+        (960, 101),
+        ROOMY,
+        files.clone(),
+    )
+    .await?;
+    let many = scan_with(&store, alice, connection, (960, 102), ROOMY, files).await?;
+    let shas: Vec<String> = (1..=6).map(blob).collect();
+    let answers = [
+        Delivered::Text(6, 2),
+        Delivered::NotText,
+        Delivered::Unavailable,
+        Delivered::Text(5, 1),
+        Delivered::Text(0, 1),
+        Delivered::TooLarge,
+    ];
+    // One at a time.
+    let mut single = (Vec::new(), Vec::new());
+    for (sha, answer) in shas.iter().zip(answers) {
+        let (_, verdict, reserve) = store
+            .reserve_blob(&one.scan, &one.lease, 60, sha, 1024, reading, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(verdict, Verdict::Go);
+        let reserve = reserve.ok_or("a reservation")?;
+        single.0.push(reserve);
+        if reserve == Reserve::Granted {
+            let (_, verdict, released) = store
+                .release_blob(&one.scan, &one.lease, 60, sha, answer, reading, CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            assert_eq!(verdict, Verdict::Go);
+            single.1.push(released);
+        }
+    }
+    // In one batch.
+    let (_, verdict, batch) = store
+        .reserve_blobs(
+            &many.scan,
+            &many.lease,
+            60,
+            &shas,
+            1024,
+            BATCH_BYTES,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go);
+    let Some(Batch::Reserved(reserved)) = batch else {
+        return Err(format!("the batch is reserved: {batch:?}").into());
+    };
+    assert_eq!(reserved, single.0, "the same grants");
+    let delivered: Vec<(String, Delivered)> = shas
+        .iter()
+        .zip(answers)
+        .zip(&reserved)
+        .filter(|(_, reserve)| **reserve == Reserve::Granted)
+        .map(|((sha, answer), _)| (sha.clone(), answer))
+        .collect();
+    let (_, verdict, released) = store
+        .release_blobs(
+            &many.scan,
+            &many.lease,
+            60,
+            &delivered,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go);
+    assert_eq!(released, single.1, "the same releases");
+    assert_eq!(released, vec![true, false, false, false, false]);
+    let (counts, rows) = record(&scratch, &one.scan).await?;
+    assert_eq!(
+        counts,
+        (5, 40, 1, 6),
+        "five reserved, one too large; one released"
+    );
+    assert_eq!(
+        record(&scratch, &many.scan).await?,
+        (counts, rows),
+        "the same counts and records"
+    );
+    // The same blob released again: the file counted once, its bytes again.
+    let again = |scan: String, lease: String, batch: bool| {
+        let store = store.clone();
+        async move {
+            let sha = blob(1);
+            let answer = Delivered::Text(6, 2);
+            let released = if batch {
+                store
+                    .release_blobs(&scan, &lease, 60, &[(sha, answer)], reading, CORRELATION)
+                    .await
+                    .map_err(fail)?
+                    .map_err(fail)?
+                    .2
+            } else {
+                vec![
+                    store
+                        .release_blob(&scan, &lease, 60, &sha, answer, reading, CORRELATION)
+                        .await
+                        .map_err(fail)?
+                        .map_err(fail)?
+                        .2,
+                ]
+            };
+            Ok::<_, Failure>(released)
+        }
+    };
+    assert_eq!(
+        again(one.scan.clone(), one.lease.clone(), false).await?,
+        vec![true]
+    );
+    assert_eq!(
+        again(many.scan.clone(), many.lease.clone(), true).await?,
+        vec![true]
+    );
+    let (counts, rows) = record(&scratch, &one.scan).await?;
+    assert_eq!(
+        counts,
+        (5, 40, 1, 12),
+        "released again: one file, its bytes twice"
+    );
+    assert_eq!(record(&scratch, &many.scan).await?, (counts, rows));
+    scratch.drop().await
+}
+
+/// A batch is judged whole. Granted blobs past the batch's own bound reserve
+/// nothing and the scan goes on; a batch that would take the scan past its
+/// budget, or names a blob the tree does not list, ends the scan as the
+/// single read would, and nothing of it is charged or reserved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_past_a_bound_or_outside_the_tree_reserves_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (alice, connection) = bound(&store, &scratch, 961, &[101, 102]).await?;
+    let budget = Budget {
+        files: 10,
+        bytes: 100,
+        seconds: 600,
+        attempts: 3,
+    };
+    let files = tree(&[(1, 40), (2, 40), (3, 40)]);
+    let spent = scan_with(
+        &store,
+        alice.clone(),
+        connection.clone(),
+        (961, 101),
+        budget,
+        files.clone(),
+    )
+    .await?;
+    let astray = scan_with(&store, alice, connection, (961, 102), budget, files).await?;
+    let ask = |scan: &Ready, shas: Vec<String>, carried: u64| {
+        let (store, scan, lease) = (store.clone(), scan.scan.clone(), scan.lease.clone());
+        async move {
+            let (_, verdict, batch) = store
+                .reserve_blobs(
+                    &scan,
+                    &lease,
+                    60,
+                    &shas,
+                    1024,
+                    carried,
+                    reading,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            Ok::<_, Failure>((verdict, batch))
+        }
+    };
+    assert_eq!(
+        ask(&spent, vec![blob(1)], BATCH_BYTES).await?,
+        (Verdict::Go, Some(Batch::Reserved(vec![Reserve::Granted])))
+    );
+    assert_eq!(
+        ask(&spent, vec![blob(2)], 30).await?,
+        (Verdict::Go, Some(Batch::TooMuch)),
+        "40 bytes where a batch carries 30, within the budget"
+    );
+    assert_eq!(scan_state(&scratch, &spent.scan).await?.0, "running");
+    let before = record(&scratch, &spent.scan).await?;
+    assert_eq!(before.0, (1, 40, 0, 0), "only the first blob is charged");
+    assert_eq!(
+        ask(&spent, vec![blob(2), blob(3)], BATCH_BYTES).await?,
+        (Verdict::Stop(Ending::Failed, "budget_exceeded"), None),
+        "120 bytes where the budget holds 100"
+    );
+    assert_eq!(
+        scan_state(&scratch, &spent.scan).await?.1,
+        "budget_exceeded"
+    );
+    assert_eq!(
+        record(&scratch, &spent.scan).await?,
+        before,
+        "nothing of the batch charged or reserved"
+    );
+    assert_eq!(
+        recorded(&scratch, &spent.scan, "deny", "budget_exceeded").await?,
+        1
+    );
+
+    let foreign = "9".repeat(40);
+    assert_eq!(
+        ask(&astray, vec![blob(1), foreign], BATCH_BYTES).await?,
+        (Verdict::Stop(Ending::Failed, "outside_tree"), None)
+    );
+    assert_eq!(scan_state(&scratch, &astray.scan).await?.1, "outside_tree");
+    let (counts, rows) = record(&scratch, &astray.scan).await?;
+    assert_eq!(counts, (0, 0, 0, 0));
+    assert!(
+        rows.iter().all(|row| !row.1 && !row.2),
+        "no blob of the batch reserved: {rows:?}"
+    );
+    assert_eq!(
+        recorded(&scratch, &astray.scan, "deny", "outside_tree").await?,
+        1
+    );
+    scratch.drop().await
+}
+
+/// A batch on a lease that lapsed reads and releases nothing; a cancelled
+/// scan ends cancelled at its next batch; a release after the repository was
+/// deselected ends the scan fenced and releases nothing, the reservation
+/// charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_on_a_lapsed_or_stopped_scan_releases_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (alice, connection) = bound(&store, &scratch, 962, &[101, 102, 103]).await?;
+    let files = tree(&[(1, 6), (2, 7)]);
+    let mut scans = Vec::new();
+    for repository in [101, 102, 103] {
+        scans.push(
+            scan_with(
+                &store,
+                alice.clone(),
+                connection.clone(),
+                (962, repository),
+                ROOMY,
+                files.clone(),
+            )
+            .await?,
+        );
+    }
+    let [lapsed, cancelled, fenced] = scans.as_slice() else {
+        return Err("three scans".into());
+    };
+    let shas = vec![blob(1), blob(2)];
+    let answers: Vec<(String, Delivered)> = shas
+        .iter()
+        .map(|sha| (sha.clone(), Delivered::Text(6, 1)))
+        .collect();
+
+    lapse(&scratch, &lapsed.scan, 1).await?;
+    let reserved = store
+        .reserve_blobs(
+            &lapsed.scan,
+            &lapsed.lease,
+            60,
+            &shas,
+            1024,
+            BATCH_BYTES,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(
+        reserved.is_err(),
+        "a lapsed lease reserves nothing: {reserved:?}"
+    );
+    let released = store
+        .release_blobs(
+            &lapsed.scan,
+            &lapsed.lease,
+            60,
+            &answers,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(
+        released.is_err(),
+        "a lapsed lease releases nothing: {released:?}"
+    );
+    assert_eq!(record(&scratch, &lapsed.scan).await?.0, (0, 0, 0, 0));
+
+    let (p, w) = (&cancelled.owner.principal, &cancelled.owner.workspace);
+    store
+        .cancel_scan(p, w, &cancelled.scan, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, verdict, batch) = store
+        .reserve_blobs(
+            &cancelled.scan,
+            &cancelled.lease,
+            60,
+            &shas,
+            1024,
+            BATCH_BYTES,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        matches!(verdict, Verdict::Stop(Ending::Cancelled, _)),
+        "{verdict:?}"
+    );
+    assert_eq!(batch, None);
+    assert_eq!(scan_state(&scratch, &cancelled.scan).await?.0, "cancelled");
+    assert_eq!(record(&scratch, &cancelled.scan).await?.0, (0, 0, 0, 0));
+
+    let (_, verdict, _) = store
+        .reserve_blobs(
+            &fenced.scan,
+            &fenced.lease,
+            60,
+            &shas,
+            1024,
+            BATCH_BYTES,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(verdict, Verdict::Go);
+    // While GitHub is asked: no transaction is open, so the change lands.
+    store
+        .deselect(p, w, &fenced.asset, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let (_, verdict, released) = store
+        .release_blobs(
+            &fenced.scan,
+            &fenced.lease,
+            60,
+            &answers,
+            reading,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert!(
+        matches!(verdict, Verdict::Stop(Ending::Fenced, _)),
+        "{verdict:?}"
+    );
+    assert_eq!(released, Vec::<bool>::new());
+    assert_eq!(scan_state(&scratch, &fenced.scan).await?.0, "fenced");
+    let (counts, rows) = record(&scratch, &fenced.scan).await?;
+    assert_eq!(counts, (2, 13, 0, 0), "charged, never released");
+    assert!(
+        rows.iter().all(|row| row.1 && row.3.is_none()),
+        "reserved, never answered: {rows:?}"
     );
     scratch.drop().await
 }

@@ -1908,6 +1908,91 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         "{:?}",
         sbom.body
     );
+    // What changed in the tree (D1a): one succeeded scan is not a change.
+    // Against an earlier scan of another commit whose listing lacks the last
+    // path, holds another blob at the first and one path more, each differs.
+    let changes = format!("/api/code-security/v1/assets/{alpha}/changes");
+    let alone = gate.plane("GET", &changes, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (
+            alone.status,
+            at(&alone.body, &["status"]),
+            at(&alone.body, &["reason"]),
+            at(&alone.body, &["to", "scanId"]),
+            at(&alone.body, &["changes"]),
+        ),
+        (
+            200,
+            &json!("unknown"),
+            &json!("fewer_than_two_scans"),
+            &json!(scan_id),
+            &Value::Null
+        ),
+        "{:?}",
+        alone.body
+    );
+    let earlier = "00000000-0000-4000-8000-0000000000e1";
+    let mut owner = gate.scratch.owner().await?;
+    let (first_blob, last_path): (String, String) = sqlx::query_as(
+        "SELECT min(path) FILTER (WHERE kind = 'blob'), max(path) FROM nv_code_scan_files WHERE scan_id = $1::uuid",
+    )
+    .bind(&scan_id)
+    .fetch_one(&mut owner)
+    .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{earlier}', 'idempotency_key', 'earlier-scan-0001', 'commit_sha', repeat('3', 40),
+                   'finished_at', s.finished_at - interval '1 minute'))).*
+           FROM nv_code_scans s WHERE scan_id = '{scan_id}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT '{earlier}'::uuid, workspace_id, path, kind,
+                CASE WHEN path = '{first_blob}' THEN repeat('0', 40) ELSE blob_sha END, size
+           FROM nv_code_scan_files WHERE scan_id = '{scan_id}' AND path <> '{last_path}'
+         UNION ALL
+         SELECT '{earlier}'::uuid, workspace_id, 'gone/removed.txt', 'blob', repeat('e', 40), 1
+           FROM nv_code_scans WHERE scan_id = '{scan_id}';"
+    )))
+    .execute(&mut owner)
+    .await?;
+    let compared = gate.plane("GET", &changes, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (
+            compared.status,
+            at(&compared.body, &["status"]),
+            at(&compared.body, &["from", "scanId"]),
+            at(&compared.body, &["to", "commitSha"]),
+            at(&compared.body, &["changes", "added"]),
+            at(&compared.body, &["changes", "removed"]),
+            at(&compared.body, &["changes", "modified"]),
+        ),
+        (
+            200,
+            &json!("compared"),
+            &json!(earlier),
+            &json!(commit),
+            &json!({ "count": 1, "paths": [last_path] }),
+            &json!({ "count": 1, "paths": ["gone/removed.txt"] }),
+            &json!({ "count": 1, "paths": [first_blob] }),
+        ),
+        "{:?}",
+        compared.body
+    );
+    let (stranger, malformed) = (
+        gate.plane("GET", &changes, Some(&bob_cookie)).await?,
+        gate.plane(
+            "GET",
+            "/api/code-security/v1/assets/NOT-AN-ASSET/changes",
+            Some(&alice_cookie),
+        )
+        .await?,
+    );
+    assert_eq!((stranger.status, malformed.status), (404, 404));
+    // The earlier scan was this test's own: the rest reads the asset as it was.
+    sqlx::query("DELETE FROM nv_code_scans WHERE scan_id = $1::uuid")
+        .bind(earlier)
+        .execute(&mut owner)
+        .await?;
     let withdrawn = http(
         gate.plane,
         "DELETE",

@@ -23,6 +23,7 @@
 
 pub mod assets;
 pub mod authority;
+pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
 pub mod lookups;
@@ -326,6 +327,7 @@ pub fn router_for(
         routes = routes
             .merge(scans::routes(assets.clone()))
             .merge(dependencies::routes(assets.clone()))
+            .merge(changes::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)

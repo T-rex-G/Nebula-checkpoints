@@ -3366,3 +3366,171 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     }
     scratch.drop().await
 }
+
+/// What changed in an asset's tree between its two latest succeeded scans
+/// (NX-6, D1a): not known before two scans succeeded, nor while either
+/// listing is missing or truncated; then the two listings joined on path,
+/// each path added, removed or modified counted exactly and the first named
+/// in byte order, an entry whose content the store keeps not (a symbolic
+/// link) set apart as uncompared. Only the owner reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
+    use nv_authority_pg::assets::Refused;
+    use nv_authority_pg::changes::{PATHS, Paths};
+    const LATER: &str = "00000000-0000-4000-8000-0000000000d1";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2700).await?;
+    let (alice, asset) = (&first.owner, first.asset.as_str());
+    let read = || {
+        let store = store.clone();
+        async move {
+            store
+                .tree_changes(&alice.principal, &alice.workspace, asset)
+                .await
+                .map_err(fail)?
+                .map_err(|r| Failure::from(format!("{r:?}")))
+        }
+    };
+    let mut owner = scratch.owner().await?;
+    let sql = |text: String| sqlx::raw_sql(sqlx::AssertSqlSafe(text));
+    // The first scan succeeds over a listed, whole tree.
+    sql(format!(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
+                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, listed_at = now(), tree_truncated = false,
+                coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT scan_id, workspace_id, f.path, f.kind, f.sha, f.size
+           FROM nv_code_scans,
+                (VALUES ('a.txt', 'blob', repeat('a', 40), 1), ('gone.txt', 'blob', repeat('b', 40), 1),
+                        ('link', 'symlink', NULL, NULL), ('same.txt', 'blob', repeat('c', 40), 1),
+                        ('kind', 'blob', repeat('d', 40), 1)) AS f(path, kind, sha, size)
+          WHERE scan_id = '{scan}'
+         UNION ALL
+         SELECT scan_id, workspace_id, 'mod/' || lpad(n::text, 3, '0'), 'blob', repeat('e', 40), 1
+           FROM nv_code_scans, generate_series(1, {PATHS} + 1) AS n WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let alone = read().await?;
+    if (alone.status, alone.reason, alone.from.is_some())
+        != ("unknown", Some("fewer_than_two_scans"), false)
+        || alone.to.as_ref().map(|s| s.scan_id.as_str()) != Some(first.scan.as_str())
+        || alone.changes.is_some()
+    {
+        return Err(format!("one scan is not a change: {alone:?}").into());
+    }
+    // A later scan of another commit succeeds after it, its tree not listed.
+    sql(format!(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{LATER}', 'idempotency_key', 'later-scan-0001', 'commit_sha', repeat('2', 40),
+                   'listed_at', NULL, 'tree_truncated', NULL, 'finished_at', now() + interval '1 minute'))).*
+           FROM nv_code_scans s WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let unlisted = read().await?;
+    // Listed, but truncated by GitHub.
+    sql(format!(
+        "UPDATE nv_code_scans SET listed_at = now(), tree_truncated = true WHERE scan_id = '{LATER}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT '{LATER}'::uuid, workspace_id, f.path, f.kind, f.sha, f.size
+           FROM nv_code_scans,
+                (VALUES ('a.txt', 'blob', repeat('f', 40), 1), ('new.txt', 'blob', repeat('b', 40), 1),
+                        ('Z.txt', 'blob', repeat('b', 40), 1), ('link', 'symlink', NULL, NULL),
+                        ('same.txt', 'blob', repeat('c', 40), 1), ('kind', 'symlink', NULL, NULL)) AS f(path, kind, sha, size)
+          WHERE scan_id = '{scan}'
+         UNION ALL
+         SELECT '{LATER}'::uuid, workspace_id, 'mod/' || lpad(n::text, 3, '0'), 'blob', repeat('f', 40), 1
+           FROM nv_code_scans, generate_series(1, {PATHS} + 1) AS n WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let truncated = read().await?;
+    let reasons = [&unlisted, &truncated].map(|c| (c.status, c.reason, c.changes.is_some()));
+    if reasons
+        != [
+            ("unknown", Some("listing_missing"), false),
+            ("unknown", Some("listing_truncated"), false),
+        ]
+    {
+        return Err(format!("a partial tree is not counted: {reasons:?}").into());
+    }
+    sql(format!(
+        "UPDATE nv_code_scans SET tree_truncated = false WHERE scan_id = '{LATER}';"
+    ))
+    .execute(&mut owner)
+    .await?;
+    let compared = read().await?;
+    let named = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let mut modified = named(&["a.txt", "kind"]);
+    modified.extend((1..=PATHS - 2).map(|n| format!("mod/{n:03}")));
+    let ends = (
+        compared.from.as_ref().map(|s| s.scan_id.as_str()),
+        compared
+            .to
+            .as_ref()
+            .map(|s| (s.scan_id.as_str(), s.commit_sha.as_str())),
+    );
+    let later_commit = "2".repeat(40);
+    if (compared.status, compared.reason, ends)
+        != (
+            "compared",
+            None,
+            (
+                Some(first.scan.as_str()),
+                Some((LATER, later_commit.as_str())),
+            ),
+        )
+    {
+        return Err(format!("the two latest scans, earlier first: {compared:?}").into());
+    }
+    let diff = compared.changes.ok_or("what changed")?;
+    let expected = [
+        Paths {
+            count: 2,
+            paths: named(&["Z.txt", "new.txt"]),
+        },
+        // With the file the first scan was admitted over.
+        Paths {
+            count: 2,
+            paths: named(&["a.js", "gone.txt"]),
+        },
+        Paths {
+            count: PATHS + 3,
+            paths: modified,
+        },
+        Paths {
+            count: 1,
+            paths: named(&["link"]),
+        },
+    ];
+    let found = [diff.added, diff.removed, diff.modified, diff.uncompared];
+    if found != expected {
+        return Err(
+            format!("added, removed, modified (the first named), uncompared: {found:?}").into(),
+        );
+    }
+    let bob = account(&mut owner).await?;
+    let stranger = store
+        .tree_changes(&bob.principal, &alice.workspace, asset)
+        .await
+        .map_err(fail)?;
+    let nowhere = store
+        .tree_changes(
+            &alice.principal,
+            &alice.workspace,
+            "00000000-0000-4000-8000-000000000000",
+        )
+        .await
+        .map_err(fail)?;
+    if (stranger.err(), nowhere.err()) != (Some(Refused::NotOwner), Some(Refused::Unknown)) {
+        return Err("a stranger and an unknown asset are refused".into());
+    }
+    scratch.drop().await
+}

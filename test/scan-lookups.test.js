@@ -7,6 +7,7 @@ const { test } = require('node:test');
 const { questionOf, lookupTransport } = require('../apps/api/src/modules/uranus/application/scan-lookups.ts');
 const { queryAdvisoryIds, fetchAdvisoryRecords, lookupPackages } = require('../apps/api/src/modules/uranus/client/advisory-lookup.ts');
 const { lookupLicences } = require('../apps/api/src/modules/uranus/client/licence-lookup.ts');
+const { lookupExploitIntel, createIntelCache } = require('../apps/api/src/modules/uranus/client/exploit-intel.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'dependency-lookups');
@@ -64,6 +65,33 @@ test('recorded OSV and deps.dev answers reach the unchanged clients through the 
   assert.ok(broker.sent.every(call => Object.keys(call.body).sort().join() === 'identifiers,kind'), 'only the kind and the identifiers');
   assert.equal(tally.checked, 3);
   assert.deepEqual(advisories, { answered: 1, missed: 0 }, 'only the OSV query counts as an advisory question');
+});
+
+test('recorded EPSS and KEV answers reach the unchanged intel client through the plane', async () => {
+  const broker = plane(question => {
+    if (question.kind === 'epss') return { status: 'checked', fromCache: false, statusCode: 200, body: fixture('epss.json') };
+    if (question.kind === 'kev') return { status: 'checked', fromCache: true, statusCode: 200, body: fixture('kev-subset.json') };
+    return { status: 'not_asked' };
+  });
+  const { transport, tally } = lookupTransport(broker, SCAN, LEASE);
+  const now = Date.parse('2026-12-21T00:00:00Z');
+  const cache = createIntelCache();
+  /* Scored already today, so the EPSS question is the recorded one: the two CVEs the fixture answers. */
+  cache.epss.set('CVE-2026-152070', { at: now, value: null });
+  const { answers, status } = await lookupExploitIntel(['CVE-2021-44906', 'CVE-2021-23337', 'CVE-2026-152070'], transport, { now, cache });
+  assert.deepEqual(broker.sent.map(call => call.body).sort((a, b) => a.kind.localeCompare(b.kind)), [
+    { kind: 'epss', identifiers: ['CVE-2021-44906', 'CVE-2021-23337'] }, { kind: 'kev', identifiers: [] }
+  ], 'the recorded questions, and only CVE identifiers');
+  assert.deepEqual(answers.get('CVE-2021-44906'), { epss: 0.04581, percentile: 0.92077, epssDate: '2026-12-20', kev: null });
+  assert.deepEqual(answers.get('CVE-2021-23337'), { epss: 0.20608, percentile: 0.97642, epssDate: '2026-12-20', kev: null }, 'read, and not in the catalogue');
+  assert.deepEqual(answers.get('CVE-2026-152070'), { epss: null, percentile: null, epssDate: null, kev: { added: '2026-12-18', due: '2027-01-01', ransomware: false } });
+  assert.deepEqual({ ...status }, { cves: 3, asked: 3, kev: 'ok', kevVersion: '2026.12.18', kevCount: 2, kevStale: false, epss: 'ok', scored: 2, unscored: 1 });
+  assert.equal(tally.checked, 2);
+  /* Neither source answered: the catalogue is unknown, never "not exploited", and there is no score. */
+  const down = lookupTransport({ call: async () => ({ status: 200, body: { status: 'unavailable', statusCode: 503 } }) }, SCAN, LEASE);
+  const unread = await lookupExploitIntel(['CVE-2021-44906'], down.transport, { now, cache: createIntelCache() });
+  assert.deepEqual(unread.answers.get('CVE-2021-44906'), { epss: null, percentile: null, epssDate: null, kev: undefined });
+  assert.deepEqual([unread.status.kev, unread.status.epss], ['unavailable', 'unavailable']);
 });
 
 test('no consent is unknown to the clients, and the kind is not asked again', async () => {

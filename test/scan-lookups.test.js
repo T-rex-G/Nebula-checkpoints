@@ -83,6 +83,11 @@ test('unavailable, rate-limited, exhausted and refused answers throw, so the cli
   }
   const { transport } = lookupTransport({ call: async () => { throw new Error('never'); } }, SCAN, LEASE);
   await assert.rejects(transport({ url: 'https://evil.example/', method: 'GET' }), /No lookup stands/);
+  /* A broker that cannot be reached is unavailable, and an advisory question it left unanswered counts as missed. */
+  const unreachable = lookupTransport({ call: async () => { throw new Error('connect ECONNREFUSED'); } }, SCAN, LEASE);
+  await assert.rejects(unreachable.transport({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"npm"},"version":"1"}]}' }), /unavailable/);
+  assert.deepEqual(unreachable.advisories, { answered: 0, missed: 1 });
+  assert.equal(unreachable.tally.unavailable, 1);
 });
 
 test('every recorded fixture matches its provenance', () => {

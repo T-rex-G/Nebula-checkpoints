@@ -94,7 +94,8 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
     const known = settled.get(question.kind);
-    const answer = known ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question);
+    /* A broker that cannot be reached is an unavailable answer, counted like any other. */
+    const answer = known ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question).catch(() => null);
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;

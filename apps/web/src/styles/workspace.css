@@ -390,7 +390,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 /* Turned down, its point sits under the middle of the line, so it is raised by as much. */
 .ws-commit[open] summary::before{transform:translateY(-1.5px) rotate(45deg)}
 .ws-commit code{display:block;margin-top:var(--space-1);overflow-wrap:anywhere;font-size:var(--font-size-xs)}
-.ws-btn:disabled{cursor:default;opacity:.6}
+/* A button busy with its request is aria-disabled, so it keeps focus; it looks as unavailable as a disabled one. */
+.ws-btn:is(:disabled,[aria-disabled="true"]){cursor:default;opacity:.6}
 /* A question before something that cannot be undone stands in front of everything, so it casts the modal's shadow, not an overlay's. */
 .ws-dialog{width:min(30rem,calc(100% - 2 * var(--space-4)));padding:var(--space-5);color:var(--text-primary);background:var(--surface-overlay);
   border:1px solid var(--border-default);border-radius:var(--radius-lg);box-shadow:var(--shadow-modal)}

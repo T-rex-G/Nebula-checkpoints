@@ -752,12 +752,17 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
     ended(fixed.body);
     return route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) });
   });
-  await infra.getByRole('button', { name: /^Cancel the scan of octo-owner\/infra/ }).click();
+  /* By keyboard: the button pressed goes with the scan it cancelled, so focus goes to the repository's heading, not the page's start. */
+  await infra.getByRole('button', { name: /^Cancel the scan of octo-owner\/infra/ }).focus();
+  await page.keyboard.press('Enter');
   await expect(page.locator('.ws-notice').filter({ hasText: 'Cancelling the scan of octo-owner/infra was asked for.' })).toBeVisible();
   await expect(lapsed.locator('summary')).toContainText('Cancelled');
   await expect(lapsed.locator('details')).toHaveAttribute('open', '');
-  await website.getByRole('button', { name: 'Scan again: octo-owner/website' }).click();
+  await expect(infra.getByRole('heading', { level: 2 })).toBeFocused();
+  await website.getByRole('button', { name: 'Scan again: octo-owner/website' }).focus();
+  await page.keyboard.press('Enter');
   await expect(page.locator('.ws-notice').filter({ hasText: 'A scan of octo-owner/website was requested: queued.' })).toBeVisible();
+  await expect(website.getByRole('heading', { level: 2 })).toBeFocused();
   expect(posted).toEqual(['/api/code-security/v1/scans/9c1b2c3d-0000-4000-8000-000000000041/cancel', '/api/code-security/v1/scans']);
   /* One repository, kept in the address. */
   await page.getByRole('combobox', { name: 'Repository' }).selectOption({ label: 'octo-owner/website' });

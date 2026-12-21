@@ -120,7 +120,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           {recovery ? <p className="ws-text ws-recovery"><b>What to do: </b>{recovery}</p> : null}
           <div className="ws-actions">
             {active ? (
-              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={cancelling} onClick={() => onCancel(scan)}
+              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={cancelling || undefined} onClick={() => { if (!cancelling) onCancel(scan); }}
                 aria-label={`Cancel the scan of ${scan.fullName} requested ${when}`}>{cancelling ? 'Cancelling…' : 'Cancel scan'}</button>
             ) : null}
             {link(scanAddress(scan), 'Open in Code review', `Open in Code review, the scan of ${scan.fullName} requested ${when}`)}
@@ -226,6 +226,11 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const held = useRef<HeldRequest | null>(null);
+  /*
+   * A button pressed keeps focus while its request is out (aria-disabled, not disabled, which would drop focus). Once a
+   * scan is asked for or cancelled, the button goes or is disabled, so focus goes to the repository's heading.
+   */
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const start = async (): Promise<void> => {
     setStarting(true);
@@ -238,7 +243,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
     setStarting(false);
     again();
     const started = answer && succeeded(answer) ? readStarted(answer.body) : null;
-    if (started) { say(`A scan of ${repository.fullName} was requested: ${stateLabel(started.state).toLowerCase()}.`); return; }
+    if (started) { say(`A scan of ${repository.fullName} was requested: ${stateLabel(started.state).toLowerCase()}.`); heading.current?.focus(); return; }
     setProblem(answer ? failureText(answer) : NO_ANSWER);
   };
   const cancel = async (scan: Scan): Promise<void> => {
@@ -247,7 +252,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
     const answer = await send('POST', cancelPath(scan.scanId));
     setCancelling(null);
     again();
-    if (answer && succeeded(answer)) { say(`Cancelling the scan of ${scan.fullName} was asked for.`); return; }
+    if (answer && succeeded(answer)) { say(`Cancelling the scan of ${scan.fullName} was asked for.`); heading.current?.focus(); return; }
     setProblem(answer ? failureText(answer) : NO_ANSWER);
   };
 
@@ -258,10 +263,10 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
   return (
     <section className="ws-card ws-history-repo" aria-label={repository.fullName}>
       <div className="ws-card-head">
-        <h2 className="ws-card-title"><RepoName name={repository.fullName} /></h2>
+        <h2 className="ws-card-title" ref={heading} tabIndex={-1}><RepoName name={repository.fullName} /></h2>
         {latest ? <StatusChip look={scanLook(latest.state)} live={isActive(latest.state) && visible}>Latest: {stateLabel(latest.state)}</StatusChip> : null}
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small ws-card-action" disabled={starting || going}
-          aria-label={`${startWords}: ${repository.fullName}`} onClick={() => { void start(); }}>
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small ws-card-action" disabled={going} aria-disabled={starting || undefined}
+          aria-label={`${startWords}: ${repository.fullName}`} onClick={() => { if (!starting) void start(); }}>
           {starting ? 'Requesting…' : startWords}
         </button>
       </div>

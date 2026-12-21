@@ -87,6 +87,10 @@ test('unavailable, rate-limited, exhausted and refused answers throw, so the cli
   const unreachable = lookupTransport({ call: async () => { throw new Error('connect ECONNREFUSED'); } }, SCAN, LEASE);
   await assert.rejects(unreachable.transport({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"npm"},"version":"1"}]}' }), /unavailable/);
   assert.deepEqual(unreachable.advisories, { answered: 0, missed: 1 });
+  /* An OSV query the source answers 404 (`unknown`) still reaches the client, but is not an answered advisory question. */
+  const none = lookupTransport({ call: async () => ({ status: 200, body: { status: 'unknown', statusCode: 404, body: '' } }) }, SCAN, LEASE);
+  assert.equal((await none.transport({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"npm"},"version":"1"}]}' })).statusCode, 404);
+  assert.deepEqual(none.advisories, { answered: 0, missed: 1 });
   assert.equal(unreachable.tally.unavailable, 1);
 });
 

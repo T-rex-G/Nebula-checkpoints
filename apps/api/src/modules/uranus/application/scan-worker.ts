@@ -34,6 +34,7 @@ import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { componentInventory } from './scan-inventory.ts';
 import { LIMITS, selectFiles, type AuditLimits } from '../domain/audit-files.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
+import { secretIds } from './scan-secret-ids.ts';
 import { standardsFor } from '../../posture/domain.ts';
 import { slaOf, type Sla } from '../../kepler/domain.ts';
 
@@ -217,34 +218,6 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   });
 }
 
-/*
- * A committed credential's identity (SCR-001). The engine's id digests the
- * tokens of the finding's line, and an unquoted value (.env, YAML) is one of
- * them: the id would change with the secret, and anyone holding it could test
- * a guess offline. The published id is made from the rule, the path, the kind
- * of credential and its place among that file's credentials of that kind, in
- * line order -- never from the value. Rotating the secret keeps the finding,
- * and a repeated scan of the commit names it the same.
- */
-const SECRET_RULE = 'SCR-001';
-const SECRET_ID_VERSION = 'scr-v1';
-const SECRET_ID_HEX = 24;
-const byText = (a: string, b: string): number => Number(a > b) - Number(a < b);
-function secretIds(findings: readonly Record<string, unknown>[]): Map<Record<string, unknown>, string> {
-  const secrets = findings.filter(finding => finding.rule === SECRET_RULE)
-    .sort((a, b) => byText(String(a.path ?? ''), String(b.path ?? '')) || (lineOf(a.line) ?? 0) - (lineOf(b.line) ?? 0));
-  const ordinals = new Map<string, number>();
-  const ids = new Map<Record<string, unknown>, string>();
-  for (const finding of secrets) {
-    const kind = isObject(finding.detail) ? String(finding.detail.credential ?? '') : '';
-    const place = [SECRET_RULE, String(finding.path ?? ''), kind].join('\0');
-    const ordinal = ordinals.get(place) || 0;
-    ordinals.set(place, ordinal + 1);
-    ids.set(finding, createHash('sha256').update(`${SECRET_ID_VERSION}\0${place}\0${ordinal}`).digest('hex').slice(0, SECRET_ID_HEX));
-  }
-  return ids;
-}
-
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
   const rows: FindingRow[] = [];
   const secrets = secretIds(findings.filter(isObject));
@@ -364,9 +337,15 @@ export function coverageOf(audit: unknown, notFollowed: Readonly<Record<string, 
   for (const reason of Object.keys(skipped).sort()) limits.push(`skipped_${reason}`);
   if (unreadable) limits.push('unreadable_files');
   if (trace?.limit) limits.push(trace.limit);
-  /* Advisories count as checked only where the plane answered an OSV query; a partial answer says so (ADR-114 §4). */
+  /*
+   * Advisories count as checked only where the plane answered an OSV query (ADR-114 §4). The check is partial when some
+   * question went unanswered, or when the engine itself says versions were never asked, were left unknown, or came from
+   * an inventory it could not read whole.
+   */
+  const engine = isObject(coverage.advisories) ? coverage.advisories : null;
+  const engineGap = !!engine && (engine.inventoryComplete === false || countOf(engine.unknown) > 0 || countOf(engine.notChecked) > 0);
   if (!advisories?.answered) limits.push('dependency_advisories_not_checked');
-  else if (advisories.missed) limits.push('dependency_advisories_incomplete');
+  else if (advisories.missed || engineGap) limits.push('dependency_advisories_incomplete');
   return {
     filesInTree: countOf(coverage.filesInTree), eligible: countOf(coverage.eligible), read: countOf(coverage.read), unreadable,
     skipped, treeTruncated,

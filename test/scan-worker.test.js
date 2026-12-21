@@ -239,6 +239,14 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 0, missed: 2 }).limits, ['dependency_advisories_not_checked'], 'asked, never answered');
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 2, missed: 0 }).limits, [], 'every advisory query answered');
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 1, missed: 1 }).limits, ['dependency_advisories_incomplete'], 'some answered, some not');
+    /* The engine's own account: versions never asked, left unknown, or from an inventory it could not read whole. */
+    for (const gap of [{ notChecked: 3 }, { unknown: 1 }, { inventoryComplete: false }]) {
+      const advised = { coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0, ...gap } } };
+      assert.deepEqual(coverageOf(advised, {}, { answered: 2, missed: 0 }).limits, ['dependency_advisories_incomplete'], JSON.stringify(gap));
+      assert.deepEqual(coverageOf(advised, {}, { answered: 0, missed: 0 }).limits, ['dependency_advisories_not_checked'], 'nothing answered is not checked');
+    }
+    assert.deepEqual(coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0 } } }, {}, { answered: 2, missed: 0 }).limits, [],
+      'every version asked and answered');
   }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');
@@ -450,6 +458,34 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       const text = JSON.stringify(body);
       assert(!text.includes(secret) && !text.includes(secret.slice(-16)), 'the value is nowhere in the publication');
     }
+  }
+
+  /*
+   * ---- So is any secrets-class finding on a line whose value is not a quoted literal -----------------
+   * SEC-006 on an .env line digests the unquoted value into Uranus's own id as SCR-001 would. The worker names it
+   * by rule, path and place instead; in JavaScript, where the engine leaves a quoted value out, its own id stands.
+   */
+  {
+    const value = () => `pw${crypto.randomBytes(12).toString('hex')}`;
+    const [first, second] = [value(), value()];
+    const files = secret => ({ [sha(7)]: { path: '.env.production', text: `NEXT_PUBLIC_DB_PASSWORD=${secret}\nNEXT_PUBLIC_API_SECRET=${secret}x\n` },
+      [sha(8)]: { path: 'src/client.js', text: `export const db = process.env.NEXT_PUBLIC_DB_PASSWORD;\n` } });
+    const engine = secret => analyse({ files: Object.values(files(secret)) }).findings.filter(finding => finding.rule === 'SEC-006');
+    assert.notDeepEqual(engine(first).filter(f => f.path === '.env.production').map(f => f.id), engine(second).filter(f => f.path === '.env.production').map(f => f.id),
+      'the engine\'s own id for the .env lines moves with the value');
+    const publish = async secret => {
+      const held = broker({ files: files(secret) });
+      assert.equal(await runOnce({ broker: held, worker: 'test-worker', log: () => {} }), 'published');
+      return held.calls.find(call => call.path.endsWith('/publish')).body;
+    };
+    const [one, other] = [await publish(first), await publish(second)];
+    const leaksOf = body => body.findings.filter(finding => finding.ruleId === 'SEC-006').map(finding => [finding.path, finding.line, finding.findingId]);
+    assert.deepEqual(leaksOf(one).map(([file, line]) => [file, line]), [['.env.production', 1], ['.env.production', 2], ['src/client.js', 1]], JSON.stringify(leaksOf(one)));
+    assert.deepEqual(leaksOf(other), leaksOf(one), 'another value is the same finding, under the same id');
+    assert.equal(new Set(leaksOf(one).map(([, , id]) => id)).size, 3, 'each finding its own id');
+    const [script] = engine(first).filter(f => f.path === 'src/client.js');
+    assert.equal(leaksOf(one)[2][2], script.id, 'in JavaScript the engine\'s own id stands');
+    for (const [body, secret] of [[one, first], [other, second]]) assert(!JSON.stringify(body).includes(secret), 'the value is nowhere in the publication');
   }
 
   /*

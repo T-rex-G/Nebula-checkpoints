@@ -729,7 +729,8 @@ test('code review, secrets and dependencies say what each scan read, and claim n
 async function downloaded(page, button) {
   const [file] = await Promise.all([page.waitForEvent('download'), button.click()]);
   /* A name of fixed words and the day: nothing a repository or a person named. */
-  expect(file.suggestedFilename()).toMatch(/^nebulavisory-(assessment|findings)-\d{4}-\d{2}-\d{2}\.(json|csv|sarif)$/);
+  /* An assessment, or findings named by their scope: nebulavisory-findings-all-2026-12-21.csv matches; nebulavisory-findings-2026-12-21.csv does not. */
+  expect(file.suggestedFilename()).toMatch(/^nebulavisory-(assessment|findings-(all|shown))-\d{4}-\d{2}-\d{2}\.(json|csv|sarif)$/);
   return { name: file.suggestedFilename(), text: fs.readFileSync(await file.path(), 'utf8') };
 }
 

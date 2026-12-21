@@ -1576,6 +1576,26 @@ fn said(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// When the findings answer says the asset's latest scan may be claimed again.
+async fn latest_retry(store: &AssetStore, ready: &Ready) -> Result<Option<String>, Failure> {
+    let standing = store
+        .findings(
+            &ready.owner.principal,
+            &ready.owner.workspace,
+            Some(&ready.asset),
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let latest = standing
+        .assets
+        .first()
+        .and_then(|asset| asset.latest_scan.as_ref())
+        .ok_or("the asset has a latest scan")?;
+    assert_eq!(latest.scan_id, ready.scan);
+    Ok(latest.retry_at.clone())
+}
+
 async fn view_of(
     store: &AssetStore,
     ready: &Ready,
@@ -1679,6 +1699,9 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
     );
     let before = delivery(&scratch, &first.scan).await?;
     lapse(&scratch, &first.scan, 1).await?;
+    // Lapsed with no attempt left: it will not be claimed again, so the
+    // assessment names no time to try again.
+    assert_eq!(latest_retry(&store, &first).await?, None);
     assert!(
         store
             .claim_scan(
@@ -1799,6 +1822,11 @@ async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
     .fetch_one(&mut owner)
     .await?;
     owner.close().await?;
+    assert_eq!(
+        latest_retry(&store, &first).await?.as_ref(),
+        Some(&expected),
+        "the assessment names the same time"
+    );
     assert_eq!(
         (waiting.state.as_str(), waiting.retry_at),
         ("running", Some(expected)),

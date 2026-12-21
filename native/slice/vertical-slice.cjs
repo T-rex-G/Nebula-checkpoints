@@ -552,6 +552,8 @@ async function main() {
     assert(standing.body.tracked.length >= 1 && standing.body.tracked.every(one => one.trend === 'first_scan' && one.occurrences === 1),
       `a first scan's findings are first sightings: ${JSON.stringify(standing.body.tracked.map(one => [one.trend, one.occurrences]))}`);
     assert.equal(standing.body.assetsScanned, 1);
+    /* A scan that ended waits for no other attempt: the bridge carries the plane's retryAt as it is, null. */
+    assert(standing.body.assets.every(one => one.latestScan && one.latestScan.retryAt === null), JSON.stringify(standing.body.assets));
     const target = standing.body.tracked[0];
     const until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const decisionPath = `/api/code-security/v1/assets/${alpha[1]}/findings/${target.findingId}/decisions`;
@@ -575,13 +577,14 @@ async function main() {
     const activity = await ask('/api/assets/v1/activity', { cookie: owner.cookie });
     assert.equal(activity.status, 200, JSON.stringify(activity.body));
     const triaged = activity.body.events.filter(one => one.stage === 'triage');
-    assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha'),
-      `the decision is the owner's own and names its repository: ${JSON.stringify(triaged)}`);
+    assert(triaged.length >= 1 && triaged.every(one => one.actor === 'you' && one.fullName === 'octo-owner/alpha' && one.findingId === target.findingId),
+      `the decision is the owner's own and names its repository and its finding (045): ${JSON.stringify(triaged)}`);
+    assert(activity.body.events.every(one => (one.stage === 'triage') === (one.findingId !== null)), 'only a decision names a finding');
     assert(activity.body.events.some(one => one.actor === 'service'), 'the scan\'s steps are the service\'s');
-    /* The record's own id and, for a scan's steps, the stage it had reached (043): neither names a principal or a connection. */
-    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
+    /* The record's own id, for a scan's steps the stage it had reached (043), for a decision its finding (045): none names a principal or a connection. */
+    const EVENT_KEYS = ['actor', 'assetId', 'at', 'decision', 'eventId', 'findingId', 'fullName', 'reason', 'scanId', 'scanStage', 'stage'];
     assert(activity.body.events.every(one => JSON.stringify(Object.keys(one).sort()) === JSON.stringify(EVENT_KEYS)),
-      'an event carries exactly its ten fields: no principal, correlation or connection id leaves the plane');
+      'an event carries exactly its eleven fields: no principal, correlation or connection id leaves the plane');
     const theirActivity = await ask('/api/assets/v1/activity', { cookie: other.cookie });
     assert.equal(theirActivity.status, 200);
     assert(!JSON.stringify(theirActivity.body).includes('octo-owner/alpha'), 'another workspace reads none of the owner\'s activity');

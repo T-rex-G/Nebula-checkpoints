@@ -21,7 +21,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
-use crate::scans::{Finding, finding_of, standing};
+use crate::scans::{Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
 
 /// The most findings one read returns, across the workspace's assets.
 pub const MAX_TRACKED: i64 = 5_000;
@@ -106,6 +106,9 @@ pub struct ScanRecord {
     pub finished_at: Option<String>,
     pub finding_count: Option<i32>,
     pub failed_stage: Option<String>,
+    /// For a running scan whose last attempt's lease lapsed, with attempts
+    /// left: when it may be claimed again (the claim's own test). Else none.
+    pub retry_at: Option<String>,
 }
 
 /// What a succeeded scan read, in the numbers its coverage gives.
@@ -123,6 +126,18 @@ pub struct CoverageSummary {
     /// Eligible files too large to read.
     pub oversize: i64,
     pub unreadable: i64,
+    /// The days by severity the repository's own audit policy file
+    /// set, as the worker published them; none when it set none (the
+    /// defaults apply) or the scan was published before they were.
+    pub sla: Option<Sla>,
+}
+
+/// An SLA clock: whole days, 1 to 365, by severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Sla {
+    pub critical: i32,
+    pub serious: i32,
+    pub warning: i32,
 }
 
 /// A succeeded scan with its coverage.
@@ -179,7 +194,11 @@ fn scan_columns(alias: &str, p: &str) -> String {
          to_char({alias}.requested_at AT TIME ZONE 'UTC', {TIME}) AS {p}requested_at,
          to_char({alias}.started_at AT TIME ZONE 'UTC', {TIME}) AS {p}started_at,
          to_char({alias}.finished_at AT TIME ZONE 'UTC', {TIME}) AS {p}finished_at,
-         {alias}.finding_count AS {p}finding_count, {alias}.failed_stage AS {p}failed_stage"
+         {alias}.finding_count AS {p}finding_count, {alias}.failed_stage AS {p}failed_stage,
+         to_char(CASE WHEN {alias}.state = 'running' AND {alias}.lease_expires_at < clock_timestamp()
+                           AND {alias}.attempts < {alias}.max_attempts
+                      THEN {alias}.lease_expires_at + {alias}.attempts * make_interval(secs => {RETRY_BACKOFF_SECONDS}) END
+                 AT TIME ZONE 'UTC', {TIME}) AS {p}retry_at"
     )
 }
 
@@ -204,6 +223,7 @@ fn scan_record(row: &PgRow, p: &str) -> Result<Option<ScanRecord>, sqlx::Error> 
         finished_at: row.try_get(get("finished_at").as_str())?,
         finding_count: row.try_get(get("finding_count").as_str())?,
         failed_stage: row.try_get(get("failed_stage").as_str())?,
+        retry_at: row.try_get(get("retry_at").as_str())?,
     }))
 }
 
@@ -219,6 +239,18 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
                 unsupported: row.try_get("unsupported")?,
                 oversize: row.try_get("oversize")?,
                 unreadable: row.try_get("unreadable")?,
+                sla: match (
+                    row.try_get("sla_critical")?,
+                    row.try_get("sla_serious")?,
+                    row.try_get("sla_warning")?,
+                ) {
+                    (Some(critical), Some(serious), Some(warning)) => Some(Sla {
+                        critical,
+                        serious,
+                        warning,
+                    }),
+                    _ => None,
+                },
             },
         }),
         None => None,
@@ -369,20 +401,29 @@ async fn by_key(
 }
 
 /// The decision in the asset audit, in its transaction: workspace,
-/// disposition, correlation, deciding principal and asset, in that order.
+/// disposition, correlation, deciding principal, asset and finding (045),
+/// in that order.
 async fn audit_triage(
     c: &mut sqlx::PgConnection,
-    [workspace, disposition, correlation, principal, asset]: [&str; 5],
+    [
+        workspace,
+        disposition,
+        correlation,
+        principal,
+        asset,
+        finding,
+    ]: [&str; 6],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id)
-         VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, asset_id, finding_id)
+         VALUES (gen_random_uuid(), $1::uuid, 'triage', 'record', $2, $3, $4::uuid, $5::uuid, $6)",
     )
     .bind(workspace)
     .bind(disposition)
     .bind(correlation)
     .bind(principal)
     .bind(asset)
+    .bind(finding)
     .execute(&mut *c)
     .await
     .map(|_| ())
@@ -437,7 +478,10 @@ async fn assessed(
                 COALESCE((ss.coverage ->> 'read')::int8, 0) AS read,
                 (ss.coverage -> 'ineligible' ->> 'unsupported')::int8 AS unsupported,
                 COALESCE((ss.coverage -> 'skipped' ->> 'oversize')::int8, 0) AS oversize,
-                COALESCE((ss.coverage ->> 'unreadable')::int8, 0) AS unreadable
+                COALESCE((ss.coverage ->> 'unreadable')::int8, 0) AS unreadable,
+                (ss.coverage -> 'sla' ->> 'critical')::int4 AS sla_critical,
+                (ss.coverage -> 'sla' ->> 'serious')::int4 AS sla_serious,
+                (ss.coverage -> 'sla' ->> 'warning')::int4 AS sla_warning
            FROM nv_asset_repositories r
            LEFT JOIN LATERAL (
              SELECT * FROM nv_code_scans s WHERE s.workspace_id = $1::uuid AND s.asset_id = r.asset_id
@@ -713,7 +757,7 @@ impl AssetStore {
                         None => Err(sqlx::Error::RowNotFound),
                     };
                 };
-                audit_triage(c, [&w, &disposition, &k, &p, &a]).await?;
+                audit_triage(c, [&w, &disposition, &k, &p, &a, &finding]).await?;
                 let row = sqlx::query(sqlx::AssertSqlSafe(decisions_query(
                     "d.decision_id = $3::uuid",
                 )))

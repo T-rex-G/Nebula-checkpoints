@@ -15,11 +15,12 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
 const { BUDGET } = require('../apps/api/src/modules/uranus/application/audit-worker.ts');
+const { POLICY_PATH } = require('../apps/api/src/modules/kepler/domain.ts');
 
 const COMMIT = 'a'.repeat(40);
 const sha = n => String(n).padStart(40, '0');
@@ -103,6 +104,24 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     `every step names a released file and a line inside it: ${JSON.stringify(traced.evidence.trace)}`);
   assert(['entrypoint', 'sink'].every(role => traced.evidence.trace.some(step => step.role === role)), 'the flow runs from an entry point to a sink');
   assert.equal(traced.evidence.reach && traced.evidence.reach.route, '/run', 'and is reached from the route');
+  /* No audit policy file: no clock of the repository's own is published, and the defaults apply. */
+  assert.equal(Object.hasOwn(published.coverage, 'sla'), false);
+  /* The repository's own clock (Kepler): its days by severity, an alias read as the severity it names. */
+  const clocked = broker({ files: { ...FILES, [sha(9)]: { path: POLICY_PATH, text: JSON.stringify({ sla: { critical: 3, high: 14, warning: 60 } }) } } });
+  assert.equal(await runOnce({ broker: clocked, worker: 'test-worker' }), 'published');
+  assert.deepEqual(clocked.calls.find(call => call.path.endsWith('/publish')).body.coverage.sla, { critical: 3, serious: 14, warning: 60 });
+  assert.deepEqual(repositorySla({ policy: { source: 'repository', sla: { critical: 1, serious: 365, warning: 90 } } }), { sla: { critical: 1, serious: 365, warning: 90 } });
+  for (const policy of [
+    { source: 'default', sla: { critical: 7, serious: 30, warning: 90 } },
+    { source: 'invalid', sla: { critical: 7, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 0, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 7, serious: 366, warning: 90 } },
+    { source: 'repository', sla: { critical: 7.5, serious: 30, warning: 90 } },
+    { source: 'repository', sla: { critical: 7, serious: 30 } },
+    { source: 'repository' },
+    null
+  ]) assert.deepEqual(repositorySla({ policy }), {}, JSON.stringify(policy));
+  assert.deepEqual(repositorySla(null), {});
   /* Coverage by class, under the engine's own selection, named by its ruleset. */
   assert.deepEqual(published.coverage.policy, { name: 'uranus-selection', ruleset: RULESET_DIGEST });
   assert.deepEqual(published.coverage.classes.application_source, { inTree: 2, released: 1 }, 'two source files listed, one released as text');
@@ -220,11 +239,39 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 0, missed: 2 }).limits, ['dependency_advisories_not_checked'], 'asked, never answered');
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 2, missed: 0 }).limits, [], 'every advisory query answered');
     assert.deepEqual(coverageOf({ coverage: whole }, {}, { answered: 1, missed: 1 }).limits, ['dependency_advisories_incomplete'], 'some answered, some not');
+    /* The engine's own account: versions never asked, left unknown, or from an inventory it could not read whole. */
+    for (const gap of [{ notChecked: 3 }, { unknown: 1 }, { inventoryComplete: false }]) {
+      const advised = { coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0, ...gap } } };
+      assert.deepEqual(coverageOf(advised, {}, { answered: 2, missed: 0 }).limits, ['dependency_advisories_incomplete'], JSON.stringify(gap));
+      assert.deepEqual(coverageOf(advised, {}, { answered: 0, missed: 0 }).limits, ['dependency_advisories_not_checked'], 'nothing answered is not checked');
+    }
+    assert.deepEqual(coverageOf({ coverage: { ...whole, advisories: { inventoryComplete: true, versions: 9, checked: 9, unknown: 0, notChecked: 0 } } }, {}, { answered: 2, missed: 0 }).limits, [],
+      'every version asked and answered');
   }
   const held = boundPublication(rows, cover, 300);
   assert(held.findings.length < rows.length && held.findings.every(row => row.severity === 'critical'), 'the least severe are held back first');
   assert.equal(held.coverage.complete, false);
   assert(held.coverage.limits.includes('findings_truncated'));
+  /*
+   * One pass: 5,000 rows of ~2 KB evidence are bounded in well under a heartbeat, where a stringify per row held
+   * back took minutes. The most severe are kept, as many as fit and no fewer.
+   */
+  {
+    const order = ['critical', 'serious', 'warning'];
+    const many = Array.from({ length: 5000 }, (_, n) => ({ ...rows[0], findingId: `f${n}`, severity: order[(n * 7) % 3], evidence: { v: 1, kind: 'traced', note: 'e'.repeat(2048) } }));
+    const started = performance.now();
+    const bounded = boundPublication(many, cover);
+    const elapsed = performance.now() - started;
+    assert(elapsed < 2000, `bounded in ${Math.round(elapsed)} ms`);
+    assert(bounded.findings.length > 0 && bounded.findings.every(row => row.severity === 'critical'), 'the most severe first');
+    assert(bounded.coverage.limits.includes('findings_truncated') && bounded.coverage.complete === false);
+    const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
+    const size = found => Buffer.byteLength(JSON.stringify({ engine: { name: ENGINE.name, version: ENGINE.version, ruleset: ENGINE.ruleset }, findings: found, coverage: cover }));
+    const next = [...many].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))[bounded.findings.length];
+    assert(size(bounded.findings) <= PUBLICATION_LIMIT_BYTES && size([...bounded.findings, next]) > PUBLICATION_LIMIT_BYTES, 'as many as fit, measured as published');
+    assert.deepEqual(boundPublication(many.slice(0, 40), cover).findings.length, 40, 'what fits is all kept');
+    assert.equal(boundPublication(many.slice(0, 40), cover).coverage, cover, 'and the coverage is unchanged');
+  }
 
   /* ---- The broker is loopback only, with a real secret ---------------------------------------- */
   assert.throws(() => createBroker({ base: 'http://example.test:7810/', secret: 'x'.repeat(40) }), /loopback/);
@@ -411,6 +458,34 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
       const text = JSON.stringify(body);
       assert(!text.includes(secret) && !text.includes(secret.slice(-16)), 'the value is nowhere in the publication');
     }
+  }
+
+  /*
+   * ---- So is any secrets-class finding on a line whose value is not a quoted literal -----------------
+   * SEC-006 on an .env line digests the unquoted value into Uranus's own id as SCR-001 would. The worker names it
+   * by rule, path and place instead; in JavaScript, where the engine leaves a quoted value out, its own id stands.
+   */
+  {
+    const value = () => `pw${crypto.randomBytes(12).toString('hex')}`;
+    const [first, second] = [value(), value()];
+    const files = secret => ({ [sha(7)]: { path: '.env.production', text: `NEXT_PUBLIC_DB_PASSWORD=${secret}\nNEXT_PUBLIC_API_SECRET=${secret}x\n` },
+      [sha(8)]: { path: 'src/client.js', text: `export const db = process.env.NEXT_PUBLIC_DB_PASSWORD;\n` } });
+    const engine = secret => analyse({ files: Object.values(files(secret)) }).findings.filter(finding => finding.rule === 'SEC-006');
+    assert.notDeepEqual(engine(first).filter(f => f.path === '.env.production').map(f => f.id), engine(second).filter(f => f.path === '.env.production').map(f => f.id),
+      'the engine\'s own id for the .env lines moves with the value');
+    const publish = async secret => {
+      const held = broker({ files: files(secret) });
+      assert.equal(await runOnce({ broker: held, worker: 'test-worker', log: () => {} }), 'published');
+      return held.calls.find(call => call.path.endsWith('/publish')).body;
+    };
+    const [one, other] = [await publish(first), await publish(second)];
+    const leaksOf = body => body.findings.filter(finding => finding.ruleId === 'SEC-006').map(finding => [finding.path, finding.line, finding.findingId]);
+    assert.deepEqual(leaksOf(one).map(([file, line]) => [file, line]), [['.env.production', 1], ['.env.production', 2], ['src/client.js', 1]], JSON.stringify(leaksOf(one)));
+    assert.deepEqual(leaksOf(other), leaksOf(one), 'another value is the same finding, under the same id');
+    assert.equal(new Set(leaksOf(one).map(([, , id]) => id)).size, 3, 'each finding its own id');
+    const [script] = engine(first).filter(f => f.path === 'src/client.js');
+    assert.equal(leaksOf(one)[2][2], script.id, 'in JavaScript the engine\'s own id stands');
+    for (const [body, secret] of [[one, first], [other, second]]) assert(!JSON.stringify(body).includes(secret), 'the value is nowhere in the publication');
   }
 
   /*

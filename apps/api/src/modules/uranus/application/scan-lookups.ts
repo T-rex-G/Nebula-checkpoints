@@ -80,7 +80,7 @@ export function questionOf(input: GuardedFetchInput): LookupQuestion | null {
 
 /* What each kind's questions came to, for the run's log and coverage. */
 export type LookupTally = Record<string, number>;
-/* The advisory questions alone (osv_query): how many the plane answered definitely, and how many it did not. */
+/* The advisory questions alone (osv_query): how many the plane answered `checked`, and how many it did not. */
 export interface AdvisoryTally { answered: number; missed: number }
 
 /* One transport for every client: each request becomes a question to the plane, under this scan's lease. */
@@ -94,11 +94,13 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
     const known = settled.get(question.kind);
-    const answer = known ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question);
+    /* A broker that cannot be reached is an unavailable answer, counted like any other. */
+    const answer = known ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question).catch(() => null);
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;
-    if (question.kind === 'osv_query') advisories[body && DEFINITE.has(status) ? 'answered' : 'missed'] += 1;
+    /* An OSV query is answered only by `checked`: the engine reads any other batch answer as no answer. */
+    if (question.kind === 'osv_query') advisories[body && status === 'checked' ? 'answered' : 'missed'] += 1;
     if (SETTLED.has(status)) settled.set(question.kind, status);
     if (!body || !DEFINITE.has(status)) throw new Error(`The lookup was ${status}`);
     return { statusCode: Number(body.statusCode), body: typeof body.body === 'string' ? body.body : '' };

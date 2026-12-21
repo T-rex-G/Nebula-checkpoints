@@ -599,11 +599,12 @@ Exact against this branch. Secret values go into the deployment's secret store a
    - the webhook secret, as entered in GitHub → `NV_GITHUB_WEBHOOK_SECRET_FILE` (plane);
    - the worker secret, 32+ characters, the same file content for both → `NV_SCAN_WORKER_SECRET_FILE` (plane and worker).
 4. **Database** (one PostgreSQL 16 or 17, the server's):
-   - Apply migrations 038 to 044 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
+   - Apply migrations 038 to 045 once with the server's runner as the owner (`NV_DATABASE_MIGRATION_MODE=apply`); hosted releases then run with `verify`.
      - 040 adds two triggers on the identity tables. They take an advisory lock and change no grant, so the server's existing roles need nothing new.
      - 041 (NX-6) adds a finding's evidence and a released file's line count. Both are checked columns on tables the writer already holds.
      - 042 (NX-6) adds the finding-decisions table, under row security. The writer needs it, as below. The runtime role gets nothing.
      - 044 (NX-6, ADR-114) adds six dependency-intelligence tables under row security: a scan's inventory and its components, an asset's lookup consents, the lookup cache, a scan's lookups and a finding's advisories. The writer needs them, as below. The runtime role gets nothing.
+     - 045 (NX-6) adds the nullable column `nv_asset_audit.finding_id`, under 042's finding-id check: a triage row names the finding it concerns. No grant changes.
    - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
    - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO <reader>;`
    - Writer, created the same way, then:

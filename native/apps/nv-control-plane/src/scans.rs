@@ -1434,6 +1434,38 @@ fn analysis_holds(analysis: &Value, small: &dyn Fn(&Value) -> bool) -> bool {
 /// limit one of the store's `ANALYSIS_LIMITS`), and its trace ledger, if it
 /// has one, exactly the counts it may hold. What it claims is then held to
 /// the broker's own records in the store.
+/// The fields a coverage may hold: what is stored is what was checked.
+const COVERAGE_KEYS: [&str; 13] = [
+    "filesInTree",
+    "eligible",
+    "read",
+    "unreadable",
+    "skipped",
+    "treeTruncated",
+    "complete",
+    "limits",
+    "policy",
+    "classes",
+    "ineligible",
+    "analysis",
+    "sla",
+];
+
+/// An SLA clock: exactly the three severities, each a whole number of days
+/// from 1 to 365.
+fn sla_holds(sla: &Value) -> bool {
+    sla.as_object().is_some_and(|days| {
+        days.len() == 3
+            && ["critical", "serious", "warning"]
+                .into_iter()
+                .all(|severity| {
+                    days.get(severity)
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| (1..=365).contains(&n))
+                })
+    })
+}
+
 fn coverage_holds(coverage: &Value) -> bool {
     let count = |key: &str| {
         coverage
@@ -1505,6 +1537,8 @@ fn coverage_holds(coverage: &Value) -> bool {
     let analysis = coverage
         .get("analysis")
         .is_none_or(|analysis| analysis_holds(analysis, &small));
+    // The repository's own SLA clock (Kepler). Optional.
+    let sla = coverage.get("sla").is_none_or(sla_holds);
     let by_class = match (policy, classes, ineligible) {
         (None, None, None) => true,
         (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
@@ -1512,23 +1546,9 @@ fn coverage_holds(coverage: &Value) -> bool {
     };
     // Nothing else: what is stored is what was checked.
     let known = coverage.as_object().is_some_and(|fields| {
-        fields.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "filesInTree"
-                    | "eligible"
-                    | "read"
-                    | "unreadable"
-                    | "skipped"
-                    | "treeTruncated"
-                    | "complete"
-                    | "limits"
-                    | "policy"
-                    | "classes"
-                    | "ineligible"
-                    | "analysis"
-            )
-        })
+        fields
+            .keys()
+            .all(|key| COVERAGE_KEYS.contains(&key.as_str()))
     });
     coverage.is_object()
         && known
@@ -1541,6 +1561,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && limits
         && by_class
         && analysis
+        && sla
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -2140,6 +2161,37 @@ mod tests {
             !coverage_holds(&extra),
             "the broker's record is the broker's to write"
         );
+    }
+
+    #[test]
+    fn an_sla_clock_is_three_severities_of_1_to_365_days() {
+        let base = json!({
+            "filesInTree": 3, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": true, "limits": []
+        });
+        let with = |sla: Value| {
+            let mut coverage = base.clone();
+            set(&mut coverage, "sla", sla);
+            coverage_holds(&coverage)
+        };
+        assert!(with(json!({ "critical": 7, "serious": 30, "warning": 90 })));
+        assert!(with(
+            json!({ "critical": 1, "serious": 365, "warning": 365 })
+        ));
+        for wrong in [
+            json!({ "critical": 0, "serious": 30, "warning": 90 }),
+            json!({ "critical": 7, "serious": 366, "warning": 90 }),
+            json!({ "critical": 7.5, "serious": 30, "warning": 90 }),
+            json!({ "critical": -7, "serious": 30, "warning": 90 }),
+            json!({ "critical": "7", "serious": 30, "warning": 90 }),
+            json!({ "critical": 7, "serious": 30 }),
+            json!({ "critical": 7, "serious": 30, "warning": 90, "high": 30 }),
+            json!({ "critical": 7, "high": 30, "warning": 90 }),
+            json!([7, 30, 90]),
+            json!(null),
+        ] {
+            assert!(!with(wrong.clone()), "{wrong}");
+        }
     }
 
     #[test]

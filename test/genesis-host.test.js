@@ -69,6 +69,18 @@ for (const name of ['DATABASE_URL', 'SESSION_SECRET', 'NV_CLERK_ISSUER', 'NV_IDE
   assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': '9:cpu:/x\n7:memory:/nv-a\n', '/sys/fs/cgroup/memory/nv-a/memory.limit_in_bytes': '1073741824' })), 1073741824);
   assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': '7:memory:/\n', '/sys/fs/cgroup/memory/memory.limit_in_bytes': '9223372036854771712' })), null);
   assert.equal(memoryLimitBytes(files({})), null, 'no cgroup at all: no limit');
+  /* v2 without a cgroup namespace: the host's own cgroup, then each above it; the smallest limit binds. */
+  const unit = '0::/system.slice/nebula.service\n';
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': unit, '/sys/fs/cgroup/system.slice/nebula.service/memory.max': '536870912\n' })), 536870912);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': unit, '/sys/fs/cgroup/system.slice/nebula.service/memory.max': 'max\n', '/sys/fs/cgroup/system.slice/memory.max': '1073741824\n' })), 1073741824);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': unit, '/sys/fs/cgroup/system.slice/nebula.service/memory.max': '2147483648\n', '/sys/fs/cgroup/system.slice/memory.max': '1073741824\n' })), 1073741824);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': unit, '/sys/fs/cgroup/system.slice/nebula.service/memory.max': 'max\n' })), null);
+  assert.equal(memoryLimitBytes(files({ '/proc/self/cgroup': '0::/../x\n', '/sys/fs/cgroup/memory.max': '536870912' })), 536870912, 'a path that climbs is read as the root');
+  /* The operator's NV_SCAN_MEMORY_BYTES reaches the worker; with the machine's, the smaller wins; a malformed one is dropped. */
+  assert.equal(workerEnvironment({ NV_SCAN_MEMORY_BYTES: '536870912' }, plane, '/s').NV_SCAN_MEMORY_BYTES, '536870912');
+  assert.equal(workerEnvironment({ NV_SCAN_MEMORY_BYTES: '536870912' }, plane, '/s', 1073741824).NV_SCAN_MEMORY_BYTES, '536870912');
+  assert.equal(workerEnvironment({ NV_SCAN_MEMORY_BYTES: '2147483648' }, plane, '/s', 1073741824).NV_SCAN_MEMORY_BYTES, '1073741824');
+  assert.equal(Object.hasOwn(workerEnvironment({ NV_SCAN_MEMORY_BYTES: 'half' }, plane, '/s'), 'NV_SCAN_MEMORY_BYTES'), false);
   /* A bounded heap for the worker, the scan worker as written as its program. */
   const [heap, program] = workerArguments();
   assert.equal(heap, `--max-old-space-size=${WORKER_HEAP_MB}`);

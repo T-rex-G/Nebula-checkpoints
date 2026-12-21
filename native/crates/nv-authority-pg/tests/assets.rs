@@ -1932,6 +1932,25 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             && event.full_name.is_some()),
         "each decision is the reader's own, recorded, and names its repository: {triage:?}"
     );
+    assert_eq!(
+        triage
+            .iter()
+            .map(|event| (event.reason.as_str(), event.finding_id.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("open", Some("trend-new")),
+            ("false_positive", Some("trend-new")),
+            ("accepted_risk", Some("trend-kept")),
+        ],
+        "each decision names the finding it concerns, newest first (045)"
+    );
+    assert!(
+        activity
+            .events
+            .iter()
+            .all(|event| (event.stage == TRIAGE) == event.finding_id.is_some()),
+        "only a triage decision names a finding"
+    );
     assert!(
         activity
             .events

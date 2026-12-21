@@ -149,7 +149,12 @@ function RepositoryTable({ rows, link }: { readonly rows: readonly RepositoryRow
             {row.open ? (
               <p className="ws-mini-counts">
                 <b>{row.openTotal} open</b>
-                {SEVERITIES.map(severity => <SeverityMark key={severity} severity={severity} zero={row.open?.[severity] === 0}>{row.open?.[severity]}</SeverityMark>)}
+                {/* The card has no column heads, so each count says its severity to a screen reader; the shape says it to the eye. */}
+                {SEVERITIES.map(severity => (
+                  <SeverityMark key={severity} severity={severity} zero={row.open?.[severity] === 0}>
+                    {row.open?.[severity]}<span className="ws-sr"> {severityLabel(severity).toLowerCase()}</span>
+                  </SeverityMark>
+                ))}
               </p>
             ) : <p className="ws-row-meta">No result, so nothing is counted.</p>}
           </li>

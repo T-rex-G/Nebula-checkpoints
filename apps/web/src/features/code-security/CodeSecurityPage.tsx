@@ -254,9 +254,11 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
       {row.stale.length ? <span className="ws-row-meta ws-stale">Result from an earlier scan: {row.stale.map(staleLabel).join('; ')}</span> : null}
     </span>
   );
+  /* The name starts with the words shown, so a person who speaks to the page can say what they see. */
+  const showWord = (shown: boolean): string => (shown ? 'Shown below' : 'Show scans');
   const show = (row: RepositoryRow): ReactElement => (
     <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-pressed={row.assetId === chosen} onClick={() => onChoose(row.assetId)}
-      aria-label={`Show the scans of ${row.fullName}`}>{row.assetId === chosen ? 'Shown below' : 'Show scans'}</button>
+      aria-label={`${showWord(row.assetId === chosen)}: ${row.fullName}`}>{showWord(row.assetId === chosen)}</button>
   );
   return (
     <section className="ws-block" aria-labelledby="wsCodeReposTitle">

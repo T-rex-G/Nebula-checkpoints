@@ -334,7 +334,8 @@ test('the account menu holds the person\'s own pages, and what they choose is ke
 
 test('the command palette goes where it is told, and gives focus back', async ({ page }) => {
   await openPopulated(page, '/workspace');
-  const search = page.getByRole('button', { name: 'Search the workspace' });
+  /* Its name starts with the words it shows, so a person who speaks to the page can say them. */
+  const search = page.getByRole('button', { name: 'Search or jump to: pages and actions' });
   await search.click();
   const dialog = page.getByRole('dialog', { name: 'Search the workspace' });
   await expect(dialog).toBeVisible();
@@ -369,8 +370,14 @@ test('the rail narrows to its marks and stays so; the keyboard reaches everythin
   /* Narrowed, every entry keeps its name, and a pointer is told it. */
   await expect(nav(page).getByRole('link', { name: /^Findings/ })).toHaveAttribute('title', 'Findings — Everything open, triaged');
   await shoot(page, info, 'narrowed');
-  await page.getByRole('button', { name: 'Widen the sidebar' }).click();
+  /* A group's heading is a rule while narrowed: nothing to press, and nothing the keyboard stops on. */
+  await expect(nav(page).locator('.ws-rail-head-button:visible')).toHaveCount(0);
+  /* One name, and whether it is on is its pressed state: never "Widen", pressed. */
+  const narrow = page.getByRole('button', { name: 'Narrow the sidebar to its marks' });
+  await expect(narrow).toHaveAttribute('aria-pressed', 'true');
+  await narrow.click();
   await expect(page.locator('.ws')).toHaveAttribute('data-rail', 'wide');
+  await expect(narrow).toHaveAttribute('aria-pressed', 'false');
 
   /* Once around the page from its heading, where focus starts: every stop seen. */
   const reached = [];
@@ -387,7 +394,7 @@ test('the rail narrows to its marks and stays so; the keyboard reaches everythin
     expect(focus.outline !== 'none' || focus.shadow !== 'none', `focus on ${focus.text} is seen`).toBe(true);
     reached.push(focus.text);
   }
-  expect(reached).toEqual(expect.arrayContaining(['Skip to content', 'Search the workspace', 'Account: fixture.person@example.test', 'Narrow the sidebar to its marks']));
+  expect(reached).toEqual(expect.arrayContaining(['Skip to content', 'Search or jump to: pages and actions', 'Account: fixture.person@example.test', 'Narrow the sidebar to its marks']));
   for (const label of ['Overview', 'Assets', 'Findings', 'Code review', 'Scan history', 'Integrations', 'Workspace administration', 'Review findings']) {
     expect(reached.some(text => text.startsWith(label)), `the keyboard reaches ${label}`).toBe(true);
   }
@@ -417,6 +424,13 @@ test('on a phone the drawer is modal, and closes every way a drawer closes', asy
   await expect(menu).toHaveAttribute('aria-expanded', 'false');
   await expect(menu).toBeFocused();
   await expect(page.locator('#wsMain')).not.toHaveAttribute('inert', '');
+  /* The palette opened from the drawer gives focus back to the menu's button, not to a link no longer shown. */
+  await menu.click();
+  await expect(nav(page).getByRole('link', { name: /^Overview/ })).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('dialog', { name: 'Search the workspace' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeFocused();
   /* Its own close control. */
   await menu.click();
   await nav(page).getByRole('button', { name: 'Close navigation' }).click();
@@ -447,6 +461,8 @@ test('on a phone the drawer is modal, and closes every way a drawer closes', asy
   await page.goto('/workspace');
   await expect(page.getByRole('list', { name: 'Open findings by repository' })).toBeVisible();
   expect(await page.locator('table:visible').count()).toBe(0);
+  /* A card has no column heads: each count says its severity. */
+  await expect(page.getByRole('list', { name: 'Open findings by repository' }).locator('.ws-mini-counts').first()).toContainText(/\d+ critical.*\d+ warning/);
 });
 
 test('the server\'s word decides what the shell shows', async ({ page }) => {
@@ -543,6 +559,9 @@ test('a finding opened by its address survives a reload, side by side with the l
   await expect(detail.getByText('5a1b2c3d-0000-4000-8000-000000000001', { exact: true })).toBeHidden();
   await detail.getByText('Identifiers').click();
   await expect(detail.getByRole('button', { name: /^Copy the finding id/ })).toBeVisible();
+  /* A copy says how it went to a screen reader, whether the clipboard took it or not. */
+  await detail.getByRole('button', { name: /^Copy the finding id/ }).click();
+  await expect(detail.getByRole('status').filter({ hasText: /copied/ })).toHaveCount(1);
   const list = page.locator('.ws-investigate-list');
   if (isPhone(info)) {
     /* On a phone the finding is the page; back returns to the list, on the row it came from. */
@@ -555,6 +574,14 @@ test('a finding opened by its address survives a reload, side by side with the l
     await expect(page.locator('[data-finding="5a1b2c3d-0000-4000-8000-000000000001/f-path-download"]')).toBeFocused();
     await expect(page).not.toHaveURL(/finding=/);
     await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText('Showing 3 of 7');
+    /* Opened from the list, the finding is a page of its own: the system's back returns to the list, not out of Findings. */
+    await page.locator('[data-finding="5a1b2c3d-0000-4000-8000-000000000001/f-path-download"]').click();
+    await expect(detail).toBeVisible();
+    await expect(page).toHaveURL(/finding=/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/workspace\/findings\?verdict=needs-validation$/);
+    await expect(list).toBeVisible();
+    await expect(detail).toHaveCount(0);
   } else {
     const [listBox, detailBox] = [await list.boundingBox(), await detail.boundingBox()];
     expect(detailBox.x, 'the detail stands beside the list').toBeGreaterThan(listBox.x + listBox.width - 1);
@@ -611,6 +638,8 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   const stages = spent.getByRole('list', { name: /^Stages of the scan/ });
   await expect(stages.getByRole('listitem')).toHaveCount(8);
   await expect(stages.locator('[data-state="stopped"]').first()).toContainText('Code analysed');
+  /* Where it stopped says so in words, its time recorded or not: the dot's colour is not the only sign. */
+  await expect(stages.locator('[data-state="stopped"]').first()).toContainText('Stopped here');
   await expect(stages.locator('[data-state="skipped"]')).toHaveCount(2);
   await expect(website.locator('.ws-scan-entry').nth(1)).toContainText('1 finding');
   /* Cancelled, and stopped before it started: never a nought for a result. */
@@ -626,12 +655,32 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   const lapsed = infra.locator('.ws-scan-entry').first();
   await expect(lapsed.locator('details')).toHaveAttribute('open', '');
   await expect(lapsed).toContainText('The last attempt stopped answering while analysing the code.');
-  await expect(lapsed.locator('[data-state="current"]')).toContainText('Code analysed');
+  /* Waiting to try again, nothing is in progress: the stage its last attempt reached is where it stopped (0d365cf0). */
+  await expect(lapsed.locator('[data-state="current"]')).toHaveCount(0);
+  await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Code analysed');
+  await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Stopped here');
   await expect(infra.getByRole('button', { name: 'Scan again: octo-owner/infra' })).toBeDisabled();
   await noGraveViolation(page);
   await shoot(page, info, 'history');
+  /* Read back once cancelled, the scan it ended stays open under the reader: a read that finds it ended does not shut it. */
+  const LAPSED = '9c1b2c3d-0000-4000-8000-000000000041';
+  const ended = value => {
+    if (Array.isArray(value)) value.forEach(ended);
+    else if (value && typeof value === 'object') {
+      if (value.scanId === LAPSED) Object.assign(value, { state: 'cancelled', retryAt: null });
+      Object.values(value).forEach(ended);
+    }
+  };
+  await page.route(url => url.pathname === '/api/code-security/v1/scans', async (route, request) => {
+    if (request.method() !== 'GET' || !posted.some(one => one.endsWith('/cancel'))) return route.fallback();
+    const fixed = structuredClone(fixtures.answer(request.url()));
+    ended(fixed.body);
+    return route.fulfill({ status: fixed.status, contentType: 'application/json', body: JSON.stringify(fixed.body) });
+  });
   await infra.getByRole('button', { name: /^Cancel the scan of octo-owner\/infra/ }).click();
   await expect(page.locator('.ws-notice').filter({ hasText: 'Cancelling the scan of octo-owner/infra was asked for.' })).toBeVisible();
+  await expect(lapsed.locator('summary')).toContainText('Cancelled');
+  await expect(lapsed.locator('details')).toHaveAttribute('open', '');
   await website.getByRole('button', { name: 'Scan again: octo-owner/website' }).click();
   await expect(page.locator('.ws-notice').filter({ hasText: 'A scan of octo-owner/website was requested: queued.' })).toBeVisible();
   expect(posted).toEqual(['/api/code-security/v1/scans/9c1b2c3d-0000-4000-8000-000000000041/cancel', '/api/code-security/v1/scans']);
@@ -647,7 +696,8 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   const repositories = page.getByRole('region', { name: 'Repositories' });
   await expect(repositories).toContainText('Uranus 3.0.0');
   await expect(repositories).toContainText('files past the budget not read');
-  await repositories.getByRole('button', { name: 'Show the scans of octo-owner/website' }).click();
+  await repositories.getByRole('button', { name: 'Show scans: octo-owner/website' }).click();
+  await expect(repositories.getByRole('button', { name: 'Shown below: octo-owner/website' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { level: 2, name: 'Scan of octo-owner/website' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Scan of octo-owner/website' })).toContainText('Attempt 3 of 3');
   await noGraveViolation(page);
@@ -801,8 +851,11 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(card).toContainText('Every record of one scan of octo-owner/website, as the plane keeps them.');
   expect(asked.at(-1)).toBe('?scanId=9c1b2c3d-0000-4000-8000-000000000022');
   await expect(items).toHaveCount(3);
+  /* The button pressed is gone with the narrowing: focus goes on to the way back, then to the records' heading. */
+  await expect(card.getByRole('button', { name: 'Every scan' })).toBeFocused();
   await card.getByRole('button', { name: 'Every scan' }).click();
   await expect(items).toHaveCount(PAGE);
+  await expect(card.getByRole('heading', { name: 'Recorded activity' })).toBeFocused();
 });
 
 test('neural relates the workspace\'s records, and the list is a way through them by keyboard alone', async ({ page }, info) => {
@@ -824,6 +877,8 @@ test('neural relates the workspace\'s records, and the list is a way through the
     await card.getByRole('button', { name: 'Zoom in' }).click();
     await card.getByRole('button', { name: 'Fit all' }).click();
     await card.getByRole('button', { name: 'Show everything' }).click();
+    /* The button goes with what it undid; focus goes to the search, not to the page's end. */
+    await expect(card.getByRole('searchbox', { name: 'Search' })).toBeFocused();
   }
   /* By keyboard alone: the list view, a finding, what it is part of, a relation followed, a path asked for. */
   await view.getByRole('button', { name: 'List' }).focus();
@@ -876,6 +931,10 @@ test('reports, activity and neural reflow at 320 pixels and on a phone held side
       const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, view: window.innerWidth }));
       expect(widths.scroll, `nothing beside ${address} at ${width} to scroll to`).toBeLessThanOrEqual(widths.view);
       if (name === 'neural' && size === 'landscape') {
+        /* Held sideways, the list comes first: the map would leave no room to scroll past it. */
+        const view = page.getByRole('group', { name: 'View' });
+        await expect(view.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+        await view.getByRole('button', { name: 'Map' }).click();
         const glide = await page.locator('.ws-neural-camera').evaluate(one => getComputedStyle(one).transitionDuration);
         expect(glide.split(',').every(part => parseFloat(part) === 0), `the map does not glide (${glide})`).toBe(true);
       }

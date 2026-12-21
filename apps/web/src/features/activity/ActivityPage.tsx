@@ -158,6 +158,9 @@ function EventRow({ event, arrived, focusedScan, onScan, link }: {
   );
 }
 
+const TITLE_ID = 'wsActivityTitle';
+const EVERY_SCAN_ID = 'wsActivityEvery';
+
 export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   /* The plane narrows to one scan, so its whole history is read; stage, decision and repository narrow what was read. */
   const [scan, setScan] = useState<ActivityQuery>({ scanId: null });
@@ -166,7 +169,17 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
   const decisionId = useId();
   const keyed = useMemo(() => (activity.kind === 'ready' ? withKeys(activity.value.events) : []), [activity]);
   const events = useMemo(() => narrowed(keyed, facets), [keyed, facets]);
-  if (activity.kind === 'loading') return <Reading what="the workspace's activity" />;
+  /*
+   * Narrowing to one scan, or back to every scan, takes away the button pressed: focus goes on to the way back, or to
+   * the records' heading, once they are shown.
+   */
+  const handTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (activity.kind !== 'ready' || !handTo.current) return;
+    document.getElementById(handTo.current)?.focus();
+    handTo.current = null;
+  }, [activity, scan]);
+  if (activity.kind === 'loading') return <Reading what="Reading the workspace's activity…" />;
   if (activity.kind === 'failed') return <Failed said={activity.said} retry={reload} />;
   const { value } = activity;
   if (!value.events.length && !scan.scanId) {
@@ -180,7 +193,12 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
   }
   /* A new narrowing is not a new read: what the last read found stops being marked, so nothing is marked new by a filter. */
   const narrow = (next: Partial<Facets>): void => { setFacets(now => ({ ...now, ...next })); settle(); };
-  const focus = (scanId: string | null): void => { setScan({ scanId }); setFacets(NO_FACETS); settle(); };
+  const focus = (scanId: string | null): void => {
+    handTo.current = scanId ? EVERY_SCAN_ID : TITLE_ID;
+    setScan({ scanId });
+    setFacets(NO_FACETS);
+    settle();
+  };
   const counts = decisionCounts(narrowed(keyed, { ...facets, decision: null }));
   const stages = facetCounts(keyed, facets, 'stage');
   const repositories = facetCounts(keyed, facets, 'assetId');
@@ -196,9 +214,9 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
   const yesterday = localDay(new Date(Date.now() - DAY_MS).toISOString());
   const anyFacet = facets.stage !== null || facets.decision !== null || facets.assetId !== null;
   return (
-    <section className="ws-card ws-activity-card" aria-labelledby="wsActivityTitle">
+    <section className="ws-card ws-activity-card" aria-labelledby={TITLE_ID}>
       <div className="ws-block-head">
-        <h2 className="ws-card-title" id="wsActivityTitle">Recorded activity</h2>
+        <h2 className="ws-card-title" id={TITLE_ID} tabIndex={-1}>Recorded activity</h2>
         <p className="ws-text ws-muted">
           {value.truncated ? `The newest ${value.events.length} records read; older ones are kept and can be read below.` : `${value.events.length} records, newest first.`}{' '}
           {readAt ? <>Read <When at={readAt} />.</> : null}
@@ -208,7 +226,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
       {scan.scanId ? (
         <div className="ws-activity-focus">
           <p className="ws-text">Every record of one scan{scanName ? <> of <span className="ws-mono">{scanName}</span></> : null}, as the plane keeps them.</p>
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => focus(null)}>Every scan</button>
+          <button type="button" id={EVERY_SCAN_ID} className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => focus(null)}>Every scan</button>
         </div>
       ) : null}
       <div className="ws-activity-filters" role="group" aria-label="Narrow the records read">

@@ -59,7 +59,7 @@ function StageTimeline({ scan }: { readonly scan: Scan }): ReactElement {
             <span className="ws-timeline-name">{name}<span className="ws-sr">{`, ${timelineWord(one.state)}`}</span></span>
             <span className="ws-timeline-when">
               {one.at ? <When at={one.at} /> : null}
-              {shown && !(one.at && one.state === 'stopped') ? <span className="ws-timeline-word" aria-hidden="true">{one.at ? ` · ${shown}` : shown}</span> : null}
+              {shown ? <span className="ws-timeline-word" aria-hidden="true">{one.at ? ` · ${shown}` : shown}</span> : null}
               {one.state === 'current' && progress ? <span className="ws-timeline-word"> · {progress}</span> : null}
             </span>
           </li>
@@ -82,10 +82,12 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
   const retry = retryText(scan);
   const earlier = earlierAttemptText(scan);
   const active = isActive(scan.state);
+  /* Open while it runs, as it is first read; from then on the reader opens and closes it, and a poll that finds it ended leaves it be. */
+  const [startsOpen] = useState(active);
   const when = new Date(scan.requestedAt).toLocaleString();
   return (
     <li className="ws-scan-entry" data-state={scan.state}>
-      <details open={active}>
+      <details open={startsOpen}>
         <summary className="ws-scan-summary">
           <span className="ws-scan-state"><StatusMark look={scanLook(scan.state)}>{stateLabel(scan.state)}</StatusMark></span>
           <span className="ws-scan-when"><When at={scan.requestedAt} /></span>

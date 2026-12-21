@@ -332,7 +332,8 @@ function NodeDetail({ graph, shown, node, toward, setToward, onSelect, onReadSca
 /* ---- The page ------------------------------------------------------------------------------------------------------ */
 
 const ALL = 'all';
-const NARROW = '(max-width: 719.98px)';
+/* The list first where the map would leave no room to scroll past it: a narrow screen, or a short one (a phone held sideways). */
+const LIST_FIRST = '(max-width: 719.98px), (max-height: 539.98px)';
 type View = 'map' | 'list';
 
 export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
@@ -343,7 +344,7 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [toward, setToward] = useState<string | null>(null);
-  const [view, setView] = useState<View>(() => (window.matchMedia(NARROW).matches ? 'list' : 'map'));
+  const [view, setView] = useState<View>(() => (window.matchMedia(LIST_FIRST).matches ? 'list' : 'map'));
   const [said, setSaid] = useState('');
   const ids = { search: useId(), severity: useId(), repository: useId(), state: useId(), kinds: useId(), view: useId() };
   const now = useMemo(() => new Date(), []);
@@ -376,7 +377,7 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
     })();
   };
 
-  if (reads.overview.kind === 'loading' || reads.standing.kind === 'loading' || reads.activity.kind === 'loading') return <Reading what="how this workspace's records relate" />;
+  if (reads.overview.kind === 'loading' || reads.standing.kind === 'loading' || reads.activity.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   const failed = (['overview', 'standing', 'activity'] as const).flatMap(key => { const read = reads[key]; return read.kind === 'failed' ? [read.said] : []; });
   if (!graph.nodes.length) {
     return (
@@ -466,7 +467,13 @@ export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly l
       {node ? (
         <div className="ws-neural-focus">
           <p className="ws-text">Showing what <b>{node.label}</b> is part of: {shownNodes.length} records.</p>
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => { setSelected(null); setToward(null); setSaid('Showing everything.'); }}>Show everything</button>
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => {
+            setSelected(null);
+            setToward(null);
+            setSaid('Showing everything.');
+            /* The button goes with what it undoes; the search is where a reader goes next. */
+            document.getElementById(ids.search)?.focus();
+          }}>Show everything</button>
         </div>
       ) : null}
       <p className="ws-row-meta" role="status">{query.trim() ? `${matches.size} ${matches.size === 1 ? 'record matches' : 'records match'} the search.` : ''}</p>

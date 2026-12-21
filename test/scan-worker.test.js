@@ -13,7 +13,7 @@ const { RULESET_DIGEST } = require('../apps/api/src/modules/uranus/domain/uranus
 const { analyse } = require('../apps/api/src/modules/uranus/application/audit-engine.ts');
 const { auditRepository } = require('../apps/api/src/modules/uranus/application/audit-repository.ts');
 const {
-  boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
+  advisoryClaims, MAX_ADVISORIES, boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
   SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
@@ -266,6 +266,33 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   assert(kept.trace.every(step => step.note.length <= 200));
   assert.equal(kept.reach, undefined, 'a guard Uranus does not name is not kept');
   assert.deepEqual(kept.subject, { credential: 'AWS access key' }, 'the kind of credential, never a value');
+  /* A dependency finding's advisories (ADR-114 §5): the engine's list, sent as a claim beside the package version it names. */
+  /* Fixtures: lodash 4.17.20's real advisory and its CVE alias (OSV GHSA-35jh-r3h4-6jhm), a malicious-package id, and ids out of grammar. */
+  const PACKAGE = { ecosystem: 'npm', package: 'lodash', version: '4.17.20' };
+  const GHSA = 'GHSA-35jh-r3h4-6jhm';
+  const CVE = 'CVE-2021-23337';
+  const MALICIOUS = 'MAL-2024-1';
+  const lodash = { subject: PACKAGE };
+  const claimsOf = (rule, advisories, evidence = lodash) => advisoryClaims({ rule, detail: { advisories } }, evidence);
+  const listed = [{ id: GHSA, cve: CVE }, { id: GHSA, cve: null }, { id: '1bad-id' }, { id: MALICIOUS, cve: 'cve-2024-1' }, 'not an advisory'];
+  assert.deepEqual(claimsOf('DEP-003', listed), [{ id: GHSA, cve: CVE }, { id: MALICIOUS, cve: null }],
+    'each id once, an id out of grammar left out, a CVE out of grammar null');
+  for (const rule of ['DEP-003', 'DEP-005', 'DEP-006']) assert.equal(claimsOf(rule, listed).length, 2, `${rule} names advisories`);
+  assert.deepEqual(claimsOf('DEP-001', listed), [], 'a rule that names no advisories claims none');
+  for (const field of ['ecosystem', 'package', 'version']) {
+    const { [field]: _left, ...rest } = PACKAGE;
+    assert.deepEqual(claimsOf('DEP-003', listed, { subject: rest }), [], `no claim without the ${field} it is bound to`);
+    for (const blank of ['', null]) {
+      assert.deepEqual(claimsOf('DEP-003', listed, { subject: { ...PACKAGE, [field]: blank } }), [], `no claim with the ${field} ${JSON.stringify(blank)}`);
+    }
+  }
+  assert.deepEqual(claimsOf('DEP-003', listed, null), [], 'no claim without evidence');
+  assert.deepEqual(claimsOf('DEP-005', []), [], 'an empty list claims nothing');
+  assert.deepEqual(advisoryClaims({ rule: 'DEP-005', detail: {} }, lodash), [], 'no list claims nothing');
+  const ids = count => Array.from({ length: count }, (_, n) => ({ id: `GHSA-aaaa-bbbb-${String(n).padStart(4, '0')}` }));
+  assert.equal(claimsOf('DEP-006', ids(MAX_ADVISORIES)).length, MAX_ADVISORIES, 'exactly the cap is kept whole');
+  assert.deepEqual(claimsOf('DEP-006', ids(MAX_ADVISORIES + 3)), ids(MAX_ADVISORIES).map(({ id }) => ({ id, cve: null })),
+    'past the cap, the first ones the engine listed are kept');
   const cover = coverageOf({ coverage: { filesInTree: 3, eligible: 2, read: 2, unreadable: 0, skipped: {}, treeTruncated: false, complete: true } }, {});
   assert.equal(cover.complete, true);
   assert.equal(cover.analysis, undefined, 'no ledger from an audit that reports none');

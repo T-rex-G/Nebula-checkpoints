@@ -21,7 +21,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
-use crate::scans::{Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
+use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
 
 /// The most findings one read returns, across the workspace's assets.
 pub const MAX_TRACKED: i64 = 5_000;
@@ -558,7 +558,7 @@ impl AssetStore {
                 let mut tracked = sqlx::query(sqlx::AssertSqlSafe(format!(
                     "{SCOPES}
                      SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
-                            f.evidence::text AS evidence, f.engine_version, f.ruleset, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
+                            f.evidence::text AS evidence, {ADVISORY_COLUMNS}, f.engine_version, f.ruleset, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
                             to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
                             CASE WHEN p.scan_id IS NULL THEN 'first_scan'
                                  WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'

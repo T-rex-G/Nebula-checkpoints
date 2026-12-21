@@ -1431,6 +1431,8 @@ async fn a_release_is_of_its_attempt() -> Outcome {
         line: Some(1),
 
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     // A copy of the scan to publish against twice: the refusal ends it, so
     // the second worker's own read is tried on a scan of its own below.
@@ -2096,6 +2098,8 @@ async fn a_cancelled_running_scan_publishes_nothing() -> Outcome {
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     let read_one = serde_json::json!({
         "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
@@ -2347,6 +2351,8 @@ async fn the_assessment_and_the_activity_read_back_every_asset_and_event() -> Ou
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     let mut scans = Vec::new();
     for repository in 101..=105_u64 {
@@ -3951,6 +3957,8 @@ fn finding(id: &str) -> Finding {
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     }
 }
 
@@ -4445,6 +4453,185 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         "row-level security refuses it"
     );
     writer_connection.close().await?;
+    scratch.drop().await
+}
+
+/// Each charge's ending, and how often each scan's stranded charges are in
+/// the audit (the first scan's first).
+async fn stranded_states(
+    owner: &mut PgConnection,
+    ids: [&str; 3],
+    first: &str,
+) -> Result<(Vec<(String, Option<bool>, Option<i32>)>, Vec<(String, i64)>), Failure> {
+    let found = sqlx::query_as(
+        "SELECT status, from_cache, http_status FROM nv_code_scan_lookups
+          WHERE lookup_id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], lookup_id)",
+    )
+    .bind(ids)
+    .fetch_all(&mut *owner)
+    .await?;
+    let audited = sqlx::query_as(
+        "SELECT job_id::text, count(*) FROM nv_asset_audit
+          WHERE reason = 'lookup_stranded' AND stage = 'scan' AND decision = 'record' AND scan_stage IS NOT NULL
+          GROUP BY job_id ORDER BY job_id::text = $1 DESC",
+    )
+    .bind(first)
+    .fetch_all(&mut *owner)
+    .await?;
+    Ok((found, audited))
+}
+
+/// A charge left `asking` (the plane stopped, its runtime went, its record
+/// failed) is ended `unavailable`, not from the cache, once it is older than
+/// any request can run (046): at a publication and at an ending, of that
+/// scan only, and at any claim, of every scan; each scan that had one is in
+/// the audit. A younger charge is left; a record that comes after is refused
+/// and the first ending stands. Each charge names the attempt that asked it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_charge_left_asking_is_ended_unavailable_once_no_request_can_answer_it() -> Outcome {
+    use nv_authority_pg::lookups::{Answer, Asked, STRANDED_SECONDS};
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2900).await?;
+    let second = ready(&store, &scratch, 2901).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query(
+        "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by, decided_at)
+         SELECT gen_random_uuid(), workspace_id, asset_id, '{osv}', false, requested_by, clock_timestamp()
+           FROM nv_code_scans WHERE scan_id = ANY($1::uuid[])",
+    )
+    .bind([&first.scan, &second.scan])
+    .execute(&mut owner)
+    .await?;
+    // The second scan's first attempt lapses; its second attempt asks.
+    sqlx::query(LAPSED_PAST_BACKOFF)
+        .bind(&second.scan)
+        .execute(&mut owner)
+        .await?;
+    let again = "lease-stranded-again-0123456789abcdef01234".to_owned();
+    let claimed = store
+        .claim_scan("race-again", &again, 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?
+        .ok_or("the scan claimed again")?;
+    assert_eq!(claimed.scan_id, second.scan);
+    let ask = |scan: &str, lease: &str| {
+        let (store, scan, lease) = (store.clone(), scan.to_owned(), lease.to_owned());
+        async move {
+            match store
+                .ask_lookup(
+                    &scan,
+                    &lease,
+                    60,
+                    question("osv_query", 9),
+                    reading,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)?
+            {
+                Ok(Asked::Charged(lookup, _)) => Ok::<String, Failure>(lookup),
+                other => Err(format!("charged: {other:?}").into()),
+            }
+        }
+    };
+    let (old, young) = (
+        ask(&first.scan, &first.lease).await?,
+        ask(&first.scan, &first.lease).await?,
+    );
+    let other = ask(&second.scan, &again).await?;
+    let attempts: Vec<Option<i32>> = sqlx::query_scalar(
+        "SELECT attempt FROM nv_code_scan_lookups WHERE lookup_id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], lookup_id)",
+    )
+    .bind([&old, &young, &other])
+    .fetch_all(&mut owner)
+    .await?;
+    assert_eq!(
+        attempts,
+        [Some(1), Some(1), Some(2)],
+        "each charge names the attempt that asked it"
+    );
+    let age = format!(
+        "UPDATE nv_code_scan_lookups SET asked_at = clock_timestamp() - make_interval(secs => {})
+          WHERE lookup_id = ANY($1::uuid[])",
+        STRANDED_SECONDS + 1
+    );
+    sqlx::query(sqlx::AssertSqlSafe(age.clone()))
+        .bind([&old, &other])
+        .execute(&mut owner)
+        .await?;
+    let ids = [old.as_str(), young.as_str(), other.as_str()];
+    let asking = ("asking".to_owned(), None, None);
+    let stranded = ("unavailable".to_owned(), Some(false), None);
+    // A publication ends its own scan's stranded charge, not a younger one,
+    // nor another scan's.
+    assert_eq!(publish(&store, &first, publishing).await?, Verdict::Go);
+    assert_eq!(
+        stranded_states(&mut owner, ids, &first.scan).await?,
+        (
+            vec![stranded.clone(), asking.clone(), asking.clone()],
+            vec![(first.scan.clone(), 1)]
+        )
+    );
+    // The record that comes after is refused; the first ending stands.
+    let late = Answer {
+        status: "checked",
+        from_cache: false,
+        http_status: Some(200),
+        body: None,
+        body_sha256: None,
+        fetched_at: None,
+        ttl_seconds: 60,
+        incomplete: Vec::new(),
+        answered: Vec::new(),
+    };
+    assert_eq!(
+        store.record_lookup(&old, late).await.map_err(fail)?,
+        Err(Refused::Unknown)
+    );
+    // An ending ends its own scan's.
+    store
+        .end_scan(
+            &second.scan,
+            &again,
+            Ending::Failed,
+            "engine_error",
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        stranded_states(&mut owner, ids, &first.scan).await?,
+        (
+            vec![stranded.clone(), asking.clone(), stranded.clone()],
+            vec![(first.scan.clone(), 1), (second.scan.clone(), 1)]
+        )
+    );
+    // A claim ends any scan's, one that finished long ago too.
+    sqlx::query(sqlx::AssertSqlSafe(age))
+        .bind([&young])
+        .execute(&mut owner)
+        .await?;
+    let none = store
+        .claim_scan(
+            "race-idle",
+            "lease-stranded-idle-0123456789abcdef0123",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(none.is_none(), "nothing left to claim");
+    assert_eq!(
+        stranded_states(&mut owner, ids, &first.scan).await?,
+        (
+            vec![stranded.clone(), stranded.clone(), stranded],
+            vec![(first.scan.clone(), 2), (second.scan.clone(), 1)]
+        )
+    );
+    owner.close().await?;
     scratch.drop().await
 }
 

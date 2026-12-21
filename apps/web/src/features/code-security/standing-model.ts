@@ -48,6 +48,18 @@ export interface Evidence {
   readonly subject: Readonly<Record<string, string | boolean>> | null;
 }
 
+/* ---- A dependency finding's advisories, as bound at publication (ADR-114 §5) ------- */
+
+/*
+ * How far the plane bound the advisories the engine named to the scan's own lookups of the attempt that published:
+ * nothing named (not_applicable), no lookup of the package version (unasked), only an earlier attempt's (stale), this
+ * attempt's unanswered (unavailable), answered without confirming every id and CVE (checked), or all confirmed (verified).
+ */
+export const ADVISORY_BINDINGS = Object.freeze(['not_applicable', 'unasked', 'stale', 'unavailable', 'checked', 'verified'] as const);
+export type AdvisoryBinding = (typeof ADVISORY_BINDINGS)[number];
+/* An advisory the scan's own lookups named, with the CVE its record named when that was confirmed too. */
+export interface BoundAdvisory { readonly id: string; readonly cve: string | null }
+
 /* ---- The standing --------------------------------------------------------------- */
 
 export const DISPOSITIONS = Object.freeze(['open', 'accepted_risk', 'false_positive'] as const);
@@ -61,6 +73,10 @@ export interface Disposition {
 
 export interface Tracked extends Finding {
   readonly evidence: Evidence | null;
+  /* Null for a finding published before bindings were kept (047), which says nothing about its advisories. */
+  readonly advisoryBinding: AdvisoryBinding | null;
+  /* The advisories the store kept for it: only what the scan's own lookups named. */
+  readonly advisories: readonly BoundAdvisory[];
   readonly assetId: string;
   readonly fullName: string;
   readonly scanId: string;
@@ -166,6 +182,14 @@ function readDisposition(one: unknown): Disposition | null | undefined {
   return { state: one.state, reason: one.reason, expiresAt: textOrNull(one.expiresAt), decidedAt: one.decidedAt, lapsed: one.lapsed };
 }
 
+/* A finding's kept advisories: none when the plane names none, or undefined when they are not what it writes, which refuses the answer. */
+function readAdvisories(one: unknown): BoundAdvisory[] | undefined {
+  if (one === undefined || one === null) return [];
+  if (!Array.isArray(one)) return undefined;
+  const read = one.map(each => (isRecord(each) && isText(each.id) && (each.cve === null || isText(each.cve)) ? { id: each.id, cve: each.cve } : null));
+  return read.every((each): each is BoundAdvisory => each !== null) ? read : undefined;
+}
+
 function readTracked(one: unknown): Tracked | null {
   if (!isRecord(one)) return null;
   const { findingId, ruleId, category, severity, verdict, title, why, fix, path, line } = one;
@@ -177,9 +201,12 @@ function readTracked(one: unknown): Tracked | null {
   if (!isText(firstSeen) || !isCount(occurrences) || !oneOf(TRENDS, trend)) return null;
   const disposition = readDisposition(one.disposition);
   if (disposition === undefined) return null;
+  const advisoryBinding = one.advisoryBinding ?? null;
+  const advisories = readAdvisories(one.advisories);
+  if (!(advisoryBinding === null || oneOf(ADVISORY_BINDINGS, advisoryBinding)) || advisories === undefined) return null;
   return {
     findingId, ruleId, category, severity, verdict, title, why, fix, path: path ?? null, line: line ?? null,
-    evidence: readEvidence(one.evidence), assetId, fullName, scanId, commit, engineVersion, ruleset, firstSeen, occurrences, trend, disposition
+    evidence: readEvidence(one.evidence), advisoryBinding, advisories, assetId, fullName, scanId, commit, engineVersion, ruleset, firstSeen, occurrences, trend, disposition
   };
 }
 
@@ -507,6 +534,34 @@ const AUTH_LABELS: Readonly<Record<string, string>> = Object.freeze({
   guarded: 'Guarded', open: 'No guard found', unknown: 'Guard not determined', platform: 'Guarded by the platform'
 });
 export const authLabel = (auth: string): string => AUTH_LABELS[auth] ?? auth;
+
+/* How a finding's advisory binding is said: its words, its look, a sentence, and the advisories to list. */
+export interface AdvisoryBindingView { readonly label: string; readonly look: Look; readonly sentence: string; readonly advisories: readonly BoundAdvisory[] }
+const BOUND: Look = Object.freeze({ tone: 'good', glyph: 'check' });
+const SHORT_OF_BOUND: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
+const NOT_BOUND: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
+const BINDING_WORDS: Readonly<Record<AdvisoryBinding, { readonly label: string; readonly look: Look; readonly sentence: string }>> = Object.freeze({
+  not_applicable: { label: 'Not applicable', look: NOT_BOUND, sentence: 'This finding names no advisory of a package version, so there was nothing to check.' },
+  unasked: { label: 'Not asked', look: NOT_BOUND, sentence: 'No lookup of this scan asked about this package version, so the advisories the engine named were not checked.' },
+  stale: {
+    label: 'Earlier attempt only', look: NOT_BOUND,
+    sentence: 'Only an earlier attempt of this scan asked about this package version. The attempt that published the finding did not, and an earlier answer is not used.'
+  },
+  unavailable: { label: 'Unavailable', look: SHORT_OF_BOUND, sentence: 'This scan asked about the package version and got no answer, so the advisories the engine named were not checked.' },
+  checked: { label: 'Checked, not confirmed', look: SHORT_OF_BOUND, sentence: 'This scan\'s lookups answered, but did not confirm every advisory or CVE the engine named.' },
+  verified: { label: 'Verified by this scan\'s lookups', look: BOUND, sentence: 'Every advisory and CVE the engine named was named by this scan\'s own lookups.' }
+});
+/*
+ * The binding as the page says it, or null for a finding published before bindings were kept, which says nothing. Only
+ * a checked or verified binding lists advisories: the store keeps none for the others, and nothing else is shown as named.
+ */
+export function advisoryBindingView(finding: Pick<Tracked, 'advisoryBinding' | 'advisories'>): AdvisoryBindingView | null {
+  const binding = finding.advisoryBinding;
+  if (binding === null) return null;
+  return { ...BINDING_WORDS[binding], advisories: binding === 'checked' || binding === 'verified' ? finding.advisories : [] };
+}
+/* An advisory as listed: its id, and its CVE when the scan's own record of it named one. */
+export const advisoryText = (advisory: BoundAdvisory): string => (advisory.cve ? `${advisory.id} (${advisory.cve})` : advisory.id);
 
 /* A CWE's page at MITRE, or null when the id is not one. */
 export function cweUrl(cwe: string): string | null {

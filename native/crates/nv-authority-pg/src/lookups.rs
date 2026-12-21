@@ -9,11 +9,16 @@
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
 use crate::dependencies::advisories_of;
-use crate::scans::{Step, Verdict, audit_step, digest, end, held, renew};
+use crate::scans::{Advisory, Finding, Step, Verdict, audit_step, digest, end, held, renew};
 
 /// How many stale answers keeping one answer evicts: more than it adds, so
 /// the cache holds little beyond its fresh answers.
 pub const EVICTED: i64 = 100;
+
+/// How old a charge still `asking` is before it is ended `unavailable`:
+/// longer than the plane lets any request run, so no charge whose request
+/// may still answer is ended under it.
+pub const STRANDED_SECONDS: u32 = 60;
 
 /// One question, as the plane built it from the worker's identifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +113,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 if let Verdict::Stop(ending, reason) = judge(&step) {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(Asked::Stopped(reason)));
                 }
@@ -154,9 +159,11 @@ impl AssetStore {
                 if spent >= i64::from(question.quota) {
                     return Ok(Ok(Asked::QuotaExhausted));
                 }
+                // The attempt that asks: the scan's row is held, so its count is this attempt's.
                 let lookup: String = sqlx::query_scalar(
-                    "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status)
-                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5, $6, 'asking')
+                    "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, attempt)
+                     SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5, $6, 'asking', attempts
+                       FROM nv_code_scans WHERE scan_id = $1::uuid
                      RETURNING lookup_id::text",
                 )
                 .bind(&id)
@@ -278,5 +285,395 @@ impl AssetStore {
             })
         })
         .await
+    }
+}
+
+/// Ends up to [`EVICTED`] charges still `asking` past [`STRANDED_SECONDS`],
+/// of `scan` or of any scan, as `unavailable`, not from the cache: a charge
+/// whose answer was never recorded (the plane stopped, its runtime went, the
+/// record failed) does not read `asking` for ever. Each scan that had one is
+/// recorded once in the asset audit. A charge whose record holds its row now
+/// is skipped, never waited on; a record that comes after is refused, so the
+/// first ending stands.
+pub(crate) async fn strand(
+    c: &mut sqlx::PgConnection,
+    scan: Option<&str>,
+    correlation: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH stranded AS (
+           UPDATE nv_code_scan_lookups SET status = 'unavailable', from_cache = false
+            WHERE lookup_id IN (SELECT lookup_id FROM nv_code_scan_lookups
+                                 WHERE status = 'asking' AND asked_at < clock_timestamp() - make_interval(secs => $2)
+                                   AND ($1::uuid IS NULL OR scan_id = $1::uuid)
+                                 ORDER BY asked_at LIMIT $3 FOR UPDATE SKIP LOCKED)
+           RETURNING scan_id)
+         INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, authority_id, asset_id, job_id, scan_stage)
+         SELECT gen_random_uuid(), s.workspace_id, clock_timestamp(), 'scan', 'record', 'lookup_stranded', $4, s.authority_id, s.asset_id,
+                s.scan_id, CASE WHEN s.state IN ('running', 'succeeded') THEN s.stage ELSE s.failed_stage END
+           FROM nv_code_scans s WHERE s.scan_id IN (SELECT scan_id FROM stranded)",
+    )
+    .bind(scan)
+    .bind(f64::from(STRANDED_SECONDS))
+    .bind(EVICTED)
+    .bind(correlation)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// One of the scan's own OSV lookups, as a publication binds to it.
+struct Named {
+    kind: String,
+    status: String,
+    /// Asked by the attempt that publishes; a charge before 046 names none.
+    current: bool,
+    subjects: Vec<String>,
+    incomplete: Vec<String>,
+    answered: Vec<String>,
+    /// The ids an OSV batch answer named per subject, when it held them (044).
+    advisories: Option<Vec<Vec<String>>>,
+}
+
+/// Binds each finding's advisory claims (ADR-114 §5) to the scan's own OSV
+/// lookups, of its workspace, asked by the attempt that publishes: never the
+/// workspace's cache, another scan's lookups or an earlier attempt's. Each
+/// finding gets its state and the advisories to keep, in order; a claim the
+/// lookups contradict is the reason the publication is refused. Read only.
+pub(crate) async fn bind_advisories(
+    c: &mut sqlx::PgConnection,
+    step: &Step,
+    findings: &[Finding],
+) -> Result<Result<Vec<(&'static str, Vec<Advisory>)>, &'static str>, sqlx::Error> {
+    use sqlx::Row;
+    let named = if findings
+        .iter()
+        .any(|finding| !finding.advisories.is_empty())
+    {
+        sqlx::query(
+            "SELECT l.kind, l.status, COALESCE(l.attempt = s.attempts, false) AS current, l.subjects, l.incomplete, l.answered,
+                    l.advisories::text AS advisories
+               FROM nv_code_scan_lookups l JOIN nv_code_scans s ON s.scan_id = l.scan_id
+              WHERE l.scan_id = $1::uuid AND l.workspace_id = $2::uuid AND l.kind IN ('osv_query', 'osv_record')",
+        )
+        .bind(&step.scan_id)
+        .bind(&step.workspace_id)
+        .fetch_all(&mut *c)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(Named {
+                kind: row.try_get("kind")?,
+                status: row.try_get("status")?,
+                current: row.try_get("current")?,
+                subjects: row.try_get("subjects")?,
+                incomplete: row.try_get("incomplete")?,
+                answered: row.try_get("answered")?,
+                advisories: row
+                    .try_get::<Option<String>, _>("advisories")?
+                    .and_then(|ids| serde_json::from_str(&ids).ok()),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(findings
+        .iter()
+        .map(|finding| bind(&named, finding))
+        .collect())
+}
+
+/// One finding's binding:
+///
+/// - `not_applicable`: it claims nothing, or names no package version;
+/// - `unasked`: no OSV query of the scan named its package version;
+/// - `stale`: only an earlier attempt's did;
+/// - `unavailable`: this attempt's went unanswered (`asking`, `unavailable`, `rate_limited`);
+/// - `checked`: answered, but no answer held the ids for it complete, or a
+///   claimed CVE has no answered OSV record (the advisory is kept without it);
+/// - `verified`: every id and every CVE is one this attempt's answers named.
+///
+/// An id absent from every held answer (`advisory_unnamed`), or a CVE an
+/// answered record of its id does not name (`advisory_mismatch`), is a claim
+/// the plane's own answers contradict.
+fn bind(named: &[Named], finding: &Finding) -> Result<(&'static str, Vec<Advisory>), &'static str> {
+    let key = finding
+        .evidence
+        .as_ref()
+        .and_then(|evidence| evidence.subject.as_ref())
+        .and_then(|s| {
+            Some(format!(
+                "{}/{}@{}",
+                s.ecosystem.as_ref()?,
+                s.package.as_ref()?,
+                s.version.as_ref()?
+            ))
+        });
+    let Some(key) = key.filter(|_| !finding.advisories.is_empty()) else {
+        return Ok(("not_applicable", Vec::new()));
+    };
+    let queries: Vec<&Named> = named
+        .iter()
+        .filter(|one| one.kind == "osv_query" && one.subjects.contains(&key))
+        .collect();
+    if queries.is_empty() {
+        return Ok(("unasked", Vec::new()));
+    }
+    let current: Vec<&Named> = queries.into_iter().filter(|one| one.current).collect();
+    if current.is_empty() {
+        return Ok(("stale", Vec::new()));
+    }
+    if !current
+        .iter()
+        .any(|one| matches!(one.status.as_str(), "checked" | "unknown"))
+    {
+        return Ok(("unavailable", Vec::new()));
+    }
+    // The ids each answer that held them complete named for this package version.
+    let held: Vec<&Vec<String>> = current
+        .iter()
+        .filter(|one| one.status == "checked" && !one.incomplete.contains(&key))
+        .filter_map(|one| {
+            let at = one.subjects.iter().position(|subject| *subject == key)?;
+            one.advisories.as_ref()?.get(at)
+        })
+        .collect();
+    if held.is_empty() {
+        return Ok(("checked", Vec::new()));
+    }
+    let mut verified = true;
+    let mut kept = Vec::with_capacity(finding.advisories.len());
+    for claim in &finding.advisories {
+        if !held.iter().any(|ids| ids.contains(&claim.id)) {
+            return Err("advisory_unnamed");
+        }
+        let cve = match &claim.cve {
+            None => None,
+            Some(cve) => {
+                let records: Vec<&Named> = named
+                    .iter()
+                    .filter(|one| {
+                        one.current
+                            && one.kind == "osv_record"
+                            && one.status == "checked"
+                            && one.subjects.as_slice() == std::slice::from_ref(&claim.id)
+                    })
+                    .collect();
+                if records.is_empty() {
+                    verified = false;
+                    None
+                } else if records.iter().any(|one| one.answered.contains(cve)) {
+                    Some(cve.clone())
+                } else {
+                    return Err("advisory_mismatch");
+                }
+            }
+        };
+        kept.push(Advisory {
+            id: claim.id.clone(),
+            cve,
+        });
+    }
+    Ok((if verified { "verified" } else { "checked" }, kept))
+}
+
+#[cfg(test)]
+mod binding {
+    use super::{Named, bind};
+    use crate::scans::{Advisory, Finding};
+    use serde_json::json;
+
+    const KEY: &str = "npm/lodash@4.17.20";
+
+    /// A dependency finding on lodash 4.17.20 that claims the given advisories.
+    fn claiming(claims: &[(&str, Option<&str>)]) -> Finding {
+        Finding {
+            finding_id: "DEP-003:lodash".to_owned(),
+            rule_id: "DEP-003".to_owned(),
+            category: "dependency".to_owned(),
+            severity: "serious".to_owned(),
+            verdict: "confirmed".to_owned(),
+            title: "A known-vulnerable dependency".to_owned(),
+            why: "OSV names it".to_owned(),
+            fix: "Upgrade".to_owned(),
+            path: None,
+            line: None,
+            evidence: serde_json::from_value(json!({
+                "v": 1, "kind": "fact", "subject": { "package": "lodash", "version": "4.17.20", "ecosystem": "npm" }
+            }))
+            .ok(),
+            advisories: claims
+                .iter()
+                .map(|(id, cve)| Advisory {
+                    id: (*id).to_owned(),
+                    cve: cve.map(str::to_owned),
+                })
+                .collect(),
+            advisory_binding: None,
+        }
+    }
+
+    /// An OSV batch query of this scan that named `KEY` with `ids`.
+    fn query(status: &str, current: bool, ids: Option<&[&str]>) -> Named {
+        Named {
+            kind: "osv_query".to_owned(),
+            status: status.to_owned(),
+            current,
+            subjects: vec![KEY.to_owned()],
+            incomplete: Vec::new(),
+            answered: Vec::new(),
+            advisories: ids.map(|ids| vec![ids.iter().map(|id| (*id).to_owned()).collect()]),
+        }
+    }
+
+    /// An answered OSV record of `id` naming `aliases`.
+    fn record(id: &str, aliases: &[&str]) -> Named {
+        Named {
+            kind: "osv_record".to_owned(),
+            status: "checked".to_owned(),
+            current: true,
+            subjects: vec![id.to_owned()],
+            incomplete: Vec::new(),
+            answered: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
+            advisories: None,
+        }
+    }
+
+    const GHSA: &str = "GHSA-35jh-r3h4-6jhm";
+    const CVE: &str = "CVE-2021-23337";
+
+    #[test]
+    fn a_finding_that_claims_nothing_is_not_applicable() {
+        assert_eq!(
+            bind(&[query("checked", true, Some(&[GHSA]))], &claiming(&[])),
+            Ok(("not_applicable", Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_claim_without_a_package_version_is_not_applicable() {
+        let mut finding = claiming(&[(GHSA, None)]);
+        finding.evidence = None;
+        assert_eq!(
+            bind(&[query("checked", true, Some(&[GHSA]))], &finding),
+            Ok(("not_applicable", Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_package_no_lookup_of_the_scan_named_is_unasked() {
+        let mut other = query("checked", true, Some(&[GHSA]));
+        other.subjects = vec!["npm/lodash@4.17.21".to_owned()];
+        assert_eq!(
+            bind(&[other], &claiming(&[(GHSA, None)])),
+            Ok(("unasked", Vec::new()))
+        );
+        assert_eq!(
+            bind(&[], &claiming(&[(GHSA, None)])),
+            Ok(("unasked", Vec::new()))
+        );
+    }
+
+    #[test]
+    fn only_an_earlier_attempt_answering_is_stale_and_keeps_nothing() {
+        assert_eq!(
+            bind(
+                &[query("checked", false, Some(&[GHSA]))],
+                &claiming(&[(GHSA, None)])
+            ),
+            Ok(("stale", Vec::new()))
+        );
+    }
+
+    #[test]
+    fn an_unanswered_lookup_is_unavailable_whatever_it_left() {
+        for status in ["asking", "unavailable", "rate_limited"] {
+            assert_eq!(
+                bind(
+                    &[query(status, true, Some(&[GHSA]))],
+                    &claiming(&[(GHSA, None)])
+                ),
+                Ok(("unavailable", Vec::new())),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_without_the_ids_or_incomplete_for_the_package_is_only_checked() {
+        assert_eq!(
+            bind(&[query("checked", true, None)], &claiming(&[(GHSA, None)])),
+            Ok(("checked", Vec::new()))
+        );
+        let mut partial = query("checked", true, Some(&[GHSA]));
+        partial.incomplete = vec![KEY.to_owned()];
+        assert_eq!(
+            bind(&[partial], &claiming(&[(GHSA, None)])),
+            Ok(("checked", Vec::new()))
+        );
+    }
+
+    #[test]
+    fn every_id_and_alias_named_by_this_attempt_is_verified_and_kept() {
+        let named = [query("checked", true, Some(&[GHSA])), record(GHSA, &[CVE])];
+        let kept = vec![Advisory {
+            id: GHSA.to_owned(),
+            cve: Some(CVE.to_owned()),
+        }];
+        assert_eq!(
+            bind(&named, &claiming(&[(GHSA, Some(CVE))])),
+            Ok(("verified", kept))
+        );
+    }
+
+    #[test]
+    fn a_cve_with_no_answered_record_is_kept_without_it_and_only_checked() {
+        let kept = vec![Advisory {
+            id: GHSA.to_owned(),
+            cve: None,
+        }];
+        assert_eq!(
+            bind(
+                &[query("checked", true, Some(&[GHSA]))],
+                &claiming(&[(GHSA, Some(CVE))])
+            ),
+            Ok(("checked", kept))
+        );
+    }
+
+    #[test]
+    fn an_id_no_answer_named_refuses_the_publication() {
+        let named = [query("checked", true, Some(&[GHSA]))];
+        assert_eq!(
+            bind(&named, &claiming(&[("GHSA-fabricated-0000", None)])),
+            Err("advisory_unnamed")
+        );
+    }
+
+    #[test]
+    fn a_cve_the_record_of_its_id_does_not_name_refuses_the_publication() {
+        let named = [query("checked", true, Some(&[GHSA])), record(GHSA, &[CVE])];
+        assert_eq!(
+            bind(&named, &claiming(&[(GHSA, Some("CVE-2099-0001"))])),
+            Err("advisory_mismatch")
+        );
+    }
+
+    #[test]
+    fn an_earlier_attempts_record_does_not_confirm_a_cve() {
+        let mut earlier = record(GHSA, &[CVE]);
+        earlier.current = false;
+        let kept = vec![Advisory {
+            id: GHSA.to_owned(),
+            cve: None,
+        }];
+        assert_eq!(
+            bind(
+                &[query("checked", true, Some(&[GHSA])), earlier],
+                &claiming(&[(GHSA, Some(CVE))])
+            ),
+            Ok(("checked", kept))
+        );
     }
 }

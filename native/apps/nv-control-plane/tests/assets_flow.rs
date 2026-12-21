@@ -1941,7 +1941,19 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             assert!(answered.is_err(), "the slow source answered");
         }
     }
+    // A lookup whose answer the store failed to record is recorded
+    // unavailable once the route has answered, not left asking.
     let mut owner = gate.scratch.owner().await?;
+    sqlx::raw_sql(
+        "CREATE FUNCTION nv_test_refuse_answer() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'the store fails this record'; END $$;
+         CREATE TRIGGER nv_test_refuse_answer BEFORE UPDATE ON nv_code_scan_lookups FOR EACH ROW
+           WHEN (OLD.status = 'asking' AND NEW.status <> 'unavailable') EXECUTE FUNCTION nv_test_refuse_answer();",
+    )
+    .execute(&mut owner)
+    .await?;
+    let failed = ask(package("unheard-of", "1.0.0")).await?;
+    assert_eq!(failed.status, 503);
     for _ in 0..50 {
         let asking: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM nv_code_scan_lookups WHERE scan_id = $1::uuid AND status = 'asking'",
@@ -1954,6 +1966,9 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    sqlx::raw_sql("DROP TRIGGER nv_test_refuse_answer ON nv_code_scan_lookups; DROP FUNCTION nv_test_refuse_answer();")
+        .execute(&mut owner)
+        .await?;
     let charged: Vec<(String, String, Option<bool>)> = sqlx::query_as(
         "SELECT kind, status, from_cache FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY asked_at",
     )
@@ -1981,6 +1996,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             row("licence", "unavailable", false),
             row("licence", "rate_limited", false),
             row("licence", "unknown", false),
+            row("licence", "unavailable", false),
             row("licence", "unavailable", false),
         ]
     );

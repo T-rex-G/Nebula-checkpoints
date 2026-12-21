@@ -77,7 +77,7 @@ impl AssetStore {
                     return Ok(Err(Refused::Unknown));
                 };
                 if let Verdict::Stop(ending, reason) = judge(&step) {
-                    end(c, &id, ending, reason).await?;
+                    end(c, &id, ending, reason, &k).await?;
                     audit_step(c, &step, "deny", reason, &k).await?;
                     return Ok(Ok(Inventoried::Stopped(reason)));
                 }

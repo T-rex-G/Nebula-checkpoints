@@ -5266,3 +5266,90 @@ async fn an_owner_reads_relationships_of_one_asset_only() -> Outcome {
     );
     scratch.drop().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivery_under_an_issuer_not_registered_changes_nothing() -> Outcome {
+    use nv_authority_pg::assets::EventOutcome;
+    const INSTALLATION: u64 = 3000;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (_alice, connection) = bound(&store, &scratch, INSTALLATION, &[101, 102]).await?;
+    let state = || {
+        let connection = connection.clone();
+        let scratch = &scratch;
+        async move {
+            let mut owner = scratch.owner().await?;
+            let seen: String = sqlx::query_scalar(
+                "SELECT concat_ws(':', state, epoch, revision,
+                        (SELECT count(*) FROM nv_asset_repositories r WHERE r.connection_id = c.connection_id AND r.presence = 'listed'))
+                   FROM nv_asset_connections c WHERE connection_id = $1::uuid",
+            )
+            .bind(&connection)
+            .fetch_one(&mut owner)
+            .await?;
+            owner.close().await?;
+            Ok::<String, Failure>(seen)
+        }
+    };
+    let deliveries = |key: &'static str| {
+        let scratch = &scratch;
+        async move {
+            let mut owner = scratch.owner().await?;
+            let found: Vec<String> = sqlx::query_scalar(
+                "SELECT issuer_id || ':' || outcome FROM nv_asset_webhook_deliveries WHERE delivery_id = $1",
+            )
+            .bind(key)
+            .fetch_all(&mut owner)
+            .await?;
+            owner.close().await?;
+            Ok::<Vec<String>, Failure>(found)
+        }
+    };
+    let before = state().await?;
+    let narrowing = effect(
+        ConnectionState::Verified,
+        &ProviderEvent::RepositoriesRemoved(vec![101]),
+    );
+
+    // A second provider's delivery, for this very installation number: its issuer is not registered, so nothing is kept.
+    let foreign = store
+        .apply_event(
+            "d-synthetic-1",
+            "synthetic-app:1",
+            "access",
+            "removed",
+            Some(INSTALLATION),
+            &"0".repeat(64),
+            narrowing.clone(),
+            CORRELATION,
+        )
+        .await;
+    assert!(foreign.is_err(), "{foreign:?}");
+    assert_eq!(deliveries("d-synthetic-1").await?, Vec::<String>::new());
+    assert_eq!(state().await?, before, "the connection is unchanged");
+
+    // GitHub's issuer, for an installation no connection holds: recorded, unmatched, nothing changed.
+    let unmatched = store
+        .apply_event(
+            "d-github-1",
+            &issuer_id(APP),
+            "installation_repositories",
+            "removed",
+            Some(999),
+            &"1".repeat(64),
+            narrowing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(
+        matches!(unmatched, EventOutcome::Unmatched),
+        "{unmatched:?}"
+    );
+    assert_eq!(
+        deliveries("d-github-1").await?,
+        [format!("{}:unmatched", issuer_id(APP))]
+    );
+    assert_eq!(state().await?, before);
+    scratch.drop().await
+}

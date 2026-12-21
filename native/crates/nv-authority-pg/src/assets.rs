@@ -106,6 +106,36 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_scan_inventories",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_components",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_asset_dependency_consents",
+            writes: INSERT,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_dependency_lookup_cache",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_lookups",
+            writes: INSERT_UPDATE,
+            row_security: true,
+        },
+        TableGrant {
+            table: "nv_code_scan_finding_advisories",
+            writes: INSERT,
+            row_security: true,
+        },
     ],
 };
 

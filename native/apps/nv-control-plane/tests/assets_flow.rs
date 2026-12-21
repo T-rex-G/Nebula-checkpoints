@@ -16,12 +16,14 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
 use nv_control_plane::assets::Assets;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
+use nv_control_plane::lookups::Lookups;
 use nv_github::{AppConfig, AppKey, Base, Github, codec};
 use nv_github_sim::{Fault, Sim, router as sim_router};
 use serde_json::{Value, json};
@@ -130,6 +132,62 @@ struct Gate {
     sim_base: String,
     plane: SocketAddr,
     plane_base: String,
+    /// What the plane asked the dependency sources' stand-in, in order.
+    outbound: Arc<Mutex<Vec<String>>>,
+}
+
+/// The recorded answers of the four sources (test/fixtures/dependency-lookups),
+/// served per host as the plane's loopback base addresses them; a request
+/// that carried credentials or a cookie is marked. `moved` is redirected and
+/// `throttled` refused for its rate.
+fn sources(
+    request: &axum::extract::Request,
+    seen: &Mutex<Vec<String>>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (method, path) = (request.method().to_string(), request.uri().to_string());
+    let credentials = request.headers().keys().any(|name| {
+        let name = name.as_str();
+        name == "authorization" || name == "cookie" || name.starts_with("x-nv")
+    });
+    if let Ok(mut seen) = seen.lock() {
+        seen.push(format!(
+            "{method} {path}{}",
+            if credentials { " +credentials" } else { "" }
+        ));
+    }
+    let file = match (method.as_str(), path.as_str()) {
+        ("POST", "/api.osv.dev/v1/querybatch") => "osv-querybatch.json".to_owned(),
+        ("GET", p) if p.starts_with("/api.osv.dev/v1/vulns/") => {
+            format!("osv-vuln-{}.json", &p["/api.osv.dev/v1/vulns/".len()..])
+        }
+        ("GET", "/api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20") => {
+            "deps-dev-lodash-4.17.20.json".to_owned()
+        }
+        ("GET", p) if p.contains("/packages/moved/") => {
+            return (
+                axum::http::StatusCode::FOUND,
+                [("location", "/evil.example/stolen")],
+            )
+                .into_response();
+        }
+        ("GET", p) if p.contains("/packages/throttled/") => {
+            return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        ("GET", p) if p.starts_with("/api.first.org/data/v1/epss?") => "epss.json".to_owned(),
+        ("GET", "/www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json") => {
+            "kev-subset.json".to_owned()
+        }
+        _ => return axum::http::StatusCode::NOT_FOUND.into_response(),
+    };
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test/fixtures/dependency-lookups/"
+    );
+    match std::fs::read(format!("{root}{file}")) {
+        Ok(bytes) => ([("content-type", "application/json")], bytes).into_response(),
+        Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn scenario(plane_base: &str) -> Value {
@@ -230,6 +288,17 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
     )
     .ok_or("the app's configuration")?;
     let github = Github::new(config, Duration::from_secs(2)).map_err(|e| format!("{e:?}"))?;
+    let outbound: Arc<Mutex<Vec<String>>> = Arc::default();
+    let fixture_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let fixture_base = format!("http://{}", fixture_listener.local_addr()?);
+    let seen = outbound.clone();
+    let fixtures = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let seen = seen.clone();
+        async move { sources(&request, &seen) }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(fixture_listener, fixtures).await;
+    });
     let assets = Assets::new(
         sessions.clone(),
         ACCOUNT_COOKIE,
@@ -238,7 +307,8 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
         plane_base.clone(),
     )
     .with_worker_secret(WORKER_SECRET)
-    .with_ruleset_pin(RULESET);
+    .with_ruleset_pin(RULESET)
+    .with_lookups(Lookups::new(Some(&fixture_base))?);
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -257,6 +327,7 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
             sim_base,
             plane,
             plane_base,
+            outbound,
         },
         alice,
         alice_value,
@@ -1419,6 +1490,264 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         (&json!("scanning"), &json!({ "done": 1, "total": 3 }))
     );
 
+    // The component inventory (ADR-114 §1): only a worker's, well formed,
+    // naming files released to this attempt, once.
+    let components = format!("/internal/scans/v1/{scan_id}/components");
+    let express = |path: &str| {
+        json!({ "ecosystem": "npm", "name": "express", "version": "4.17.1", "purl": "pkg:npm/express@4.17.1",
+            "source": "range", "direct": true, "dev": false, "path": path })
+    };
+    let inventory = |path: &str| json!({ "listed": 1, "components": [express(path)] }).to_string();
+    let posted = |body: String| {
+        let (gate, components, lease) = (&gate, components.clone(), lease.clone());
+        async move { gate.worker("POST", &components, Some(&lease), &body).await }
+    };
+    let stranger = http(
+        gate.plane,
+        "POST",
+        &components,
+        None,
+        &[("X-NV-Lease", lease.as_str())],
+        &inventory("src/app.js"),
+    )
+    .await?;
+    assert_eq!(
+        stranger.status, 401,
+        "only the worker publishes an inventory"
+    );
+    let odd = json!({ "ecosystem": "hex", "name": "express", "version": "4.17.1", "purl": null,
+        "source": "range", "direct": true, "dev": false, "path": "src/app.js" });
+    for malformed in [
+        json!({ "listed": 1, "components": [odd] }),
+        json!({ "listed": 0, "components": [express("src/app.js")] }),
+        json!({ "listed": 1, "components": [express("src/app.js")], "extra": true }),
+    ] {
+        let refused = posted(malformed.to_string()).await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (400, &json!("SCAN_COMPONENTS_INVALID"))
+        );
+    }
+    let unreleased = posted(inventory("never/given.json")).await?;
+    assert_eq!(
+        (unreleased.status, at(&unreleased.body, &["reason"])),
+        (422, &json!("components_unreleased")),
+        "a file the worker was never given is refused"
+    );
+    let kept = posted(inventory("src/app.js")).await?;
+    assert_eq!(
+        (kept.status, at(&kept.body, &["kept"])),
+        (200, &json!(true)),
+        "{:?}",
+        kept.body
+    );
+    let again = posted(inventory("src/app.js")).await?;
+    assert_eq!(
+        (again.status, at(&again.body, &["reason"])),
+        (422, &json!("components_published"))
+    );
+
+    // Dependency lookups (ADR-114 §2-§4): asked only with the asset's consent,
+    // of the plane's own hosts, charged to the scan, cached with provenance.
+    let lookups = format!("/internal/scans/v1/{scan_id}/lookups");
+    let ask = |body: Value| {
+        let (gate, lookups, lease) = (&gate, lookups.clone(), lease.clone());
+        async move {
+            gate.worker("POST", &lookups, Some(&lease), &body.to_string())
+                .await
+        }
+    };
+    let status = |answer: &Answer| at(&answer.body, &["status"]).clone();
+    let packages = json!({ "kind": "osv_query", "identifiers": [
+        { "ecosystem": "npm", "name": "lodash", "version": "4.17.20" },
+        { "ecosystem": "npm", "name": "minimist", "version": "1.2.5" }] });
+    let unconsented = ask(packages.clone()).await?;
+    assert_eq!(
+        (unconsented.status, status(&unconsented)),
+        (200, json!("not_asked"))
+    );
+    let asked_nothing = gate.outbound.lock().map_err(|_| "poisoned")?.is_empty();
+    assert!(asked_nothing, "without consent nothing leaves the plane");
+    // The owner consents through the plane (ADR-114 §2): only to known
+    // sources, only the asset's owner, and the consent is read back.
+    let consent_path = format!("/api/code-security/v1/assets/{alpha}/dependencies/consent");
+    let give = |cookie: &str, body: &str| {
+        let (consent_path, cookie, body) =
+            (consent_path.clone(), cookie.to_owned(), body.to_owned());
+        async move {
+            http(
+                gate.plane,
+                "POST",
+                &consent_path,
+                Some(&cookie),
+                &[json_type],
+                &body,
+            )
+            .await
+        }
+    };
+    let everything = r#"{"sources":["kev","epss","deps_dev","osv"],"registry":false}"#;
+    assert_eq!(
+        give(&bob_cookie, everything).await?.status,
+        404,
+        "another workspace's asset is not found"
+    );
+    let unnamed = give(&alice_cookie, r#"{"sources":["npm"],"registry":false}"#).await?;
+    assert_eq!(
+        (unnamed.status, at(&unnamed.body, &["code"])),
+        (400, &json!("DEPENDENCY_CONSENT_INVALID"))
+    );
+    let given = give(&alice_cookie, everything).await?;
+    assert_eq!(
+        (
+            given.status,
+            at(&given.body, &["consent", "sources"]),
+            at(&given.body, &["consent", "byYou"])
+        ),
+        (
+            201,
+            &json!(["osv", "deps_dev", "epss", "kev"]),
+            &json!(true)
+        ),
+        "{:?}",
+        given.body
+    );
+    let first = ask(packages.clone()).await?;
+    assert_eq!(
+        (
+            status(&first),
+            at(&first.body, &["fromCache"]),
+            at(&first.body, &["sha256"])
+        ),
+        (
+            json!("checked"),
+            &json!(false),
+            &json!("045f006dc7f3fb12e440351b8f03055a391255084028bdd03ecc993737b70fda")
+        ),
+        "{:?}",
+        first.body
+    );
+    let cached = ask(packages).await?;
+    assert_eq!(
+        (
+            status(&cached),
+            at(&cached.body, &["fromCache"]),
+            at(&cached.body, &["body"])
+        ),
+        (json!("checked"), &json!(true), at(&first.body, &["body"])),
+        "a fresh answer is served from the workspace's cache"
+    );
+    let record =
+        ask(json!({ "kind": "osv_record", "identifiers": ["GHSA-xvch-5gv4-984h"] })).await?;
+    assert_eq!(status(&record), json!("checked"));
+    let invented =
+        ask(json!({ "kind": "osv_record", "identifiers": ["GHSA-aaaa-bbbb-cccc"] })).await?;
+    assert_eq!(
+        (invented.status, at(&invented.body, &["reason"])),
+        (422, &json!("lookup_unnamed")),
+        "an advisory id the plane's own answers never named is not asked about"
+    );
+    let epss = ask(json!({ "kind": "epss", "identifiers": ["CVE-2021-44906"] })).await?;
+    assert_eq!(status(&epss), json!("checked"));
+    let registry = ask(
+        json!({ "kind": "registry", "identifiers": [{ "ecosystem": "npm", "name": "lodash" }] }),
+    )
+    .await?;
+    assert_eq!(
+        status(&registry),
+        json!("not_asked"),
+        "the registries need their own consent"
+    );
+    let kev = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
+    assert_eq!(status(&kev), json!("checked"));
+    let spent = ask(json!({ "kind": "kev", "identifiers": [] })).await?;
+    assert_eq!(
+        status(&spent),
+        json!("quota_exhausted"),
+        "a scan's quota is never refunded"
+    );
+    let package = |name: &str, version: &str| json!({ "kind": "licence", "identifiers": [{ "ecosystem": "npm", "name": name, "version": version }] });
+    let licence = ask(package("lodash", "4.17.20")).await?;
+    assert_eq!(status(&licence), json!("checked"));
+    let moved = ask(package("moved", "1.0.0")).await?;
+    assert_eq!(
+        (
+            status(&moved),
+            at(&moved.body, &["statusCode"]),
+            at(&moved.body, &["body"])
+        ),
+        (json!("unavailable"), &json!(302), &Value::Null)
+    );
+    let throttled = ask(package("throttled", "1.0.0")).await?;
+    assert_eq!(status(&throttled), json!("rate_limited"));
+    let missing = ask(package("unheard-of", "1.0.0")).await?;
+    assert_eq!(
+        (status(&missing), at(&missing.body, &["statusCode"])),
+        (json!("unknown"), &json!(404))
+    );
+    let smuggled = ask(json!({ "kind": "osv_query", "identifiers": [{ "ecosystem": "npm", "name": "a", "version": "1", "url": "https://evil.example/" }] })).await?;
+    assert_eq!(
+        (smuggled.status, at(&smuggled.body, &["code"])),
+        (400, &json!("SCAN_LOOKUP_INVALID"))
+    );
+    let seen = gate.outbound.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        seen,
+        [
+            "POST /api.osv.dev/v1/querybatch",
+            "GET /api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
+            "GET /api.first.org/data/v1/epss?cve=CVE-2021-44906&limit=1",
+            "GET /www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "GET /api.deps.dev/v3/systems/npm/packages/lodash/versions/4.17.20",
+            "GET /api.deps.dev/v3/systems/npm/packages/moved/versions/1.0.0",
+            "GET /api.deps.dev/v3/systems/npm/packages/throttled/versions/1.0.0",
+            "GET /api.deps.dev/v3/systems/npm/packages/unheard-of/versions/1.0.0",
+        ],
+        "one request per uncached charge, no credentials, no redirect followed"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let charged: Vec<(String, String, Option<bool>)> = sqlx::query_as(
+        "SELECT kind, status, from_cache FROM nv_code_scan_lookups WHERE scan_id = $1::uuid ORDER BY asked_at",
+    )
+    .bind(&scan_id)
+    .fetch_all(&mut owner)
+    .await?;
+    let kept: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT source, http_status FROM nv_dependency_lookup_cache ORDER BY source, http_status",
+    )
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    let row =
+        |kind: &str, status: &str, cache: bool| (kind.to_owned(), status.to_owned(), Some(cache));
+    assert_eq!(
+        charged,
+        [
+            row("osv_query", "checked", false),
+            row("osv_query", "checked", true),
+            row("osv_record", "checked", false),
+            row("epss", "checked", false),
+            row("kev", "checked", false),
+            row("licence", "checked", false),
+            row("licence", "unavailable", false),
+            row("licence", "rate_limited", false),
+            row("licence", "unknown", false),
+        ]
+    );
+    let cache = |source: &str, code: i32| (source.to_owned(), code);
+    assert_eq!(
+        kept,
+        [
+            cache("deps_dev", 200),
+            cache("deps_dev", 404),
+            cache("epss", 200),
+            cache("kev", 200),
+            cache("osv", 200),
+            cache("osv", 200)
+        ],
+        "only definite answers are kept"
+    );
+
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
@@ -1462,6 +1791,11 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         409,
         "a finished scan's lease reads nothing"
     );
+    assert_eq!(
+        posted(inventory("src/app.js")).await?.status,
+        409,
+        "a finished scan's lease publishes no inventory"
+    );
     let shown = gate
         .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))
         .await?;
@@ -1496,6 +1830,185 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 68, "bytesReleased": 68,
             "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
         })
+    );
+    // The asset's dependencies, from what the store holds (ADR-114 §4, §6):
+    // the inventory of the succeeded scan, express never asked about, and
+    // every question the worker asked with its provenance.
+    let dependencies = format!("/api/code-security/v1/assets/{alpha}/dependencies");
+    let read = gate
+        .plane("GET", &dependencies, Some(&alice_cookie))
+        .await?;
+    let first = |value: &Value, list: &str| {
+        value
+            .get(list)
+            .and_then(|items| items.get(0))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let express_read = first(&read.body, "components");
+    assert_eq!(
+        (
+            read.status,
+            at(&read.body, &["scan", "scanId"]),
+            at(&read.body, &["scan", "commitSha"]),
+            at(&read.body, &["scan", "coverageComplete"]),
+            at(&read.body, &["consent", "sources"]),
+            at(&express_read, &["name"]),
+            at(&express_read, &["advisory", "status"]),
+            at(&read.body, &["coverage"]),
+        ),
+        (
+            200,
+            &json!(scan_id),
+            &json!(commit),
+            &json!(true),
+            &json!(["osv", "deps_dev", "epss", "kev"]),
+            &json!("express"),
+            &json!("not_asked"),
+            &json!({ "not_asked": 1 }),
+        ),
+        "{:?}",
+        read.body
+    );
+    assert_eq!(
+        at(&read.body, &["lookups"]).as_array().map(Vec::len),
+        Some(charged.len()),
+        "every question asked, with its provenance"
+    );
+    assert_eq!(
+        gate.plane("GET", &dependencies, Some(&bob_cookie))
+            .await?
+            .status,
+        404
+    );
+    let sbom = gate
+        .plane("GET", &format!("{dependencies}/sbom"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        (
+            sbom.status,
+            at(&sbom.body, &["bomFormat"]),
+            at(&sbom.body, &["specVersion"]),
+            at(&sbom.body, &["serialNumber"]),
+            at(&sbom.body, &["metadata", "component", "version"]),
+            at(&first(&sbom.body, "components"), &["purl"]),
+            at(&first(&sbom.body, "compositions"), &["aggregate"]),
+            at(&sbom.body, &["vulnerabilities"]),
+        ),
+        (
+            200,
+            &json!("CycloneDX"),
+            &json!("1.5"),
+            &json!(format!("urn:uuid:{scan_id}")),
+            &json!(commit),
+            &json!("pkg:npm/express@4.17.1"),
+            &json!("complete"),
+            &json!([]),
+        ),
+        "{:?}",
+        sbom.body
+    );
+    // What changed in the tree (D1a): one succeeded scan is not a change.
+    // Against an earlier scan of another commit whose listing lacks the last
+    // path, holds another blob at the first and one path more, each differs.
+    let changes = format!("/api/code-security/v1/assets/{alpha}/changes");
+    let alone = gate.plane("GET", &changes, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (
+            alone.status,
+            at(&alone.body, &["status"]),
+            at(&alone.body, &["reason"]),
+            at(&alone.body, &["to", "scanId"]),
+            at(&alone.body, &["changes"]),
+        ),
+        (
+            200,
+            &json!("unknown"),
+            &json!("fewer_than_two_scans"),
+            &json!(scan_id),
+            &Value::Null
+        ),
+        "{:?}",
+        alone.body
+    );
+    let earlier = "00000000-0000-4000-8000-0000000000e1";
+    let mut owner = gate.scratch.owner().await?;
+    let (first_blob, last_path): (String, String) = sqlx::query_as(
+        "SELECT min(path) FILTER (WHERE kind = 'blob'), max(path) FROM nv_code_scan_files WHERE scan_id = $1::uuid",
+    )
+    .bind(&scan_id)
+    .fetch_one(&mut owner)
+    .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{earlier}', 'idempotency_key', 'earlier-scan-0001', 'commit_sha', repeat('3', 40),
+                   'finished_at', s.finished_at - interval '1 minute'))).*
+           FROM nv_code_scans s WHERE scan_id = '{scan_id}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT '{earlier}'::uuid, workspace_id, path, kind,
+                CASE WHEN path = '{first_blob}' THEN repeat('0', 40) ELSE blob_sha END, size
+           FROM nv_code_scan_files WHERE scan_id = '{scan_id}' AND path <> '{last_path}'
+         UNION ALL
+         SELECT '{earlier}'::uuid, workspace_id, 'gone/removed.txt', 'blob', repeat('e', 40), 1
+           FROM nv_code_scans WHERE scan_id = '{scan_id}';"
+    )))
+    .execute(&mut owner)
+    .await?;
+    let compared = gate.plane("GET", &changes, Some(&alice_cookie)).await?;
+    assert_eq!(
+        (
+            compared.status,
+            at(&compared.body, &["status"]),
+            at(&compared.body, &["from", "scanId"]),
+            at(&compared.body, &["to", "commitSha"]),
+            at(&compared.body, &["changes", "added"]),
+            at(&compared.body, &["changes", "removed"]),
+            at(&compared.body, &["changes", "modified"]),
+        ),
+        (
+            200,
+            &json!("compared"),
+            &json!(earlier),
+            &json!(commit),
+            &json!({ "count": 1, "paths": [last_path] }),
+            &json!({ "count": 1, "paths": ["gone/removed.txt"] }),
+            &json!({ "count": 1, "paths": [first_blob] }),
+        ),
+        "{:?}",
+        compared.body
+    );
+    let (stranger, malformed) = (
+        gate.plane("GET", &changes, Some(&bob_cookie)).await?,
+        gate.plane(
+            "GET",
+            "/api/code-security/v1/assets/NOT-AN-ASSET/changes",
+            Some(&alice_cookie),
+        )
+        .await?,
+    );
+    assert_eq!((stranger.status, malformed.status), (404, 404));
+    // The earlier scan was this test's own: the rest reads the asset as it was.
+    sqlx::query("DELETE FROM nv_code_scans WHERE scan_id = $1::uuid")
+        .bind(earlier)
+        .execute(&mut owner)
+        .await?;
+    let withdrawn = http(
+        gate.plane,
+        "DELETE",
+        &consent_path,
+        Some(&alice_cookie),
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        (
+            withdrawn.status,
+            at(&withdrawn.body, &["consent", "sources"]),
+            at(&withdrawn.body, &["consent", "registry"])
+        ),
+        (200, &json!([]), &json!(false))
     );
     let listed = gate
         .plane(

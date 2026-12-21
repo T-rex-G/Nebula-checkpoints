@@ -602,7 +602,9 @@ const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object
 const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
 const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
-  findings_truncated: 'Not every finding could be published: the least severe were held back.'
+  findings_truncated: 'Not every finding could be published: the least severe were held back.',
+  analysis_time_limit: 'The data-flow trace stopped at its time limit: files it did not reach were checked against the rules only.',
+  analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
 });
 const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: ${limit}`;
 /* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */

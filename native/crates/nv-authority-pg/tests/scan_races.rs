@@ -18,6 +18,7 @@ use nv_authority::connection::{
     ConnectionState, ProviderEvent, ScanFacts, ScanVerdict, effect, issuer_id, judge_scan,
 };
 use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
+use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
     Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
     RETRY_BACKOFF_SECONDS, Reserve, Step, TreeFile, Verdict,
@@ -2850,5 +2851,686 @@ async fn a_batch_on_a_lapsed_or_stopped_scan_releases_nothing() -> Outcome {
         rows.iter().all(|row| row.1 && row.3.is_none()),
         "reserved, never answered: {rows:?}"
     );
+    scratch.drop().await
+}
+
+type Kept = (Vec<(i32, String, String)>, Option<(i32, i32, i32)>);
+
+/// A scan's components, in order, and its inventory's attempt, listed and kept.
+async fn inventory_of(scratch: &Scratch, scan: &str) -> Result<Kept, Failure> {
+    let mut owner = scratch.owner().await?;
+    let rows: Vec<(i32, String, String)> = sqlx::query_as(
+        "SELECT ordinal, name, path FROM nv_code_scan_components WHERE scan_id = $1::uuid ORDER BY ordinal",
+    )
+    .bind(scan)
+    .fetch_all(&mut owner)
+    .await?;
+    let header: Option<(i32, i32, i32)> = sqlx::query_as(
+        "SELECT attempt, listed, kept FROM nv_code_scan_inventories WHERE scan_id = $1::uuid",
+    )
+    .bind(scan)
+    .fetch_optional(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok((rows, header))
+}
+
+fn component(name: &str, path: &str) -> Component {
+    Component {
+        ecosystem: "npm".to_owned(),
+        name: name.to_owned(),
+        version: "4.17.1".to_owned(),
+        purl: Some(format!("pkg:npm/{name}@4.17.1")),
+        source: "range".to_owned(),
+        direct: true,
+        dev: false,
+        path: path.to_owned(),
+    }
+}
+
+/// A component inventory (044, ADR-114 §1) is kept only under the lease,
+/// only when every path it names is a file of the tree released to the
+/// publishing attempt, only once per attempt, and in the engine's order;
+/// a refusal keeps nothing and leaves the scan running, and a stopping
+/// judge ends the scan as any step's would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_component_inventory_names_only_released_files() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2400).await?;
+    let send = |lease: &str, listed: u32, components: Vec<Component>| {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), lease.to_owned());
+        async move {
+            store
+                .publish_components(
+                    &scan,
+                    &lease,
+                    60,
+                    listed,
+                    components,
+                    publishing,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    // Listed in the tree but not yet released: the worker never had it.
+    let early = send(&first.lease, 1, vec![component("express", "a.js")]).await?;
+    if early != Ok(Inventoried::Refused("components_unreleased")) {
+        return Err(format!("an unreleased file is refused: {early:?}").into());
+    }
+    read_blob(&store, &first.scan, &first.lease).await?;
+    let outside = send(&first.lease, 1, vec![component("express", "package.json")]).await?;
+    if outside != Ok(Inventoried::Refused("components_unreleased")) {
+        return Err(format!("a path outside the tree is refused: {outside:?}").into());
+    }
+    let short = send(
+        &first.lease,
+        1,
+        vec![component("a", "a.js"), component("b", "a.js")],
+    )
+    .await?;
+    if short != Ok(Inventoried::Refused("components_invalid")) {
+        return Err(format!("more kept than listed is refused: {short:?}").into());
+    }
+    if inventory_of(&scratch, &first.scan).await? != (Vec::new(), None) {
+        return Err("a refusal keeps nothing".into());
+    }
+    let stranger = send(
+        "lease-stranger-0123456789abcdef0123456789",
+        3,
+        vec![component("a", "a.js")],
+    )
+    .await?;
+    if stranger.is_ok() {
+        return Err("another lease publishes nothing".into());
+    }
+    let inventory = vec![component("zod", "a.js"), component("express", "a.js")];
+    if send(&first.lease, 3, inventory.clone()).await? != Ok(Inventoried::Kept) {
+        return Err("the inventory is kept".into());
+    }
+    let expected = (
+        vec![
+            (0, "zod".to_owned(), "a.js".to_owned()),
+            (1, "express".to_owned(), "a.js".to_owned()),
+        ],
+        Some((1, 3, 2)),
+    );
+    if inventory_of(&scratch, &first.scan).await? != expected {
+        return Err("kept in the engine's order, with what it listed".into());
+    }
+    if send(&first.lease, 3, inventory).await? != Ok(Inventoried::Refused("components_published")) {
+        return Err("an attempt publishes one inventory".into());
+    }
+    let mut owner = scratch.owner().await?;
+    let denied: Vec<String> = sqlx::query_scalar(
+        "SELECT reason FROM nv_asset_audit WHERE job_id = $1::uuid AND decision = 'deny' ORDER BY at, audit_id",
+    )
+    .bind(&first.scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    if denied
+        != [
+            "components_unreleased",
+            "components_unreleased",
+            "components_invalid",
+            "components_published",
+        ]
+    {
+        return Err(format!("each refusal is in the audit: {denied:?}").into());
+    }
+    let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
+    let stopped = store
+        .publish_components(
+            &first.scan,
+            &first.lease,
+            60,
+            0,
+            Vec::new(),
+            cancelled,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if stopped != Ok(Inventoried::Stopped("cancelled")) {
+        return Err(format!("a stopping judge ends the scan: {stopped:?}").into());
+    }
+    let (state, _, _) = scan_state(&scratch, &first.scan).await?;
+    if state != "cancelled" {
+        return Err(format!("the scan ended cancelled, not {state}").into());
+    }
+    Ok(())
+}
+
+fn question(kind: &'static str, quota: u32) -> nv_authority_pg::lookups::Question {
+    nv_authority_pg::lookups::Question {
+        kind,
+        source: "osv",
+        request_key: "a".repeat(64),
+        subjects: vec!["npm/lodash@4.17.20".to_owned()],
+        quota,
+        named_only: false,
+    }
+}
+
+/// A dependency lookup (044, ADR-114 §2-§4) is charged only under the lease,
+/// only while the asset's latest consent names the source, never past the
+/// scan's quota for its kind, and a stopping judge ends the scan; a
+/// withdrawn consent asks nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota() -> Outcome {
+    use nv_authority_pg::lookups::Asked;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2500).await?;
+    let ask = |lease: &str, quota: u32| {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), lease.to_owned());
+        async move {
+            store
+                .ask_lookup(
+                    &scan,
+                    &lease,
+                    60,
+                    question("osv_query", quota),
+                    reading,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    if ask(&first.lease, 2).await? != Ok(Asked::NotAsked) {
+        return Err("no consent, nothing charged".into());
+    }
+    let consent = |sources: &'static str| {
+        let (scratch, scan) = (&scratch, first.scan.clone());
+        async move {
+            let mut owner = scratch.owner().await?;
+            sqlx::query(
+                "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by, decided_at)
+                 SELECT gen_random_uuid(), workspace_id, asset_id, $2::text[], false, requested_by, clock_timestamp()
+                   FROM nv_code_scans WHERE scan_id = $1::uuid",
+            )
+            .bind(&scan)
+            .bind(sources)
+            .execute(&mut owner)
+            .await?;
+            owner.close().await?;
+            Ok::<(), Failure>(())
+        }
+    };
+    consent("{osv}").await?;
+    if ask("lease-stranger-0123456789abcdef0123456789", 2)
+        .await?
+        .is_ok()
+    {
+        return Err("another lease is charged nothing".into());
+    }
+    for _ in 0..2 {
+        if !matches!(ask(&first.lease, 2).await?, Ok(Asked::Charged(_, None))) {
+            return Err("charged within the quota, nothing cached".into());
+        }
+    }
+    if ask(&first.lease, 2).await? != Ok(Asked::QuotaExhausted) {
+        return Err("past the quota nothing is asked".into());
+    }
+    consent("{}").await?;
+    if ask(&first.lease, 9).await? != Ok(Asked::NotAsked) {
+        return Err("a withdrawn consent asks nothing".into());
+    }
+    let mut owner = scratch.owner().await?;
+    let charged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nv_code_scan_lookups WHERE scan_id = $1::uuid")
+            .bind(&first.scan)
+            .fetch_one(&mut owner)
+            .await?;
+    owner.close().await?;
+    if charged != 2 {
+        return Err(format!("two charges, never refunded: {charged}").into());
+    }
+    let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
+    let stopped = store
+        .ask_lookup(
+            &first.scan,
+            &first.lease,
+            60,
+            question("osv_query", 9),
+            cancelled,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if stopped != Ok(Asked::Stopped("cancelled")) {
+        return Err(format!("a stopping judge ends the scan: {stopped:?}").into());
+    }
+    scratch.drop().await
+}
+
+/// An asset's dependencies as its owner reads them (ADR-114 §2, §4, §6):
+/// nothing before a scan succeeded; then the latest succeeded scan's
+/// inventory, each component with the status its latest lookup of each kind
+/// ended in (an incomplete answer and an answer no longer held say so, a
+/// spent quota is told apart from a question never asked), the advisories
+/// OSV's kept answer named for it, and every lookup's provenance and
+/// freshness. A consent is the owner's alone, given or withdrawn, audited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
+    use nv_authority_pg::assets::Refused;
+    use nv_authority_pg::dependencies::Quotas;
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2600).await?;
+    let (alice, asset) = (&first.owner, first.asset.as_str());
+    let quotas = Quotas {
+        osv_query: 2,
+        licence: 600,
+        registry: 120,
+    };
+    let read = || {
+        let store = store.clone();
+        async move {
+            store
+                .dependencies(&alice.principal, &alice.workspace, asset, quotas)
+                .await
+                .map_err(fail)
+        }
+    };
+    let before = read().await?.map_err(|r| format!("{r:?}"))?;
+    if before.consent.is_some() || before.scan.is_some() || !before.components.is_empty() {
+        return Err(format!("nothing before a scan succeeded: {before:?}").into());
+    }
+    let consent = |sources: &[&str], registry: bool| {
+        let (store, sources) = (
+            store.clone(),
+            sources.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        );
+        async move {
+            store
+                .consent_dependencies(
+                    &alice.principal,
+                    &alice.workspace,
+                    asset,
+                    (sources, registry),
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    let given = consent(&["osv", "kev"], false)
+        .await?
+        .map_err(|r| format!("{r:?}"))?;
+    if (given.sources.as_slice(), given.registry, given.by_you)
+        != (&["osv".to_owned(), "kev".to_owned()][..], false, true)
+    {
+        return Err(format!("the consent as given: {given:?}").into());
+    }
+    let nowhere = store
+        .consent_dependencies(
+            &alice.principal,
+            &alice.workspace,
+            "00000000-0000-4000-8000-000000000000",
+            (vec!["osv".to_owned()], false),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    let bob = account(&mut owner).await?;
+    let stranger = store
+        .consent_dependencies(
+            &bob.principal,
+            &alice.workspace,
+            asset,
+            (vec!["osv".to_owned()], true),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if (nowhere, stranger) != (Err(Refused::Unknown), Err(Refused::NotOwner)) {
+        return Err("an unknown asset and a stranger are refused".into());
+    }
+    // The scan succeeds over a complete coverage with an inventory of four,
+    // and its worker asked three questions.
+    let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{"vulns":[{"id":"GHSA-xvch-5gv4-984h"}]}]}"#;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
+                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
+         SELECT scan_id, workspace_id, 1, 4, 4 FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
+         SELECT scan_id, workspace_id, 1, c.ordinal, c.ecosystem, c.name, c.version, c.purl, c.source, c.direct, c.dev, 'package-lock.json'
+           FROM nv_code_scans, (VALUES (0, 'npm', 'lodash', '4.17.20', 'pkg:npm/lodash@4.17.20', 'lock', true, false),
+                                       (1, 'npm', 'minimist', '1.2.5', NULL, 'lock', false, true),
+                                       (2, 'pypi', 'Foo_Bar', '1.0', NULL, 'pin', true, false),
+                                       (3, 'npm', 'express', '^4.17.1', NULL, 'range', true, false))
+                AS c(ordinal, ecosystem, name, version, purl, source, direct, dev)
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+         SELECT workspace_id, 'osv', repeat('a', 64), now(), now() + interval '6 hours', 200, '{body}',
+                encode(sha256(convert_to('{body}', 'UTF8')), 'hex')
+           FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, from_cache,
+                                          fetched_at, http_status, body_sha256, incomplete, asked_at)
+         SELECT gen_random_uuid(), scan_id, workspace_id, q.kind, q.source, q.request_key, q.subjects, q.status, q.from_cache,
+                now(), q.http_status, q.sha, q.incomplete, now() + q.after * interval '1 second'
+           FROM nv_code_scans,
+                (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'checked', false, 200,
+                         encode(sha256(convert_to('{body}', 'UTF8')), 'hex'), ARRAY['npm/minimist@1.2.5'], 0),
+                        ('osv_query', 'osv', repeat('b', 64), ARRAY['pypi/Foo_Bar@1.0'], 'unavailable', false, NULL, NULL, ARRAY[]::text[], 1),
+                        ('licence', 'deps_dev', repeat('c', 64), ARRAY['pypi/foo-bar@1.0'], 'checked', false, 200, repeat('d', 64), ARRAY[]::text[], 2))
+                AS q(kind, source, request_key, subjects, status, from_cache, http_status, sha, incomplete, after)
+          WHERE scan_id = '{scan}';",
+        scan = first.scan
+    )))
+    .execute(&mut owner)
+    .await?;
+    let read_back = read().await?.map_err(|r| format!("{r:?}"))?;
+    let scan = read_back.scan.as_ref().ok_or("the succeeded scan")?;
+    if (
+        scan.scan_id.as_str(),
+        scan.commit_sha.as_str(),
+        scan.coverage_complete,
+        scan.inventory,
+        scan.listed,
+        scan.kept,
+    ) != (first.scan.as_str(), COMMIT, true, true, 4, 4)
+    {
+        return Err(format!("the scan as read: {scan:?}").into());
+    }
+    let seen: Vec<_> = read_back
+        .components
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.advisory.status,
+                c.advisory.complete,
+                c.advisories.clone(),
+                c.licence.status,
+                c.registry.status,
+            )
+        })
+        .collect();
+    let ghsa = |id: &str| vec![id.to_owned()];
+    let expected = vec![
+        (
+            "lodash",
+            "checked",
+            true,
+            ghsa("GHSA-35jh-r3h4-6jhm"),
+            "not_asked",
+            "not_asked",
+        ),
+        (
+            "minimist",
+            "checked",
+            false,
+            ghsa("GHSA-xvch-5gv4-984h"),
+            "not_asked",
+            "not_asked",
+        ),
+        (
+            "Foo_Bar",
+            "unavailable",
+            false,
+            Vec::new(),
+            "checked",
+            "not_asked",
+        ),
+        (
+            "express",
+            "quota_exhausted",
+            false,
+            Vec::new(),
+            "not_asked",
+            "not_asked",
+        ),
+    ];
+    if seen != expected {
+        return Err(format!("each component's checks: {seen:?}").into());
+    }
+    let mut coverage: Vec<_> = read_back.coverage.iter().map(|(k, v)| (*k, *v)).collect();
+    coverage.sort_unstable();
+    if coverage
+        != [
+            ("checked", 2),
+            ("incomplete", 1),
+            ("quota_exhausted", 1),
+            ("unavailable", 1),
+        ]
+    {
+        return Err(format!("the advisory coverage: {coverage:?}").into());
+    }
+    let provenance: Vec<_> = read_back
+        .lookups
+        .iter()
+        .map(|l| {
+            (
+                l.kind.as_str(),
+                l.status.as_str(),
+                l.fresh,
+                l.expires_at.is_some(),
+                l.subjects,
+            )
+        })
+        .collect();
+    if provenance
+        != [
+            ("osv_query", "checked", true, true, 2),
+            ("osv_query", "unavailable", false, false, 1),
+            ("licence", "checked", false, false, 1),
+        ]
+    {
+        return Err(format!("each lookup's provenance: {provenance:?}").into());
+    }
+    let lodash = read_back.components.first().ok_or("lodash")?;
+    if lodash.advisory.lookup_id.as_ref() != read_back.lookups.first().map(|l| &l.lookup_id) {
+        return Err("a check names the lookup that answered it".into());
+    }
+    // The cache replaced with another answer: the kept one is gone, so the
+    // advisories are not read from it, and the lookup is no longer fresh.
+    sqlx::query("UPDATE nv_dependency_lookup_cache SET body = '{}', body_sha256 = repeat('e', 64)")
+        .execute(&mut owner)
+        .await?;
+    let replaced = read().await?.map_err(|r| format!("{r:?}"))?;
+    let lodash = replaced.components.first().ok_or("lodash")?;
+    if (
+        lodash.advisory.status,
+        lodash.advisory.complete,
+        lodash.advisories.is_empty(),
+        replaced.lookups.first().map(|l| l.fresh),
+    ) != ("checked", false, true, Some(false))
+    {
+        return Err(format!("an answer no longer held: {lodash:?}").into());
+    }
+    let withdrawn = consent(&[], false).await?.map_err(|r| format!("{r:?}"))?;
+    let latest = read().await?.map_err(|r| format!("{r:?}"))?.consent;
+    if !withdrawn.sources.is_empty() || latest != Some(withdrawn) {
+        return Err("a withdrawal is the asset's latest consent".into());
+    }
+    let audited: Vec<(String, String)> = sqlx::query_as(
+        "SELECT decision, reason FROM nv_asset_audit WHERE stage = 'dependency_consent' AND asset_id = $1::uuid ORDER BY at, reason",
+    )
+    .bind(asset)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    let row = |reason: &str| ("record".to_owned(), reason.to_owned());
+    if audited != [row("granted"), row("withdrawn")] {
+        return Err(format!("each consent audited, refusals not: {audited:?}").into());
+    }
+    scratch.drop().await
+}
+
+/// What changed in an asset's tree between its two latest succeeded scans
+/// (NX-6, D1a): not known before two scans succeeded, nor while either
+/// listing is missing or truncated; then the two listings joined on path,
+/// each path added, removed or modified counted exactly and the first named
+/// in byte order, an entry whose content the store keeps not (a symbolic
+/// link) set apart as uncompared. Only the owner reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
+    use nv_authority_pg::assets::Refused;
+    use nv_authority_pg::changes::{PATHS, Paths};
+    const LATER: &str = "00000000-0000-4000-8000-0000000000d1";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2700).await?;
+    let (alice, asset) = (&first.owner, first.asset.as_str());
+    let read = || {
+        let store = store.clone();
+        async move {
+            store
+                .tree_changes(&alice.principal, &alice.workspace, asset)
+                .await
+                .map_err(fail)?
+                .map_err(|r| Failure::from(format!("{r:?}")))
+        }
+    };
+    let mut owner = scratch.owner().await?;
+    let sql = |text: String| sqlx::raw_sql(sqlx::AssertSqlSafe(text));
+    // The first scan succeeds over a listed, whole tree.
+    sql(format!(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
+                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, listed_at = now(), tree_truncated = false,
+                coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
+          WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT scan_id, workspace_id, f.path, f.kind, f.sha, f.size
+           FROM nv_code_scans,
+                (VALUES ('a.txt', 'blob', repeat('a', 40), 1), ('gone.txt', 'blob', repeat('b', 40), 1),
+                        ('link', 'symlink', NULL, NULL), ('same.txt', 'blob', repeat('c', 40), 1),
+                        ('kind', 'blob', repeat('d', 40), 1)) AS f(path, kind, sha, size)
+          WHERE scan_id = '{scan}'
+         UNION ALL
+         SELECT scan_id, workspace_id, 'mod/' || lpad(n::text, 3, '0'), 'blob', repeat('e', 40), 1
+           FROM nv_code_scans, generate_series(1, {PATHS} + 1) AS n WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let alone = read().await?;
+    if (alone.status, alone.reason, alone.from.is_some())
+        != ("unknown", Some("fewer_than_two_scans"), false)
+        || alone.to.as_ref().map(|s| s.scan_id.as_str()) != Some(first.scan.as_str())
+        || alone.changes.is_some()
+    {
+        return Err(format!("one scan is not a change: {alone:?}").into());
+    }
+    // A later scan of another commit succeeds after it, its tree not listed.
+    sql(format!(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{LATER}', 'idempotency_key', 'later-scan-0001', 'commit_sha', repeat('2', 40),
+                   'listed_at', NULL, 'tree_truncated', NULL, 'finished_at', now() + interval '1 minute'))).*
+           FROM nv_code_scans s WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let unlisted = read().await?;
+    // Listed, but truncated by GitHub.
+    sql(format!(
+        "UPDATE nv_code_scans SET listed_at = now(), tree_truncated = true WHERE scan_id = '{LATER}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT '{LATER}'::uuid, workspace_id, f.path, f.kind, f.sha, f.size
+           FROM nv_code_scans,
+                (VALUES ('a.txt', 'blob', repeat('f', 40), 1), ('new.txt', 'blob', repeat('b', 40), 1),
+                        ('Z.txt', 'blob', repeat('b', 40), 1), ('link', 'symlink', NULL, NULL),
+                        ('same.txt', 'blob', repeat('c', 40), 1), ('kind', 'symlink', NULL, NULL)) AS f(path, kind, sha, size)
+          WHERE scan_id = '{scan}'
+         UNION ALL
+         SELECT '{LATER}'::uuid, workspace_id, 'mod/' || lpad(n::text, 3, '0'), 'blob', repeat('f', 40), 1
+           FROM nv_code_scans, generate_series(1, {PATHS} + 1) AS n WHERE scan_id = '{scan}';",
+        scan = first.scan
+    ))
+    .execute(&mut owner)
+    .await?;
+    let truncated = read().await?;
+    let reasons = [&unlisted, &truncated].map(|c| (c.status, c.reason, c.changes.is_some()));
+    if reasons
+        != [
+            ("unknown", Some("listing_missing"), false),
+            ("unknown", Some("listing_truncated"), false),
+        ]
+    {
+        return Err(format!("a partial tree is not counted: {reasons:?}").into());
+    }
+    sql(format!(
+        "UPDATE nv_code_scans SET tree_truncated = false WHERE scan_id = '{LATER}';"
+    ))
+    .execute(&mut owner)
+    .await?;
+    let compared = read().await?;
+    let named = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let mut modified = named(&["a.txt", "kind"]);
+    modified.extend((1..=PATHS - 2).map(|n| format!("mod/{n:03}")));
+    let ends = (
+        compared.from.as_ref().map(|s| s.scan_id.as_str()),
+        compared
+            .to
+            .as_ref()
+            .map(|s| (s.scan_id.as_str(), s.commit_sha.as_str())),
+    );
+    let later_commit = "2".repeat(40);
+    if (compared.status, compared.reason, ends)
+        != (
+            "compared",
+            None,
+            (
+                Some(first.scan.as_str()),
+                Some((LATER, later_commit.as_str())),
+            ),
+        )
+    {
+        return Err(format!("the two latest scans, earlier first: {compared:?}").into());
+    }
+    let diff = compared.changes.ok_or("what changed")?;
+    let expected = [
+        Paths {
+            count: 2,
+            paths: named(&["Z.txt", "new.txt"]),
+        },
+        // With the file the first scan was admitted over.
+        Paths {
+            count: 2,
+            paths: named(&["a.js", "gone.txt"]),
+        },
+        Paths {
+            count: PATHS + 3,
+            paths: modified,
+        },
+        Paths {
+            count: 1,
+            paths: named(&["link"]),
+        },
+    ];
+    let found = [diff.added, diff.removed, diff.modified, diff.uncompared];
+    if found != expected {
+        return Err(
+            format!("added, removed, modified (the first named), uncompared: {found:?}").into(),
+        );
+    }
+    let bob = account(&mut owner).await?;
+    let stranger = store
+        .tree_changes(&bob.principal, &alice.workspace, asset)
+        .await
+        .map_err(fail)?;
+    let nowhere = store
+        .tree_changes(
+            &alice.principal,
+            &alice.workspace,
+            "00000000-0000-4000-8000-000000000000",
+        )
+        .await
+        .map_err(fail)?;
+    if (stranger.err(), nowhere.err()) != (Some(Refused::NotOwner), Some(Refused::Unknown)) {
+        return Err("a stranger and an unknown asset are refused".into());
+    }
     scratch.drop().await
 }

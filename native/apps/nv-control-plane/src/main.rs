@@ -168,6 +168,15 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         ACCOUNT_COOKIE
     };
     let assets = Assets::new(sessions.clone(), cookie, store, github, origin);
+    // Dependency lookups only where the deployment allows them; the loopback base never in production (ADR-114).
+    let assets = match nv_control_plane::lookups::configured(
+        variable("NV_DEPENDENCY_LOOKUPS")?.as_deref(),
+        variable("NV_DEPENDENCY_LOOKUP_BASE")?.as_deref(),
+        production(),
+    )? {
+        Some(lookups) => assets.with_lookups(lookups),
+        None => assets,
+    };
     // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
     Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
         Some(_) => {

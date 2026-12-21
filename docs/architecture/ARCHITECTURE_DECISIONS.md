@@ -2073,3 +2073,65 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/scan-worker.test.js` | The worker against a broker it cannot leave: the reader, coverage, finding rows, the publication bound, and Uranus finding the synthetic injection |
 | `native/slice/vertical-slice.cjs` (CI job `native-slice`) | In Chromium: a scan requested on the Code Security page, run by the worker process through the broker, its findings and coverage shown, no source text served, another workspace refused, and a scan refused once the repository is disconnected |
 | `test/role-grants.test.js`, `test/runtime-role-postgres.test.js` | The runtime role holds nothing on the scan tables |
+
+## ADR-114 — Dependency intelligence is looked up by the control plane from package identifiers the owner chose to disclose, never by the scan worker
+
+**Status:** Proposed on the NX-6 continuation candidate, amending ADR-113 §8 ("no dependency advisories"). §1 to §4 and §6 (CycloneDX only) are implemented; §5 (joining a finding's advisories) is not, so `nv_code_scan_finding_advisories` stays empty and SPDX is not offered. Local qualification uses recorded fixtures only. Real outbound lookups from a hosted deployment need the owner's explicit approval per deployment, in addition to the per-asset consent below.
+
+**Context.** Uranus 3.0.0 already parses manifests and lockfiles, builds a component inventory with direct/transitive provenance and version resolution, and has tested clients for OSV advisories, deps.dev licences, FIRST EPSS and CISA KEV exploit intelligence, and npm/PyPI registry existence (`auditRepository`'s registry, advisory, licence, intel and query transports). ADR-113 §8 left them inactive: the worker has no network and passes no transport, so every scan reports `dependency_advisories_not_checked`, and the inventory it computed was discarded. The worker must keep no network (ADR-113 §5): it holds repository text and could encode it into any request it builds.
+
+**Decision.**
+
+1. **Inventory is published, not looked up.** Before its findings, under the same lease, the worker publishes the component inventory it already computes (ecosystem, name, version, purl, source lock|pin|range, direct, dev, and the manifest or lockfile that named it; at most 5,000 rows, in the engine's order, with how many the engine listed before any bound) to `POST /internal/scans/v1/{scan}/components`, a lease-judged endpoint with its own body bound, judged as a publication is. The plane refuses a malformed body (400). The store keeps the inventory only if every path it names is a blob of this scan's tree that was released to the publishing attempt, and only once per attempt; otherwise it keeps nothing, records the refusal in the audit and answers 422, and the scan goes on. It is stored with the scan (`nv_code_scan_inventories`, `nv_code_scan_components`, migration 044), with no source text. The inventory needs no consent: nothing leaves the deployment.
+2. **Lookups need the owner's consent, per asset.** Looking up advisories, licences or exploit intelligence discloses package identifiers (including private package names) to third parties. An owner enables dependency intelligence per asset, naming the sources (OSV, deps.dev, FIRST EPSS, CISA KEV); the consent is stored with who and when (`nv_asset_dependency_consents`), is shown on the asset, and can be withdrawn. Registry existence checks (npm, PyPI), which disclose every declared name, are a separate consent, off by default.
+3. **The plane looks up; the worker only names identifiers.** The worker's transports send `{kind, identifiers}` to `POST /internal/scans/v1/{scan}/lookups` under its lease. The plane judges the scan in the same transaction as every other step (ADR-113 §4, §9), checks consent, checks grammar and bounds (ecosystem in a fixed set, name and version byte limits, no control characters, advisory and CVE identifier patterns), charges a per-scan quota that is never refunded (`nv_code_scan_lookups`), and **builds the outbound request itself** from those identifiers for an exact-host allowlist (api.osv.dev, api.deps.dev, api.first.org, www.cisa.gov; registry.npmjs.org and pypi.org only under §2's second consent). It sends no credentials or cookies, follows no redirects, bounds time and response size, and returns the bounded response body to the worker, whose unchanged Uranus clients parse it. The worker never chooses a host, a path or a body.
+4. **Answers are cached with provenance and freshness.** Each answer is stored per workspace with its source, request key, fetched time, response digest and a TTL per source (`nv_dependency_lookup_cache`); a lookup within TTL is served from the cache and says so. Each component's status is one of `checked`, `unknown` (source has no record), `unavailable` (source failed or timed out), `rate_limited`, `quota_exhausted`, `not_asked` (no consent). Coverage reports these counts; `dependency_advisories_not_checked` remains only when nothing was asked.
+5. **Advisory claims are verifiable.** A DEP finding's advisory and CVE identifiers are accepted only if the plane's own cached answers for this scan's lookups contain them. Evidence model v1 (041) is unchanged; identifiers join findings through their own table (`nv_code_scan_finding_advisories`).
+6. **SBOM and dependency pages come from stored data.** CycloneDX 1.5 (and SPDX 2.3 when qualified) is generated by the server from the stored inventory, its lookup statuses and the joined advisories, labelled with the scan, commit and coverage completeness.
+7. **Unchanged.** Uranus 3.0.0 and its ruleset digest (the clients, `outbound-policy.ts` and `guarded-fetch.ts` are not edited); the worker's lack of network; source minimization; no provider writes; no scheduled re-evaluation (a watch needs a Monitoring purpose grant and its own decision). Migration 044's six tables are the asset store's alone: the runtime role holds nothing on them.
+
+**Consequences.** A scan can say which dependencies it checked, against which source, when, and which it could not. Package identifiers leave the deployment only with consent and only to named hosts. A compromised worker can at most make the plane ask named sources about identifier-shaped strings within a quota; it cannot choose destinations or send free text, and it cannot record an inventory that names files it was never given. Lookups add latency inside the scan's lease budget; the cache and quotas bound it. Until §2 to §5 are implemented, every scan still reports `dependency_advisories_not_checked`.
+
+**Held by tests (§1):**
+
+| Test | What it holds |
+| --- | --- |
+| `native/crates/nv-authority-pg/tests/scan_races.rs` (`a_component_inventory_names_only_released_files`) | On PostgreSQL: a path not yet released, or outside the tree, is refused; more kept than listed is refused; another lease publishes nothing; the inventory is kept in order with listed and kept; an attempt publishes one; each refusal is audited and keeps nothing; a stopping judge ends the scan |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP: only the worker posts an inventory; a malformed one is 400; an unreleased path is 422; one is kept, a second refused; a finished scan's lease publishes none |
+| `test/scan-worker.test.js` | The worker sends the engine's components before its findings, only for released files and within 044's grammar, bounded by count and bytes; a refused inventory is logged and the findings still land; a stopped scan publishes nothing |
+| `test/role-grants.test.js`, `test/migrations.test.js` | The runtime role holds nothing on 044's tables; 044 is the latest migration |
+
+**Held by tests (§2, §6, the owner's side):**
+
+| Test | What it holds |
+| --- | --- |
+| `native/crates/nv-authority-pg/tests/scan_races.rs` (`an_owner_reads_dependencies_and_alone_consents`) | On PostgreSQL: nothing before a scan succeeded; each component's latest lookup per kind gives its status (an incomplete answer, or one the cache no longer holds, is not complete; a spent quota is `quota_exhausted`, apart from `not_asked`); the advisory ids come from the kept OSV answer; every lookup's freshness; an unknown asset and a stranger are refused; a consent and a withdrawal are each audited |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP: the owner consents through the plane before any lookup; an unknown source is 400; another workspace's asset is 404; the dependencies read, the CycloneDX BOM and the withdrawal after the scan succeeded |
+| `native/apps/nv-control-plane/src/dependencies.rs` (unit) | A consent names known sources once; the BOM equals `test/fixtures/sbom/cyclonedx-1.5.json`, which was validated against the CycloneDX 1.5 schema; no inventory, no BOM |
+| `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js` | The four routes are bridged as received, the consent's JSON as JSON, and allowed by the account route table |
+
+**Held by tests (§2 to §4, the plane's lookups, in `native/apps/nv-control-plane/src/lookups.rs` and the flow test; §5 still to be written with its implementation):** grammar and bound refusals; quota exhaustion; consent absent gives `not_asked` with no outbound request; host allowlist (the plane's client refuses any other host); no redirect following; cache hit within TTL; advisory identifiers not in the plane's answers refused; a lapsed or fenced lease refused; recorded-fixture contract tests for OSV, deps.dev, EPSS and KEV parsing through the unchanged clients; the ruleset digest unchanged.
+
+## ADR-115 — What changed in an asset's tree is read from two recorded listings, or said to be unknown
+
+**Status:** Proposed on the NX-6 continuation candidate (D1a). Implemented: `GET /api/code-security/v1/assets/{assetId}/changes`.
+
+**Context.** A recovery preview (Corona) and a pushed notice (Recall) need to say what changed in a repository between two points, without asking GitHub again and without claiming a change the store cannot see. Every scan records the commit's tree as the broker read it (`nv_code_scan_files`, ADR-113) with when it did (`listed_at`) and whether GitHub truncated it (`tree_truncated`).
+
+**Decision.**
+
+1. **Two latest succeeded scans, joined on path.** The store joins the two latest succeeded scans' listings of the asset (by `finished_at`) on path, matched on its bytes. A path in the later tree only is added, in the earlier only removed, in both as another kind of entry or another blob modified. A symbolic link, submodule or other entry on both sides, whose content the store keeps not, is counted apart as uncompared.
+2. **Bounded.** Each kind of change has its exact count and its first 100 paths in byte order; nothing else leaves the store.
+3. **Unknown, never partial.** Fewer than two succeeded scans (`fewer_than_two_scans`), a listing never recorded (`listing_missing`) or one GitHub truncated (`listing_truncated`) answer `status: "unknown"` with the reason and no counts.
+4. **The owner's read.** The route is served by the native plane under the owner scope of the asset's other reads (another workspace's or a malformed asset is 404), bridged by the API as received. It reads, restores nothing and asks no third party.
+
+**Consequences.** A preview can name what moved between two scans and says plainly when it cannot. A change inside a symbolic link or submodule is not seen, and only the two latest scans are compared.
+
+**Held by tests:**
+
+| Test | What it holds |
+| --- | --- |
+| `native/crates/nv-authority-pg/tests/scan_races.rs` (`an_owner_reads_what_changed_between_two_listed_trees`) | On PostgreSQL: unknown with one scan, a missing and a truncated listing; then exact counts of added, removed, modified (first 100 named, byte order) and uncompared; a stranger and an unknown asset are refused |
+| `native/crates/nv-authority-pg/src/changes.rs` (unit) | Only two listed, untruncated trees are compared |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP after a real scan: unknown alone; against an earlier listing, each change named; another workspace and a malformed asset are 404 |
+| `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js`, `test/account-route-policy-server.test.js` | The route is bridged as received and allowed by the account route table |

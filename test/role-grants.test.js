@@ -48,6 +48,12 @@ const path = require('node:path');
     'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_findings" FROM "nv_runtime"',
     'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_files" FROM "nv_runtime"',
     'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_finding_decisions" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_inventories" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_components" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_dependency_consents" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_dependency_lookup_cache" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_lookups" FROM "nv_runtime"',
+    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_finding_advisories" FROM "nv_runtime"',
     'REVOKE ALL ON FUNCTION "public".nv_identity_scope_purge(text) FROM PUBLIC, "nv_runtime"',
     'REVOKE ALL ON ALL SEQUENCES IN SCHEMA "public" FROM "nv_runtime"',
     'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "public" TO "nv_runtime"',
@@ -85,7 +91,7 @@ const path = require('node:path');
   assert.deepEqual(runtimePrivilegesOf('nv_sessions'), RUNTIME_TABLE_PRIVILEGES);
   assert.deepEqual(runtimePrivilegesOf('nv_schema_migrations'), ['SELECT']);
   /* The connected assets (038, ADR-112) are the native asset store's alone: the runtime role holds nothing on them. */
-  const nativeOnly = ['nv_asset_issuers', 'nv_asset_connections', 'nv_asset_proofs', 'nv_asset_repositories', 'nv_asset_grants', 'nv_asset_connect_states', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scans', 'nv_code_scan_findings', 'nv_code_scan_files', 'nv_code_finding_decisions'];
+  const nativeOnly = ['nv_asset_issuers', 'nv_asset_connections', 'nv_asset_proofs', 'nv_asset_repositories', 'nv_asset_grants', 'nv_asset_connect_states', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scans', 'nv_code_scan_findings', 'nv_code_scan_files', 'nv_code_finding_decisions', 'nv_code_scan_inventories', 'nv_code_scan_components', 'nv_asset_dependency_consents', 'nv_dependency_lookup_cache', 'nv_code_scan_lookups', 'nv_code_scan_finding_advisories'];
   assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims', 'nv_account_workspaces', 'nv_account_workspace_members', ...nativeOnly]);
   for (const [table, kept] of Object.entries(RUNTIME_RESTRICTED_TABLES)) {
     assert(kept.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)), table);

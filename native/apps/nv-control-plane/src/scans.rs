@@ -28,9 +28,10 @@ use nv_authority::session::is_lower_uuid;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
 use nv_authority_pg::findings::Decide;
+use nv_authority_pg::inventory::{Component, Inventoried, MAX_COMPONENTS};
 use nv_authority_pg::scans::{
-    Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding, Listing, Progress,
-    Reserve, Step, TreeFile, Verdict,
+    ANALYSIS_LIMITS, Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding,
+    Listing, Progress, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
 };
 use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
@@ -42,7 +43,7 @@ pub const PREFIX: &str = "/api/code-security/v1";
 pub const WORKER_PREFIX: &str = "/internal/scans/v1";
 /// Uranus as the worker runs it; a worker that runs another refuses to publish.
 pub const ENGINE_VERSION: &str = "3.0.0";
-const LEASE_SECONDS: u32 = 60;
+pub(crate) const LEASE_SECONDS: u32 = 60;
 /// The most one file may be.
 const FILE_LIMIT_BYTES: usize = 1024 * 1024;
 /// The most blobs one batched read may name (the worker's
@@ -58,13 +59,18 @@ const BATCH_REQUEST_LIMIT_BYTES: usize = 8192;
 /// at most this many findings, and says in its coverage when it held some back.
 const PUBLISH_LIMIT_BYTES: usize = crate::BODY_LIMIT_BYTES;
 const MAX_FINDINGS: usize = 5_000;
+/// The component inventory is bounded as the publication is: at most 5,000
+/// rows, the worker holding back the last until the body fits.
+const COMPONENTS_LIMIT_BYTES: usize = crate::BODY_LIMIT_BYTES;
+/// The most components an engine may say it listed before its bound.
+const LISTED_MAX: u64 = 1_000_000;
 /// A heartbeat's body: a stage and two counts.
 const HEARTBEAT_LIMIT_BYTES: usize = 1024;
 /// The most a count in a heartbeat's progress may be (the worker's
 /// `PROGRESS_COUNT_MAX`, scan-worker.ts).
 const PROGRESS_COUNT_MAX: u64 = 1_000_000;
 
-fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -> Verdict {
+pub(crate) fn verdict(step: &Step, stage: Stage, action: Action, issuer: &str) -> Verdict {
     let facts = ScanFacts {
         stage,
         action,
@@ -711,7 +717,7 @@ fn not_worker(correlation: &str) -> Response {
     )
 }
 
-fn lapsed(correlation: &str) -> Response {
+pub(crate) fn lapsed(correlation: &str) -> Response {
     refuse(
         StatusCode::CONFLICT,
         "SCAN_LEASE_LAPSED",
@@ -720,7 +726,7 @@ fn lapsed(correlation: &str) -> Response {
     )
 }
 
-fn stopped(ending_reason: &str, correlation: &str) -> Response {
+pub(crate) fn stopped(ending_reason: &str, correlation: &str) -> Response {
     finish(
         (
             StatusCode::CONFLICT,
@@ -817,7 +823,7 @@ fn is_digest(text: &str) -> bool {
 }
 
 /// The worker's secret and the scan's lease, before any step is judged.
-fn worker_lease(
+pub(crate) fn worker_lease(
     assets: &Assets,
     headers: &HeaderMap,
     scan_id: &str,
@@ -1402,9 +1408,32 @@ async fn blobs(
     )
 }
 
+/// The trace's own ledger (T1), when a coverage carries one: files traced, by
+/// language, and files cut, truncated or failed on, exactly these counts and
+/// each one whole and bounded by `small`.
+fn analysis_holds(analysis: &Value, small: &dyn Fn(&Value) -> bool) -> bool {
+    analysis.as_object().is_some_and(|fields| {
+        fields.len() == 4
+            && ["cut", "truncated", "failed"]
+                .into_iter()
+                .all(|key| fields.get(key).is_some_and(small))
+            && fields
+                .get("traced")
+                .and_then(Value::as_object)
+                .is_some_and(|traced| {
+                    traced.len() == TRACED_LANGUAGES.len()
+                        && TRACED_LANGUAGES
+                            .iter()
+                            .all(|language| traced.get(*language).is_some_and(small))
+                })
+    })
+}
+
 /// A worker's coverage, well formed: its counts whole and bounded, its flags
-/// true or false, its skipped reasons and limits short names. What it claims
-/// is then held to the broker's own records in the store.
+/// true or false, its skipped reasons and limits short names (an `analysis_`
+/// limit one of the store's `ANALYSIS_LIMITS`), and its trace ledger, if it
+/// has one, exactly the counts it may hold. What it claims is then held to
+/// the broker's own records in the store.
 fn coverage_holds(coverage: &Value) -> bool {
     let count = |key: &str| {
         coverage
@@ -1428,11 +1457,14 @@ fn coverage_holds(coverage: &Value) -> bool {
                     .iter()
                     .all(|(reason, n)| name(reason) && n.as_u64().is_some_and(|n| n <= 10_000_000))
         });
+    let limit = |text: &str| {
+        name(text) && (!text.starts_with("analysis_") || ANALYSIS_LIMITS.contains(&text))
+    };
     let limits = coverage
         .get("limits")
         .and_then(Value::as_array)
         .is_some_and(|limits| {
-            limits.len() <= 64 && limits.iter().all(|limit| limit.as_str().is_some_and(name))
+            limits.len() <= 64 && limits.iter().all(|one| one.as_str().is_some_and(limit))
         });
     // Coverage by class (NX-6): the policy it is counted under, each
     // eligible class's files in the tree and released, and how many paths
@@ -1468,6 +1500,11 @@ fn coverage_holds(coverage: &Value) -> bool {
             reasons.len() <= 16 && reasons.iter().all(|(reason, n)| name(reason) && small(n))
         })
     });
+    // The trace's own ledger (T1): files traced, by language, and files cut,
+    // truncated or failed on. Optional; exactly these counts when present.
+    let analysis = coverage
+        .get("analysis")
+        .is_none_or(|analysis| analysis_holds(analysis, &small));
     let by_class = match (policy, classes, ineligible) {
         (None, None, None) => true,
         (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
@@ -1489,6 +1526,7 @@ fn coverage_holds(coverage: &Value) -> bool {
                     | "policy"
                     | "classes"
                     | "ineligible"
+                    | "analysis"
             )
         })
     });
@@ -1502,6 +1540,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && skipped
         && limits
         && by_class
+        && analysis
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -1645,6 +1684,104 @@ async fn publish(
     }
 }
 
+/// One component as 044 keeps it: an ecosystem of the eight, a name and a
+/// version of printable ASCII (a version may hold inner spaces, a range's),
+/// a package URL or none, how the version was known, and the path of the
+/// file that named it, without control characters.
+fn component_holds(component: &Component) -> bool {
+    let printable = |value: &str, max: usize| {
+        (1..=max).contains(&value.len()) && value.bytes().all(|b| (b'!'..=b'~').contains(&b))
+    };
+    let version = component.version.as_bytes();
+    matches!(
+        component.ecosystem.as_str(),
+        "npm" | "pypi" | "go" | "maven" | "packagist" | "rubygems" | "cargo" | "nuget"
+    ) && printable(&component.name, 256)
+        && (1..=128).contains(&version.len())
+        && version.iter().all(|b| (b' '..=b'~').contains(b))
+        && version.first() != Some(&b' ')
+        && version.last() != Some(&b' ')
+        && component.purl.as_deref().is_none_or(|purl| {
+            purl.strip_prefix("pkg:")
+                .is_some_and(|rest| printable(rest, 600))
+        })
+        && matches!(component.source.as_str(), "lock" | "pin" | "range")
+        && (1..=4096).contains(&component.path.len())
+        && !component.path.chars().any(char::is_control)
+}
+
+/// The inventory a worker publishes, before the publication: `listed`, how
+/// many components the engine counted, and the components kept, in order.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    listed: u64,
+    components: Vec<Component>,
+}
+
+/// A worker's component inventory (ADR-114 §1), held to its lease and judged
+/// as a publication is; the store keeps it only if every path it names is a
+/// file the broker released to this attempt, once per attempt.
+async fn components(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path(scan_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
+        Ok(lease) => lease,
+        Err(response) => return response,
+    };
+    let inventory = serde_json::from_slice::<Inventory>(&body)
+        .ok()
+        .filter(|inventory| {
+            inventory.listed <= LISTED_MAX
+                && inventory.components.len() <= MAX_COMPONENTS
+                && u64::try_from(inventory.components.len())
+                    .is_ok_and(|kept| kept <= inventory.listed)
+                && inventory.components.iter().all(component_holds)
+        });
+    let Some(Inventory { listed, components }) = inventory else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "SCAN_COMPONENTS_INVALID",
+            "The component inventory is malformed.",
+            &correlation,
+        );
+    };
+    let issuer = assets.issuer.to_string();
+    let judge = move |step: &Step| verdict(step, Stage::PrePublication, Action::Publish, &issuer);
+    match assets
+        .store
+        .publish_components(
+            &scan_id,
+            &lease,
+            LEASE_SECONDS,
+            u32::try_from(listed).unwrap_or(u32::MAX),
+            components,
+            judge,
+            &correlation,
+        )
+        .await
+    {
+        Ok(Ok(Inventoried::Kept)) => {
+            finish(Json(json!({ "kept": true })).into_response(), &correlation)
+        }
+        Ok(Ok(Inventoried::Refused(reason))) => finish(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "code": "SCAN_COMPONENTS_REFUSED", "reason": reason })),
+            )
+                .into_response(),
+            &correlation,
+        ),
+        Ok(Ok(Inventoried::Stopped(reason))) => stopped(reason, &correlation),
+        Ok(Err(_)) => lapsed(&correlation),
+        Err(_) => unavailable(&correlation),
+    }
+}
+
 /// The worker gives up on a scan: its own failure, or a cancellation it saw.
 async fn end(
     State(assets): State<Assets>,
@@ -1719,6 +1856,15 @@ pub fn routes(assets: Assets) -> Router {
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/blobs"),
                 post(blobs).layer(DefaultBodyLimit::max(BATCH_REQUEST_LIMIT_BYTES)),
+            )
+            .route(
+                &format!("{WORKER_PREFIX}/{{scan_id}}/components"),
+                post(components).layer(DefaultBodyLimit::max(COMPONENTS_LIMIT_BYTES)),
+            )
+            .route(
+                &format!("{WORKER_PREFIX}/{{scan_id}}/lookups"),
+                post(crate::lookups::lookups)
+                    .layer(DefaultBodyLimit::max(crate::lookups::LOOKUP_LIMIT_BYTES)),
             )
             .route(
                 &format!("{WORKER_PREFIX}/{{scan_id}}/publish"),
@@ -1994,5 +2140,61 @@ mod tests {
             !coverage_holds(&extra),
             "the broker's record is the broker's to write"
         );
+    }
+
+    #[test]
+    fn a_cut_trace_is_named_by_a_known_limit_and_counted_whole() {
+        let base = json!({
+            "filesInTree": 3, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {},
+            "treeTruncated": false, "complete": false, "limits": []
+        });
+        let traced = json!({ "javascript": 1, "python": 0, "go": 0, "java": 0, "php": 0 });
+        let ledger = json!({ "traced": traced, "cut": 1, "truncated": 0, "failed": 0 });
+        for limit in ANALYSIS_LIMITS {
+            let mut cut = base.clone();
+            set(
+                &mut cut,
+                "limits",
+                json!([limit, "dependency_advisories_not_checked"]),
+            );
+            set(&mut cut, "analysis", ledger.clone());
+            assert!(coverage_holds(&cut), "{limit}");
+        }
+        let mut unknown = base.clone();
+        set(&mut unknown, "limits", json!(["analysis_cpu_limit"]));
+        assert!(!coverage_holds(&unknown), "an analysis limit nobody named");
+        let mut other = base.clone();
+        set(&mut other, "limits", json!(["skipped_time_budget"]));
+        assert!(coverage_holds(&other), "other limits are names, as before");
+        for (why, wrong) in [
+            (
+                "a count missing",
+                json!({ "traced": traced, "cut": 1, "truncated": 0 }),
+            ),
+            (
+                "a field more",
+                json!({ "traced": traced, "cut": 1, "truncated": 0, "failed": 0, "deep": 2 }),
+            ),
+            (
+                "a language more",
+                json!({ "traced": { "javascript": 1, "python": 0, "go": 0, "java": 0, "php": 0, "rust": 1 }, "cut": 1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "a language missing",
+                json!({ "traced": { "javascript": 1 }, "cut": 1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "not a count",
+                json!({ "traced": traced, "cut": -1, "truncated": 0, "failed": 0 }),
+            ),
+            (
+                "past the bound",
+                json!({ "traced": traced, "cut": 10_000_001, "truncated": 0, "failed": 0 }),
+            ),
+        ] {
+            let mut claim = base.clone();
+            set(&mut claim, "analysis", wrong);
+            assert!(!coverage_holds(&claim), "{why}");
+        }
     }
 }

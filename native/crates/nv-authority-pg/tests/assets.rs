@@ -1096,6 +1096,21 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         }
         claim
     };
+    // A coverage with a trace ledger: `traced` JavaScript files and `cut` ones.
+    let analysed = |claim: serde_json::Value, traced: u64, cut: u64, limits: serde_json::Value| {
+        let mut claim = claim;
+        if let Some(fields) = claim.as_object_mut() {
+            fields.insert("limits".to_owned(), limits);
+            fields.insert(
+                "analysis".to_owned(),
+                serde_json::json!({
+                    "traced": { "javascript": traced, "python": 0, "go": 0, "java": 0, "php": 0 },
+                    "cut": cut, "truncated": 0, "failed": 0
+                }),
+            );
+        }
+        claim
+    };
     // A blob reserved and answered as `delivered`.
     let take = |scan: String, lease: String, sha: String, delivered: Delivered| {
         let store = store.clone();
@@ -1213,6 +1228,20 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             finding("a.js", Some(1)),
             cover(3, 2, 1, 0, true),
             "coverage_overstated",
+        ),
+        // A trace ledger that counts more files traced and cut than were read.
+        (
+            "analysis-0001",
+            RULESET,
+            Some(Delivered::Text(6, 1)),
+            finding("a.js", Some(1)),
+            analysed(
+                cover(3, 2, 1, 0, false),
+                1,
+                1,
+                serde_json::json!(["analysis_time_limit"]),
+            ),
+            "coverage_counts_inconsistent",
         ),
         (
             "ruleset-0001",
@@ -1413,6 +1442,81 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(verdict, Verdict::Go, "identical files are each read");
+    // Every file read, but a trace the engine stopped at its deadline: the
+    // ledger holds, and complete does not.
+    for (key, complete, expected) in [
+        ("twins-0002", false, Verdict::Go),
+        (
+            "twins-0003",
+            true,
+            Verdict::Stop(
+                nv_authority_pg::scans::Ending::Failed,
+                "publication_invalid",
+            ),
+        ),
+    ] {
+        let (scan, lease) = fresh(key, generous).await?;
+        let twins = Listing {
+            files: vec![blob("a/__init__.py", &a_sha), blob("b/__init__.py", &a_sha)],
+            truncated: false,
+        };
+        store
+            .record_tree(&scan, &lease, 60, Some(twins), go, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert!(
+            take(
+                scan.clone(),
+                lease.clone(),
+                a_sha.clone(),
+                Delivered::Text(6, 2)
+            )
+            .await?
+        );
+        let claim = analysed(
+            cover(2, 2, 2, 0, complete),
+            1,
+            1,
+            serde_json::json!(["analysis_time_limit"]),
+        );
+        let verdict = store
+            .publish_scan(
+                &scan,
+                &lease,
+                RULESET,
+                vec![finding("b/__init__.py", Some(2))],
+                claim,
+                go,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(verdict, expected, "{key}");
+        if complete {
+            let mut owner = scratch.owner().await?;
+            let recorded: String = sqlx::query_scalar(
+                "SELECT reason FROM nv_asset_audit WHERE job_id = $1::uuid AND stage = 'scan' AND decision = 'deny' ORDER BY at DESC LIMIT 1",
+            )
+            .bind(&scan)
+            .fetch_one(&mut owner)
+            .await?;
+            owner.close().await?;
+            assert_eq!(
+                recorded, "coverage_overstated",
+                "{key}: a cut trace is not complete"
+            );
+        } else {
+            let (_, _, _, kept) = state(scan).await?;
+            assert_eq!(
+                kept.as_ref()
+                    .and_then(|value| value.pointer("/analysis/traced/javascript")),
+                Some(&serde_json::json!(1)),
+                "{key}: the ledger is kept as written"
+            );
+        }
+    }
 
     // Evidence that holds is kept with its finding and read back as written:
     // a trace through released text, and classes within the broker's counts.

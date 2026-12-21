@@ -144,6 +144,13 @@ pub struct Finding {
 /// The most steps a finding's trace keeps.
 pub const TRACE_STEPS: usize = 32;
 
+/// The limits a worker names when the engine stopped its trace (T1): at its
+/// deadline, or past its heap ceiling. No other `analysis_` limit is known.
+pub const ANALYSIS_LIMITS: [&str; 2] = ["analysis_time_limit", "analysis_memory_limit"];
+
+/// The languages a coverage's trace ledger counts files of (`analysis.traced`).
+pub const TRACED_LANGUAGES: [&str; 5] = ["javascript", "python", "go", "java", "php"];
+
 /// A finding's evidence, version 1 (041): how the engine came to it, in the
 /// engine's words and the places it names. Never a value or a line of the
 /// source. Unknown fields are refused, every text is bounded, and every
@@ -533,7 +540,7 @@ pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
     })
 }
 
-fn digest(token: &str) -> String {
+pub(crate) fn digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes())
         .iter()
@@ -1202,8 +1209,11 @@ async fn earlier(
 /// - it says the tree truncated exactly when GitHub did;
 /// - it says complete only when it read every file it called eligible and
 ///   none was unreadable, over a whole tree of blobs, none withheld, none
-///   answered as other than text, none asked for and never answered, and at
-///   least one released when there was any to release.
+///   answered as other than text, none asked for and never answered, at
+///   least one released when there was any to release, and no limit stopped
+///   its trace;
+/// - its trace ledger (`analysis`) counts no more files traced or cut, nor
+///   failed, than it read.
 ///
 /// The broker's own numbers are written beside the claim (`broker`), so the
 /// two are never confused.
@@ -1338,8 +1348,37 @@ async fn contradiction(
         || unavailable > 0
         || unanswered > 0
         || (blobs > 0 && released == 0);
-    if whole && short {
+    let trace_stopped = coverage
+        .get("limits")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|limits| {
+            limits
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|limit| ANALYSIS_LIMITS.contains(&limit))
+        });
+    if whole && (short || trace_stopped) {
         return Ok(Some("coverage_overstated"));
+    }
+    if let Some(analysis) = coverage.get("analysis") {
+        let counted = |key: &str| {
+            analysis
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let traced = analysis
+            .get("traced")
+            .and_then(serde_json::Value::as_object)
+            .map_or(0, |languages| {
+                languages
+                    .values()
+                    .filter_map(serde_json::Value::as_u64)
+                    .fold(0_u64, u64::saturating_add)
+            });
+        if traced.saturating_add(counted("cut")) > read || counted("failed") > read {
+            return Ok(Some("coverage_counts_inconsistent"));
+        }
     }
     // The classes are the worker's count of the tree under the engine's
     // selection: no more files than the broker listed, no more released
@@ -1486,7 +1525,7 @@ pub(crate) async fn standing(
 /// has since ended. The clock is read last: a lease that lapsed while the
 /// step waited holds nothing, and a budget of time is judged at the moment
 /// the step goes on.
-async fn held(
+pub(crate) async fn held(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
     lease: &str,
@@ -1564,7 +1603,7 @@ async fn held(
 }
 
 /// Ends a scan other than in success, keeping the stage it stopped at.
-async fn end(
+pub(crate) async fn end(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
     ending: Ending,
@@ -1610,7 +1649,7 @@ async fn advance(
 
 /// A step in the asset audit, with the stage the scan stood at: its stage
 /// while it runs, the one it stopped at once it has ended.
-async fn audit_step(
+pub(crate) async fn audit_step(
     c: &mut sqlx::PgConnection,
     step: &Step,
     decision: &str,
@@ -2169,7 +2208,11 @@ impl AssetStore {
 }
 
 /// The lease from now, by the clock: not from when the transaction began.
-async fn renew(c: &mut sqlx::PgConnection, scan_id: &str, seconds: u32) -> Result<(), sqlx::Error> {
+pub(crate) async fn renew(
+    c: &mut sqlx::PgConnection,
+    scan_id: &str,
+    seconds: u32,
+) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
         .bind(scan_id)
         .bind(f64::from(seconds.clamp(5, 300)))

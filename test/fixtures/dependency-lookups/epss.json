@@ -1,0 +1,1 @@
+{"status":"OK","status-code":200,"version":"1.0","access":"public","total":2,"offset":0,"limit":2,"data":[{"cve":"CVE-2021-44906","epss":"0.045810000","percentile":"0.920770000","date":"2026-12-20"},{"cve":"CVE-2021-23337","epss":"0.206080000","percentile":"0.976420000","date":"2026-12-20"}]}

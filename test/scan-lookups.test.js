@@ -1,0 +1,95 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { questionOf, lookupTransport } = require('../apps/api/src/modules/uranus/application/scan-lookups.ts');
+const { queryAdvisoryIds, fetchAdvisoryRecords, lookupPackages } = require('../apps/api/src/modules/uranus/client/advisory-lookup.ts');
+const { lookupLicences } = require('../apps/api/src/modules/uranus/client/licence-lookup.ts');
+const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
+
+const FIXTURES = path.join(__dirname, 'fixtures', 'dependency-lookups');
+const fixture = name => fs.readFileSync(path.join(FIXTURES, name), 'utf8');
+const SCAN = '00000000-0000-4000-8000-000000000001';
+const LEASE = 'lease-0123456789abcdef0123456789';
+
+/* A plane stand-in: answers each question from the recorded fixtures, and records what the worker sent. */
+function plane(answers) {
+  const sent = [];
+  return {
+    sent,
+    async call(method, route, lease, body) {
+      sent.push({ method, route, lease, body });
+      const answer = answers(body);
+      return { status: 200, body: answer };
+    }
+  };
+}
+
+test('the worker names only kinds and identifiers, never a host, a path or a body', () => {
+  const osv = questionOf({ url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: JSON.stringify({ queries: [{ package: { name: 'lodash', ecosystem: 'npm' }, version: '4.17.20' }, { package: { name: 'requests', ecosystem: 'PyPI' }, version: '2.0.0' }] }) });
+  assert.deepEqual(osv, { kind: 'osv_query', identifiers: [{ ecosystem: 'npm', name: 'lodash', version: '4.17.20' }, { ecosystem: 'pypi', name: 'requests', version: '2.0.0' }] });
+  assert.deepEqual(questionOf({ url: 'https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h', method: 'GET' }), { kind: 'osv_record', identifiers: ['GHSA-xvch-5gv4-984h'] });
+  assert.deepEqual(questionOf({ url: 'https://api.deps.dev/v3/systems/npm/packages/%40types%2Fnode/versions/1.0.0', method: 'GET' }), { kind: 'licence', identifiers: [{ ecosystem: 'npm', name: '@types/node', version: '1.0.0' }] });
+  assert.deepEqual(questionOf({ url: 'https://api.first.org/data/v1/epss?cve=CVE-2021-44906,CVE-2021-23337&limit=2', method: 'GET' }), { kind: 'epss', identifiers: ['CVE-2021-44906', 'CVE-2021-23337'] });
+  assert.deepEqual(questionOf({ url: 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', method: 'GET' }), { kind: 'kev', identifiers: [] });
+  assert.deepEqual(questionOf({ url: 'https://registry.npmjs.org/@scope%2Fpkg', method: 'HEAD' }), { kind: 'registry', identifiers: [{ ecosystem: 'npm', name: '@scope/pkg' }] });
+  for (const other of [
+    { url: 'https://evil.example/v1/querybatch', method: 'POST', body: '{}' },
+    { url: 'https://api.osv.dev/v1/querybatch', method: 'POST', body: '{"queries":[{"package":{"name":"a","ecosystem":"Hex"},"version":"1"}]}' },
+    { url: 'https://api.osv.dev/v1/vulns/GHSA-1', method: 'DELETE' },
+    { url: 'https://api.deps.dev/v3/systems/npm/packages/a', method: 'GET' },
+    { url: 'https://api.github.com/repos/a/b', method: 'GET' }
+  ]) assert.equal(questionOf(other), null, other.url);
+});
+
+test('recorded OSV and deps.dev answers reach the unchanged clients through the plane', async () => {
+  const broker = plane(question => {
+    if (question.kind === 'osv_query') return { status: 'checked', fromCache: false, statusCode: 200, body: fixture('osv-querybatch.json') };
+    if (question.kind === 'osv_record') return { status: 'checked', fromCache: true, statusCode: 200, body: fixture(`osv-vuln-${question.identifiers[0]}.json`) };
+    if (question.kind === 'licence') return { status: 'checked', fromCache: false, statusCode: 200, body: fixture('deps-dev-lodash-4.17.20.json') };
+    return { status: 'not_asked' };
+  });
+  const { transport, tally, advisories } = lookupTransport(broker, SCAN, LEASE);
+  const entries = [{ ecosystem: 'npm', name: 'lodash', version: '4.17.20' }, { ecosystem: 'npm', name: 'minimist', version: '1.2.5' }];
+  const { ids, unknown } = await queryAdvisoryIds(entries, transport);
+  assert.deepEqual([...ids.values()].flat().sort(), ['GHSA-29mw-wpgm-hmr9', 'GHSA-35jh-r3h4-6jhm', 'GHSA-r5fr-rjxr-66jc', 'GHSA-xvch-5gv4-984h', 'GHSA-xxjr-mmjv-4gpg']);
+  assert.equal(unknown.size, 0);
+  const records = await fetchAdvisoryRecords(['GHSA-xvch-5gv4-984h'], transport);
+  assert.deepEqual(records.get('GHSA-xvch-5gv4-984h').aliases, ['CVE-2021-44906']);
+  const licences = await lookupLicences([{ ecosystem: 'npm', name: 'lodash', version: '4.17.20', direct: true }], transport);
+  assert.equal([...licences.answers.values()][0].value, 'MIT');
+  assert.ok(broker.sent.every(call => call.method === 'POST' && call.route === `/internal/scans/v1/${SCAN}/lookups` && call.lease === LEASE));
+  assert.ok(broker.sent.every(call => Object.keys(call.body).sort().join() === 'identifiers,kind'), 'only the kind and the identifiers');
+  assert.equal(tally.checked, 3);
+  assert.deepEqual(advisories, { answered: 1, missed: 0 }, 'only the OSV query counts as an advisory question');
+});
+
+test('no consent is unknown to the clients, and the kind is not asked again', async () => {
+  const broker = plane(() => ({ status: 'not_asked' }));
+  const { transport, tally } = lookupTransport(broker, SCAN, LEASE);
+  const packages = [{ ecosystem: 'npm', name: 'lodash' }, { ecosystem: 'npm', name: 'minimist' }, { ecosystem: 'pypi', name: 'requests' }];
+  const { answers } = await lookupPackages(packages, transport, { ...LIMITS, lookupConcurrency: 1 });
+  assert.deepEqual([...answers.values()], ['unknown', 'unknown', 'unknown'], 'never missing, never a finding');
+  assert.equal(broker.sent.length, 1, 'a not_asked kind is settled for the scan');
+  assert.equal(tally.not_asked, 3);
+});
+
+test('unavailable, rate-limited, exhausted and refused answers throw, so the clients count them unknown', async () => {
+  for (const answer of [{ status: 200, body: { status: 'unavailable', statusCode: 503 } }, { status: 200, body: { status: 'rate_limited', statusCode: 429 } }, { status: 200, body: { status: 'quota_exhausted' } }, { status: 422, body: { code: 'SCAN_LOOKUP_REFUSED' } }, { status: 409, body: {} }]) {
+    const { transport } = lookupTransport({ call: async () => answer }, SCAN, LEASE);
+    await assert.rejects(transport({ url: 'https://api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h', method: 'GET' }));
+  }
+  const { transport } = lookupTransport({ call: async () => { throw new Error('never'); } }, SCAN, LEASE);
+  await assert.rejects(transport({ url: 'https://evil.example/', method: 'GET' }), /No lookup stands/);
+});
+
+test('every recorded fixture matches its provenance', () => {
+  const crypto = require('node:crypto');
+  const { entries } = JSON.parse(fixture('provenance.json'));
+  for (const entry of entries.filter(item => item.file)) {
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(FIXTURES, entry.file))).digest('hex'), entry.sha256, entry.file);
+    assert.ok(entry.url.startsWith('https://') && entry.recorded === '2026-12-21', entry.file);
+  }
+});

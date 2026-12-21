@@ -22,7 +22,7 @@ import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.ts
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
+  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS
 } from './standing-model.ts';
@@ -391,6 +391,25 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
   );
 }
 
+/*
+ * How the advisories the engine named were bound to this scan's own lookups (ADR-114 §5), and those the lookups named.
+ * Nothing for a finding published before bindings were kept: it says nothing about its advisories.
+ */
+function AdvisoryBindingFacts({ finding }: { readonly finding: Tracked }): ReactElement | null {
+  const view = advisoryBindingView(finding);
+  if (!view) return null;
+  return (
+    <dl className="ws-facts">
+      <div className="ws-fact"><dt className="ws-fact-label">Advisories</dt>
+        <dd className="ws-fact-value"><StatusMark look={view.look}>{view.label}</StatusMark> {view.sentence}</dd></div>
+      {view.advisories.length ? (
+        <div className="ws-fact"><dt className="ws-fact-label">Named by this scan&apos;s lookups</dt>
+          <dd className="ws-fact-value"><span className="ws-mono">{view.advisories.map(advisoryText).join(', ')}</span></dd></div>
+      ) : null}
+    </dl>
+  );
+}
+
 const DECISION_WORDS: Readonly<Record<DispositionState, string>> = Object.freeze({
   accepted_risk: 'Accept the risk', false_positive: 'Mark as false positive', open: 'Reopen'
 });
@@ -524,6 +543,7 @@ function Detail({ finding, standing, send, onDecided, onBack }: {
       </dl>
       <h3 className="ws-subtitle">How it was found</h3>
       <EvidenceView finding={finding} />
+      <AdvisoryBindingFacts finding={finding} />
       <h3 className="ws-subtitle">Decision</h3>
       <Decide key={finding.findingId + finding.assetId} finding={finding} send={send} onDecided={onDecided} />
       <details className="ws-ids">

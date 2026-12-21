@@ -17,7 +17,7 @@ use sqlx::postgres::PgRow;
 
 use crate::StoreError;
 use crate::assets::{AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised};
-use crate::lookups::strand;
+use crate::lookups::{bind_advisories, strand};
 
 /// What a scan may spend, and how often it may be tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -144,7 +144,34 @@ pub struct Finding {
     /// before evidence was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
+    /// A dependency finding's advisories (ADR-114 §5). From the worker, what
+    /// the engine's own detail named: a claim. Read back, only those the
+    /// plane's own lookups for the scan named (`nv_code_scan_finding_advisories`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advisories: Vec<Advisory>,
+    /// How the claims were bound at publication: `not_applicable`,
+    /// `unasked`, `stale`, `unavailable`, `checked` or `verified`; none for
+    /// a finding published before (047). Never taken from the worker.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub advisory_binding: Option<String>,
 }
+
+/// One advisory a dependency finding names: its id, and the CVE it is an
+/// alias of, if any. Unknown fields are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Advisory {
+    pub id: String,
+    #[serde(default)]
+    pub cve: Option<String>,
+}
+
+/// A finding's advisory columns, of `nv_code_scan_findings f`: how its
+/// claims were bound, and the advisories kept for it, as JSON text (sqlx is
+/// built without its JSON types, ADR-111 §7).
+pub(crate) const ADVISORY_COLUMNS: &str = "f.advisory_binding,
+    (SELECT json_agg(json_build_object('id', a.advisory_id, 'cve', a.cve) ORDER BY a.advisory_id)::text
+       FROM nv_code_scan_finding_advisories a WHERE a.scan_id = f.scan_id AND a.finding_id = f.finding_id) AS advisories";
 
 /// The most steps a finding's trace keeps.
 pub const TRACE_STEPS: usize = 32;
@@ -550,6 +577,11 @@ pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
         evidence: row
             .try_get::<Option<String>, _>("evidence")?
             .and_then(|text| serde_json::from_str::<Evidence>(&text).ok()),
+        advisories: row
+            .try_get::<Option<String>, _>("advisories")?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default(),
+        advisory_binding: row.try_get("advisory_binding")?,
     })
 }
 
@@ -778,11 +810,13 @@ impl AssetStore {
                     .fetch_one(&mut *c)
                     .await?;
                 let coverage = coverage.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-                let findings = sqlx::query(
-                    "SELECT finding_id, rule_id, category, severity, verdict, title, why, fix, path, line, evidence::text AS evidence FROM nv_code_scan_findings
-                      WHERE workspace_id = $1::uuid AND scan_id = $2::uuid
-                      ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, path NULLS LAST, line NULLS LAST, finding_id",
-                )
+                let findings = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line, f.evidence::text AS evidence,
+                            {ADVISORY_COLUMNS}
+                       FROM nv_code_scan_findings f
+                      WHERE f.workspace_id = $1::uuid AND f.scan_id = $2::uuid
+                      ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, f.path NULLS LAST, f.line NULLS LAST, f.finding_id",
+                )))
                 .bind(&w)
                 .bind(&id)
                 .fetch_all(&mut *c)
@@ -1127,44 +1161,20 @@ impl AssetStore {
                     return Ok(Ok(Verdict::Stop(Ending::Failed, "publication_invalid")));
                 }
                 strand(c, Some(&id), &k).await?;
+                let bound = match bind_advisories(c, &step, &findings).await? {
+                    Ok(bound) => bound,
+                    Err(reason) => {
+                        end(c, &id, Ending::Failed, "publication_invalid", &k).await?;
+                        audit_step(c, &step, "deny", reason, &k).await?;
+                        return Ok(Ok(Verdict::Stop(Ending::Failed, "publication_invalid")));
+                    }
+                };
                 let version: String = sqlx::query_scalar("SELECT engine_version FROM nv_code_scans WHERE scan_id = $1::uuid")
                     .bind(&id)
                     .fetch_one(&mut *c)
                     .await?;
-                let ruleset = declared;
-                for finding in &findings {
-                    sqlx::query(
-                        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
-                                                           rule_id, category, severity, verdict, title, why, fix, path, line, evidence)
-                         VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
-                         ON CONFLICT (scan_id, finding_id) DO NOTHING",
-                    )
-                    .bind(&id)
-                    .bind(&step.workspace_id)
-                    .bind(&finding.finding_id)
-                    .bind(&step.asset_id)
-                    .bind(&step.commit_sha)
-                    .bind(&version)
-                    .bind(&ruleset)
-                    .bind(&finding.rule_id)
-                    .bind(&finding.category)
-                    .bind(&finding.severity)
-                    .bind(&finding.verdict)
-                    .bind(&finding.title)
-                    .bind(&finding.why)
-                    .bind(&finding.fix)
-                    .bind(&finding.path)
-                    .bind(finding.line)
-                    .bind(
-                        finding
-                            .evidence
-                            .as_ref()
-                            .map(serde_json::to_string)
-                            .transpose()
-                            .map_err(|error| sqlx::Error::Encode(error.into()))?,
-                    )
-                    .execute(&mut *c)
-                    .await?;
+                for (finding, bound) in findings.iter().zip(bound) {
+                    insert_finding(c, &step, &id, &version, &declared, finding, bound).await?;
                 }
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_code_scan_findings WHERE scan_id = $1::uuid")
                     .bind(&id)
@@ -1618,6 +1628,72 @@ pub(crate) async fn held(
         authority,
         now: Instant::from_micros(now_micros),
     }))
+}
+
+/// Writes one published finding with how its advisory claims were bound,
+/// and the advisories kept for it (ADR-114 §5). A second finding of the
+/// same id writes nothing.
+async fn insert_finding(
+    c: &mut sqlx::PgConnection,
+    step: &Step,
+    scan_id: &str,
+    version: &str,
+    ruleset: &str,
+    finding: &Finding,
+    (binding, kept): (&'static str, Vec<Advisory>),
+) -> Result<(), sqlx::Error> {
+    let inserted = sqlx::query(
+        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                           rule_id, category, severity, verdict, title, why, fix, path, line, evidence, advisory_binding)
+         VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18)
+         ON CONFLICT (scan_id, finding_id) DO NOTHING",
+    )
+    .bind(scan_id)
+    .bind(&step.workspace_id)
+    .bind(&finding.finding_id)
+    .bind(&step.asset_id)
+    .bind(&step.commit_sha)
+    .bind(version)
+    .bind(ruleset)
+    .bind(&finding.rule_id)
+    .bind(&finding.category)
+    .bind(&finding.severity)
+    .bind(&finding.verdict)
+    .bind(&finding.title)
+    .bind(&finding.why)
+    .bind(&finding.fix)
+    .bind(&finding.path)
+    .bind(finding.line)
+    .bind(
+        finding
+            .evidence
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| sqlx::Error::Encode(error.into()))?,
+    )
+    .bind(binding)
+    .execute(&mut *c)
+    .await?
+    .rows_affected();
+    // Only the finding written keeps advisories: a second of the same id keeps nothing.
+    if inserted == 1 && !kept.is_empty() {
+        let (ids, cves): (Vec<String>, Vec<Option<String>>) =
+            kept.into_iter().map(|one| (one.id, one.cve)).unzip();
+        sqlx::query(
+            "INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve)
+             SELECT $1::uuid, $2::uuid, $3, kept.id, kept.cve FROM unnest($4::text[], $5::text[]) AS kept(id, cve)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(scan_id)
+        .bind(&step.workspace_id)
+        .bind(&finding.finding_id)
+        .bind(&ids)
+        .bind(&cves)
+        .execute(&mut *c)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Ends a scan other than in success, keeping the stage it stopped at, and

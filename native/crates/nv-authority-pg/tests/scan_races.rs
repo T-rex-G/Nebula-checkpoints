@@ -1429,6 +1429,8 @@ async fn a_release_is_of_its_attempt() -> Outcome {
         line: Some(1),
 
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     // A copy of the scan to publish against twice: the refusal ends it, so
     // the second worker's own read is tried on a scan of its own below.
@@ -2094,6 +2096,8 @@ async fn a_cancelled_running_scan_publishes_nothing() -> Outcome {
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     let read_one = serde_json::json!({
         "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
@@ -2345,6 +2349,8 @@ async fn the_assessment_and_the_activity_read_back_every_asset_and_event() -> Ou
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     let mut scans = Vec::new();
     for repository in 101..=105_u64 {
@@ -3949,6 +3955,8 @@ fn finding(id: &str) -> Finding {
         path: Some("a.js".to_owned()),
         line: Some(1),
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     }
 }
 

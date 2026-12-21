@@ -1038,6 +1038,8 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         line,
 
         evidence: None,
+        advisories: Vec::new(),
+        advisory_binding: None,
     };
     // The worker's claim: files in its tree, eligible, read, unreadable, complete.
     let cover = |in_tree: u64, eligible: u64, read: u64, unreadable: u64, complete: bool| {
@@ -1556,6 +1558,11 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
         "a trace through released text is published"
     );
     let (_, _, read, coverage) = state(scan.clone()).await?;
+    // A finding that claims no advisory is published bound `not_applicable` (047, ADR-114 §5).
+    let kept_finding = Finding {
+        advisory_binding: Some("not_applicable".to_owned()),
+        ..kept_finding
+    };
     assert_eq!(
         read,
         vec![kept_finding],

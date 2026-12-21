@@ -308,7 +308,7 @@ fn printable(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len()) && value.bytes().all(|b| (b'!'..=b'~').contains(&b))
 }
 
-fn is_advisory_id(id: &str) -> bool {
+pub(crate) fn is_advisory_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     (3..=64).contains(&bytes.len())
         && bytes.first().is_some_and(u8::is_ascii_alphabetic)
@@ -317,7 +317,7 @@ fn is_advisory_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn is_cve(id: &str) -> bool {
+pub(crate) fn is_cve(id: &str) -> bool {
     let mut parts = id.splitn(3, '-');
     parts.next() == Some("CVE")
         && parts

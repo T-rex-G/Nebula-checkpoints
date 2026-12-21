@@ -127,6 +127,12 @@ export interface FindingRow {
   readonly path: string | null;
   readonly line: number | null;
   readonly evidence: FindingEvidence | null;
+  /* A dependency finding's advisories as the engine named them: a claim the plane binds at publication (ADR-114 §5). */
+  readonly advisories?: readonly AdvisoryClaim[];
+}
+export interface AdvisoryClaim {
+  readonly id: string;
+  readonly cve: string | null;
 }
 
 /*
@@ -221,6 +227,37 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   });
 }
 
+/* The rules whose findings name advisories (a vulnerable version, a range's vulnerable floor, a malicious package), at most as many as the engine lists, in 044's grammar. */
+const ADVISORY_RULES: ReadonlySet<string> = new Set(['DEP-003', 'DEP-005', 'DEP-006']);
+export const MAX_ADVISORIES = 6;
+/*
+ * An advisory id as 044 keeps one: a letter, then 2 to 63 letters, digits, dots, underscores or hyphens.
+ * "GHSA-35jh-r3h4-6jhm" and "MAL-2024-1" match; "1GHSA-x" and "GH" do not.
+ * https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z%5D%5BA-Za-z0-9._-%5D%7B2%2C63%7D%24&testString=GHSA-35jh-r3h4-6jhm%0AMAL-2024-1%0A1GHSA-x%0AGH
+ */
+const ADVISORY_ID = /^[A-Za-z][A-Za-z0-9._-]{2,63}$/;
+/*
+ * A CVE as 044 keeps one: "CVE-", a four-digit year, a hyphen and four to seven digits.
+ * "CVE-2021-23337" matches; "CVE-21-1" and "cve-2021-23337" do not.
+ * https://regex101.com/?flavor=javascript&regex=%5ECVE-%5Cd%7B4%7D-%5Cd%7B4%2C7%7D%24&testString=CVE-2021-23337%0ACVE-21-1%0Acve-2021-23337
+ */
+const CVE_ID = /^CVE-\d{4}-\d{4,7}$/;
+/*
+ * The advisory ids and CVEs a dependency finding's own detail lists, each id once. They are the engine's claim, not
+ * evidence: the plane binds them to its own lookups for the scan's package version, so they are sent only beside a
+ * subject that names the version, ecosystem and package. An id out of grammar is left out; a CVE out of grammar is null.
+ */
+export function advisoryClaims(finding: Record<string, unknown>, evidence: FindingEvidence | null): AdvisoryClaim[] {
+  const subject = evidence?.subject;
+  if (!ADVISORY_RULES.has(String(finding.rule)) || !subject?.ecosystem || !subject.package || !subject.version) return [];
+  const listed: unknown[] = isObject(finding.detail) && Array.isArray(finding.detail.advisories) ? finding.detail.advisories : [];
+  const named = listed.filter(isObject).filter(advisory => typeof advisory.id === 'string' && ADVISORY_ID.test(advisory.id));
+  const once = named.filter((advisory, at) => named.findIndex(other => other.id === advisory.id) === at);
+  return once.slice(0, MAX_ADVISORIES).map(advisory => ({
+    id: String(advisory.id), cve: typeof advisory.cve === 'string' && CVE_ID.test(advisory.cve) ? advisory.cve : null
+  }));
+}
+
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
   const rows: FindingRow[] = [];
   const secrets = secretIds(findings.filter(isObject));
@@ -232,10 +269,12 @@ export function findingRows(findings: readonly unknown[]): FindingRow[] {
     const findingId = secrets.get(finding) ?? (/^[A-Za-z0-9_-]{1,128}$/.test(raw) ? raw : createHash('sha256').update(raw).digest('hex'));
     const line = lineOf(finding.line);
     const path = typeof finding.path === 'string' && finding.path && bytesOf(finding.path) <= 4096 ? finding.path : null;
+    const evidence = evidenceOf(finding);
+    const advisories = advisoryClaims(finding, evidence);
     rows.push({
       findingId, ruleId: clip(finding.rule, 128) || 'unknown', category: clip(finding.category, 64) || 'unknown', severity,
       verdict: clip(finding.verdict, 64) || 'unknown', title: clip(finding.title, 300) || clip(finding.rule, 300) || 'Finding',
-      why: clip(finding.why, 4000), fix: clip(finding.fix, 4000), path, line, evidence: evidenceOf(finding)
+      why: clip(finding.why, 4000), fix: clip(finding.fix, 4000), path, line, evidence, ...(advisories.length ? { advisories } : {})
     });
   }
   return rows;

@@ -37,6 +37,7 @@ use nv_github::{GithubError, codec};
 use serde_json::{Value, json};
 
 use crate::assets::{Assets, caller, finish, look, refuse, refused, unavailable};
+use crate::lookups::{is_advisory_id, is_cve};
 use crate::mint_correlation_id;
 
 pub const PREFIX: &str = "/api/code-security/v1";
@@ -1593,6 +1594,36 @@ fn finding_holds(finding: &Finding) -> bool {
             .evidence
             .as_ref()
             .is_none_or(|evidence| evidence.holds() && evidence_fits(evidence))
+        && advisories_hold(finding)
+}
+
+/// The rules whose findings name advisories (ADR-114 §5): a version with
+/// advisories, a range whose own floor has one, a malicious package.
+const ADVISORY_RULES: [&str; 3] = ["DEP-003", "DEP-005", "DEP-006"];
+
+/// The most advisories a finding names: as many as the engine lists.
+const MAX_ADVISORIES: usize = 6;
+
+/// A finding's advisory claims: none, or at most six on a rule that names
+/// advisories, about the package version its evidence names, each id once
+/// and each id and CVE in 044's grammar. What they are worth is the store's
+/// to decide at publication, against the scan's own lookups.
+fn advisories_hold(finding: &Finding) -> bool {
+    let claims = &finding.advisories;
+    let named = finding
+        .evidence
+        .as_ref()
+        .and_then(|evidence| evidence.subject.as_ref())
+        .is_some_and(|s| s.ecosystem.is_some() && s.package.is_some() && s.version.is_some());
+    claims.is_empty()
+        || (ADVISORY_RULES.contains(&finding.rule_id.as_str())
+            && named
+            && claims.len() <= MAX_ADVISORIES
+            && claims.iter().enumerate().all(|(at, claim)| {
+                is_advisory_id(&claim.id)
+                    && claim.cve.as_deref().is_none_or(is_cve)
+                    && claims.iter().take(at).all(|earlier| earlier.id != claim.id)
+            }))
 }
 
 /// The most evidence one finding carries, as PostgreSQL writes jsonb as
@@ -2118,6 +2149,85 @@ mod tests {
         assert!(
             evidence(json!({ "v": 1, "kind": "fact", "subject": { "token": "x" } })).is_none(),
             "an unknown subject field is refused"
+        );
+    }
+
+    #[test]
+    fn advisories_are_claimed_only_by_a_dependency_finding_of_its_package_version() {
+        let good = json!({
+            "findingId": "f-1", "ruleId": "DEP-003", "category": "dependencies", "severity": "serious",
+            "verdict": "vulnerable", "title": "lodash 4.17.20 has known advisories", "why": "", "fix": "",
+            "path": "package-lock.json", "line": 3,
+            "evidence": { "v": 1, "kind": "fact", "subject": { "package": "lodash", "version": "4.17.20", "ecosystem": "npm" } },
+            "advisories": [{ "id": "GHSA-35jh-r3h4-6jhm", "cve": "CVE-2021-23337" }, { "id": "MAL-2024-1", "cve": null }]
+        });
+        let holds = |value: Value| {
+            serde_json::from_value::<Finding>(value).is_ok_and(|finding| finding_holds(&finding))
+        };
+        let with = |key: &str, field: Value| {
+            let mut changed = good.clone();
+            set(&mut changed, key, field);
+            holds(changed)
+        };
+        let claims = |ids: Vec<Value>| with("advisories", Value::Array(ids));
+        assert!(
+            holds(good.clone()),
+            "claims of a package version's advisories"
+        );
+        for rule in ["DEP-005", "DEP-006"] {
+            assert!(with("ruleId", json!(rule)), "{rule} names advisories too");
+        }
+        for rule in ["DEP-001", "DEP-004", "SEC-001"] {
+            assert!(!with("ruleId", json!(rule)), "{rule} names none");
+        }
+        let mut unclaimed = good.clone();
+        set(&mut unclaimed, "ruleId", json!("SEC-001"));
+        set(&mut unclaimed, "advisories", json!([]));
+        assert!(
+            holds(unclaimed),
+            "a finding that claims none holds on any rule"
+        );
+        assert!(
+            !with("evidence", Value::Null),
+            "no evidence, no package version"
+        );
+        assert!(
+            !with(
+                "evidence",
+                json!({ "v": 1, "kind": "fact", "subject": { "package": "lodash", "ecosystem": "npm" } })
+            ),
+            "a subject without its version"
+        );
+        let id = |n: usize| json!({ "id": format!("GHSA-0000-0000-000{n}"), "cve": null });
+        assert!(claims((0..6).map(id).collect()), "six");
+        assert!(!claims((0..7).map(id).collect()), "seven");
+        assert!(!claims(vec![id(1), id(1)]), "an id twice");
+        for (bad, why) in [
+            (json!({ "id": "GH", "cve": null }), "too short"),
+            (
+                json!({ "id": "1GHSA-xxxx", "cve": null }),
+                "not a letter first",
+            ),
+            (json!({ "id": "GHSA xxxx", "cve": null }), "a space"),
+            (
+                json!({ "id": "GHSA-35jh-r3h4-6jhm", "cve": "CVE-21-1" }),
+                "a CVE out of notation",
+            ),
+            (
+                json!({ "id": "GHSA-35jh-r3h4-6jhm", "cve": "cve-2021-23337" }),
+                "a CVE in lower case",
+            ),
+            (
+                json!({ "id": "GHSA-35jh-r3h4-6jhm", "severity": "high" }),
+                "an unknown field",
+            ),
+        ] {
+            assert!(!claims(vec![bad]), "{why}");
+        }
+        assert!(
+            serde_json::from_value::<Finding>(good)
+                .is_ok_and(|finding| finding.advisory_binding.is_none()),
+            "the binding is never the worker's to say"
         );
     }
 

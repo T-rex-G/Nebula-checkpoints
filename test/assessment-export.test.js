@@ -389,6 +389,14 @@ function exportsOf(body, workspace = uuid(999)) {
 {
   const standing = standingModel.readStanding(answer({ assets: [done(1, 1, 0)] }));
   assert.match(standingModel.toEvidenceJson(standing, NOW).scope, /^findings only/);
+  /* Under filters the latest scans' unseen findings are left out, and so are their counts: no nought stands for "not counted". */
+  const filtered = standingModel.toEvidenceJson(standing, NOW, []);
+  assert.ok(!('notSeen' in filtered.summary) && !('resolved' in filtered.summary) && !('notSeenInLatestScan' in filtered), 'a filtered export does not count what it left out');
+  assert.equal(filtered.summary.open, 0);
+  assert.deepEqual(Object.keys(standingModel.toEvidenceJson(standing, NOW).summary).filter(key => key === 'notSeen' || key === 'resolved'), ['notSeen', 'resolved']);
+  /* Narrowed is read from the filters, not from which array was passed: the page opens on open findings, which narrows. */
+  const every = { ...standingModel.NO_FILTERS, status: 'all' };
+  assert.deepEqual([standingModel.narrows(standingModel.NO_FILTERS), standingModel.narrows(every), standingModel.narrows({ ...every, query: ' sql ' }), standingModel.narrows({ ...every, query: '  ' })], [true, false, true, false]);
   assert.equal(standingModel.toCsv([]).trim().split('\r\n').length, 1, 'the findings CSV of no finding is its header, machine-readable');
 }
 

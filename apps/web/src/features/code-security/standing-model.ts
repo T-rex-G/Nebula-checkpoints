@@ -483,6 +483,9 @@ export interface Filters {
   readonly category: string | 'all';
 }
 export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', verdict: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
+/* Whether the filters let fewer than every finding through: any word, or any choice but 'all' (the page opens on open ones). */
+export const narrows = (filters: Filters): boolean => filters.query.trim() !== ''
+  || [filters.severity, filters.verdict, filters.status, filters.trend, filters.assetId, filters.category].some(one => one !== 'all');
 
 /* The findings the filters let through, in the service's order (most severe first). */
 export function filterFindings(findings: readonly Tracked[], filters: Filters): readonly Tracked[] {
@@ -634,10 +637,13 @@ export function toCsv(findings: readonly Tracked[]): string {
 
 /*
  * The findings as JSON (findings only): the standing as read, with what it is and when it was taken. Given the findings shown
- * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see.
+ * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see: its summary
+ * has no notSeen or resolved count, as none was counted, rather than a nought.
  */
+const UNSEEN_COUNTS: ReadonlySet<string> = new Set(['notSeen', 'resolved']);
 export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: readonly Tracked[] | null = null): Record<string, unknown> {
   const held = shown ? { ...standing, tracked: shown, resolved: [] } : standing;
+  const summary = summarise(held);
   return {
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
@@ -646,7 +652,7 @@ export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: rea
       : 'findings only: every finding the service returned. What was assessed, finding or not, is the nebulavisory.assessment/1 export.',
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
-    summary: summarise(held),
+    summary: shown ? Object.fromEntries(Object.entries(summary).filter(([key]) => !UNSEEN_COUNTS.has(key))) : summary,
     findings: held.tracked,
     ...(shown ? {} : { notSeenInLatestScan: standing.resolved })
   };

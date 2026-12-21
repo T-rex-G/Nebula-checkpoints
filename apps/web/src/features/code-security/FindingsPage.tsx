@@ -22,7 +22,7 @@ import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.ts
 import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verdictLabel } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
+  ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText
 } from './standing-model.ts';
@@ -100,13 +100,13 @@ function Exports({ offers, label }: { readonly offers: readonly Offer[]; readonl
   );
 }
 
-/* The findings alone, CSV and JSON: of the findings shown when given them, and saying so in the JSON's scope. */
-function findingsOffers(standing: Standing, findings: readonly Tracked[]): readonly Offer[] {
+/* The findings alone, CSV and JSON: of the findings shown when the filters narrow them, and saying so in the JSON's scope. */
+function findingsOffers(standing: Standing, findings: readonly Tracked[], narrowed: boolean): readonly Offer[] {
   return [
     { label: 'Findings CSV', name: exportName('findings', stamp(), 'csv'), type: 'text/csv', text: () => toCsv(findings) },
     {
       label: 'Findings JSON', name: exportName('findings', stamp(), 'json'), type: 'application/json',
-      text: () => asJson(toEvidenceJson(standing, new Date(), findings === standing.tracked ? null : findings))
+      text: () => asJson(toEvidenceJson(standing, new Date(), narrowed ? findings : null))
     }
   ];
 }
@@ -644,7 +644,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
         <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">
           <div className="ws-block-head">
             <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
-            <Exports offers={findingsOffers(value, shown)} label="Export the findings shown, findings only" />
+            <Exports offers={findingsOffers(value, shown, narrows(filters))} label="Export the findings shown, findings only" />
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
@@ -729,7 +729,7 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
         <p className="ws-text">
           The findings alone, with their evidence, history and decision: a repository with no finding, or none read, is not in these. Use the assessment for what was covered.
         </p>
-        <Exports offers={findingsOffers(value, value.tracked)} label="Export every finding, findings only" />
+        <Exports offers={findingsOffers(value, value.tracked, false)} label="Export every finding, findings only" />
         <p className="ws-text ws-muted">No source code is in any export: the service keeps none.</p>
       </section>
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />

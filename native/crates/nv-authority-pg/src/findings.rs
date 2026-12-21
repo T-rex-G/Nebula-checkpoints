@@ -107,7 +107,8 @@ pub struct ScanRecord {
     pub finding_count: Option<i32>,
     pub failed_stage: Option<String>,
     /// For a running scan whose last attempt's lease lapsed, with attempts
-    /// left: when it may be claimed again (the claim's own test). Else none.
+    /// left and not asked to stop: when it may be claimed again (the claim's
+    /// own test). Else none.
     pub retry_at: Option<String>,
 }
 
@@ -194,9 +195,11 @@ fn scan_columns(alias: &str, p: &str) -> String {
          to_char({alias}.requested_at AT TIME ZONE 'UTC', {TIME}) AS {p}requested_at,
          to_char({alias}.started_at AT TIME ZONE 'UTC', {TIME}) AS {p}started_at,
          to_char({alias}.finished_at AT TIME ZONE 'UTC', {TIME}) AS {p}finished_at,
-         {alias}.finding_count AS {p}finding_count, {alias}.failed_stage AS {p}failed_stage,
+         {alias}.finding_count AS {p}finding_count,
+         CASE WHEN {alias}.state = 'running' AND {alias}.lease_expires_at < clock_timestamp()
+              THEN {alias}.stage ELSE {alias}.failed_stage END AS {p}failed_stage,
          to_char(CASE WHEN {alias}.state = 'running' AND {alias}.lease_expires_at < clock_timestamp()
-                           AND {alias}.attempts < {alias}.max_attempts
+                           AND {alias}.attempts < {alias}.max_attempts AND NOT {alias}.cancel_requested
                       THEN {alias}.lease_expires_at + {alias}.attempts * make_interval(secs => {RETRY_BACKOFF_SECONDS}) END
                  AT TIME ZONE 'UTC', {TIME}) AS {p}retry_at"
     )

@@ -1573,6 +1573,14 @@ fn said(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
 
 /// When the findings answer says the asset's latest scan may be claimed again.
 async fn latest_retry(store: &AssetStore, ready: &Ready) -> Result<Option<String>, Failure> {
+    Ok(latest(store, ready).await?.retry_at)
+}
+
+/// The asset's latest scan, as the findings answer gives it.
+async fn latest(
+    store: &AssetStore,
+    ready: &Ready,
+) -> Result<nv_authority_pg::findings::ScanRecord, Failure> {
     let standing = store
         .findings(
             &ready.owner.principal,
@@ -1588,7 +1596,7 @@ async fn latest_retry(store: &AssetStore, ready: &Ready) -> Result<Option<String
         .and_then(|asset| asset.latest_scan.as_ref())
         .ok_or("the asset has a latest scan")?;
     assert_eq!(latest.scan_id, ready.scan);
-    Ok(latest.retry_at.clone())
+    Ok(latest.clone())
 }
 
 async fn view_of(
@@ -1694,9 +1702,19 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
     );
     let before = delivery(&scratch, &first.scan).await?;
     lapse(&scratch, &first.scan, 1).await?;
-    // Lapsed with no attempt left: it will not be claimed again, so the
-    // assessment names no time to try again.
+    // Lapsed with no attempt left: it will not be claimed again, so neither
+    // the assessment nor the scan names a time to try again; the scan says
+    // where this last attempt stopped.
     assert_eq!(latest_retry(&store, &first).await?, None);
+    let lapsed = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            lapsed.state.as_str(),
+            lapsed.retry_at,
+            lapsed.failed_stage.as_deref()
+        ),
+        ("running", None, Some("scanning"))
+    );
     assert!(
         store
             .claim_scan(
@@ -1867,6 +1885,79 @@ async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
     scratch.drop().await
 }
 
+/// While a lapsed attempt waits out its backoff, both reads say the stage
+/// that attempt reached, not where an earlier attempt stopped, and the
+/// claim that follows records the same stage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lapsed_attempt_names_its_own_stage_in_its_backoff() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 1615).await?;
+    // Attempt 1 lapses while listing; attempt 2 reaches publishing, then lapses.
+    lapse(&scratch, &first.scan, RETRY_BACKOFF_SECONDS + 1).await?;
+    let lease = "lease-stage-b-0123456789abcdef0123456789";
+    store
+        .claim_scan("race-stage", lease, 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?
+        .ok_or("claimed again once its backoff passed")?;
+    let (_, beat) = store
+        .heartbeat(
+            &first.scan,
+            lease,
+            60,
+            Some(Progress {
+                stage: "publishing",
+                counted: None,
+            }),
+            running,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(beat, Verdict::Go);
+    assert_eq!(
+        view_of(&store, &first).await?.failed_stage.as_deref(),
+        Some("listing"),
+        "while attempt 2 runs, attempt 1 is the last that stopped"
+    );
+    lapse(&scratch, &first.scan, 1).await?;
+    let waiting = view_of(&store, &first).await?;
+    assert_eq!(
+        (
+            waiting.state.as_str(),
+            waiting.stage.as_str(),
+            waiting.failed_stage.as_deref(),
+            waiting.retry_at.is_some()
+        ),
+        ("running", "publishing", Some("publishing"), true)
+    );
+    let record = latest(&store, &first).await?;
+    assert_eq!(
+        (record.failed_stage.as_deref(), record.retry_at.is_some()),
+        (Some("publishing"), true)
+    );
+    lapse(&scratch, &first.scan, 2 * RETRY_BACKOFF_SECONDS + 1).await?;
+    store
+        .claim_scan(
+            "race-stage",
+            "lease-stage-c-0123456789abcdef0123456789",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .ok_or("claimed once the longer backoff passed")?;
+    assert_eq!(
+        view_of(&store, &first).await?.failed_stage.as_deref(),
+        Some("publishing"),
+        "the claim records the stage the reads named"
+    );
+    scratch.drop().await
+}
+
 /// How many audit rows there are, and whether the scan was asked to stop.
 async fn written(scratch: &Scratch, scan: &str) -> Result<(i64, bool), Failure> {
     let mut owner = scratch.owner().await?;
@@ -1995,6 +2086,44 @@ async fn a_cancelled_running_scan_publishes_nothing() -> Outcome {
     assert_eq!(
         trail(&scratch, &other.scan).await?,
         said(&[("attempt_started", "claimed"), ("cancelled", "listing")])
+    );
+
+    // Asked to stop with attempts left, then lapsed: it ends cancelled at the
+    // next claim, so neither read names a time to try again.
+    let asked = ready(&store, &scratch, 1623).await?;
+    store
+        .cancel_scan(
+            &asked.owner.principal,
+            &asked.owner.workspace,
+            &asked.scan,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    lapse(&scratch, &asked.scan, 1).await?;
+    let waiting = view_of(&store, &asked).await?;
+    assert_eq!(
+        (waiting.state.as_str(), waiting.attempts, waiting.retry_at),
+        ("running", 1, None)
+    );
+    assert_eq!(latest_retry(&store, &asked).await?, None);
+    assert!(
+        store
+            .claim_scan(
+                "race-cancel",
+                "lease-cancel-b-0123456789abcdef0123456789",
+                60,
+                RULESET,
+                CORRELATION
+            )
+            .await
+            .map_err(fail)?
+            .is_none()
+    );
+    assert_eq!(
+        scan_state(&scratch, &asked.scan).await?,
+        ("cancelled".to_owned(), "cancelled".to_owned(), 0)
     );
 
     // Finished: its state, and nothing written.

@@ -29,6 +29,7 @@ import { setFlagsFromString } from 'node:v8';
 import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
 import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
 import type { AuditTransport } from '../client/advisory-lookup.ts';
+import { lookupTransport } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { componentInventory } from './scan-inventory.ts';
 import { LIMITS, selectFiles, type AuditLimits } from '../domain/audit-files.ts';
@@ -686,9 +687,12 @@ export async function runOnce(deps: {
   const heard = (stage: string, detail?: Readonly<Record<string, unknown>>): void => { state.progress = progressOf(stage, detail) || state.progress; };
   const thread = { ...deps.thread, signal };
   try {
+    /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3). */
+    const { transport: lookups } = lookupTransport(broker, scanId, lease);
     const audit = await (deps.audit || auditRepository)({
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
+      advisoryTransport: lookups, licenceTransport: lookups, intelTransport: lookups, registryTransport: lookups,
       /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
       analyser: async input => posted(await analyseOffThread(input, { ...thread, budget: scanBudget(ends - now(), deps.thread?.budget, deps.memoryBytes ?? null), onStage: stage => heard(stage) }), isAnalysis),
       scanner: async input => posted(await scanOffThread(input, thread), isScan),

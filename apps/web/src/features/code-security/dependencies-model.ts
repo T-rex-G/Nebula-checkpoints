@@ -13,7 +13,7 @@ import { limitShort, shortCommit } from './scan-model.ts';
 
 export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
 export type Source = (typeof SOURCES)[number];
-export const CHECK_STATUSES = Object.freeze(['checked', 'unknown', 'unavailable', 'rate_limited', 'quota_exhausted', 'not_asked'] as const);
+export const CHECK_STATUSES = Object.freeze(['checked', 'unknown', 'unavailable', 'rate_limited', 'quota_exhausted', 'not_asked', 'unsupported'] as const);
 export type CheckStatus = (typeof CHECK_STATUSES)[number];
 export const LOOKUP_STATUSES = Object.freeze(['asking', 'checked', 'unknown', 'unavailable', 'rate_limited'] as const);
 export type LookupStatus = (typeof LOOKUP_STATUSES)[number];
@@ -133,7 +133,7 @@ export const sourceLabel = (source: Source): string => SOURCE_LABELS[source];
 
 const CHECK_LABELS: Readonly<Record<CheckStatus, string>> = Object.freeze({
   checked: 'Checked', unknown: 'Unknown: no usable answer', unavailable: 'Source unavailable', rate_limited: 'Rate limited by the source',
-  quota_exhausted: 'Scan\'s lookup quota used up', not_asked: 'Not asked (no consent)'
+  quota_exhausted: 'Scan\'s lookup quota used up', not_asked: 'Not asked (no consent)', unsupported: 'Not offered for this ecosystem'
 });
 /* A check in a few words; a checked one whose answer was incomplete says so. */
 export function checkLabel(check: Check | null): string {
@@ -146,7 +146,7 @@ const PARTIAL: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
 const NOT_ASKED: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
 const FOUND: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 export function checkLook(check: Check | null): Look {
-  if (check?.status === 'not_asked') return NOT_ASKED;
+  if (check?.status === 'not_asked' || check?.status === 'unsupported') return NOT_ASKED;
   return check?.status === 'checked' && check.complete ? GOOD : PARTIAL;
 }
 /* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
@@ -159,7 +159,8 @@ const packages = (count: number): string => plural(count, 'package', 'packages')
 
 const STATUS_PHRASES: Readonly<Record<Exclude<CheckStatus, 'checked'>, string>> = Object.freeze({
   not_asked: 'not asked (no consent)', unknown: 'asked, with no usable answer', unavailable: 'not checked: the source was unavailable',
-  rate_limited: 'not checked: the source limited the rate of questions', quota_exhausted: 'not checked: the scan\'s lookup quota was used up'
+  rate_limited: 'not checked: the source limited the rate of questions', quota_exhausted: 'not checked: the scan\'s lookup quota was used up',
+  unsupported: 'not checked: no source is asked about this ecosystem'
 });
 
 /* How far the advisory check went, from the plane's own counts: what was checked out of every package it counted, then each other status. */

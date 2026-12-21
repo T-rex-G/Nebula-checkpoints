@@ -119,6 +119,7 @@ assert.match(advisoryVerdict(readDependencies(body({ components: [], coverage: {
 assert.equal(checkLabel(check('not_asked')), 'Not asked (no consent)');
 assert.equal(checkLabel(check('checked', false)), 'Checked, incomplete');
 assert.equal(checkLabel(check('quota_exhausted')), 'Scan\'s lookup quota used up');
+assert.equal(checkLabel(check('unsupported')), 'Not offered for this ecosystem', 'a kind the plane never asks for that ecosystem (ADR-114)');
 assert.equal(checkLook(check('checked')).tone, 'good');
 assert.equal(checkLook(check('checked', false)).tone, 'warning');
 assert.equal(checkLook(check('not_asked')).tone, 'neutral');

@@ -2111,3 +2111,27 @@ The reference matches with backtracking regular expressions. A 256 KiB file of s
 | `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js` | The four routes are bridged as received, the consent's JSON as JSON, and allowed by the account route table |
 
 **Held by tests (§2 to §4, the plane's lookups, in `native/apps/nv-control-plane/src/lookups.rs` and the flow test; §5 still to be written with its implementation):** grammar and bound refusals; quota exhaustion; consent absent gives `not_asked` with no outbound request; host allowlist (the plane's client refuses any other host); no redirect following; cache hit within TTL; advisory identifiers not in the plane's answers refused; a lapsed or fenced lease refused; recorded-fixture contract tests for OSV, deps.dev, EPSS and KEV parsing through the unchanged clients; the ruleset digest unchanged.
+
+## ADR-115 — What changed in an asset's tree is read from two recorded listings, or said to be unknown
+
+**Status:** Proposed on the NX-6 continuation candidate (D1a). Implemented: `GET /api/code-security/v1/assets/{assetId}/changes`.
+
+**Context.** A recovery preview (Corona) and a pushed notice (Recall) need to say what changed in a repository between two points, without asking GitHub again and without claiming a change the store cannot see. Every scan records the commit's tree as the broker read it (`nv_code_scan_files`, ADR-113) with when it did (`listed_at`) and whether GitHub truncated it (`tree_truncated`).
+
+**Decision.**
+
+1. **Two latest succeeded scans, joined on path.** The store joins the two latest succeeded scans' listings of the asset (by `finished_at`) on path, matched on its bytes. A path in the later tree only is added, in the earlier only removed, in both as another kind of entry or another blob modified. A symbolic link, submodule or other entry on both sides, whose content the store keeps not, is counted apart as uncompared.
+2. **Bounded.** Each kind of change has its exact count and its first 100 paths in byte order; nothing else leaves the store.
+3. **Unknown, never partial.** Fewer than two succeeded scans (`fewer_than_two_scans`), a listing never recorded (`listing_missing`) or one GitHub truncated (`listing_truncated`) answer `status: "unknown"` with the reason and no counts.
+4. **The owner's read.** The route is served by the native plane under the owner scope of the asset's other reads (another workspace's or a malformed asset is 404), bridged by the API as received. It reads, restores nothing and asks no third party.
+
+**Consequences.** A preview can name what moved between two scans and says plainly when it cannot. A change inside a symbolic link or submodule is not seen, and only the two latest scans are compared.
+
+**Held by tests:**
+
+| Test | What it holds |
+| --- | --- |
+| `native/crates/nv-authority-pg/tests/scan_races.rs` (`an_owner_reads_what_changed_between_two_listed_trees`) | On PostgreSQL: unknown with one scan, a missing and a truncated listing; then exact counts of added, removed, modified (first 100 named, byte order) and uncompared; a stranger and an unknown asset are refused |
+| `native/crates/nv-authority-pg/src/changes.rs` (unit) | Only two listed, untruncated trees are compared |
+| `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP after a real scan: unknown alone; against an earlier listing, each change named; another workspace and a malformed asset are 404 |
+| `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js`, `test/account-route-policy-server.test.js` | The route is bridged as received and allowed by the account route table |

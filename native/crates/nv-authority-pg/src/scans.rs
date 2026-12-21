@@ -58,6 +58,15 @@ pub struct Admitted<'a> {
 /// failure that repeats is not retried at once by the same starved worker.
 pub const RETRY_BACKOFF_SECONDS: u32 = 30;
 
+/// The most scans one workspace may have queued or running at once. At
+/// [`Budget::DEFAULT`]'s 600 seconds a scan, one worker reaches the last of
+/// ten within an hour and a half; a request past that is refused rather than
+/// left waiting longer, audited, and records nothing. An asset has at most
+/// one live scan, so only a workspace with more selected repositories than
+/// this meets the bound, and the claim's order keeps its backlog from holding
+/// off another workspace's scans.
+pub const LIVE_SCANS_PER_WORKSPACE: u32 = 10;
+
 /// Where a scan is (migration 043), from admission to its end.
 pub const STAGES: [&str; 8] = [
     "queued",
@@ -121,6 +130,9 @@ pub struct ScanView {
     /// For a running scan whose lease lapsed, with attempts left and not
     /// asked to stop: when it may be claimed again. Else none.
     pub retry_at: Option<String>,
+    /// For a queued scan: how many of its workspace's scans queued before it,
+    /// which the claim takes first. None once it has left the queue.
+    pub queued_ahead: Option<i32>,
     /// For a running scan whose latest attempt's lease lapsed: when it did.
     /// None while an attempt holds it, after an earlier one lapsed too.
     pub lapsed_at: Option<String>,
@@ -513,7 +525,8 @@ fn budget_of(row: &PgRow) -> Result<Budget, sqlx::Error> {
 /// [`RETRY_BACKOFF_SECONDS`] written out: the store's tests hold the two to it.
 /// A scan asked to stop, or with no attempt left, is never claimed again, so
 /// it has none. Once a lease lapsed, `failed_stage` is the stage that attempt
-/// reached, which the next claim or sweep records.
+/// reached, which the next claim or sweep records. `queued_ahead` counts one
+/// workspace's queue, which admission holds to [`LIVE_SCANS_PER_WORKSPACE`].
 const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.commit_sha, s.engine, s.engine_version, s.ruleset, s.state, s.reason,
        to_char(s.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS requested_text,
        to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_text,
@@ -526,6 +539,10 @@ const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.com
        to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp()
                      AND s.attempts < s.max_attempts AND NOT s.cancel_requested
                     THEN s.lease_expires_at + s.attempts * make_interval(secs => 30) END AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS retry_text,
+       CASE WHEN s.state = 'queued' THEN
+         (SELECT count(*) FROM nv_code_scans q
+           WHERE q.workspace_id = s.workspace_id AND q.state = 'queued' AND (q.requested_at, q.scan_id) < (s.requested_at, s.scan_id))::int4
+       END AS queued_ahead,
        to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp() THEN s.lease_expires_at END
                AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS lapsed_text,
        to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS observed_text
@@ -557,6 +574,7 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
         last_progress_at: row.try_get("progress_text")?,
         failed_stage: row.try_get("failed_stage")?,
         retry_at: row.try_get("retry_text")?,
+        queued_ahead: row.try_get("queued_ahead")?,
         lapsed_at: row.try_get("lapsed_text")?,
         observed_at: row.try_get("observed_text")?,
     })
@@ -614,7 +632,9 @@ impl AssetStore {
     /// already live for the asset, is answered instead. Otherwise `judge`
     /// decides on the asset's authority as it stands in this transaction, so
     /// nothing admitted under an authority that has since moved is queued; two
-    /// requests at once with one key record one scan.
+    /// requests at once with one key record one scan. A new scan of a workspace
+    /// that has [`LIVE_SCANS_PER_WORKSPACE`] queued or running is refused
+    /// (`QueueFull`), audited, and records nothing.
     ///
     /// # Errors
     ///
@@ -647,6 +667,14 @@ impl AssetStore {
         self.transact(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let (p, w, a, authority, epoch, key, commit, version, ruleset, budget, k) = owned;
+                // One workspace's admissions follow one another from here, so
+                // two at once cannot both find room under the bound; a request
+                // that waited reads an earlier one's scan below, and a retry is
+                // answered with its scan whatever the count.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.scan-admission'), hashtext($1))")
+                    .bind(&w)
+                    .execute(&mut *c)
+                    .await?;
                 let existing = earlier(c, &w, &key, &a).await?;
                 let scan = if let Some((scan, asset)) = existing {
                     if asset != a {
@@ -654,6 +682,29 @@ impl AssetStore {
                     }
                     scan
                 } else {
+                    let live: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM (SELECT 1 FROM nv_code_scans
+                                                WHERE workspace_id = $1::uuid AND state IN ('queued', 'running') LIMIT $2) live",
+                    )
+                    .bind(&w)
+                    .bind(i64::from(LIVE_SCANS_PER_WORKSPACE))
+                    .fetch_one(&mut *c)
+                    .await?;
+                    if live >= i64::from(LIVE_SCANS_PER_WORKSPACE) {
+                        sqlx::query(
+                            "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, authority_id, asset_id)
+                             VALUES (gen_random_uuid(), $1::uuid, 'admission', 'deny', $2, $3, $4::uuid, $5::uuid, $6::uuid)",
+                        )
+                        .bind(&w)
+                        .bind(Refused::QueueFull.reason())
+                        .bind(&k)
+                        .bind(&p)
+                        .bind(&authority)
+                        .bind(&a)
+                        .execute(&mut *c)
+                        .await?;
+                        return Ok(Ok(Err(Refused::QueueFull)));
+                    }
                     // Held while the scan is recorded, then read: a revocation or
                     // fence that lands meanwhile waits for it, and one before it
                     // is read here.
@@ -908,9 +959,10 @@ impl AssetStore {
         .await
     }
 
-    /// Gives a worker the oldest scan that is queued, or whose lease lapsed
-    /// (its worker is gone) with attempts left and its backoff waited out
-    /// ([`RETRY_BACKOFF_SECONDS`] per attempt made); a lapsed scan without
+    /// Gives a worker a scan that is queued, or whose lease lapsed (its worker
+    /// is gone) with attempts left and its backoff waited out
+    /// ([`RETRY_BACKOFF_SECONDS`] per attempt made): of the workspace whose
+    /// scans hold the fewest live leases, its oldest. A lapsed scan without
     /// attempts fails, and one whose cancellation was asked for ends
     /// cancelled, whatever its attempts. Each of those, and each attempt
     /// started, is an audit row with the stage the scan had reached. `None`
@@ -975,10 +1027,16 @@ impl AssetStore {
                 strand(c, None, &k).await?;
                 let row = sqlx::query(
                     "WITH picked AS (
-                        SELECT scan_id, state = 'running' AS lapsed, stage AS reached FROM nv_code_scans
+                        SELECT scan_id, state = 'running' AS lapsed, stage AS reached FROM nv_code_scans s
                          WHERE state = 'queued'
                             OR (state = 'running' AND lease_expires_at + attempts * make_interval(secs => $5) < now())
-                         ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
+                         -- Fair between workspaces: the one whose scans hold the fewest live
+                         -- leases first, then the oldest request, so one workspace's backlog
+                         -- cannot hold off another's scans.
+                         ORDER BY (SELECT count(*) FROM nv_code_scans r
+                                    WHERE r.workspace_id = s.workspace_id AND r.state = 'running' AND r.lease_expires_at >= now()),
+                                  requested_at, scan_id
+                         FOR UPDATE SKIP LOCKED LIMIT 1)
                      UPDATE nv_code_scans s
                         SET state = 'running', reason = 'running', attempts = s.attempts + 1, lease_owner = $1, lease_digest = $2,
                             files_released = 0, bytes_released = 0,

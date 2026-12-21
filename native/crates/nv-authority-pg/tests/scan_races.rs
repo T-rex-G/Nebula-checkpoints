@@ -23,8 +23,8 @@ use nv_authority_pg::assets::{
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
-    Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
-    RETRY_BACKOFF_SECONDS, Reserve, Step, TreeFile, Verdict,
+    Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, LIVE_SCANS_PER_WORKSPACE,
+    Listing, Progress, RETRY_BACKOFF_SECONDS, Reserve, ScanView, Step, TreeFile, Verdict,
 };
 use nv_authority_pg::{Limits, StoreError};
 use sqlx::Connection;
@@ -1663,10 +1663,7 @@ async fn latest(
     Ok(latest.clone())
 }
 
-async fn view_of(
-    store: &AssetStore,
-    ready: &Ready,
-) -> Result<nv_authority_pg::scans::ScanView, Failure> {
+async fn view_of(store: &AssetStore, ready: &Ready) -> Result<ScanView, Failure> {
     let (view, _, _) = store
         .scan(&ready.owner.principal, &ready.owner.workspace, &ready.scan)
         .await
@@ -4732,5 +4729,327 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
     let claimed = claim().await.map_err(fail)?.ok_or("a claim")?;
     assert_eq!(claimed.scan_id, ready.scan);
     owner.close().await?;
+    scratch.drop().await
+}
+
+/// The repository `repository` of the installation, selected by its owner:
+/// its asset, and the authority and epoch a scan of it is admitted under.
+async fn selected(
+    store: &AssetStore,
+    alice: &Account,
+    installation: u64,
+    repository: u64,
+) -> Result<(String, String, u64), Failure> {
+    let named = format!("octo-{installation}/repo-{repository}");
+    let asset = store
+        .overview(&alice.principal, &alice.workspace)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .repositories
+        .iter()
+        .find(|one| one.full_name == named)
+        .ok_or("the repository")?
+        .asset_id
+        .clone();
+    store
+        .select(&alice.principal, &alice.workspace, &asset, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let found = store
+        .authority(
+            Some((&alice.principal, &alice.workspace)),
+            &alice.workspace,
+            &asset,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .ok_or("an authority")?;
+    Ok((asset, found.grant.authority_id.clone(), found.grant.epoch))
+}
+
+/// A request for a scan of a selected asset under this key, as the control
+/// plane makes it once it has admitted the request.
+async fn ask(
+    store: &AssetStore,
+    alice: &Account,
+    (asset, authority, epoch): &(String, String, u64),
+    key: &str,
+) -> Result<Result<ScanView, Refused>, Failure> {
+    let admitted = Admitted {
+        asset_id: asset,
+        authority_id: authority,
+        authority_epoch: *epoch,
+        idempotency_key: key,
+        commit_sha: COMMIT,
+        engine_version: "3.0.0",
+        ruleset: "uranus-3.0.0",
+        budget: Budget::DEFAULT,
+    };
+    let judge = |now: Option<&Authorised>| now.map(|_| ()).ok_or("authority_changed");
+    store
+        .enqueue_scan(
+            &alice.principal,
+            &alice.workspace,
+            &admitted,
+            judge,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)
+}
+
+/// Admission holds a workspace to `LIVE_SCANS_PER_WORKSPACE` scans queued or
+/// running. A request past it is refused and audited and records nothing; a
+/// retry of an admitted request is still answered with its scan; a queued scan
+/// says how many of its workspace's queued before it; a cancelled scan frees
+/// its place, and a running one holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_past_the_workspace_bound_records_nothing() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let room = usize::try_from(LIVE_SCANS_PER_WORKSPACE)?;
+    let repositories: Vec<u64> =
+        (1..=u64::from(LIVE_SCANS_PER_WORKSPACE).saturating_add(2)).collect();
+    let (alice, _) = bound(&store, &scratch, 1600, &repositories).await?;
+    let mut assets = Vec::new();
+    for repository in &repositories {
+        assets.push(selected(&store, &alice, 1600, *repository).await?);
+    }
+    let (within, beyond) = assets.split_at_checked(room).ok_or("the assets")?;
+    let [past, after] = beyond else {
+        return Err("two assets past the bound".into());
+    };
+    let mut scans = Vec::new();
+    for (n, asset) in within.iter().enumerate() {
+        let scan = ask(&store, &alice, asset, &format!("bound-key-{n:02}"))
+            .await?
+            .map_err(fail)?;
+        assert_eq!(
+            (scan.state.as_str(), scan.queued_ahead),
+            ("queued", Some(i32::try_from(n)?)),
+            "a queued scan says how many of its workspace's queued before it"
+        );
+        scans.push(scan.scan_id);
+    }
+    assert_eq!(
+        ask(&store, &alice, past, "bound-key-past").await?,
+        Err(Refused::QueueFull)
+    );
+    let first = within.first().ok_or("an asset")?;
+    let oldest = scans.first().ok_or("a scan")?.clone();
+    let again = ask(&store, &alice, first, "bound-key-00")
+        .await?
+        .map_err(fail)?;
+    assert_eq!(again.scan_id, oldest, "a retry is answered with its scan");
+    let mut owner = scratch.owner().await?;
+    let (recorded, live): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE asset_id = $2::uuid), count(*) FILTER (WHERE state IN ('queued', 'running'))
+           FROM nv_code_scans WHERE workspace_id = $1::uuid",
+    )
+    .bind(&alice.workspace)
+    .bind(&past.0)
+    .fetch_one(&mut owner)
+    .await?;
+    let audited: Vec<(String, String)> = sqlx::query_as(
+        "SELECT decision, reason FROM nv_asset_audit WHERE asset_id = $1::uuid AND stage = 'admission'",
+    )
+    .bind(&past.0)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        (recorded, live),
+        (0, i64::from(LIVE_SCANS_PER_WORKSPACE)),
+        "the refused request recorded no scan"
+    );
+    assert_eq!(
+        audited,
+        [("deny".to_owned(), "scan_queue_full".to_owned())],
+        "and is audited"
+    );
+
+    // A cancelled scan leaves the queue, and its place is another's.
+    assert_eq!(
+        store
+            .cancel_scan(&alice.principal, &alice.workspace, &oldest, CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok("cancelled".to_owned())
+    );
+    let admitted = ask(&store, &alice, past, "bound-key-past")
+        .await?
+        .map_err(fail)?;
+    assert_eq!(
+        (admitted.state.as_str(), admitted.queued_ahead),
+        ("queued", Some(i32::try_from(room.saturating_sub(1))?))
+    );
+    // A running scan holds its place as a queued one does.
+    let claimed = store
+        .claim_scan(
+            "bound-test",
+            "lease-bound-0123456789abcdef0123456789",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .ok_or("a claim")?;
+    assert_eq!(
+        Some(&claimed.scan_id),
+        scans.get(1),
+        "the oldest queued is claimed"
+    );
+    let (running, _, _) = store
+        .scan(&alice.principal, &alice.workspace, &claimed.scan_id)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        (running.state.as_str(), running.queued_ahead),
+        ("running", None)
+    );
+    assert_eq!(
+        ask(&store, &alice, after, "bound-key-after").await?,
+        Err(Refused::QueueFull)
+    );
+    scratch.drop().await
+}
+
+/// The claim is fair between workspaces: a workspace with a backlog has its
+/// oldest scan taken, then another workspace's, requested after the whole
+/// backlog, is taken before the rest of it; with a lease each, the older
+/// request goes first again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_backlog_does_not_starve_another() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let backlog: Vec<u64> = (1..=u64::from(LIVE_SCANS_PER_WORKSPACE)).collect();
+    let (busy, _) = bound(&store, &scratch, 1700, &backlog).await?;
+    let (quiet, _) = bound(&store, &scratch, 1710, &[1, 2]).await?;
+    let mut waiting = Vec::new();
+    for repository in &backlog {
+        let asset = selected(&store, &busy, 1700, *repository).await?;
+        let scan = ask(&store, &busy, &asset, &format!("busy-key-{repository:02}"))
+            .await?
+            .map_err(fail)?;
+        waiting.push(scan.scan_id);
+    }
+    let mut others = Vec::new();
+    for repository in [1, 2] {
+        let asset = selected(&store, &quiet, 1710, repository).await?;
+        let scan = ask(
+            &store,
+            &quiet,
+            &asset,
+            &format!("quiet-key-{repository:02}"),
+        )
+        .await?
+        .map_err(fail)?;
+        others.push(scan.scan_id);
+    }
+    let mut claimed = Vec::new();
+    for n in 0..5 {
+        let lease = format!("lease-fair-{n}-0123456789abcdef0123456789");
+        let one = store
+            .claim_scan("fair-test", &lease, 60, RULESET, CORRELATION)
+            .await
+            .map_err(fail)?
+            .ok_or("a claim")?;
+        claimed.push(one.scan_id);
+    }
+    let expected: Vec<String> = [
+        waiting.first(),
+        others.first(),
+        waiting.get(1),
+        others.get(1),
+        waiting.get(2),
+    ]
+    .into_iter()
+    .map(|scan| scan.cloned().ok_or("a scan"))
+    .collect::<Result<_, _>>()?;
+    assert_eq!(
+        claimed, expected,
+        "the workspace with fewer live leases goes first, then the older request"
+    );
+    scratch.drop().await
+}
+
+/// Requests at once cannot pass the bound between them: lined up behind the
+/// workspace's admission, then let go together, one takes the last place and
+/// the rest are refused, each audited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn admissions_at_once_hold_the_workspace_bound() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let room = usize::try_from(LIVE_SCANS_PER_WORKSPACE.saturating_sub(1))?;
+    let repositories: Vec<u64> =
+        (1..=u64::from(LIVE_SCANS_PER_WORKSPACE).saturating_add(5)).collect();
+    let (alice, _) = bound(&store, &scratch, 1800, &repositories).await?;
+    let mut assets = Vec::new();
+    for repository in &repositories {
+        assets.push(selected(&store, &alice, 1800, *repository).await?);
+    }
+    let (filled, contending) = assets.split_at_checked(room).ok_or("the assets")?;
+    for (n, asset) in filled.iter().enumerate() {
+        ask(&store, &alice, asset, &format!("full-key-{n:02}"))
+            .await?
+            .map_err(fail)?;
+    }
+    // The workspace's admissions are held while every request starts.
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql("BEGIN").execute(&mut owner).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('nv.scan-admission'), hashtext($1))")
+        .bind(&alice.workspace)
+        .execute(&mut owner)
+        .await?;
+    let asking: Vec<_> = contending
+        .iter()
+        .enumerate()
+        .map(|(n, asset)| {
+            let (store, alice, asset) = (store.clone(), alice.clone(), asset.clone());
+            tokio::spawn(async move {
+                ask(&store, &alice, &asset, &format!("contend-key-{n:02}")).await
+            })
+        })
+        .collect();
+    let waited = at_least_waiting(&scratch, i64::try_from(contending.len())?).await?;
+    sqlx::raw_sql("COMMIT").execute(&mut owner).await?;
+    owner.close().await?;
+    let mut answers = Vec::new();
+    for one in asking {
+        answers.push(one.await.map_err(fail)??);
+    }
+    assert!(waited, "every request waited for the workspace's admission");
+    let admitted = answers.iter().filter(|answer| answer.is_ok()).count();
+    let refused = answers
+        .iter()
+        .filter(|answer| **answer == Err(Refused::QueueFull))
+        .count();
+    assert_eq!(
+        (admitted, refused),
+        (1, contending.len().saturating_sub(1)),
+        "one takes the last place ({answers:?})"
+    );
+    let mut owner = scratch.owner().await?;
+    let (live, denied): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM nv_code_scans WHERE workspace_id = $1::uuid AND state IN ('queued', 'running')),
+                (SELECT count(*) FROM nv_asset_audit
+                  WHERE workspace_id = $1::uuid AND stage = 'admission' AND decision = 'deny' AND reason = 'scan_queue_full')",
+    )
+    .bind(&alice.workspace)
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        (live, denied),
+        (
+            i64::from(LIVE_SCANS_PER_WORKSPACE),
+            i64::try_from(contending.len().saturating_sub(1))?
+        )
+    );
     scratch.drop().await
 }

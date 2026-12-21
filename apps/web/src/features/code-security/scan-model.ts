@@ -57,6 +57,8 @@ export interface Scan {
   readonly retryAt: string | null;
   /* For a running scan whose latest attempt stopped answering: when its lease ran out. Null while an attempt holds it. */
   readonly lapsedAt: string | null;
+  /* For a queued scan: how many of its workspace's queued scans a worker takes before it. Absent once it has left the queue, or from a service that does not say. */
+  readonly queuedAhead?: number;
   /* The service's clock when it answered, which times are measured against. */
   readonly observedAt: string | null;
 }
@@ -164,13 +166,15 @@ function readScan(one: unknown): Scan | null {
   const stage = maybe(one.stage, isStage);
   const failedStage = maybe(one.failedStage, isStage);
   const progress = maybe(one.progress, isProgress);
-  const read = [...Object.values(times), attempts, maxAttempts, stage, failedStage, progress];
+  const ahead = maybe(one.queuedAhead, isCount);
+  const read = [...Object.values(times), attempts, maxAttempts, stage, failedStage, progress, ahead];
   if (read.some(value => value === undefined)) return null;
   return {
     scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null,
     startedAt: times.startedAt ?? null, listedAt: times.listedAt ?? null, stageAt: times.stageAt ?? null, lastProgressAt: times.lastProgressAt ?? null,
     retryAt: times.retryAt ?? null, lapsedAt: times.lapsedAt ?? null, observedAt: times.observedAt ?? null, attempts: attempts ?? null, maxAttempts: maxAttempts ?? null,
-    stage: stage ?? null, failedStage: failedStage ?? null, progress: progress ? { done: progress.done, total: progress.total } : null
+    stage: stage ?? null, failedStage: failedStage ?? null, progress: progress ? { done: progress.done, total: progress.total } : null,
+    ...(typeof ahead === 'number' ? { queuedAhead: ahead } : {})
   };
 }
 
@@ -357,6 +361,12 @@ export function stageText(scan: Scan): string | null {
   const words = stageLabel(scan.stage);
   const said = `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
   return scan.progress ? `${said}: ${scan.progress.done} of ${scan.progress.total}.` : `${said}.`;
+}
+
+/* Where a queued scan stands in its workspace's queue: "3 ahead", or "next in line"; null for any other scan, or from a service that does not say. */
+export function aheadText(scan: Pick<Scan, 'state' | 'queuedAhead'>): string | null {
+  if (scan.state !== 'queued' || scan.queuedAhead === undefined) return null;
+  return scan.queuedAhead === 0 ? 'next in line' : `${scan.queuedAhead} ahead`;
 }
 
 /* "Attempt 2 of 3", once a worker has taken the scan; null before, or from a service that does not say. */

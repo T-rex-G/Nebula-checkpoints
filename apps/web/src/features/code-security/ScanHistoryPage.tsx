@@ -24,7 +24,7 @@ import { CHANGE_KINDS, changesPath, kindLabel, kindMeaning, moreText, readChange
 import type { Changes, Side } from './changes-model.ts';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
-  SCANS_PATH, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
+  SCANS_PATH, aheadText, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
@@ -79,6 +79,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
   readonly scan: Scan; readonly link: PageLinkOf; readonly cancelling: boolean; readonly onCancel: (scan: Scan) => void;
 }): ReactElement {
   const attempt = attemptText(scan);
+  const ahead = aheadText(scan);
   const waited = queuedFor(scan);
   const ran = ranFor(scan);
   const why = scanReasonText(scan.reason);
@@ -99,6 +100,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           <span className="ws-scan-facts">
             <span className="ws-mono">{scan.commit ? shortCommit(scan.commit) : 'no commit yet'}</span>
             {attempt ? <span>{attempt}</span> : null}
+            {ahead ? <span>{ahead}</span> : null}
             <span>{resultText(scan)}</span>
             {ran ? <span>ran {ran}</span> : null}
           </span>

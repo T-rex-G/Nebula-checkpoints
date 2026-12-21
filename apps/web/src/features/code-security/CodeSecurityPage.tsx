@@ -21,7 +21,7 @@ import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
-  stateLabel, scanSentence, verdictLabel, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
+  stateLabel, scanSentence, verdictLabel, aheadText, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
@@ -107,6 +107,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
   const recovery = recoveryText(scan);
   const waited = queuedFor(scan);
   const ran = ranFor(scan);
+  const ahead = aheadText(scan);
   return (
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
@@ -128,6 +129,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
           {attempt ? <Stat label="Attempt">{attempt}</Stat> : null}
           {waited ? <Stat label="Queued for">{waited}</Stat> : null}
+          {ahead ? <Stat label="In the queue">{ahead}</Stat> : null}
           {ran ? <Stat label={scan.finishedAt || scan.lapsedAt ? 'Ran for' : 'Running for'}>{ran}</Stat> : null}
           {/* From the request: the time in the queue is in it. */}
           {took ? <Stat label="Request to finish">{took}</Stat> : null}

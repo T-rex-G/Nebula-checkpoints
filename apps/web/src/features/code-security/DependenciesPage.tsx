@@ -15,10 +15,10 @@ import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import {
-  SOURCES, advisoryLook, advisoryVerdict, checkLabel, checkLook, consentBody, consentPath, coverageLines, dependenciesPath, isCycloneDx, isGranted,
+  SOURCES, advisoryLook, advisoryVerdict, allows, checkLabel, checkLook, consentBody, consentPath, coverageLines, dependenciesPath, isCycloneDx, isGranted,
   kindLabel, lookupsLine, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
 } from './dependencies-model.ts';
-import type { Component, Consent, Dependencies, Source } from './dependencies-model.ts';
+import type { Check, CheckKind, Component, Consent, Dependencies, Source } from './dependencies-model.ts';
 import { FindingsPage, download } from './FindingsPage.tsx';
 import type { FindingsScope } from './FindingsPage.tsx';
 import { shortCommit } from './scan-model.ts';
@@ -44,7 +44,7 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
     setBusy(false);
     if (!answer) { setSaid(NO_ANSWER); return; }
     if (!succeeded(answer)) { setSaid(failureText(answer)); return; }
-    setSaid(method === 'POST' ? 'Consent recorded. The next scan asks what it allows.' : 'Consent withdrawn. No later scan asks any third party.');
+    setSaid(method === 'POST' ? 'Consent recorded. Later scans ask what it allows, where this deployment has lookups on.' : 'Consent withdrawn. No later scan asks any third party.');
     onChanged();
   };
   const pick = (source: Source, on: boolean): void => setChosen(now => (on ? [...now, source] : now.filter(one => one !== source)));
@@ -86,10 +86,10 @@ function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Se
   );
 }
 
-function AdvisoryCell({ component }: { readonly component: Component }): ReactElement {
+function AdvisoryCell({ component, consent }: { readonly component: Component; readonly consent: Consent | null }): ReactElement {
   return (
     <span className="ws-cell-stack">
-      <StatusChip look={advisoryLook(component)}>{checkLabel(component.advisory)}</StatusChip>
+      <StatusChip look={advisoryLook(component)}>{checkLabel(component.advisory, allows(consent, 'advisory'))}</StatusChip>
       {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
     </span>
   );
@@ -122,8 +122,9 @@ function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d:
 
 /* The inventory of the latest succeeded scan: where it is from, how far it was checked, and each package. */
 function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies }): ReactElement {
-  const { scan, components } = d;
+  const { scan, components, consent } = d;
   const lookups = lookupsLine(d.lookups);
+  const chip = (check: Check | null, kind: CheckKind): ReactElement => <StatusChip look={checkLook(check)}>{checkLabel(check, allows(consent, kind))}</StatusChip>;
   return (
     <>
       <h4 className="ws-subtitle">Packages</h4>
@@ -141,7 +142,7 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
       {scan?.inventory ? (
         <>
           <ul className="ws-list">
-            {[...scopeLines(scan), ...coverageLines(d.coverage), ...(lookups ? [lookups] : [])].map(line => <li key={line}>{line}</li>)}
+            {[...scopeLines(scan), ...coverageLines(d.coverage, allows(consent, 'advisory')), ...(lookups ? [lookups] : [])].map(line => <li key={line}>{line}</li>)}
           </ul>
           <SbomDownload send={send} d={d} commitSha={scan.commitSha} />
         </>
@@ -149,19 +150,19 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
       {components.length ? (
         <>
           <table className="ws-table ws-only-wide">
-            <caption className="ws-sr">Packages in {d.fullName}, with their advisory and licence checks</caption>
+            <caption className="ws-sr">Packages in {d.fullName}, with their advisory, licence and registry checks</caption>
             <thead>
               <tr>
                 <th scope="col">Package</th><th scope="col">Version</th><th scope="col">Ecosystem</th><th scope="col">Dependency</th>
-                <th scope="col">Declared in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th>
+                <th scope="col">Declared in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th><th scope="col">Registry</th>
               </tr>
             </thead>
             <tbody>
               {components.map(one => (
                 <tr key={one.ordinal}>
                   <th scope="row" className="ws-mono">{one.name}</th><td className="ws-mono">{one.version}</td><td>{one.ecosystem}</td><td>{kindLabel(one)}</td>
-                  <td className="ws-mono">{one.path}</td><td><AdvisoryCell component={one} /></td>
-                  <td><StatusChip look={checkLook(one.licence)}>{checkLabel(one.licence)}</StatusChip></td>
+                  <td className="ws-mono">{one.path}</td><td><AdvisoryCell component={one} consent={consent} /></td>
+                  <td>{chip(one.licence, 'licence')}</td><td>{chip(one.registry, 'registry')}</td>
                 </tr>
               ))}
             </tbody>
@@ -171,8 +172,9 @@ function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies 
               <li key={one.ordinal} className="ws-mini">
                 <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
                 <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · declared in <span className="ws-mono">{one.path}</span></p>
-                <p className="ws-row-meta">Advisories (OSV): <AdvisoryCell component={one} /></p>
-                <p className="ws-row-meta">Licence: <StatusChip look={checkLook(one.licence)}>{checkLabel(one.licence)}</StatusChip></p>
+                <p className="ws-row-meta">Advisories (OSV): <AdvisoryCell component={one} consent={consent} /></p>
+                <p className="ws-row-meta">Licence: {chip(one.licence, 'licence')}</p>
+                <p className="ws-row-meta">Registry: {chip(one.registry, 'registry')}</p>
               </li>
             ))}
           </ul>

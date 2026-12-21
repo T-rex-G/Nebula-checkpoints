@@ -135,9 +135,19 @@ const CHECK_LABELS: Readonly<Record<CheckStatus, string>> = Object.freeze({
   checked: 'Checked', unknown: 'Unknown: no usable answer', unavailable: 'Source unavailable', rate_limited: 'Rate limited by the source',
   quota_exhausted: 'Scan\'s lookup quota used up', not_asked: 'Not asked (no consent)', unsupported: 'Not offered for this ecosystem'
 });
-/* A check in a few words; a checked one whose answer was incomplete says so. */
-export function checkLabel(check: Check | null): string {
+/*
+ * Whether the consent allows asking about a kind of check: OSV for advisories, deps.dev for licences, each package's
+ * registry for its own. A check not asked where it does was not looked up: the plane answers not_asked without reading
+ * consent when the deployment has lookups off (lookups.rs), and a scan before the consent asked no one.
+ */
+export type CheckKind = 'advisory' | 'licence' | 'registry';
+export const allows = (consent: Consent | null, kind: CheckKind): boolean =>
+  Boolean(consent && (kind === 'registry' ? consent.registry : consent.sources.includes(kind === 'advisory' ? 'osv' : 'deps_dev')));
+const NOT_LOOKED_UP = 'Not looked up (lookups off, or the scan predates the consent)';
+/* A check in a few words, `allowed` as `allows` says for its kind; a checked one whose answer was incomplete says so. */
+export function checkLabel(check: Check | null, allowed: boolean): string {
   if (!check) return 'Status not recognised';
+  if (check.status === 'not_asked' && allowed) return NOT_LOOKED_UP;
   return check.status === 'checked' && !check.complete ? 'Checked, incomplete' : CHECK_LABELS[check.status];
 }
 
@@ -163,15 +173,17 @@ const STATUS_PHRASES: Readonly<Record<Exclude<CheckStatus, 'checked'>, string>> 
   unsupported: 'not checked: no source is asked about this ecosystem'
 });
 
-/* How far the advisory check went, from the plane's own counts: what was checked out of every package it counted, then each other status. */
-export function coverageLines(coverage: DependencyCoverage): readonly string[] {
+/* How far the advisory check went, from the plane's own counts: what was checked out of every package it counted, then each other status; `allowed` as `allows` says for advisories. */
+export function coverageLines(coverage: DependencyCoverage, allowed: boolean): readonly string[] {
   const { counts, incomplete, unrecognised } = coverage;
   const total = CHECK_STATUSES.reduce((sum, status) => sum + (counts[status] ?? 0), unrecognised);
   const lines = [`${counts.checked ?? 0} of ${packages(total)} checked against OSV.`];
   if (incomplete) lines.push(`${plural(incomplete, 'of those answers was', 'of those answers were')} incomplete.`);
   lines.push(...CHECK_STATUSES.flatMap(status => {
     const count = counts[status] ?? 0;
-    return status !== 'checked' && count ? [`${packages(count)} ${STATUS_PHRASES[status]}.`] : [];
+    if (status === 'checked' || !count) return [];
+    const phrase = status === 'not_asked' && allowed ? 'not looked up: lookups are off on this deployment, or the scan predates the consent' : STATUS_PHRASES[status];
+    return [`${packages(count)} ${phrase}.`];
   }));
   if (unrecognised) lines.push(`${packages(unrecognised)} with a status this page does not recognise.`);
   return lines;

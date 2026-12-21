@@ -87,8 +87,21 @@ assert.deepEqual(coverageLines(read.coverage), [
   '2 of 4 packages checked against OSV.', '1 of those answers was incomplete.', '1 package not checked: the source was unavailable.',
   '1 package not checked: the scan\'s lookup quota was used up.'
 ]);
-assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 1 }),
+assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 1 }, false),
   ['0 of 4 packages checked against OSV.', '3 packages not asked (no consent).', '1 package with a status this page does not recognise.']);
+/*
+ * Consent given and still not asked: a deployment with lookups off answers not_asked without reading consent
+ * (lookups.rs), and a scan before the consent asked no one. Said so, never "no consent".
+ */
+assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 0 }, true),
+  ['0 of 3 packages checked against OSV.', '3 packages not looked up: lookups are off on this deployment, or the scan predates the consent.']);
+assert.equal(checkLabel(check('not_asked'), true), 'Not looked up (lookups off, or the scan predates the consent)');
+assert.equal(model.allows(read.consent, 'advisory'), true, 'OSV allowed');
+assert.equal(model.allows(read.consent, 'licence'), true, 'deps.dev allowed');
+assert.equal(model.allows(read.consent, 'registry'), false, 'registries not allowed');
+assert.equal(model.allows({ ...read.consent, sources: [], registry: true }, 'registry'), true);
+assert.equal(model.allows({ ...read.consent, sources: ['deps_dev'] }, 'advisory'), false, 'OSV not ticked: no consent for advisories');
+assert.equal(model.allows(null, 'advisory'), false, 'none given');
 assert.deepEqual(scopeLines(read.scan), []);
 assert.deepEqual(scopeLines({ ...read.scan, coverageComplete: false, coverageLimits: ['skipped_budget'], listed: 5, kept: 4 }), [
   'The scan did not read the whole repository (files past the budget not read), so packages may be missing.',

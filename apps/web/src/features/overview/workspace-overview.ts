@@ -106,6 +106,23 @@ export function coveragePart(row: RepositoryRow): CoveragePart {
   if (UNSUCCESSFUL.has(row.status)) return 'unsuccessful';
   return row.complete ? 'complete' : 'partial';
 }
+/*
+ * Dependency advisories by each repository's latest result, from that result's own coverage limits (ADR-114 §4): checked
+ * in full, in part, or not at all (no consent, lookups off, or nothing asked). A repository with no result is not counted.
+ */
+export interface AdvisoryCounts { readonly withResult: number; readonly checked: number; readonly incomplete: number; readonly notChecked: number }
+export function advisoryCounts(rows: readonly RepositoryRow[]): AdvisoryCounts {
+  const limits = rows.flatMap(row => (row.result ? [row.result.coverage.limits] : []));
+  const notChecked = limits.filter(one => one.includes('dependency_advisories_not_checked')).length;
+  const incomplete = limits.filter(one => !one.includes('dependency_advisories_not_checked') && one.includes('dependency_advisories_incomplete')).length;
+  return { withResult: limits.length, checked: limits.length - notChecked - incomplete, incomplete, notChecked };
+}
+export function advisorySentence(counts: AdvisoryCounts): string {
+  if (!counts.withResult) return 'Dependency advisories: no repository has a result yet, so none is checked.';
+  const parts = [`checked in full for ${counts.checked}`, `in part for ${counts.incomplete}`, `not checked for ${counts.notChecked}`];
+  return `Dependency advisories, at the latest result of ${counts.withResult} ${counts.withResult === 1 ? 'repository' : 'repositories'}: ${parts.join(', ')}. A repository is checked only with its owner's consent, and only where the service looks them up.`;
+}
+
 export function coverageSplit(rows: readonly RepositoryRow[]): Readonly<Record<CoveragePart, number>> {
   const counts = { complete: 0, partial: 0, unsuccessful: 0, running: 0, never: 0 };
   rows.forEach(row => { counts[coveragePart(row)] += 1; });

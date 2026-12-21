@@ -174,7 +174,7 @@ const strip = finding => ({ findingId: finding.findingId, ruleId: finding.ruleId
 
 const DETAILS = {
   [scan(11)]: { scan: SCANS[id(1)][0], findings: FINDINGS.filter(one => one.scanId === scan(11)).map(strip),
-    coverage: coverage({ inTree: 412, eligible: 236, read: 236, skipped: { excluded: 176 }, complete: true, limits: ['dependency_advisories_not_checked'],
+    coverage: coverage({ inTree: 412, eligible: 236, read: 236, skipped: { excluded: 176 }, complete: true, limits: ['dependency_advisories_incomplete'],
       classes: { manifests: { inTree: 6, released: 6 }, locks_and_pipelines: { inTree: 9, released: 9 }, application_source: { inTree: 168, released: 168 },
         supporting_source: { inTree: 41, released: 41 }, scripts_and_config: { inTree: 12, released: 12 } },
       ineligible: { excluded: 151, unsupported: 25 } }) },

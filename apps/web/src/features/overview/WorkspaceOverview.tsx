@@ -27,8 +27,8 @@ import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
 import { scanLook, stateLabel } from '../code-security/scan-model.ts';
 import { ACTIVITY_PATH, actorLabel, decisionLabel, decisionLook, readActivity, reasonLabel, stageLabel, withKeys } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
-import { RECENT_EVENTS, coverageCounts, nextSteps, recentScans, repositoryRows } from './workspace-overview.ts';
-import type { CoverageCounts, NextStep, RecentScan, RepositoryRow, StepState } from './workspace-overview.ts';
+import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows } from './workspace-overview.ts';
+import type { AdvisoryCounts, CoverageCounts, NextStep, RecentScan, RepositoryRow, StepState } from './workspace-overview.ts';
 
 export { RepoName };
 
@@ -82,7 +82,14 @@ const STEP_WORDS: Readonly<Record<StepState, string>> = Object.freeze({
   done: 'done', current: 'the next to take', upcoming: 'to come', attention: 'needs attention', unavailable: 'not offered here'
 });
 
+/* Of the repositories with a result; in part and not at all, when any, so the meter's gap is named. */
+function advisoryDetail(advisories: AdvisoryCounts): string {
+  const rest = [advisories.incomplete ? `${advisories.incomplete} in part` : '', advisories.notChecked ? `${advisories.notChecked} not checked` : ''].filter(Boolean);
+  return `of ${advisories.withResult} with a result${rest.length ? `; ${rest.join(', ')}` : ''}`;
+}
+
 function CoverageBand({ counts, rows }: { readonly counts: CoverageCounts; readonly rows: readonly RepositoryRow[] }): ReactElement {
+  const advisories = advisoryCounts(rows);
   return (
     <div className="ws-coverage-block">
       <dl className="ws-stats ws-coverage-band">
@@ -92,7 +99,9 @@ function CoverageBand({ counts, rows }: { readonly counts: CoverageCounts; reado
         <Stat label="With a result" detail={`of ${counts.selected} selected`}>{counts.scanned}<Meter ratio={meterOf(counts.scanned, counts.selected)} /></Stat>
         <Stat label="Read in full" detail={`of ${counts.selected} selected, at the latest scan`}>{counts.complete}<Meter ratio={meterOf(counts.complete, counts.selected)} /></Stat>
         <Stat label="Not current" detail="a newer scan did not finish, or the result is old">{counts.stale}</Stat>
-        <Stat label="Dependency advisories" detail="packages are listed, not looked up">Not checked</Stat>
+        <Stat label="Advisories checked in full" detail={advisoryDetail(advisories)}>
+          {advisories.checked}<Meter ratio={meterOf(advisories.checked, advisories.withResult)} />
+        </Stat>
       </dl>
       <CoverageSplit rows={rows} />
     </div>

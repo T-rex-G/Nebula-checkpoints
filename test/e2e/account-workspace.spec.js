@@ -180,10 +180,10 @@ test('the overview leads with posture and next steps, and keeps identifiers out 
   await expect(repositories).toContainText('Counted from an earlier scan: a newer scan did not finish with a result');
   await expect(repositories).toContainText('Last scan failed');
   await expect(repositories).toContainText('Scanning');
-  /* Coverage counted once per repository, and advisories said as not checked. */
+  /* Coverage counted once per repository, and advisories counted from each result's own limits. */
   await expect(posture).toContainText('1 read in full');
   await expect(posture).toContainText('2 last scan did not finish');
-  await expect(posture.getByText('Not checked')).toBeVisible();
+  await expect(posture).toContainText('of 2 with a result; 1 in part, 1 not checked');
   await expect(page.getByRole('region', { name: 'Recent scans' })).toContainText('octo-owner/mobile-app');
   await expect(page.getByRole('region', { name: 'Recent activity' })).toContainText('Finding decision');
   /* Not the workspace's id, not the session's times, not a capability inventory, not a score. */
@@ -601,7 +601,7 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(coverage).toContainText('4 selected repositories, by where the latest scan left them');
   await expect(coverage).toContainText('1,200 of 1,904 eligible files');
   await expect(coverage).toContainText('Not current: a newer scan did not finish with a result.');
-  await expect(coverage).toContainText('Dependency advisories: not checked for any repository.');
+  await expect(coverage).toContainText('Dependency advisories, at the latest result of 2 repositories: checked in full for 0, in part for 1, not checked for 1.');
   await expect(coverage.getByText('No result yet').filter({ visible: true })).toHaveCount(2);
   await noGraveViolation(page);
   await page.goto('/workspace/reports');

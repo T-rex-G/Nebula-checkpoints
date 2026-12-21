@@ -14,7 +14,7 @@ import type { ReactElement } from 'react';
 import type { Look } from '../assets/assets-model.ts';
 import { Meter, StatusMark, When } from '../assets/AssetPages.tsx';
 import type { PageLinkOf } from '../assets/AssetPages.tsx';
-import { COVERAGE_PARTS, coveragePart, coverageSplit, repositoryRows } from '../overview/workspace-overview.ts';
+import { COVERAGE_PARTS, advisoryCounts, advisorySentence, coveragePart, coverageSplit, repositoryRows } from '../overview/workspace-overview.ts';
 import type { CoveragePart, RepositoryRow } from '../overview/workspace-overview.ts';
 import { meterOf } from './scan-model.ts';
 import { assetCoverageWord, assetStatusLook, isCounted, staleLabel } from './standing-model.ts';
@@ -150,7 +150,7 @@ export function AssetCoverage({ standing, link, title = 'Coverage by repository'
         scan that read only part of the commit did not see is counted as not seen, not as fixed.
       </p>
       <p className="ws-text ws-muted">
-        Dependency advisories: not checked for any repository. The scans list packages but do not look them up in an advisory database yet. {link(DEPENDENCIES_PAGE, 'Dependencies')}
+        {advisorySentence(advisoryCounts(rows))} {link(DEPENDENCIES_PAGE, 'Dependencies')}
       </p>
     </section>
   );

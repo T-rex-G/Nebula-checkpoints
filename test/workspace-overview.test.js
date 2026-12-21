@@ -22,7 +22,7 @@ const { readOverview } = require('../apps/web/src/features/assets/assets-model.t
 const { readStanding } = require('../apps/web/src/features/code-security/standing-model.ts');
 const fixtures = require('./e2e/workspace-fixtures.js');
 
-const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans } = overview;
+const { repositoryRows, coverageCounts, coverageSplit, coveragePart, nextSteps, recentScans, advisoryCounts, advisorySentence } = overview;
 
 const NOW = new Date('2026-12-20T09:45:00Z');
 const assets = readOverview(fixtures.OVERVIEW);
@@ -43,6 +43,14 @@ const site = rows.find(row => row.assetId === website.assetId);
 assert.deepEqual([site.complete, site.result.scanId, site.latest.scanId, site.stale], [false, fixtures.SCANS[website.assetId][1].scanId, fixtures.SCANS[website.assetId][0].scanId, ['newer_scan_unsuccessful']],
   'a scan out of attempts does not replace the partial result before it: that result is kept, and marked stale');
 assert.deepEqual(site.open, { critical: 0, serious: 1, warning: 0 }, 'its findings still count');
+
+/* ---- Dependency advisories, from each latest result's own limits ------------------------- */
+assert.deepEqual(advisoryCounts(rows), { withResult: 2, checked: 0, incomplete: 1, notChecked: 1 }, 'payments in part, website not at all; no result, not counted');
+const limitsOf = limits => ({ result: { coverage: { limits } } });
+assert.deepEqual(advisoryCounts([limitsOf([]), limitsOf(['skipped_budget']), limitsOf(['dependency_advisories_incomplete']), limitsOf(['dependency_advisories_not_checked']), { result: null }]),
+  { withResult: 4, checked: 2, incomplete: 1, notChecked: 1 }, 'checked in full only when neither limit is named');
+assert.match(advisorySentence(advisoryCounts(rows)), /^Dependency advisories, at the latest result of 2 repositories: checked in full for 0, in part for 1, not checked for 1\./);
+assert.equal(advisorySentence(advisoryCounts([])), 'Dependency advisories: no repository has a result yet, so none is checked.');
 assert.equal(rows.find(row => row.assetId === mobile.assetId).open, null, 'a repository with no result has no counts, not noughts');
 assert.equal(rows.find(row => row.assetId === infra.assetId).open, null);
 /* A failed latest scan keeps what the scan before it found: the standing still holds it. */

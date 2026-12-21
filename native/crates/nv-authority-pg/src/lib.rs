@@ -101,6 +101,12 @@ pub enum StoreError {
     TimedOut,
     /// The role may do more than read what the authority reads.
     Role(Vec<RoleProblem>),
+    /// A migration holds the migration runner's lock: the asset store neither
+    /// starts nor claims a scan until it ends.
+    Migrating,
+    /// The newest migration the database records (if any) is not the one
+    /// this build was made for, [`assets::SCHEMA`].
+    Schema(Option<String>),
 }
 
 /// The authority's reads: the four tables, read only, the workspace tables

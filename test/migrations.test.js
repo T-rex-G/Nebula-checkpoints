@@ -18,10 +18,15 @@ assert.deepStrictEqual(migrations.map(m => m.id), ['001_first', '002_second']);
 assert(migrations.every(m => /^[0-9a-f]{64}$/.test(m.checksum)));
 
 class FakeClient {
-  constructor(applied = new Map(), { recorded = true } = {}) { this.applied = applied; this.calls = []; this.recorded = recorded; }
+  /* `writers`: the native plane's tables (absent unless given) and what the count of its writers answers. */
+  constructor(applied = new Map(), { recorded = true, writers = null } = {}) {
+    this.applied = applied; this.calls = []; this.recorded = recorded; this.writers = writers;
+  }
   async query(sql, params = []) {
     this.calls.push({ sql: String(sql), params });
     if (/to_regclass\('nv_schema_migrations'\)/.test(sql)) return { rows: [{ present: this.recorded }] };
+    if (/to_regclass\('nv_code_scans'\)/.test(sql)) return { rows: [{ present: this.writers !== null }] };
+    if (/AS leased/.test(sql)) return { rows: this.writers || [] };
     if (/SELECT migration_id, checksum/.test(sql)) {
       return { rows: [...this.applied].map(([migration_id, checksum]) => ({ migration_id, checksum })) };
     }
@@ -90,6 +95,34 @@ class FakeClient {
     changed: ['001_first'],
     unknown: ['999_unknown']
   });
+
+  /*
+   * Pending migrations are not applied while the native plane is at work: a
+   * scan holding a live lease or a session of the plane refuses the run
+   * before anything is applied, and so do counts that cannot be read. The
+   * operator's override applies them; with nothing pending, nothing is asked.
+   */
+  const gateQuery = call => /AS leased/.test(call.sql);
+  for (const [writers, refusal] of [
+    [[{ leased: 1, sessions: 0 }], /1 leased scans, 0 plane sessions/],
+    [[{ leased: 0, sessions: 2 }], /0 leased scans, 2 plane sessions/],
+    [[], /undefined leased scans/],
+    [[{ leased: '0', sessions: 0 }], /Native writers are active/]
+  ]) {
+    const busy = new FakeClient(new Map(), { writers });
+    await assert.rejects(() => runMigrations(busy, { directory: dir, logger: { info() {} } }), refusal);
+    assert(!busy.calls.some(c => c.sql === 'BEGIN' || /CREATE TABLE first/.test(c.sql)), 'a refused run applies nothing');
+    assert(busy.calls.some(c => /pg_advisory_unlock/.test(c.sql)), 'the lock is released after a refusal');
+  }
+  const idle = new FakeClient(new Map(), { writers: [{ leased: 0, sessions: 0 }] });
+  assert.deepStrictEqual((await runMigrations(idle, { directory: dir, logger: { info() {} } })).applied, ['001_first', '002_second']);
+  const overridden = new FakeClient(new Map(), { writers: [{ leased: 1, sessions: 1 }] });
+  const forced = await runMigrations(overridden, { directory: dir, logger: { info() {} }, allowActiveWriters: true });
+  assert.deepStrictEqual(forced.applied, ['001_first', '002_second']);
+  assert(!overridden.calls.some(gateQuery), 'the override asks nothing');
+  const current = new FakeClient(new Map(migrations.map(m => [m.id, m.checksum])), { writers: [{ leased: 1, sessions: 1 }] });
+  assert.deepStrictEqual((await runMigrations(current, { directory: dir, logger: { info() {} } })).applied, []);
+  assert(!current.calls.some(gateQuery), 'nothing pending asks nothing');
 
   /*
    * Where the migrations are is always said. A list from loadMigrations in

@@ -17,7 +17,9 @@ use nv_authority::asset::{Action, Stage};
 use nv_authority::connection::{
     ConnectionState, ProviderEvent, ScanFacts, ScanVerdict, effect, issuer_id, judge_scan,
 };
-use nv_authority_pg::assets::{AssetStore, Authorised, Observation, Refused, RepositoryFacts};
+use nv_authority_pg::assets::{
+    AssetStore, Authorised, Observation, Refused, RepositoryFacts, SCHEMA,
+};
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
@@ -4443,5 +4445,105 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         "row-level security refuses it"
     );
     writer_connection.close().await?;
+    scratch.drop().await
+}
+
+/// The build's schema is the newest migration in `db/migrations`: a
+/// migration added without moving it fails here, before any plane ships.
+#[test]
+fn the_schema_is_the_newest_migration() -> Outcome {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
+    let newest = std::fs::read_dir(directory)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+        .filter_map(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .max();
+    assert_eq!(newest.as_deref(), Some(SCHEMA));
+    Ok(())
+}
+
+/// The plane works only on the schema it was built for: a newer or an older
+/// newest migration, or a migration running (the runner's lock held), and it
+/// neither starts nor claims, and a claim sweeps nothing. Back at its schema,
+/// it claims again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plane_holds_to_its_schema() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 7).await?;
+    let mut owner = scratch.owner().await?;
+    // Its worker gone and the backoff past: the scan is claimable again.
+    sqlx::query(LAPSED_PAST_BACKOFF)
+        .bind(&ready.scan)
+        .execute(&mut owner)
+        .await?;
+    let claim = || {
+        store.claim_scan(
+            "race-test",
+            "lease-schema-0123456789abcdef0123456789",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+    };
+    let held = "SELECT state || ':' || attempts || ':' || lease_expires_at::text FROM nv_code_scans WHERE scan_id = $1::uuid";
+    let before: String = sqlx::query_scalar(held)
+        .bind(&ready.scan)
+        .fetch_one(&mut owner)
+        .await?;
+    assert_eq!(store.verify_schema().await, Ok(()));
+
+    sqlx::query(
+        "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
+    )
+    .execute(&mut owner)
+    .await?;
+    let newer = Err(StoreError::Schema(Some("999_newer".to_owned())));
+    assert_eq!(store.verify_schema().await, newer);
+    assert_eq!(claim().await.map(|_| ()), newer);
+
+    sqlx::query("DELETE FROM nv_schema_migrations WHERE migration_id IN ('999_newer', $1)")
+        .bind(SCHEMA)
+        .execute(&mut owner)
+        .await?;
+    let older: Option<String> =
+        sqlx::query_scalar("SELECT max(migration_id) FROM nv_schema_migrations")
+            .fetch_one(&mut owner)
+            .await?;
+    assert!(
+        older.as_deref().is_some_and(|older| older < SCHEMA),
+        "{older:?}"
+    );
+    let older = Err(StoreError::Schema(older));
+    assert_eq!(store.verify_schema().await, older);
+    assert_eq!(claim().await.map(|_| ()), older);
+    sqlx::query("INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, 'fixture')")
+        .bind(SCHEMA)
+        .execute(&mut owner)
+        .await?;
+
+    // The migration runner's lock, held as it holds it while it applies.
+    sqlx::query("SELECT pg_advisory_lock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(store.verify_schema().await, Err(StoreError::Migrating));
+    assert_eq!(claim().await.map(|_| ()), Err(StoreError::Migrating));
+    let after: String = sqlx::query_scalar(held)
+        .bind(&ready.scan)
+        .fetch_one(&mut owner)
+        .await?;
+    assert_eq!(after, before, "a refused claim swept and claimed nothing");
+    sqlx::query("SELECT pg_advisory_unlock(562935221)")
+        .execute(&mut owner)
+        .await?;
+
+    assert_eq!(store.verify_schema().await, Ok(()));
+    let claimed = claim().await.map_err(fail)?.ok_or("a claim")?;
+    assert_eq!(claimed.scan_id, ready.scan);
+    owner.close().await?;
     scratch.drop().await
 }

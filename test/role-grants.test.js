@@ -7,7 +7,7 @@
  */
 const assert = require('node:assert/strict');
 const {
-  RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_RESTRICTED_TABLES,
+  RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES,
   runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimePrivilegesOf
 } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { roleSettingStatements } = require('../apps/api/src/platform/persistence/role-settings.ts');
@@ -15,7 +15,44 @@ const tool = require('../scripts/db-role-grants.js');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const root = path.join(__dirname, '..');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+/* The tables the native asset store writes (ADR-112): ASSET_WRITER's in assets.rs, less the ones it only reads. */
+const writer = read('native/crates/nv-authority-pg/src/assets.rs').split('pub const ASSET_WRITER')[1].split('\n};')[0];
+const NATIVE = [...writer.matchAll(/table: "(nv_\w+)",\s*(?:\/\/[^\n]*\s*)*writes: (READ,)?/g)].filter(([, , reads]) => !reads).map(([, table]) => table);
+/* Every relation the migrations leave, named nv_: each table and view created and not dropped since, and the record of migrations, which the runner makes. */
+const live = new Set(['nv_schema_migrations']);
+for (const file of fs.readdirSync(path.join(root, 'db', 'migrations')).filter(name => name.endsWith('.sql')).sort()) {
+  const sql = read(`db/migrations/${file}`).replace(/--.*$/gm, '');
+  for (const [, verb, name] of sql.matchAll(/\b(CREATE (?:TABLE|VIEW)(?: IF NOT EXISTS)?|DROP (?:TABLE|VIEW)(?: IF EXISTS)?) (nv_\w+)/gi)) {
+    if (/^CREATE/i.test(verb)) live.add(name); else live.delete(name);
+  }
+  assert(!/\bRENAME TO\b/i.test(sql), `${file} renames a relation: follow it here`);
+}
+const server = [];
+(function walk(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) walk(file);
+    else if (/\.ts$/.test(entry.name) && entry.name !== 'role-grants.ts') server.push(fs.readFileSync(file, 'utf8'));
+  }
+})(path.join(root, 'apps', 'api', 'src'));
+const serverSql = server.join('\n');
+const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
+
 (async () => {
+  /*
+   * The list is the schema's, exactly: every relation the migrations leave
+   * is the service's or the native store's and never both, the service's
+   * are each read or written by apps/api/src, and nothing stale is named.
+   */
+  assert.equal(NATIVE.length, 18, 'the asset store writes 18 tables');
+  for (const table of live) assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table), 1, `${table} is the service's or the native store's, and not both`);
+  for (const table of [...Object.keys(RUNTIME_TABLES), ...NATIVE]) assert(live.has(table), `${table} is no relation of the schema`);
+  for (const table of Object.keys(RUNTIME_TABLES).filter(name => name !== 'nv_identity_actor_keys')) assert(new RegExp(`\\b${table}\\b`).test(serverSql), `the server never names ${table}`);
+  assert.match(serverSql, /nv_identity_same_actor\(/, 'the server calls the function that reads the view');
+  assert.match(read('db/migrations/034_identity_directory.sql'), /CREATE FUNCTION nv_identity_same_actor[^$]*\$\$\n[^$]*FROM nv_identity_actor_keys/, 'which reads it as its caller');
+
   /* The statements: in order, quoted, the role's privileges taken away whole before they are given, and nothing else. */
   const statements = runtimeGrantStatements({ runtime: 'nv_runtime', owner: 'nv_owner', database: 'nvdb' });
   assert.deepEqual(statements, [
@@ -26,46 +63,32 @@ const path = require('node:path');
     'REVOKE ALL ON SCHEMA "public" FROM "nv_runtime"',
     'GRANT USAGE ON SCHEMA "public" TO "nv_runtime"',
     'REVOKE ALL ON ALL TABLES IN SCHEMA "public" FROM "nv_runtime"',
-    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "public" TO "nv_runtime"',
-    'REVOKE INSERT, UPDATE, DELETE ON "public"."nv_schema_migrations" FROM "nv_runtime"',
-    'REVOKE UPDATE, DELETE ON "public"."nv_evidence_chain" FROM "nv_runtime"',
-    'REVOKE UPDATE, DELETE ON "public"."nv_identity_events" FROM "nv_runtime"',
-    'REVOKE DELETE ON "public"."nv_identity_principals" FROM "nv_runtime"',
-    'REVOKE DELETE ON "public"."nv_external_identities" FROM "nv_runtime"',
-    'REVOKE DELETE ON "public"."nv_identity_scopes" FROM "nv_runtime"',
-    'REVOKE DELETE ON "public"."nv_identity_scope_claims" FROM "nv_runtime"',
-    'REVOKE UPDATE, DELETE ON "public"."nv_account_workspaces" FROM "nv_runtime"',
-    'REVOKE UPDATE, DELETE ON "public"."nv_account_workspace_members" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_issuers" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_connections" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_proofs" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_repositories" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_grants" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_connect_states" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_webhook_deliveries" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_audit" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scans" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_findings" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_files" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_finding_decisions" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_inventories" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_components" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_asset_dependency_consents" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_dependency_lookup_cache" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_lookups" FROM "nv_runtime"',
-    'REVOKE SELECT, INSERT, UPDATE, DELETE ON "public"."nv_code_scan_finding_advisories" FROM "nv_runtime"',
+    'GRANT SELECT ON "public"."nv_schema_migrations" TO "nv_runtime"',
+    'GRANT SELECT, INSERT ON "public"."nv_evidence_chain" TO "nv_runtime"',
+    'GRANT SELECT, INSERT ON "public"."nv_identity_events" TO "nv_runtime"',
+    'GRANT SELECT, INSERT, UPDATE ON "public"."nv_identity_principals" TO "nv_runtime"',
+    'GRANT SELECT, INSERT, UPDATE ON "public"."nv_external_identities" TO "nv_runtime"',
+    'GRANT SELECT, INSERT, UPDATE ON "public"."nv_identity_scopes" TO "nv_runtime"',
+    'GRANT SELECT, INSERT, UPDATE ON "public"."nv_identity_scope_claims" TO "nv_runtime"',
+    'GRANT SELECT, INSERT ON "public"."nv_account_workspaces" TO "nv_runtime"',
+    'GRANT SELECT, INSERT ON "public"."nv_account_workspace_members" TO "nv_runtime"',
+    'GRANT SELECT ON "public"."nv_identity_actor_keys" TO "nv_runtime"',
+    ...serviceTables.map(table => `GRANT SELECT, INSERT, UPDATE, DELETE ON "public"."${table}" TO "nv_runtime"`),
     'REVOKE ALL ON FUNCTION "public".nv_identity_scope_purge(text) FROM PUBLIC, "nv_runtime"',
     'REVOKE ALL ON ALL SEQUENCES IN SCHEMA "public" FROM "nv_runtime"',
     'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "public" TO "nv_runtime"',
-    'ALTER DEFAULT PRIVILEGES FOR ROLE "nv_owner" IN SCHEMA "public" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "nv_runtime"',
-    'ALTER DEFAULT PRIVILEGES FOR ROLE "nv_owner" IN SCHEMA "public" GRANT USAGE, SELECT ON SEQUENCES TO "nv_runtime"',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE "nv_owner" IN SCHEMA "public" REVOKE ALL ON TABLES FROM "nv_runtime"',
+    'ALTER DEFAULT PRIVILEGES FOR ROLE "nv_owner" IN SCHEMA "public" REVOKE ALL ON SEQUENCES FROM "nv_runtime"',
     ...roleSettingStatements('nv_runtime')
   ]);
   assert(Object.isFrozen(statements));
   const text = statements.join('\n');
   assert(!/\b(TRUNCATE|REFERENCES|TRIGGER|EXECUTE|FUNCTION|CREATE|WITH GRANT OPTION|SUPERUSER|PASSWORD)\b/.test(text.replace(/^REVOKE .*$/gm, '')),
     'nothing is granted but rows, sequences, a connection and the use of the schema; no password is written');
-  assert.match(text, /^REVOKE ALL ON ALL TABLES .*\nGRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES/m, 'what the role held is taken away before anything is given');
+  assert.match(text, /^REVOKE ALL ON ALL TABLES .*\nGRANT SELECT ON "public"\."nv_schema_migrations"/m, 'what the role held is taken away before anything is given');
+  assert(!/ON ALL TABLES IN SCHEMA [^\n]* TO /.test(text), 'nothing is given on every table: each table is named');
+  assert(!/ALTER DEFAULT PRIVILEGES [^\n]* GRANT /.test(text), 'nothing is given on a table made later');
+  for (const table of NATIVE) assert(!text.includes(`"${table}"`), `no statement names ${table}, the native store's`);
   for (const bad of [{ runtime: 'a"; DROP ROLE x; --' }, { runtime: '' }, { runtime: 7 }, { owner: 'o;x' }, { database: 'db name' }, { schema: 'public"' }, { runtime: 'same', owner: 'same' }]) {
     assert.throws(() => runtimeGrantStatements({ runtime: 'nv_runtime', owner: 'nv_owner', database: 'nvdb', ...bad }), TypeError, JSON.stringify(bad));
   }
@@ -85,24 +108,20 @@ const path = require('node:path');
   assert.equal(asKept.replace(ownersRule, ''), asWritten, 'and the rest is the function as 034 wrote it');
   assert.match(asKept, /^[^\n]*\nLANGUAGE plpgsql AS \$\$\nDECLARE [^\n]*\nBEGIN\n {2}IF NOT nv_role_owns_directory\(\) THEN\n/, 'at its head, before anything is read or removed');
 
-  /* What a table gives: rows, except the ones named; never the three that reach past rows. */
+  /* What a table gives: rows on the tables named, less on some, nothing on any other; never the three that reach past rows. */
   assert.deepEqual(RUNTIME_TABLE_PRIVILEGES, ['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
   assert.deepEqual(RUNTIME_REFUSED_PRIVILEGES, ['TRUNCATE', 'REFERENCES', 'TRIGGER']);
   assert.deepEqual(runtimePrivilegesOf('nv_sessions'), RUNTIME_TABLE_PRIVILEGES);
   assert.deepEqual(runtimePrivilegesOf('nv_schema_migrations'), ['SELECT']);
-  /* The connected assets (038, ADR-112) are the native asset store's alone: the runtime role holds nothing on them. */
-  const nativeOnly = ['nv_asset_issuers', 'nv_asset_connections', 'nv_asset_proofs', 'nv_asset_repositories', 'nv_asset_grants', 'nv_asset_connect_states', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scans', 'nv_code_scan_findings', 'nv_code_scan_files', 'nv_code_finding_decisions', 'nv_code_scan_inventories', 'nv_code_scan_components', 'nv_asset_dependency_consents', 'nv_dependency_lookup_cache', 'nv_code_scan_lookups', 'nv_code_scan_finding_advisories'];
-  assert.deepEqual(Object.keys(RUNTIME_RESTRICTED_TABLES), ['nv_schema_migrations', 'nv_evidence_chain', 'nv_identity_events', 'nv_identity_principals', 'nv_external_identities', 'nv_identity_scopes', 'nv_identity_scope_claims', 'nv_account_workspaces', 'nv_account_workspace_members', ...nativeOnly]);
-  for (const [table, kept] of Object.entries(RUNTIME_RESTRICTED_TABLES)) {
-    assert(kept.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)), table);
-    assert(nativeOnly.includes(table) ? kept.length === 0 : kept.includes('SELECT'), table);
-  }
+  for (const table of [...NATIVE, 'nv_unknown', 'constructor', '__proto__']) assert.deepEqual(runtimePrivilegesOf(table), [], `${table} gives nothing`);
+  for (const [table, held] of Object.entries(RUNTIME_TABLES)) assert(held.includes('SELECT') && held.every(privilege => RUNTIME_TABLE_PRIVILEGES.includes(privilege)), table);
+  assert(serviceTables.every(table => runtimePrivilegesOf(table) === RUNTIME_TABLE_PRIVILEGES));
 
   /* What is read back, and the account given of it. */
   const row = {
     role: 'nv_runtime', attributes: [], member_of: [], database_create: false, database_temporary: false, schema_create: false, relations_owned: 0, functions_owned: 0,
-    owns_directory: false, may_remove: false, unpinned: 0,
-    tables: { nv_sessions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], ...Object.fromEntries(Object.entries(RUNTIME_RESTRICTED_TABLES).map(([table, kept]) => [table, [...kept]])) }
+    owns_directory: false, may_remove: false, unpinned: 0, defaults: 0,
+    tables: { ...Object.fromEntries(Object.entries(RUNTIME_TABLES).map(([table, held]) => [table, [...held]])), nv_code_scans: [], nv_future: [] }
   };
   const asked = [];
   const reading = answer => ({ query: async (sql, values) => { asked.push({ sql, values }); return { rows: answer ? [answer] : [] }; } });
@@ -115,18 +134,20 @@ const path = require('node:path');
   await assert.rejects(readRuntimeStanding(reading(null)), /could not be read/);
   const differing = await readRuntimeStanding(reading({
     ...row, attributes: ['CREATEROLE', 'BYPASSRLS'], member_of: ['neon_superuser'], database_create: true, database_temporary: true, schema_create: true,
-    relations_owned: 60, functions_owned: 12, owns_directory: true, may_remove: true, unpinned: 2,
-    tables: { ...row.tables, nv_sessions: ['SELECT', 'INSERT', 'DELETE', 'TRUNCATE'], nv_schema_migrations: ['SELECT', 'INSERT'], nv_evidence_chain: ['SELECT'] }
+    relations_owned: 60, functions_owned: 12, owns_directory: true, may_remove: true, unpinned: 2, defaults: 6,
+    tables: { ...row.tables, nv_sessions: ['SELECT', 'INSERT', 'DELETE', 'TRUNCATE'], nv_schema_migrations: ['SELECT', 'INSERT'], nv_evidence_chain: ['SELECT'],
+      nv_code_scans: ['SELECT', 'INSERT'], nv_future: ['SELECT'] }
   }));
   assert.deepEqual(runtimeDifferences(differing), {
     excess: ['the role is CREATEROLE', 'the role is BYPASSRLS', 'the role is a member of neon_superuser', 'it may create a schema in the database', 'it may create temporary tables',
       'it may define a table or a function in the schema', 'it owns 60 relations of the schema', 'it owns 12 functions of the schema',
       'the schema takes it for the owner, so it may make an operator\'s decisions', 'it may run the removal of a retired scope\'s rows',
-      '2 functions of the schema read the session\'s search path', 'INSERT on nv_schema_migrations', 'TRUNCATE on nv_sessions'],
+      '2 functions of the schema read the session\'s search path', 'the owners\' defaults give it 6 privileges on what is made later',
+      'SELECT on nv_code_scans', 'INSERT on nv_code_scans', 'SELECT on nv_future', 'INSERT on nv_schema_migrations', 'TRUNCATE on nv_sessions'],
     missing: ['INSERT on nv_evidence_chain', 'UPDATE on nv_sessions']
   });
   const withoutDirectory = await readRuntimeStanding(reading({ ...row, tables: { nv_sessions: row.tables.nv_sessions } }));
-  assert.deepEqual(runtimeDifferences(withoutDirectory).missing, Object.keys(RUNTIME_RESTRICTED_TABLES).map(table => `the table ${table}`), 'a database the directory was never migrated into is not the service\'s to run on');
+  assert.deepEqual(runtimeDifferences(withoutDirectory).missing, Object.keys(RUNTIME_TABLES).filter(table => table !== 'nv_sessions').map(table => `the table ${table}`), 'a database the directory was never migrated into is not the service\'s to run on');
 
   /* The tool: statements with no connection; a check that reads, tries the one thing it can only try, and rolls it back. */
   const written = await tool.main(['statements', 'nv_runtime', 'nv_owner', 'nvdb'], {}, { connect: () => { throw new Error('statements connect to nothing'); } });

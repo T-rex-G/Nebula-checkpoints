@@ -8,7 +8,7 @@
  * reader sees; a client branches on the code alone.
  */
 
-export const CODES_CONTRACT_VERSION = 14;
+export const CODES_CONTRACT_VERSION = 15;
 
 export const CODES = Object.freeze([
   'ACCESS_INVENTORY_PARTIAL',
@@ -126,6 +126,7 @@ export const CODES = Object.freeze([
   'CSRF_INVALID',
   'CSRF_REQUIRED',
   'DATABASE_NOT_READY',
+  'DATABASE_ROLE_EXCESS',
   'DATABASE_SCHEMA_MISMATCH',
   'DB_CONNECTION_FAILED',
   'DEFAULT_BRANCH_DELETED',

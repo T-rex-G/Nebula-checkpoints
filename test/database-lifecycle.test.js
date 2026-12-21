@@ -66,6 +66,8 @@ function harness(options = {}) {
     migrations,
     onReady: () => { readyCalls += 1; },
     ...(options.sessionDifferences ? { sessionDifferences: client => { calls.push(['settings', client.id]); return options.sessionDifferences(); } } : {}),
+    ...(options.privilegeDifferences ? { privilegeDifferences: client => { calls.push(['privileges', client.id]); return options.privilegeDifferences(); } } : {}),
+    ...(options.enforceRoleStanding === undefined ? {} : { enforceRoleStanding: options.enforceRoleStanding }),
     ...(options.transport ? { transport: client => { calls.push(['transport', client.id]); return options.transport(); } } : {})
   });
   const settle = async (label, answer, fail) => {
@@ -263,6 +265,79 @@ async function main() {
       assert.strictEqual(h.lifecycle.ready(), third, 'a ready store is not asked again');
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1], ['release', 2], ['release', 3]], 'each look gives its client back');
       assert(!h.calls.some(call => call[0] === 'run'), 'looking again never migrates');
+    }
+
+    /*
+     * In verify mode, once the migrations match, a role that may do more than
+     * the runtime role is not ready: a role-excess, said, given no upkeep and
+     * looked at again on the mismatch's cadence, so the owner running the
+     * statements again recovers it without a restart. What the role lacks is
+     * said and refuses nothing. A role that cannot be read is no ready store.
+     * A mismatch, and apply mode, read nothing of the role.
+     */
+    {
+      reset();
+      const matching = { ok: true, expectedLatest: '023_exposure_verifications', missing: [], changed: [], unknown: [] };
+      let answer = { excess: ['SELECT on nv_code_scans', 'the role is SUPERUSER'], missing: [] };
+      const h = harness({ mode: 'verify', privilegeDifferences: async () => answer });
+      const connects = () => h.calls.filter(call => call[0] === 'connect').length;
+      const said = () => world.logs.filter(entry => entry[0] === 'log').map(json).filter(entry => entry.event === 'database-role-privileges').map(entry => ({ ...entry, t: undefined }));
+      const first = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('verify', matching);
+      assert.strictEqual(await first, false);
+      assert.deepStrictEqual(h.lifecycle.readiness(), { state: 'role-excess', ok: false, retryable: false, message: 'Database role holds privileges beyond the runtime role\'s.' });
+      assert.deepStrictEqual(said(), [{ t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: answer.excess, missing: [] }]);
+      assert.deepStrictEqual(h.calls.filter(call => call[0] === 'privileges'), [['privileges', 1]], 'read on the client that verified');
+      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [0, 0], 'no upkeep for a role that may do too much');
+      world.now += 14999;
+      assert.strictEqual(await h.lifecycle.ready(), false);
+      assert.strictEqual(connects(), 1, 'the answer stands inside the backoff');
+
+      /* The statements run again: the next look finds the runtime role, short of a grant, and that is said but refuses nothing. */
+      world.now += 1;
+      answer = { excess: [], missing: ['UPDATE on nv_sessions'] };
+      const second = h.lifecycle.ready();
+      assert.strictEqual(state(h.lifecycle), 'role-excess', 'a store that has answered is not said to be waking');
+      await h.settle('connect');
+      await h.settle('verify', matching);
+      assert.strictEqual(await second, true);
+      assert.strictEqual(state(h.lifecycle), 'connected');
+      assert.deepStrictEqual(said().at(-1), { t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: [], missing: ['UPDATE on nv_sessions'] });
+      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 1]);
+
+      /* A development or test server, which may run as the owner, says the excess and is ready: only production refuses it. */
+      reset();
+      const lenient = harness({ mode: 'verify', enforceRoleStanding: false, privilegeDifferences: async () => ({ excess: ['the role is SUPERUSER'], missing: [] }) });
+      const allowed = lenient.lifecycle.ready();
+      await lenient.settle('connect');
+      await lenient.settle('verify', matching);
+      assert.strictEqual(await allowed, true);
+      assert.strictEqual(state(lenient.lifecycle), 'connected');
+      assert.deepStrictEqual(said().at(-1), { t: undefined, event: 'database-role-privileges', ok: false, enforced: false, excess: ['the role is SUPERUSER'], missing: [] });
+
+      reset();
+      const unread = harness({ mode: 'verify', privilegeDifferences: async () => { throw Object.assign(new Error('permission denied for function nv_role_owns_directory'), { code: '42501' }); } });
+      const refused = unread.lifecycle.ready();
+      await unread.settle('connect');
+      await unread.settle('verify', matching);
+      assert.strictEqual(await refused, false);
+      assert.strictEqual(state(unread.lifecycle), 'unavailable');
+      assert.strictEqual(unread.readyCalls(), 0);
+
+      reset();
+      const behind = harness({ mode: 'verify', privilegeDifferences: async () => { throw new Error('a mismatch reads nothing of the role'); } });
+      const mismatched = behind.lifecycle.ready();
+      await behind.settle('connect');
+      await behind.settle('verify', { ...matching, ok: false, missing: ['023_exposure_verifications'] });
+      assert.strictEqual(await mismatched, false);
+      assert.strictEqual(state(behind.lifecycle), 'migration-mismatch');
+      const owner = harness({ privilegeDifferences: async () => { throw new Error('apply mode reads nothing of the role'); } });
+      const applied = owner.lifecycle.ready();
+      await owner.settle('connect');
+      await owner.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await applied, true);
+      assert(![...behind.calls, ...owner.calls].some(call => call[0] === 'privileges'));
     }
 
     /* A store lost while it was a mismatch is unavailable, and says waking when it is dialled again. */

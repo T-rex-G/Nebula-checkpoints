@@ -637,6 +637,8 @@ async function migrateCommand(args, env, dependencies = {}) {
   try {
     const migration = await (dependencies.runMigrationsImpl || runMigrations)(client, {
       directory: path.join(__dirname, '..', 'db', 'migrations'),
+      /* Pending migrations are refused while the native plane is at work, unless the operator says so (migrations.ts). */
+      allowActiveWriters: env.NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS === '1',
       logger: { info() {} }
     });
     const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, {

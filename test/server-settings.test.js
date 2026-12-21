@@ -38,6 +38,13 @@ const refuses = (fn, message) => assert.throws(fn, error => error instanceof Err
   const production = { NODE_ENV: 'production', SESSION_SECRET: SECRET };
   refuses(() => loadServerSecrets({ ...production, NV_DEPLOYMENT_PROFILE: 'hosted-alpha' }), 'hosted-alpha production requires NV_DATABASE_MIGRATION_MODE=verify');
   assert.equal(loadServerSecrets({ ...production, NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_DATABASE_MIGRATION_MODE: 'verify' }).hostingProfile, 'hosted-alpha');
+  /* Migrating while the native plane is at work is the operator's explicit call, and never a hosted production's. */
+  assert.equal(local.databaseMigrationAllowActiveWriters, false);
+  assert.equal(loadServerSecrets({ NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: '1' }).databaseMigrationAllowActiveWriters, true);
+  assert.equal(loadServerSecrets({ ...production, NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: '1' }).databaseMigrationAllowActiveWriters, true);
+  refuses(() => loadServerSecrets({ NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: 'yes' }), 'NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS must be 1 when set');
+  refuses(() => loadServerSecrets({ ...production, NV_DEPLOYMENT_PROFILE: 'hosted-alpha', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS: '1' }),
+    'hosted-alpha production refuses NV_DATABASE_MIGRATION_ALLOW_ACTIVE_WRITERS');
   refuses(() => loadServerSecrets({ NODE_ENV: 'production' }), 'SESSION_SECRET must be configured in production');
   refuses(() => loadServerSecrets({ NODE_ENV: 'production', SESSION_SECRET: DEVELOPMENT_SECRET }), 'SESSION_SECRET must be configured in production');
   refuses(() => loadServerSecrets({ NODE_ENV: 'production', SESSION_SECRET: 'short' }), 'SESSION_SECRET must contain at least 32 bytes in production');

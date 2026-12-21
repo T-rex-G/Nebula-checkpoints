@@ -18,6 +18,11 @@
  *     the lifecycle checks again every fifteen seconds, so applying the
  *     right migration, or deploying the release that matches, recovers
  *     without a restart.
+ *   - DATABASE_ROLE_EXCESS when the role the server connects as holds more
+ *     than the runtime role, as role-grants.ts reads it: its attributes,
+ *     memberships and ownership, the owners' defaults, and table or column
+ *     privileges on the schema's nv_ relations. Not retryable by the caller
+ *     either; running the grant statements again recovers it the same way.
  *   - DATABASE_NOT_READY when it is waking, unreachable or still being
  *     checked. Retryable.
  * Nothing behind the refusal runs, so nothing is read or written against a
@@ -55,12 +60,14 @@ export function apiDatabaseReadiness(options: DatabaseReadinessOptions): Request
     if ((req.method === 'GET' || req.method === 'HEAD') && OPEN_READS.has(req.path)) return next();
     within(options.ready(), waitMs).then(ok => {
       if (ok) { next(); return; }
-      const mismatch = options.state() === 'migration-mismatch';
+      const state = options.state();
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Retry-After', mismatch ? '60' : '15');
-      res.status(503).json(mismatch
+      res.setHeader('Retry-After', state === 'migration-mismatch' || state === 'role-excess' ? '60' : '15');
+      res.status(503).json(state === 'migration-mismatch'
         ? { error: 'This release does not match its database schema; nothing was read or changed.', code: 'DATABASE_SCHEMA_MISMATCH' }
-        : { error: 'The database is not ready yet; nothing was read or changed. Retry shortly.', code: 'DATABASE_NOT_READY' });
+        : state === 'role-excess'
+          ? { error: 'The database role may do more than this release may; nothing was read or changed.', code: 'DATABASE_ROLE_EXCESS' }
+          : { error: 'The database is not ready yet; nothing was read or changed. Retry shortly.', code: 'DATABASE_NOT_READY' });
     }, next);
   };
 }

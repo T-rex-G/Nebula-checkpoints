@@ -16,6 +16,17 @@
  * change of a directory row is a sign-in's and which is a decision. They
  * hold whatever was granted.
  *
+ * The runtime role holds what RUNTIME_TABLES names and nothing else. A table
+ * the list does not name gives it nothing: the native asset store's tables,
+ * and any table a later migration adds until the list names it and the
+ * statements are run again. A table the service needs and was not given
+ * fails where it is used. What the check reads (readRuntimeStanding) is the
+ * role's attributes, memberships and ownership, the owners' defaults, and
+ * what it may do on the schema's nv_ relations, on a whole table or on a
+ * column of it; anything there beyond the list keeps a production server in
+ * verify mode from being ready (database-lifecycle.ts). Sequences, and relations of
+ * other schemas or not named nv_, are not read.
+ *
  * Granting is the operator's act, with the owner's credential
  * (scripts/db-role-grants.js writes the statements out and checks a
  * credential); the server changes no privilege.
@@ -27,19 +38,41 @@ import { isFields } from '../values/fields.ts';
 /* A role, database or schema name as PostgreSQL would accept it quoted, and nothing that could end the quoting. */
 const NAME = /^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/;
 
-/* What the runtime role holds on a table of the schema unless the table is named below. */
+/* What the runtime role holds on a table the service reads and changes freely. */
 export const RUNTIME_TABLE_PRIVILEGES: readonly string[] = Object.freeze(['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
 
 /* What no table gives it. */
 export const RUNTIME_REFUSED_PRIVILEGES: readonly string[] = Object.freeze(['TRUNCATE', 'REFERENCES', 'TRIGGER']);
 
+/* The tables of apps/api/src the service reads and changes freely. */
+const SERVICE_TABLES = [
+  'nv_account_sessions',
+  'nv_alpha_audit_purge_authorizations', 'nv_alpha_cleanup_manifest', 'nv_alpha_cleanup_tasks', 'nv_alpha_cohort_retention', 'nv_alpha_deletion_blocks',
+  'nv_alpha_deletion_requests', 'nv_alpha_feedback', 'nv_alpha_invites', 'nv_alpha_provider_bindings', 'nv_alpha_provider_session_ownership',
+  'nv_alpha_provider_webhook_ownership', 'nv_alpha_purge_reports', 'nv_alpha_redemption_locks', 'nv_alpha_retained_integrity', 'nv_alpha_sessions', 'nv_alpha_testers',
+  'nv_code_audit_alerts', 'nv_code_audit_components', 'nv_code_audit_findings', 'nv_code_audit_resolutions', 'nv_code_audit_triage', 'nv_code_audit_triage_events', 'nv_code_audits',
+  'nv_exposure_findings', 'nv_exposure_history_sightings', 'nv_exposure_observations', 'nv_exposure_readability_probes', 'nv_exposure_scans', 'nv_exposure_verifications',
+  'nv_github_app_audit', 'nv_github_app_installations',
+  'nv_governance_activation_evidence', 'nv_governance_activations', 'nv_governance_approvals', 'nv_governance_audit', 'nv_governance_event_outbox',
+  'nv_governance_exception_events', 'nv_governance_exception_requests', 'nv_governance_exports', 'nv_governance_idempotency', 'nv_governance_notification_preferences',
+  'nv_governance_policies', 'nv_governance_policy_decisions', 'nv_governance_policy_drafts', 'nv_governance_policy_heads', 'nv_governance_policy_versions',
+  'nv_governance_review_assignments', 'nv_governance_version_withdrawals', 'nv_governance_webhook_attempts', 'nv_governance_webhook_deliveries', 'nv_governance_webhooks',
+  'nv_intelligence_events', 'nv_rate_limit_buckets', 'nv_recovery_snapshots', 'nv_security_state', 'nv_sessions', 'nv_single_use_guards', 'nv_webhooks'
+];
+
 /*
- * The tables it holds less on, and what it keeps. A directory table keeps
- * UPDATE because a sign-in locks the rows it reads, which PostgreSQL allows
- * only to a role that may update them; what an update may then change is the
- * schema's rule, not a privilege.
+ * Every relation the runtime role holds anything on, and what it holds there.
+ * test/role-grants.test.js holds the list to the migrations and to the
+ * server's own SQL. A directory table keeps UPDATE because a sign-in locks
+ * the rows it reads, which PostgreSQL allows only to a role that may update
+ * them; what an update may then change is the schema's rule, not a privilege.
+ *
+ * The connected assets (038), the code security scans (039, ADR-113), the
+ * decisions about a finding (042) and dependency intelligence (044, ADR-114)
+ * are not here: they have one writer, the native asset store under a role of
+ * its own (ADR-112), and the runtime role holds nothing on them.
  */
-export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+export const RUNTIME_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   nv_schema_migrations: Object.freeze(['SELECT']),
   nv_evidence_chain: Object.freeze(['SELECT', 'INSERT']),
   nv_identity_events: Object.freeze(['SELECT', 'INSERT']),
@@ -50,28 +83,9 @@ export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[
   /* A workspace and its membership are made by a sign-in and changed or ended by nobody but the owner's role (036). */
   nv_account_workspaces: Object.freeze(['SELECT', 'INSERT']),
   nv_account_workspace_members: Object.freeze(['SELECT', 'INSERT']),
-  /* The connected assets (038) have one writer, the native asset store under a role of its own (ADR-112): the runtime role holds nothing on them. */
-  nv_asset_issuers: Object.freeze([]),
-  nv_asset_connections: Object.freeze([]),
-  nv_asset_proofs: Object.freeze([]),
-  nv_asset_repositories: Object.freeze([]),
-  nv_asset_grants: Object.freeze([]),
-  nv_asset_connect_states: Object.freeze([]),
-  nv_asset_webhook_deliveries: Object.freeze([]),
-  nv_asset_audit: Object.freeze([]),
-  /* The code security scans (039, ADR-113): the asset store's too. */
-  nv_code_scans: Object.freeze([]),
-  nv_code_scan_findings: Object.freeze([]),
-  nv_code_scan_files: Object.freeze([]),
-  /* What an owner decided about a finding (042): the asset store's too. */
-  nv_code_finding_decisions: Object.freeze([]),
-  /* Dependency intelligence (044, ADR-114): the asset store's too. */
-  nv_code_scan_inventories: Object.freeze([]),
-  nv_code_scan_components: Object.freeze([]),
-  nv_asset_dependency_consents: Object.freeze([]),
-  nv_dependency_lookup_cache: Object.freeze([]),
-  nv_code_scan_lookups: Object.freeze([]),
-  nv_code_scan_finding_advisories: Object.freeze([])
+  /* A view (034): nv_identity_same_actor reads it as its caller, when a rule keeps a person from deciding their own request. */
+  nv_identity_actor_keys: Object.freeze(['SELECT']),
+  ...Object.fromEntries(SERVICE_TABLES.map(table => [table, RUNTIME_TABLE_PRIVILEGES]))
 });
 
 export interface RuntimeRoleNames {
@@ -90,8 +104,11 @@ function named(value: unknown, what: string): string {
 
 /*
  * The statements that make a role the runtime role, in order. They are run by
- * the owner. Run again, they leave the same privileges: the role's are taken
- * away whole before they are given.
+ * the owner, in one transaction (psql --single-transaction), so no session
+ * of the service meets a table between its revoke and its grant. Run again,
+ * they leave the same privileges: the role's are taken away whole before
+ * they are given. They are run again after every migration that adds a table
+ * the service needs.
  */
 export function runtimeGrantStatements(names: RuntimeRoleNames): readonly string[] {
   const runtime = named(names.runtime, 'A role');
@@ -99,7 +116,6 @@ export function runtimeGrantStatements(names: RuntimeRoleNames): readonly string
   const database = named(names.database, 'A database');
   const schema = named(names.schema === undefined ? 'public' : names.schema, 'A schema');
   if (runtime === owner) throw new TypeError('The runtime role is not the owner');
-  const rows = RUNTIME_TABLE_PRIVILEGES.join(', ');
   /*
    * The role's attributes are not set here. A role made by CREATE ROLE with a
    * login and a password has none of the five that matter, and a role that
@@ -115,16 +131,14 @@ export function runtimeGrantStatements(names: RuntimeRoleNames): readonly string
     `REVOKE ALL ON SCHEMA ${schema} FROM ${runtime}`,
     `GRANT USAGE ON SCHEMA ${schema} TO ${runtime}`,
     `REVOKE ALL ON ALL TABLES IN SCHEMA ${schema} FROM ${runtime}`,
-    `GRANT ${rows} ON ALL TABLES IN SCHEMA ${schema} TO ${runtime}`,
-    ...Object.entries(RUNTIME_RESTRICTED_TABLES).map(([table, kept]) =>
-      `REVOKE ${RUNTIME_TABLE_PRIVILEGES.filter(privilege => !kept.includes(privilege)).join(', ')} ON ${schema}."${table}" FROM ${runtime}`),
+    ...Object.entries(RUNTIME_TABLES).map(([table, held]) => `GRANT ${held.join(', ')} ON ${schema}."${table}" TO ${runtime}`),
     /* The removal of a retired scope's rows is the owner's to call. The function refuses anybody else whoever may call it; a restore gives the call back to everybody, and this takes it away again. */
     `REVOKE ALL ON FUNCTION ${schema}.nv_identity_scope_purge(text) FROM PUBLIC, ${runtime}`,
     `REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${schema} FROM ${runtime}`,
     `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schema} TO ${runtime}`,
-    /* A table a later migration adds is the service's to read and change, as these are. One it must hold less on is restricted by that migration. */
-    `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} GRANT ${rows} ON TABLES TO ${runtime}`,
-    `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} GRANT USAGE, SELECT ON SEQUENCES TO ${runtime}`,
+    /* A table or a sequence the owner makes later gives the runtime role nothing. This also takes back the default the statements of earlier releases gave. */
+    `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} REVOKE ALL ON TABLES FROM ${runtime}`,
+    `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} REVOKE ALL ON SEQUENCES FROM ${runtime}`,
     ...roleSettingStatements(String(names.runtime))
   ]);
 }
@@ -142,6 +156,9 @@ export interface RuntimeStanding {
   readonly ownsDirectory: boolean;
   readonly mayRemoveRetiredRows: boolean;
   readonly functionsReadingTheSessionPath: number;
+  /* Privileges the owners' defaults give it on what is made later, in any schema. */
+  readonly defaultPrivileges: number;
+  /* Each relation of the schema named nv_ -- table, view or materialized view -- and what it may do there, on the whole of it or on a column. */
   readonly tables: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -161,11 +178,13 @@ const STANDING = `
          (SELECT count(*)::int FROM pg_proc p
            WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'nv\\_%' AND p.prokind = 'f'
              AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) AS setting WHERE setting LIKE 'search_path=%')) AS unpinned,
+         (SELECT count(*)::int FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE a.grantee = r.oid) AS defaults,
          (SELECT coalesce(jsonb_object_agg(c.relname, ARRAY(
                    SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS privilege
-                    WHERE has_table_privilege(current_user, c.oid, privilege))), '{}'::jsonb)
+                    WHERE has_table_privilege(current_user, c.oid, privilege)
+                       OR (privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') AND has_any_column_privilege(current_user, c.oid, privilege)))), '{}'::jsonb)
             FROM pg_class c
-           WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p') AND c.relname LIKE 'nv\\_%') AS tables
+           WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relname LIKE 'nv\\_%') AS tables
     FROM pg_roles r WHERE r.rolname = current_user`;
 
 const strings = (value: unknown): readonly string[] => Object.freeze(Array.isArray(value) ? value.map(String) : []);
@@ -189,13 +208,14 @@ export async function readRuntimeStanding(db: Queryable): Promise<RuntimeStandin
     ownsDirectory: row.owns_directory === true,
     mayRemoveRetiredRows: row.may_remove === true,
     functionsReadingTheSessionPath: Number(row.unpinned),
+    defaultPrivileges: Number(row.defaults),
     tables: Object.freeze(tables)
   });
 }
 
-/* What a table gives the runtime role. */
+/* What a table gives the runtime role: nothing, unless the list names it. */
 export function runtimePrivilegesOf(table: string): readonly string[] {
-  return RUNTIME_RESTRICTED_TABLES[table] || RUNTIME_TABLE_PRIVILEGES;
+  return (Object.hasOwn(RUNTIME_TABLES, table) && RUNTIME_TABLES[table]) || [];
 }
 
 /*
@@ -216,12 +236,13 @@ export function runtimeDifferences(standing: RuntimeStanding): { readonly excess
   if (standing.ownsDirectory) excess.push('the schema takes it for the owner, so it may make an operator\'s decisions');
   if (standing.mayRemoveRetiredRows) excess.push('it may run the removal of a retired scope\'s rows');
   if (standing.functionsReadingTheSessionPath > 0) excess.push(`${standing.functionsReadingTheSessionPath} functions of the schema read the session's search path`);
+  if (standing.defaultPrivileges > 0) excess.push(`the owners' defaults give it ${standing.defaultPrivileges} privileges on what is made later`);
   for (const [table, held] of Object.entries(standing.tables)) {
     const allowed = runtimePrivilegesOf(table);
     for (const privilege of held) if (!allowed.includes(privilege)) excess.push(`${privilege} on ${table}`);
     for (const privilege of allowed) if (!held.includes(privilege)) missing.push(`${privilege} on ${table}`);
   }
-  for (const table of Object.keys(RUNTIME_RESTRICTED_TABLES)) {
+  for (const table of Object.keys(RUNTIME_TABLES)) {
     if (!Object.hasOwn(standing.tables, table)) missing.push(`the table ${table}`);
   }
   return Object.freeze({ excess: Object.freeze(excess), missing: Object.freeze(missing) });

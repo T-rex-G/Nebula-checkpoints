@@ -857,6 +857,75 @@ test('consent and the SBOM keep keyboard focus, and a read that fails after cons
   await expect(section.getByRole('button', { name: 'Withdraw consent' })).toHaveCount(0);
 });
 
+test('dependencies, consent, the SBOM and what changed say when an answer failed or could not be read, and claim nothing', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  const [payments] = fixtures.REPOSITORIES;
+  const base = `/api/code-security/v1/assets/${payments.assetId}`;
+  const good = where => fixtures.answer(`http://fixture.test${base}${where}`).body;
+  /* Each address set here answers as said: 'failed' is the service's own failure, anything else a body in no form the plane writes. */
+  const answers = new Map();
+  await page.route(url => answers.has(url.pathname), route => {
+    const how = answers.get(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: how === 'failed' ? 500 : 200, contentType: 'application/json', body: how === 'failed' ? '{}' : JSON.stringify(how) });
+  });
+  let downloads = 0;
+  page.on('download', () => { downloads += 1; });
+  const FAILED = 'The request was not completed (status 500).';
+  /* Nothing about the repository's packages or consent is claimed: no count, no verdict, no "no consent", no download. */
+  const CLAIMS = /consent|package|advisor|checked|SBOM|clean/i;
+
+  /* The dependencies: failed, then a consent in no form the plane writes; each said, with a way to ask again that works. */
+  answers.set(`${base}/dependencies`, 'failed');
+  await page.goto('/workspace/security/code/dependencies');
+  const section = page.getByRole('region', { name: 'Packages and advisories' }).getByRole('region', { name: 'octo-owner/payments-api' });
+  await expect(section.getByRole('alert')).toContainText(FAILED);
+  await expect(section).not.toContainText(CLAIMS);
+  answers.set(`${base}/dependencies`, { ...good('/dependencies'), consent: { sources: ['nowhere'], registry: false, decidedAt: '2026-12-19T12:00:00Z', byYou: true } });
+  await section.getByRole('button', { name: 'Try again' }).click();
+  await expect(section.getByRole('alert')).toContainText('The answer about this repository\'s dependencies could not be read.');
+  await expect(section).not.toContainText(CLAIMS);
+  answers.delete(`${base}/dependencies`);
+  await section.getByRole('button', { name: 'Try again' }).click();
+  await expect(section).toContainText('2 of 3 packages checked against OSV.');
+
+  /* Consent granted or withdrawn when the service fails: the failure is said, never that it was recorded; the read stands. */
+  answers.set(`${base}/dependencies/consent`, 'failed');
+  await section.getByRole('checkbox', { name: 'OSV (osv.dev)' }).check();
+  await section.getByRole('button', { name: 'Grant consent' }).click();
+  await expect(section.locator('p.ws-notice')).toHaveText(FAILED);
+  await section.getByRole('button', { name: 'Withdraw consent' }).click();
+  await expect(section.locator('p.ws-notice')).toHaveText(FAILED);
+  await expect(section).not.toContainText(/Consent (recorded|withdrawn)/);
+  await expect(section.getByRole('button', { name: 'Withdraw consent' })).toBeVisible();
+
+  /* The SBOM failed, then in no form CycloneDX 1.5 has: nothing is saved either time. */
+  const sbom = section.getByRole('button', { name: /^Download SBOM/ });
+  answers.set(`${base}/dependencies/sbom`, 'failed');
+  await sbom.click();
+  await expect(section.locator('p.ws-notice').last()).toHaveText(FAILED);
+  answers.set(`${base}/dependencies/sbom`, { bomFormat: 'SPDX', specVersion: '2.3' });
+  await sbom.click();
+  await expect(section.locator('p.ws-notice').last()).toHaveText('The bill of materials could not be read, so nothing was saved.');
+  expect(downloads).toBe(0);
+
+  /* What changed: failed, then an answer that compares with no changes in it; never a nought, and asked again it reads. */
+  answers.set(`${base}/changes`, 'failed');
+  await page.goto('/workspace/security/code/scans');
+  const history = page.getByRole('region', { name: 'octo-owner/payments-api' });
+  const changed = history.locator('details', { has: page.locator('summary', { hasText: /^What changed$/ }) });
+  await changed.locator('summary').click();
+  await expect(changed.getByRole('alert')).toContainText(FAILED);
+  await expect(changed.locator('.ws-stat')).toHaveCount(0);
+  answers.set(`${base}/changes`, { ...good('/changes'), changes: null });
+  await changed.getByRole('button', { name: 'Try again' }).click();
+  await expect(changed.getByRole('alert')).toContainText('What changed between the scans of this repository could not be read.');
+  await expect(changed.locator('.ws-stat')).toHaveCount(0);
+  await expect(changed).not.toContainText(/\b0\b/);
+  answers.delete(`${base}/changes`);
+  await changed.getByRole('button', { name: 'Try again' }).click();
+  await expect(changed.locator('.ws-stat').filter({ hasText: 'Modified' })).toContainText('103');
+});
+
 /* ---- Reports' exports, Activity and Neural (NX-6 sections 6 and 7) ------------------------------------------------ */
 
 /* What a download held, read back from the browser's file. */

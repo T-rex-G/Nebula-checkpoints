@@ -1,0 +1,649 @@
+{
+ "schema": "nv.relationships/1",
+ "view": "code_security",
+ "assetId": "5a1b2c3d-0000-4000-8000-000000000001",
+ "asOf": "2026-12-21T00:00:00Z",
+ "nodes": [
+  {
+   "id": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "kind": "repository",
+   "label": "octo/payments",
+   "state": "repository:listed",
+   "severity": null,
+   "at": "2026-12-01T00:00:00Z",
+   "facts": {
+    "authority": "verified",
+    "defaultBranch": "main",
+    "presence": "listed",
+    "private": true,
+    "provider": "github"
+   }
+  },
+  {
+   "id": "connection:0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01",
+   "kind": "connection",
+   "label": "octo",
+   "state": "connection:verified",
+   "severity": null,
+   "at": "2026-12-20T08:00:00Z",
+   "facts": {
+    "provider": "github",
+    "reason": "verified"
+   }
+  },
+  {
+   "id": "scan:50000000-0000-4000-8000-000000000002",
+   "kind": "scan",
+   "label": "2222222222222222222222222222222222222222",
+   "state": "scan:failed",
+   "severity": null,
+   "at": "2026-12-20T10:00:00Z",
+   "facts": {
+    "attempts": 1,
+    "commit": "2222222222222222222222222222222222222222",
+    "findingCount": 3,
+    "finishedAt": "2026-12-20T10:00:00Z",
+    "reason": "done",
+    "stage": "finished"
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/2222222222222222222222222222222222222222",
+   "kind": "revision",
+   "label": "2222222222222222222222222222222222222222",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {}
+  },
+  {
+   "id": "scan:50000000-0000-4000-8000-000000000001",
+   "kind": "scan",
+   "label": "1111111111111111111111111111111111111111",
+   "state": "scan:succeeded",
+   "severity": null,
+   "at": "2026-12-20T09:00:00Z",
+   "facts": {
+    "attempts": 1,
+    "commit": "1111111111111111111111111111111111111111",
+    "coverage": "incomplete",
+    "findingCount": 3,
+    "finishedAt": "2026-12-20T09:00:00Z",
+    "reason": "done",
+    "stage": "finished"
+   }
+  },
+  {
+   "id": "revision:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111",
+   "kind": "revision",
+   "label": "1111111111111111111111111111111111111111",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {}
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "kind": "finding",
+   "label": "Title f-sql-1",
+   "state": "finding:open",
+   "severity": "critical",
+   "at": "2026-12-20T09:00:00Z",
+   "facts": {
+    "category": "injection",
+    "line": 4,
+    "path": "src/db.js",
+    "ruleId": "js/sql",
+    "verdict": "confirmed"
+   }
+  },
+  {
+   "id": "file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/db.js",
+   "kind": "file",
+   "label": "src/db.js",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {}
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "kind": "finding",
+   "label": "Title f-sql-2",
+   "state": "finding:open",
+   "severity": "serious",
+   "at": "2026-12-20T09:00:00Z",
+   "facts": {
+    "category": "injection",
+    "line": 4,
+    "path": "src/orders.js",
+    "ruleId": "js/sql",
+    "verdict": "confirmed"
+   }
+  },
+  {
+   "id": "file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/orders.js",
+   "kind": "file",
+   "label": "src/orders.js",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {}
+  },
+  {
+   "id": "decision:d0000000-0000-4000-8000-000000000001",
+   "kind": "decision",
+   "label": "accepted_risk",
+   "state": null,
+   "severity": null,
+   "at": "2026-11-01T00:00:00Z",
+   "facts": {
+    "disposition": "accepted_risk",
+    "expiresAt": "2026-12-01T00:00:00Z",
+    "lapsed": true,
+    "reason": "Behind VPN"
+   }
+  },
+  {
+   "id": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "kind": "finding",
+   "label": "Title f-md5",
+   "state": "finding:false_positive",
+   "severity": "warning",
+   "at": "2026-12-20T09:00:00Z",
+   "facts": {
+    "category": "injection",
+    "line": 4,
+    "ruleId": "js/md5",
+    "verdict": "confirmed"
+   }
+  },
+  {
+   "id": "decision:d0000000-0000-4000-8000-000000000002",
+   "kind": "decision",
+   "label": "false_positive",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-20T09:30:00Z",
+   "facts": {
+    "disposition": "false_positive",
+    "lapsed": false,
+    "reason": "Test only"
+   }
+  },
+  {
+   "id": "advisory:50000000-0000-4000-8000-000000000001/GHSA-aaaa-bbbb-cccc",
+   "kind": "advisory",
+   "label": "GHSA-aaaa-bbbb-cccc",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {
+    "source": "osv"
+   }
+  },
+  {
+   "id": "package:50000000-0000-4000-8000-000000000001/0",
+   "kind": "package",
+   "label": "lodash@4.17.20",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {
+    "dev": false,
+    "direct": true,
+    "ecosystem": "npm",
+    "manifest": "package-lock.json",
+    "name": "lodash",
+    "purl": "pkg:npm/lodash@4.17.20",
+    "source": "lock",
+    "version": "4.17.20"
+   }
+  },
+  {
+   "id": "advisory:50000000-0000-4000-8000-000000000001/GHSA-dddd-eeee-ffff",
+   "kind": "advisory",
+   "label": "GHSA-dddd-eeee-ffff",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {
+    "source": "osv"
+   }
+  },
+  {
+   "id": "package:50000000-0000-4000-8000-000000000001/1",
+   "kind": "package",
+   "label": "minimist@1.2.0",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {
+    "dev": false,
+    "direct": false,
+    "ecosystem": "npm",
+    "manifest": "package-lock.json",
+    "name": "minimist",
+    "purl": "pkg:npm/minimist@1.2.0",
+    "source": "lock",
+    "version": "1.2.0"
+   }
+  },
+  {
+   "id": "package:50000000-0000-4000-8000-000000000001/2",
+   "kind": "package",
+   "label": "left-pad@1.0.0",
+   "state": null,
+   "severity": null,
+   "at": null,
+   "facts": {
+    "dev": false,
+    "direct": false,
+    "ecosystem": "npm",
+    "manifest": "package-lock.json",
+    "name": "left-pad",
+    "purl": "pkg:npm/left-pad@1.0.0",
+    "source": "lock",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "id": "event:e0000000-0000-4000-8000-000000000001",
+   "kind": "event",
+   "label": "triage:false_positive",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-20T09:30:00Z",
+   "facts": {
+    "actor": "you",
+    "decision": "record",
+    "reason": "false_positive",
+    "stage": "triage"
+   }
+  },
+  {
+   "id": "event:e0000000-0000-4000-8000-000000000002",
+   "kind": "event",
+   "label": "scan:published",
+   "state": null,
+   "severity": null,
+   "at": "2026-12-20T09:00:00Z",
+   "facts": {
+    "actor": "service",
+    "decision": "allow",
+    "reason": "published",
+    "stage": "scan"
+   }
+  },
+  {
+   "id": "event:e0000000-0000-4000-8000-000000000003",
+   "kind": "event",
+   "label": "scan:admitted",
+   "state": null,
+   "severity": null,
+   "at": "2026-10-20T09:00:00Z",
+   "facts": {
+    "actor": "you",
+    "decision": "allow",
+    "reason": "admitted",
+    "stage": "scan"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "lists:connection:0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "connection:0f5c2a40-1a0b-4c2e-8f3d-0c5b6a7e8f01",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "lists",
+   "basis": "verified",
+   "evidence": {
+    "record": "nv_asset_grants",
+    "key": "90000000-0000-4000-8000-000000000001",
+    "path": "/api/assets/v1/overview"
+   },
+   "rule": null,
+   "at": "2026-12-20T08:00:00Z"
+  },
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:50000000-0000-4000-8000-000000000002",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:50000000-0000-4000-8000-000000000002",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "50000000-0000-4000-8000-000000000002",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000002"
+   },
+   "rule": null,
+   "at": "2026-12-20T10:00:00Z"
+  },
+  {
+   "id": "read:scan:50000000-0000-4000-8000-000000000002>revision:5a1b2c3d-0000-4000-8000-000000000001/2222222222222222222222222222222222222222",
+   "source": "scan:50000000-0000-4000-8000-000000000002",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/2222222222222222222222222222222222222222",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "50000000-0000-4000-8000-000000000002",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000002"
+   },
+   "rule": null,
+   "at": "2026-12-20T10:00:00Z"
+  },
+  {
+   "id": "scanned_by:repository:5a1b2c3d-0000-4000-8000-000000000001>scan:50000000-0000-4000-8000-000000000001",
+   "source": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "target": "scan:50000000-0000-4000-8000-000000000001",
+   "relation": "scanned_by",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "50000000-0000-4000-8000-000000000001",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "read:scan:50000000-0000-4000-8000-000000000001>revision:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "revision:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111",
+   "relation": "read",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scans",
+    "key": "50000000-0000-4000-8000-000000000001",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "found:scan:50000000-0000-4000-8000-000000000001>finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "50000000-0000-4000-8000-000000000001/f-sql-1",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "names:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1>file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/db.js",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "target": "file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/db.js",
+   "relation": "names",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "50000000-0000-4000-8000-000000000001/f-sql-1",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "found:scan:50000000-0000-4000-8000-000000000001>finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "50000000-0000-4000-8000-000000000001/f-sql-2",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "names:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2>file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/orders.js",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "target": "file:5a1b2c3d-0000-4000-8000-000000000001/1111111111111111111111111111111111111111/src/orders.js",
+   "relation": "names",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "50000000-0000-4000-8000-000000000001/f-sql-2",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "decided:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2>decision:d0000000-0000-4000-8000-000000000001",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "target": "decision:d0000000-0000-4000-8000-000000000001",
+   "relation": "decided",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_finding_decisions",
+    "key": "d0000000-0000-4000-8000-000000000001",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/findings/f-sql-2/decisions"
+   },
+   "rule": null,
+   "at": "2026-11-01T00:00:00Z"
+  },
+  {
+   "id": "same_rule:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1>finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-2",
+   "relation": "same_rule",
+   "basis": "inferred",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "js/sql",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": "Findings of the same rule in this repository: the same weakness in another place, not the same instance.",
+   "at": null
+  },
+  {
+   "id": "found:scan:50000000-0000-4000-8000-000000000001>finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "relation": "found",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_findings",
+    "key": "50000000-0000-4000-8000-000000000001/f-md5",
+    "path": "/api/code-security/v1/scans/50000000-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "decided:finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5>decision:d0000000-0000-4000-8000-000000000002",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "target": "decision:d0000000-0000-4000-8000-000000000002",
+   "relation": "decided",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_finding_decisions",
+    "key": "d0000000-0000-4000-8000-000000000002",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/findings/f-md5/decisions"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:30:00Z"
+  },
+  {
+   "id": "cites:finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1>advisory:50000000-0000-4000-8000-000000000001/GHSA-aaaa-bbbb-cccc",
+   "source": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-sql-1",
+   "target": "advisory:50000000-0000-4000-8000-000000000001/GHSA-aaaa-bbbb-cccc",
+   "relation": "cites",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_finding_advisories",
+    "key": "50000000-0000-4000-8000-000000000001/f-sql-1/GHSA-aaaa-bbbb-cccc",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "listed:scan:50000000-0000-4000-8000-000000000001>package:50000000-0000-4000-8000-000000000001/0",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "package:50000000-0000-4000-8000-000000000001/0",
+   "relation": "listed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_components",
+    "key": "50000000-0000-4000-8000-000000000001/1/0",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "matches:package:50000000-0000-4000-8000-000000000001/0>advisory:50000000-0000-4000-8000-000000000001/GHSA-aaaa-bbbb-cccc",
+   "source": "package:50000000-0000-4000-8000-000000000001/0",
+   "target": "advisory:50000000-0000-4000-8000-000000000001/GHSA-aaaa-bbbb-cccc",
+   "relation": "matches",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_lookups",
+    "key": "l0000000-0000-4000-8000-000000000001",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:05:00Z"
+  },
+  {
+   "id": "matches:package:50000000-0000-4000-8000-000000000001/0>advisory:50000000-0000-4000-8000-000000000001/GHSA-dddd-eeee-ffff",
+   "source": "package:50000000-0000-4000-8000-000000000001/0",
+   "target": "advisory:50000000-0000-4000-8000-000000000001/GHSA-dddd-eeee-ffff",
+   "relation": "matches",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_lookups",
+    "key": "l0000000-0000-4000-8000-000000000001",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:05:00Z"
+  },
+  {
+   "id": "listed:scan:50000000-0000-4000-8000-000000000001>package:50000000-0000-4000-8000-000000000001/1",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "package:50000000-0000-4000-8000-000000000001/1",
+   "relation": "listed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_components",
+    "key": "50000000-0000-4000-8000-000000000001/1/1",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "listed:scan:50000000-0000-4000-8000-000000000001>package:50000000-0000-4000-8000-000000000001/2",
+   "source": "scan:50000000-0000-4000-8000-000000000001",
+   "target": "package:50000000-0000-4000-8000-000000000001/2",
+   "relation": "listed",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_code_scan_components",
+    "key": "50000000-0000-4000-8000-000000000001/1/2",
+    "path": "/api/code-security/v1/assets/5a1b2c3d-0000-4000-8000-000000000001/dependencies"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "about:event:e0000000-0000-4000-8000-000000000001>finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "source": "event:e0000000-0000-4000-8000-000000000001",
+   "target": "finding:5a1b2c3d-0000-4000-8000-000000000001/f-md5",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "e0000000-0000-4000-8000-000000000001",
+    "path": "/api/assets/v1/activity?assetId=5a1b2c3d-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:30:00Z"
+  },
+  {
+   "id": "about:event:e0000000-0000-4000-8000-000000000002>scan:50000000-0000-4000-8000-000000000001",
+   "source": "event:e0000000-0000-4000-8000-000000000002",
+   "target": "scan:50000000-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "e0000000-0000-4000-8000-000000000002",
+    "path": "/api/assets/v1/activity?assetId=5a1b2c3d-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-12-20T09:00:00Z"
+  },
+  {
+   "id": "about:event:e0000000-0000-4000-8000-000000000003>repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "source": "event:e0000000-0000-4000-8000-000000000003",
+   "target": "repository:5a1b2c3d-0000-4000-8000-000000000001",
+   "relation": "about",
+   "basis": "observed",
+   "evidence": {
+    "record": "nv_asset_audit",
+    "key": "e0000000-0000-4000-8000-000000000003",
+    "path": "/api/assets/v1/activity?assetId=5a1b2c3d-0000-4000-8000-000000000001"
+   },
+   "rule": null,
+   "at": "2026-10-20T09:00:00Z"
+  }
+ ],
+ "limits": [
+  {
+   "part": "scans",
+   "read": 2,
+   "cap": 20,
+   "truncated": false
+  },
+  {
+   "part": "findings",
+   "read": 3,
+   "cap": 500,
+   "truncated": false
+  },
+  {
+   "part": "packages",
+   "read": 3,
+   "cap": 500,
+   "truncated": false
+  },
+  {
+   "part": "advisories",
+   "read": 3,
+   "cap": 500,
+   "truncated": false
+  },
+  {
+   "part": "events",
+   "read": 3,
+   "cap": 200,
+   "truncated": false
+  }
+ ],
+ "unknown": [
+  {
+   "part": "findings",
+   "reason": "coverage_incomplete"
+  },
+  {
+   "part": "advisories",
+   "reason": "lookup_incomplete"
+  },
+  {
+   "part": "finding_packages",
+   "reason": "not_recorded"
+  }
+ ]
+}

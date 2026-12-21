@@ -2162,3 +2162,21 @@ Not yet held by a test: a publication refused and audited on PostgreSQL for `adv
 | `native/crates/nv-authority-pg/src/changes.rs` (unit) | Only two listed, untruncated trees are compared |
 | `native/apps/nv-control-plane/tests/assets_flow.rs` | Over HTTP after a real scan: unknown alone; against an earlier listing, each change named; another workspace and a malformed asset are 404 |
 | `test/native-assets-bridge.test.js`, `test/account-route-policy.test.js`, `test/account-route-policy-server.test.js` | The route is bridged as received and allowed by the account route table |
+
+## ADR-116 — A repository's Neural is one bounded relationship read under the owner's scope, never the browser's aggregation
+
+**Status:** Proposed on the NX-6 continuation candidate (D1). Implemented: `GET /api/code-security/v1/assets/{assetId}/relationships`.
+
+**Context.** Workspace Neural built its graph in the browser from three workspace-wide reads and joined two kinds of record by rules of its own (a decision and its triage record by time; findings of one rule across repositories). Mission section 7 asks for an authoritative, bounded relationship read with tenant and asset isolation, typed identities, basis, provenance and time, and for the graph never to grant anything.
+
+**Decision.**
+
+1. **One versioned document per repository asset.** The store computes `nv.relationships/1` (view `code_security`) on read from the rows it keeps, in one read-only snapshot under the owner scope of every other asset read: the repository and its connection, the commits its newest scans read, those scans (state, stage, coverage), the findings of its latest succeeded scan (rule, severity, verdict, path) with their latest decision and the files they name, that scan's packages and the advisories its own OSV answers or its finding advisories recorded, and the asset's audit events. No relationship table is kept: every edge is a column or a key the store already holds (shortcut: computed per read; a versioned edge table comes with cross-provider identities or evidence that cannot be derived).
+2. **Typed ids, never merged by name.** A node's id is its kind and its record's key, scoped to the asset or scan where the key alone is not unique (`revision:<asset>/<sha>`, `package:<scan>/<ordinal>`, `advisory:<scan>/<id>`).
+3. **Every edge says how it is known.** `observed` when a column of one record names the other; `verified` only where a verification record proves it (a verified, unexpired authority through a verified connection, for the connection listing the repository); `inferred` only for the same-rule chain inside the repository, with its rule. Each edge carries its record (table and key), the API path that reads it, and its time; the document carries the snapshot's instant.
+4. **Bounded and honest.** Newest 20 scans (and the latest succeeded one whatever its age), 500 findings, 500 packages, 500 advisory links, 200 events; each part's bound says whether it was cut. What is not recorded is listed in `unknown` (no verified authority now, no succeeded scan, incomplete coverage, no inventory or a truncated one, advisories not asked or incomplete, no link between a dependency finding and its package) and never filled in.
+5. **Nothing secret, nothing granted.** No source text, finding explanation or fix, lookup body, correlation id or principal id is read. Another workspace's asset or an unknown one is 404, a member who is not the owner 403, as on every asset read. The page relates the overview's connections and repositories and asks for one repository's document only when a reader opens it.
+
+**Consequences.** The graph a reader sees is the plane's, with its limits said; nothing crosses an asset, and the browser infers nothing. A document is about one repository: a weakness shared by two repositories is not joined. A pathological set of long paths can make a document larger than the API relays (4 MiB), which is then refused whole rather than shown in part.
+
+**Held by tests:** to be written with the plan of D1 (store scoping and refusals, bounds and truncation, a disconnected repository, the plane route's codes, the bridge and route table, the page's reader and graph, and the page at desktop, 390 and 320 pixels).

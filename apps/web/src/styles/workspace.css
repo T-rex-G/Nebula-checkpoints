@@ -711,6 +711,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-head{font-size:12px;font-weight:600;fill:var(--text-secondary)}
 .ws-neural-edge{fill:none;stroke:var(--border-strong);stroke-width:1.25}
 .ws-neural-edge[data-basis="inferred"]{stroke-dasharray:5 4}
+.ws-neural-edge[data-basis="verified"]{stroke-width:2.5}
 .ws-neural-edge[data-dim]{opacity:.15}
 .ws-neural-node{cursor:pointer}
 .ws-neural-box{fill:var(--surface-raised);stroke:var(--border-default);stroke-width:1}
@@ -736,6 +737,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-key{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4)}
 .ws-neural-key-line{display:inline-block;width:28px;margin-right:var(--space-1);vertical-align:middle;border-top:2px solid var(--border-strong)}
 .ws-neural-key-line[data-basis="inferred"]{border-top-style:dashed}
+.ws-neural-key-line[data-basis="verified"]{border-top-width:4px}
 
 /* -- Forced colours ------------------------------------------------------------------ */
 /*

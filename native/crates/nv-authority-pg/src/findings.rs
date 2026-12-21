@@ -457,7 +457,7 @@ async fn audit_triage(
 }
 
 /// Cuts rows read one past a cap back to the cap, and says whether any were cut.
-fn past<T>(rows: &mut Vec<T>, cap: i64) -> bool {
+pub(crate) fn past<T>(rows: &mut Vec<T>, cap: i64) -> bool {
     let cap = usize::try_from(cap).unwrap_or(usize::MAX);
     let over = rows.len() > cap;
     rows.truncate(cap);

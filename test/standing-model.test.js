@@ -133,12 +133,14 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     finding(),
     finding({ findingId: 'fp', title: '=HYPERLINK("x")', disposition: { state: 'false_positive', reason: 'Fixture "only"', expiresAt: null, decidedAt: '2026-12-02T00:00:00Z', lapsed: false } })
   ]));
-  const csv = model.toCsv(standing.tracked);
+  const csv = model.toCsv(standing.tracked, 'shown');
   const lines = csv.trim().split('\r\n');
   assert.equal(lines.length, 3);
   assert(lines[0].startsWith('"severity","status","title"'));
   assert(lines[2].includes('"\'=HYPERLINK(""x"")"'), `a formula is neutralised and quotes doubled: ${lines[2]}`);
   assert(lines[1].includes('"Uranus 3.0.0"'));
+  assert(lines[0].endsWith('"scope"') && lines.slice(1).every(line => line.endsWith('"findings only: those shown under the page\'s filters"')), 'each row says what the file holds');
+  assert(model.toCsv(standing.tracked, 'all').trim().split('\r\n')[1].endsWith('"findings only: every finding the service returned"'));
   const json = model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z'));
   assert.equal(json.schema, 'nebulavisory.findings/1');
   assert.equal(json.summary.open, 1);

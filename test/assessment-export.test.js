@@ -405,7 +405,7 @@ function exportsOf(body, workspace = uuid(999)) {
   /* Narrowed is read from the filters, not from which array was passed: the page opens on open findings, which narrows. */
   const every = { ...standingModel.NO_FILTERS, status: 'all' };
   assert.deepEqual([standingModel.narrows(standingModel.NO_FILTERS), standingModel.narrows(every), standingModel.narrows({ ...every, query: ' sql ' }), standingModel.narrows({ ...every, query: '  ' })], [true, false, true, false]);
-  assert.equal(standingModel.toCsv([]).trim().split('\r\n').length, 1, 'the findings CSV of no finding is its header, machine-readable');
+  assert.equal(standingModel.toCsv([], 'all').trim().split('\r\n').length, 1, 'the findings CSV of no finding is its header, machine-readable');
 }
 
 console.log('assessment export tests passed');

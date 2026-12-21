@@ -367,5 +367,5 @@ export function toAssessmentSarif(scope: AssessmentScope): Record<string, unknow
 }
 
 /* A download's name: fixed words and the day, nothing a repository or a person named. */
-export const exportName = (what: 'assessment' | 'findings', day: string, extension: 'json' | 'csv' | 'sarif'): string =>
+export const exportName = (what: 'assessment' | 'findings-shown' | 'findings-all', day: string, extension: 'json' | 'csv' | 'sarif'): string =>
   `nebulavisory-${what}-${day}.${extension}`;

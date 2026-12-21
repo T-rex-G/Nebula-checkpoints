@@ -631,15 +631,21 @@ export function csvCell(value: unknown): string {
 
 export const CSV_COLUMNS = Object.freeze([
   'severity', 'status', 'title', 'rule', 'category', 'cwe', 'owasp', 'asset', 'location', 'commit', 'trend', 'first_seen',
-  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until'
+  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until', 'scope'
 ]);
 
-export function toCsv(findings: readonly Tracked[]): string {
+/* What a findings export holds: those shown under the page's filters, or every finding the service returned. */
+export type FindingsExportScope = 'shown' | 'all';
+const FINDINGS_SCOPES: Readonly<Record<FindingsExportScope, string>> = Object.freeze({
+  shown: 'findings only: those shown under the page\'s filters', all: 'findings only: every finding the service returned'
+});
+
+export function toCsv(findings: readonly Tracked[], scope: FindingsExportScope): string {
   const rows = findings.map(one => [
     severityLabel(one.severity), statusLabel(statusOf(one)), one.title, one.ruleId, categoryLabel(one.category), one.evidence?.standards?.cwe ?? '',
     one.evidence?.standards?.owasp ?? '', one.fullName, locationOf(one) ?? '', one.commit, trendLabel(one.trend), one.firstSeen, one.occurrences,
     one.verdict, one.evidence?.kind ?? '', `Uranus ${one.engineVersion}`, one.findingId, one.disposition?.reason ?? '',
-    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : ''
+    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : '', FINDINGS_SCOPES[scope]
   ].map(csvCell).join(','));
   return `${[CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
 }
@@ -657,8 +663,8 @@ export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: rea
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
     scope: shown
-      ? 'findings only: those shown under the page\'s filters'
-      : 'findings only: every finding the service returned. What was assessed, finding or not, is the nebulavisory.assessment/1 export.',
+      ? FINDINGS_SCOPES.shown
+      : `${FINDINGS_SCOPES.all}. What was assessed, finding or not, is the nebulavisory.assessment/1 export.`,
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
     summary: shown ? Object.fromEntries(Object.entries(summary).filter(([key]) => !UNSEEN_COUNTS.has(key))) : summary,

@@ -29,7 +29,7 @@ import {
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
-import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
+import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, FindingsExportScope, Standing, Summary, Tracked } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
@@ -102,10 +102,11 @@ function Exports({ offers, label }: { readonly offers: readonly Offer[]; readonl
 
 /* The findings alone, CSV and JSON: of the findings shown when the filters narrow them, and saying so in the JSON's scope. */
 function findingsOffers(standing: Standing, findings: readonly Tracked[], narrowed: boolean): readonly Offer[] {
+  const scope: FindingsExportScope = narrowed ? 'shown' : 'all';
   return [
-    { label: 'Findings CSV', name: exportName('findings', stamp(), 'csv'), type: 'text/csv', text: () => toCsv(findings) },
+    { label: 'Findings CSV', name: exportName(`findings-${scope}`, stamp(), 'csv'), type: 'text/csv', text: () => toCsv(findings, scope) },
     {
-      label: 'Findings JSON', name: exportName('findings', stamp(), 'json'), type: 'application/json',
+      label: 'Findings JSON', name: exportName(`findings-${scope}`, stamp(), 'json'), type: 'application/json',
       text: () => asJson(toEvidenceJson(standing, new Date(), narrowed ? findings : null))
     }
   ];

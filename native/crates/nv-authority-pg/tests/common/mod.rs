@@ -278,7 +278,7 @@ pub(crate) async fn session(
 /// The least the asset store's role holds (`ASSET_WRITER`).
 pub(crate) const ASSET_WRITES: [&str; 4] = [
     "GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ",
-    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files, nv_code_scan_lookups TO ",
+    "GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files, nv_code_scan_lookups, nv_asset_sites, nv_asset_site_challenges, nv_asset_site_policies, nv_asset_site_observations TO ",
     "GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions, nv_code_scan_inventories, nv_code_scan_components, nv_asset_dependency_consents, nv_code_scan_finding_advisories TO ",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states, nv_dependency_lookup_cache TO ",
 ];

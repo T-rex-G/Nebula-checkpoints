@@ -64,7 +64,14 @@ export const RUNTIME_RESTRICTED_TABLES: Readonly<Record<string, readonly string[
   nv_code_scan_findings: Object.freeze([]),
   nv_code_scan_files: Object.freeze([]),
   /* What an owner decided about a finding (042): the asset store's too. */
-  nv_code_finding_decisions: Object.freeze([])
+  nv_code_finding_decisions: Object.freeze([]),
+  /* Dependency intelligence (044, ADR-114): the asset store's too. */
+  nv_code_scan_inventories: Object.freeze([]),
+  nv_code_scan_components: Object.freeze([]),
+  nv_asset_dependency_consents: Object.freeze([]),
+  nv_dependency_lookup_cache: Object.freeze([]),
+  nv_code_scan_lookups: Object.freeze([]),
+  nv_code_scan_finding_advisories: Object.freeze([])
 });
 
 export interface RuntimeRoleNames {

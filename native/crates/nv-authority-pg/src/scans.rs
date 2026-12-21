@@ -540,7 +540,7 @@ pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
     })
 }
 
-fn digest(token: &str) -> String {
+pub(crate) fn digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes())
         .iter()
@@ -1525,7 +1525,7 @@ pub(crate) async fn standing(
 /// has since ended. The clock is read last: a lease that lapsed while the
 /// step waited holds nothing, and a budget of time is judged at the moment
 /// the step goes on.
-async fn held(
+pub(crate) async fn held(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
     lease: &str,
@@ -1603,7 +1603,7 @@ async fn held(
 }
 
 /// Ends a scan other than in success, keeping the stage it stopped at.
-async fn end(
+pub(crate) async fn end(
     c: &mut sqlx::PgConnection,
     scan_id: &str,
     ending: Ending,
@@ -1649,7 +1649,7 @@ async fn advance(
 
 /// A step in the asset audit, with the stage the scan stood at: its stage
 /// while it runs, the one it stopped at once it has ended.
-async fn audit_step(
+pub(crate) async fn audit_step(
     c: &mut sqlx::PgConnection,
     step: &Step,
     decision: &str,
@@ -2208,7 +2208,11 @@ impl AssetStore {
 }
 
 /// The lease from now, by the clock: not from when the transaction began.
-async fn renew(c: &mut sqlx::PgConnection, scan_id: &str, seconds: u32) -> Result<(), sqlx::Error> {
+pub(crate) async fn renew(
+    c: &mut sqlx::PgConnection,
+    scan_id: &str,
+    seconds: u32,
+) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() + make_interval(secs => $2) WHERE scan_id = $1::uuid")
         .bind(scan_id)
         .bind(f64::from(seconds.clamp(5, 300)))

@@ -18,6 +18,7 @@ use nv_authority::connection::{
     ConnectionState, ProviderEvent, ScanFacts, ScanVerdict, effect, issuer_id, judge_scan,
 };
 use nv_authority_pg::assets::{AssetStore, Authorised, Observation, RepositoryFacts};
+use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
     Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, Listing, Progress,
     RETRY_BACKOFF_SECONDS, Reserve, Step, TreeFile, Verdict,
@@ -2851,4 +2852,154 @@ async fn a_batch_on_a_lapsed_or_stopped_scan_releases_nothing() -> Outcome {
         "reserved, never answered: {rows:?}"
     );
     scratch.drop().await
+}
+
+type Kept = (Vec<(i32, String, String)>, Option<(i32, i32, i32)>);
+
+/// A scan's components, in order, and its inventory's attempt, listed and kept.
+async fn inventory_of(scratch: &Scratch, scan: &str) -> Result<Kept, Failure> {
+    let mut owner = scratch.owner().await?;
+    let rows: Vec<(i32, String, String)> = sqlx::query_as(
+        "SELECT ordinal, name, path FROM nv_code_scan_components WHERE scan_id = $1::uuid ORDER BY ordinal",
+    )
+    .bind(scan)
+    .fetch_all(&mut owner)
+    .await?;
+    let header: Option<(i32, i32, i32)> = sqlx::query_as(
+        "SELECT attempt, listed, kept FROM nv_code_scan_inventories WHERE scan_id = $1::uuid",
+    )
+    .bind(scan)
+    .fetch_optional(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok((rows, header))
+}
+
+fn component(name: &str, path: &str) -> Component {
+    Component {
+        ecosystem: "npm".to_owned(),
+        name: name.to_owned(),
+        version: "4.17.1".to_owned(),
+        purl: Some(format!("pkg:npm/{name}@4.17.1")),
+        source: "range".to_owned(),
+        direct: true,
+        dev: false,
+        path: path.to_owned(),
+    }
+}
+
+/// A component inventory (044, ADR-114 §1) is kept only under the lease,
+/// only when every path it names is a file of the tree released to the
+/// publishing attempt, only once per attempt, and in the engine's order;
+/// a refusal keeps nothing and leaves the scan running, and a stopping
+/// judge ends the scan as any step's would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_component_inventory_names_only_released_files() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2400).await?;
+    let send = |lease: &str, listed: u32, components: Vec<Component>| {
+        let (store, scan, lease) = (store.clone(), first.scan.clone(), lease.to_owned());
+        async move {
+            store
+                .publish_components(
+                    &scan,
+                    &lease,
+                    60,
+                    listed,
+                    components,
+                    publishing,
+                    CORRELATION,
+                )
+                .await
+                .map_err(fail)
+        }
+    };
+    // Listed in the tree but not yet released: the worker never had it.
+    let early = send(&first.lease, 1, vec![component("express", "a.js")]).await?;
+    if early != Ok(Inventoried::Refused("components_unreleased")) {
+        return Err(format!("an unreleased file is refused: {early:?}").into());
+    }
+    read_blob(&store, &first.scan, &first.lease).await?;
+    let outside = send(&first.lease, 1, vec![component("express", "package.json")]).await?;
+    if outside != Ok(Inventoried::Refused("components_unreleased")) {
+        return Err(format!("a path outside the tree is refused: {outside:?}").into());
+    }
+    let short = send(
+        &first.lease,
+        1,
+        vec![component("a", "a.js"), component("b", "a.js")],
+    )
+    .await?;
+    if short != Ok(Inventoried::Refused("components_invalid")) {
+        return Err(format!("more kept than listed is refused: {short:?}").into());
+    }
+    if inventory_of(&scratch, &first.scan).await? != (Vec::new(), None) {
+        return Err("a refusal keeps nothing".into());
+    }
+    let stranger = send(
+        "lease-stranger-0123456789abcdef0123456789",
+        3,
+        vec![component("a", "a.js")],
+    )
+    .await?;
+    if stranger.is_ok() {
+        return Err("another lease publishes nothing".into());
+    }
+    let inventory = vec![component("zod", "a.js"), component("express", "a.js")];
+    if send(&first.lease, 3, inventory.clone()).await? != Ok(Inventoried::Kept) {
+        return Err("the inventory is kept".into());
+    }
+    let expected = (
+        vec![
+            (0, "zod".to_owned(), "a.js".to_owned()),
+            (1, "express".to_owned(), "a.js".to_owned()),
+        ],
+        Some((1, 3, 2)),
+    );
+    if inventory_of(&scratch, &first.scan).await? != expected {
+        return Err("kept in the engine's order, with what it listed".into());
+    }
+    if send(&first.lease, 3, inventory).await? != Ok(Inventoried::Refused("components_published")) {
+        return Err("an attempt publishes one inventory".into());
+    }
+    let mut owner = scratch.owner().await?;
+    let denied: Vec<String> = sqlx::query_scalar(
+        "SELECT reason FROM nv_asset_audit WHERE job_id = $1::uuid AND decision = 'deny' ORDER BY at, audit_id",
+    )
+    .bind(&first.scan)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    if denied
+        != [
+            "components_unreleased",
+            "components_unreleased",
+            "components_invalid",
+            "components_published",
+        ]
+    {
+        return Err(format!("each refusal is in the audit: {denied:?}").into());
+    }
+    let cancelled = |_: &Step| Verdict::Stop(Ending::Cancelled, "cancelled");
+    let stopped = store
+        .publish_components(
+            &first.scan,
+            &first.lease,
+            60,
+            0,
+            Vec::new(),
+            cancelled,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    if stopped != Ok(Inventoried::Stopped("cancelled")) {
+        return Err(format!("a stopping judge ends the scan: {stopped:?}").into());
+    }
+    let (state, _, _) = scan_state(&scratch, &first.scan).await?;
+    if state != "cancelled" {
+        return Err(format!("the scan ended cancelled, not {state}").into());
+    }
+    Ok(())
 }

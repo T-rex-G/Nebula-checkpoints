@@ -43,6 +43,7 @@ use sqlx::{Connection, Postgres, Row};
 pub mod activity;
 pub mod assets;
 pub mod findings;
+pub mod inventory;
 pub mod role;
 pub mod scans;
 

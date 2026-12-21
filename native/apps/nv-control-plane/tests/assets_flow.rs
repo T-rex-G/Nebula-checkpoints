@@ -1419,6 +1419,63 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         (&json!("scanning"), &json!({ "done": 1, "total": 3 }))
     );
 
+    // The component inventory (ADR-114 §1): only a worker's, well formed,
+    // naming files released to this attempt, once.
+    let components = format!("/internal/scans/v1/{scan_id}/components");
+    let express = |path: &str| {
+        json!({ "ecosystem": "npm", "name": "express", "version": "4.17.1", "purl": "pkg:npm/express@4.17.1",
+            "source": "range", "direct": true, "dev": false, "path": path })
+    };
+    let inventory = |path: &str| json!({ "listed": 1, "components": [express(path)] }).to_string();
+    let posted = |body: String| {
+        let (gate, components, lease) = (&gate, components.clone(), lease.clone());
+        async move { gate.worker("POST", &components, Some(&lease), &body).await }
+    };
+    let stranger = http(
+        gate.plane,
+        "POST",
+        &components,
+        None,
+        &[("X-NV-Lease", lease.as_str())],
+        &inventory("src/app.js"),
+    )
+    .await?;
+    assert_eq!(
+        stranger.status, 401,
+        "only the worker publishes an inventory"
+    );
+    let odd = json!({ "ecosystem": "hex", "name": "express", "version": "4.17.1", "purl": null,
+        "source": "range", "direct": true, "dev": false, "path": "src/app.js" });
+    for malformed in [
+        json!({ "listed": 1, "components": [odd] }),
+        json!({ "listed": 0, "components": [express("src/app.js")] }),
+        json!({ "listed": 1, "components": [express("src/app.js")], "extra": true }),
+    ] {
+        let refused = posted(malformed.to_string()).await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (400, &json!("SCAN_COMPONENTS_INVALID"))
+        );
+    }
+    let unreleased = posted(inventory("never/given.json")).await?;
+    assert_eq!(
+        (unreleased.status, at(&unreleased.body, &["reason"])),
+        (422, &json!("components_unreleased")),
+        "a file the worker was never given is refused"
+    );
+    let kept = posted(inventory("src/app.js")).await?;
+    assert_eq!(
+        (kept.status, at(&kept.body, &["kept"])),
+        (200, &json!(true)),
+        "{:?}",
+        kept.body
+    );
+    let again = posted(inventory("src/app.js")).await?;
+    assert_eq!(
+        (again.status, at(&again.body, &["reason"])),
+        (422, &json!("components_published"))
+    );
+
     // A publication from another engine is refused; Uranus 3.0.0's lands.
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
@@ -1461,6 +1518,11 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         .status,
         409,
         "a finished scan's lease reads nothing"
+    );
+    assert_eq!(
+        posted(inventory("src/app.js")).await?.status,
+        409,
+        "a finished scan's lease publishes no inventory"
     );
     let shown = gate
         .plane("GET", &format!("{scans}/{scan_id}"), Some(&alice_cookie))

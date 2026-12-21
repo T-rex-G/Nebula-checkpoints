@@ -24,7 +24,7 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText
+  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -162,7 +162,7 @@ function PastDue({ standing, open }: { readonly standing: Standing; readonly ope
   const due = overdueOf(standing, new Date());
   if (due.unknown === open) return <Stat label="Past due" detail="The days to act are not known">Not known</Stat>;
   const unknown = due.unknown ? `; ${due.unknown} more with no day known` : '';
-  return <Stat label="Past due" detail={`of ${open - due.unknown} open, ${clocksText(due.sources)}${unknown}`}>{due.overdue}</Stat>;
+  return <Stat label="Past due" detail={`of ${open - due.unknown} open, on the repositories' audit policy files${unknown}`}>{due.overdue}</Stat>;
 }
 
 /*
@@ -513,7 +513,7 @@ function Detail({ finding, standing, send, onDecided, onBack }: {
         <Stat label="Category">{categoryLabel(finding.category)}</Stat>
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
         {status === 'open' ? (
-          <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={clock ? `${due ? `${due.days} days from first seen, on ` : 'On '}${clockText(clock)}` : 'Its repository has no result here'}>
+          <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={!clock ? 'Its repository has no result here' : !clock.sla ? UNNAMED_DAYS : `${due ? `${due.days} days from first seen, on ` : 'On '}${clockText(clock.sla)}`}>
             {due ? <When at={due.dueAt} /> : 'Not known'}
           </Stat>
         ) : null}

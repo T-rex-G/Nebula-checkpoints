@@ -611,12 +611,16 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(coverage.getByText('No result yet').filter({ visible: true })).toHaveCount(2);
   /* infra's latest scan stopped answering with attempts left: when it may be tried again, from the findings answer. */
   await expect(coverage.getByText(/^Waiting to try again, from /).filter({ visible: true })).toHaveCount(1);
-  /* Each open finding's day: first seen plus its severity's days, payments-api's from its audit policy file, the rest the defaults. */
+  /*
+   * Each open finding's day: first seen plus its severity's days, payments-api's from its audit policy file. The rest
+   * name none, which is no days set or a result from before days were kept: not known, never the defaults.
+   */
   const standing = page.getByRole('region', { name: 'Where things stand' });
   await expect(standing).toContainText('Past due');
-  await expect(standing).toContainText("on each repository's audit policy file, or the default days where it has none");
+  await expect(standing).toContainText("on the repositories' audit policy files");
+  await expect(standing).toContainText('more with no day known');
   await expect(page.locator('[data-finding$="/f-sql-orders"] time[datetime="2026-12-23T09:41:12.000Z"]')).toHaveCount(1);
-  await expect(page.locator('[data-finding$="/f-key-website"] time[datetime="2027-01-19T09:24:31.000Z"]')).toHaveCount(1);
+  await expect(page.locator('[data-finding$="/f-key-website"] time')).toHaveCount(0);
   await expect(page.locator('[data-finding$="/f-install-script"]')).toContainText('Overdue since');
   await page.locator('[data-finding$="/f-install-script"]').click();
   const detail = page.locator('#wsFindingDetail');

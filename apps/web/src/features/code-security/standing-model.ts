@@ -613,46 +613,41 @@ export function severitySplit(summary: Summary): readonly SplitPart[] | null {
  * result names none. The page may not import the server, so test/standing-model.test.js pins the two equal.
  */
 export const DEFAULT_SLA: Sla = Object.freeze({ critical: 7, serious: 30, warning: 90 });
-export type ClockSource = 'repository' | 'default';
-export interface Clock { readonly sla: Sla; readonly source: ClockSource }
-
-/* The days a repository's open findings run on, from its latest result; null when the answer holds no result of it, so they are not known. */
+/*
+ * The days a repository's open findings run on, from its latest result: its own, or null where the result names none --
+ * the repository set none (the defaults apply) or the result was published before days were kept, which the answer does
+ * not tell apart, so its days are not known. Null when the answer holds no result of it.
+ */
+export interface Clock { readonly sla: Sla | null }
 export function clockOf(standing: Standing, assetId: string): Clock | null {
   const sla = standing.assets.find(one => one.assetId === assetId)?.latestSucceeded?.coverage.sla;
-  if (sla === undefined) return null;
-  return sla ? { sla, source: 'repository' } : { sla: DEFAULT_SLA, source: 'default' };
+  return sla === undefined ? null : { sla };
 }
 
-export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number; readonly source: ClockSource }
+export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number }
 /* When an open finding is due: when it was first seen, plus its severity's days. Null when it is not open, or its days or first sighting are not known. */
 export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | null {
-  const clock = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId) : null;
+  const days = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId)?.sla?.[finding.severity] : undefined;
   const seen = Date.parse(finding.firstSeen);
-  if (!clock || !Number.isFinite(seen)) return null;
-  const days = clock.sla[finding.severity];
+  if (days === undefined || !Number.isFinite(seen)) return null;
   const due = seen + days * DAY_MS;
-  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days, source: clock.source };
+  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days };
 }
 
-/* Open findings past their day, those whose day is not known (never counted as on time), and whose days they ran on. */
-export interface Overdue { readonly overdue: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
+/* Open findings past their day, and those whose day is not known (never counted as on time). */
+export interface Overdue { readonly overdue: number; readonly unknown: number }
 export function overdueOf(standing: Standing, now: Date): Overdue {
   const dues = standing.tracked.filter(one => statusOf(one) === 'open').map(one => dueOf(standing, one, now));
   const known = dues.filter((one): one is Due => one !== null);
-  const sources = (['repository', 'default'] as const).filter(source => known.some(one => one.source === source));
-  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length, sources };
+  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length };
 }
 
 const daysText = (sla: Sla): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
-/* Whose days a due date is on: the repository's audit policy file, or the defaults, with the days. */
-export function clockText(clock: Clock): string {
-  return clock.source === 'repository' ? `the repository's audit policy file: ${daysText(clock.sla)} days` : `the default days: ${daysText(clock.sla)}`;
-}
-/* Whose days an overdue count is on, said with it. */
-export function clocksText(sources: readonly ClockSource[]): string {
-  if (sources.length > 1) return "on each repository's audit policy file, or the default days where it has none";
-  return sources[0] === 'repository' ? "on the repositories' audit policy files" : `on the default days (${daysText(DEFAULT_SLA)})`;
-}
+/* Whose days a due date is on: the repository's audit policy file, with the days. */
+export const clockText = (sla: Sla): string => `the repository's audit policy file: ${daysText(sla)} days`;
+/* Why a repository's result gives no due date. */
+export const UNNAMED_DAYS = `Its latest result names no days: either the repository set none, and the default days apply (${daysText(DEFAULT_SLA)}), `
+  + 'or the result was published before days were kept.';
 
 /* ---- Decisions ------------------------------------------------------------------- */
 

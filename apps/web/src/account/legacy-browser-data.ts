@@ -150,8 +150,9 @@ export interface Cleared {
 
 /*
  * Remove what the earlier application left in this browser, on the person's own request: its keys in each storage
- * area given (by name, as storedHoldings counts them, none of them read), and its queue's database where the browser
- * lists it, so a database that is not there is never created to be deleted. A deletion another tab holds open, or
+ * area given (by name, as storedHoldings counts them, none of them read), and its queue's database: where the browser
+ * lists its databases, only when listed; where it cannot list them, deleted directly, which never creates one (deleting
+ * a database that is not there succeeds). A deletion another tab holds open, or
  * that does not answer within the bound, is unknown, never said to be done.
  */
 export async function clearLegacyHoldings(areas: readonly (ClearableStore | null)[], factory: IDBFactory | undefined, bound: CountBound = DEFAULT_BOUND): Promise<Cleared> {
@@ -167,7 +168,7 @@ export async function clearLegacyHoldings(areas: readonly (ClearableStore | null
 }
 
 function deleteQueue(factory: IDBFactory | undefined, bound: CountBound): Promise<Cleared['queue']> {
-  if (!factory || typeof factory.databases !== 'function') return Promise.resolve('unknown');
+  if (!factory) return Promise.resolve('unknown');
   return new Promise(resolve => {
     let settled = false;
     const settle = (said: Cleared['queue']): void => {
@@ -177,14 +178,18 @@ function deleteQueue(factory: IDBFactory | undefined, bound: CountBound): Promis
       resolve(said);
     };
     const timer = bound.later(() => settle('unknown'), bound.waitMs);
-    Promise.resolve().then(() => factory.databases()).then(listed => {
-      if (settled) return;
-      if (!listed.some(database => database.name === LEGACY_QUEUE_DATABASE)) { settle('absent'); return; }
+    const remove = (): void => {
       let request: IDBOpenDBRequest;
       try { request = factory.deleteDatabase(LEGACY_QUEUE_DATABASE); } catch { settle('unknown'); return; }
       request.onsuccess = () => settle('removed');
       request.onerror = () => settle('unknown');
       request.onblocked = () => settle('unknown');
+    };
+    if (typeof factory.databases !== 'function') { remove(); return; }
+    Promise.resolve().then(() => factory.databases()).then(listed => {
+      if (settled) return;
+      if (!listed.some(database => database.name === LEGACY_QUEUE_DATABASE)) { settle('absent'); return; }
+      remove();
     }, () => settle('unknown'));
   });
 }

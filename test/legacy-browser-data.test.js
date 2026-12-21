@@ -212,6 +212,13 @@ function factory({ listed = [], listing = 'now', storeNames = ['queue'], count =
     assert.equal((await clearLegacyHoldings([], deleting(outcome), clock().bound)).queue, 'unknown', `a deletion ${outcome.slice(2)} is unknown, never done`);
   }
   assert.equal((await clearLegacyHoldings([], undefined, clock().bound)).queue, 'unknown', 'no IndexedDB: unknown');
+  /* A browser that cannot list its databases deletes the queue's directly: deleting creates nothing. */
+  for (const [outcome, said] of [['onsuccess', 'removed'], ['onblocked', 'unknown']]) {
+    const unlisted = deleting(outcome);
+    delete unlisted.databases;
+    assert.equal((await clearLegacyHoldings([], unlisted, clock().bound)).queue, said, `unlisted, a deletion ${outcome.slice(2)} is ${said}`);
+    assert.deepEqual(unlisted.asked, [LEGACY_QUEUE_DATABASE]);
+  }
   const stuck = clock();
   const holding = { databases: () => new Promise(() => {}), deleteDatabase: refuse('a late listing deletes nothing') };
   const waited = clearLegacyHoldings([], holding, stuck.bound);

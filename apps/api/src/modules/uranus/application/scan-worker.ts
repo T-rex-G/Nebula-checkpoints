@@ -408,6 +408,10 @@ export const releasedPaths = (observed: Observed): Set<string> =>
  */
 const LAPSED_CODE = 'SCAN_LEASE_LAPSED';
 const STOPPED_CODE = 'SCAN_STOPPED';
+/* The plane's own 503 (its store) or 408 (its request clock), or no answer at all: nothing is said of the source. */
+const UNAVAILABLE_CODE = 'BROKER_UNAVAILABLE';
+const PLANE_UNAVAILABLE = 503;
+const PLANE_BUSY: ReadonlySet<number> = new Set([408, PLANE_UNAVAILABLE]);
 type Halt = 'lapsed' | 'stopped';
 const haltOf = (answer: BrokerAnswer): Halt => (isObject(answer.body) && answer.body.code === LAPSED_CODE ? 'lapsed' : 'stopped');
 /* A broker's code for the log: an upper-case word it sent ("SCAN_STOPPED"), or the status ("HTTP_502") when it sent none ("Bad gateway"). */
@@ -435,13 +439,14 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
   const shaOf = new Map<string, string>();
   const failed = (what: string, answer: BrokerAnswer): Error => {
     const halted = answer.status === 409 ? haltOf(answer) : null;
-    const code = halted === 'lapsed' ? LAPSED_CODE : STOPPED_CODE;
-    return Object.assign(new Error(`The broker refused the ${what} (${answer.status})`), { code: halted ? code : 'SOURCE_UNAVAILABLE' });
+    const code = halted === 'lapsed' ? LAPSED_CODE : halted ? STOPPED_CODE : PLANE_BUSY.has(answer.status) ? UNAVAILABLE_CODE : 'SOURCE_UNAVAILABLE';
+    return Object.assign(new Error(`The broker refused the ${what} (${answer.status})`), { code });
   };
+  const ask: Broker['call'] = (...args) => broker.call(...args).catch(() => ({ status: PLANE_UNAVAILABLE, body: null }));
   return {
     async resolveCommit() { return { ref: commit, commitSha: commit }; },
     async readTree() {
-      const answer = await broker.call('GET', `/internal/scans/v1/${scanId}/tree`, lease);
+      const answer = await ask('GET', `/internal/scans/v1/${scanId}/tree`, lease);
       if (answer.status !== 200 || !isObject(answer.body)) throw failed('tree', answer);
       const entries = Array.isArray(answer.body.entries) ? answer.body.entries.filter(isObject).map(entry => ({ path: String(entry.path), sha: entry.sha, size: entry.size })) : [];
       const skipped = Array.isArray(answer.body.skipped) ? answer.body.skipped.filter(isObject).map(entry => ({ path: String(entry.path), reason: String(entry.reason) })) : [];
@@ -454,7 +459,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
       return { entries, skipped, truncated: answer.body.truncated === true };
     },
     async readBlob({ sha }) {
-      const answer = await broker.call('GET', `/internal/scans/v1/${scanId}/blob/${String(sha)}`, lease);
+      const answer = await ask('GET', `/internal/scans/v1/${scanId}/blob/${String(sha)}`, lease);
       if (answer.status !== 200 || !isObject(answer.body)) throw failed('file', answer);
       if (typeof answer.body.text !== 'string') return {};
       if (observed) observed.released.add(String(sha));
@@ -474,7 +479,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
       }
       const shas = [...new Set(paths.flatMap(filePath => shaOf.get(filePath) ?? []))];
       if (!shas.length) return texts;
-      const answer = await broker.call('POST', `/internal/scans/v1/${scanId}/blobs`, lease, { shas });
+      const answer = await ask('POST', `/internal/scans/v1/${scanId}/blobs`, lease, { shas });
       if (answer.status === BATCH_TOO_LARGE) return Object.assign(texts, { failed: true });
       if (answer.status !== 200 || !isObject(answer.body) || !Array.isArray(answer.body.blobs)) throw failed('files', answer);
       const given = new Map(answer.body.blobs.filter(isObject).flatMap(blob => (typeof blob.sha === 'string' && typeof blob.text === 'string' ? [[blob.sha, blob.text] as const] : [])));
@@ -726,6 +731,8 @@ export async function runOnce(deps: {
     const code = isObject(error) ? error.code : undefined;
     if (code === LAPSED_CODE) return finished('lapsed', LAPSED_CODE);
     if (code === STOPPED_CODE) return finished('stopped', STOPPED_CODE);
+    /* Ended by no one: the lease lapses, and the plane gives the scan another attempt while it has one. */
+    if (code === UNAVAILABLE_CODE && !signal.aborted) return finished('lapsed', UNAVAILABLE_CODE);
     const reason = endingOf(signal.aborted, code);
     await end(reason);
     return finished('failed', reason);

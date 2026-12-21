@@ -202,6 +202,19 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
   const unreachable = broker({ treeStatus: 502 });
   assert.equal(await runOnce({ broker: unreachable, worker: 'test-worker' }), 'failed');
   assert.deepEqual(unreachable.calls.find(call => call.path.endsWith('/end')).body, { reason: 'source_unavailable' });
+  /*
+   * The plane's own unavailability (503 from its store, 408 from its request clock), or a broker that cannot be reached, says
+   * nothing of the source: the attempt ends nothing and is left to lapse, and the plane gives the scan another attempt.
+   */
+  const gone = broker();
+  const answerOf = gone.call;
+  gone.call = async (method, route, ...rest) => { if (route.endsWith('/tree')) throw new TypeError('fetch failed'); return answerOf(method, route, ...rest); };
+  for (const busy of [broker({ treeStatus: 503 }), broker({ treeStatus: 408 }), gone]) {
+    const said = [];
+    assert.equal(await runOnce({ broker: busy, worker: 'test-worker', log: line => said.push(line) }), 'lapsed');
+    assert(!busy.calls.some(call => call.path.endsWith('/end') || call.path.endsWith('/publish')), 'a busy plane: nothing is ended or published');
+    assert.equal(said.at(-1).code, 'BROKER_UNAVAILABLE');
+  }
   const broken = broker();
   assert.equal(await runOnce({ broker: broken, worker: 'test-worker', audit: async () => { throw new Error('engine'); } }), 'failed');
   assert.deepEqual(broken.calls.find(call => call.path.endsWith('/end')).body, { reason: 'engine_error' });
@@ -681,6 +694,9 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     const lapsed = batchBroker({ batchStatus: 409, batchBody: { code: 'SCAN_LEASE_LAPSED' } });
     assert.equal(await runOnce({ broker: lapsed, worker: 'test-worker', log: () => {} }), 'lapsed');
     assert(!lapsed.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a lapsed lease publishes and ends nothing');
+    const busyBatch = batchBroker({ batchStatus: 503, batchBody: { code: 'ASSETS_UNAVAILABLE' } });
+    assert.equal(await runOnce({ broker: busyBatch, worker: 'test-worker', log: () => {} }), 'lapsed');
+    assert(!busyBatch.calls.some(call => call.path.endsWith('/publish') || call.path.endsWith('/end')), 'a batch the plane\'s store could not serve leaves the attempt to lapse');
     const unavailable = batchBroker({ batchStatus: 502 });
     assert.equal(await runOnce({ broker: unavailable, worker: 'test-worker', log: () => {} }), 'failed');
     assert.deepEqual(unavailable.calls.find(call => call.path.endsWith('/end')).body, { reason: 'source_unavailable' }, 'a batch GitHub could not serve fails the scan as a file would');

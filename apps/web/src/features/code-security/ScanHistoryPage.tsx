@@ -8,15 +8,20 @@
  * Each repository's scans are one request, the 50 newest the plane lists, shown a few at a time. A scan still going is
  * asked about again every two seconds while the page is visible, one request at a time. A scan that did not finish has
  * no result and says so; its finding count is never shown as a nought.
+ *
+ * Each repository's card also says what changed in its files between its two latest succeeded scans, read when it is
+ * opened (changes-model.ts): the counts are the plane's, and where it could not compare them it says why, never a nought.
  */
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { ASSETS_PAGE, NO_ANSWER, failureText, selectedRepositories } from '../assets/assets-model.ts';
 import type { Repository } from '../assets/assets-model.ts';
-import { Callout, Failed, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
+import { CHANGE_KINDS, changesPath, kindLabel, kindMeaning, moreText, readChanges, reasonText } from './changes-model.ts';
+import type { Changes, Side } from './changes-model.ts';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
   SCANS_PATH, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
@@ -123,6 +128,62 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
   );
 }
 
+/* A scan compared: its commit and when it finished, or that there is none. */
+function SideText({ side, none }: { readonly side: Side | null; readonly none: string }): ReactElement {
+  return side ? <><span className="ws-mono">{shortCommit(side.commitSha)}</span>, finished <When at={side.finishedAt} /></> : <>{none}</>;
+}
+
+function ChangesBody({ changes: c }: { readonly changes: Changes }): ReactElement {
+  return (
+    <>
+      <dl className="ws-facts">
+        <Fact label="Earlier succeeded scan"><SideText side={c.from} none="None" /></Fact>
+        <Fact label="Latest succeeded scan"><SideText side={c.to} none="None" /></Fact>
+      </dl>
+      {c.status === 'unknown' ? <Callout tone="info"><p className="ws-text">{reasonText(c.reason)}</p></Callout> : (
+        <>
+          <dl className="ws-stats">{CHANGE_KINDS.map(kind => <Stat key={kind} label={kindLabel(kind)} detail={kindMeaning(kind)}>{c.changes[kind].count}</Stat>)}</dl>
+          {CHANGE_KINDS.filter(kind => c.changes[kind].count).map(kind => {
+            const more = moreText(c.changes[kind]);
+            return (
+              <div key={kind}>
+                <h3 className="ws-subtitle">{kindLabel(kind)}</h3>
+                <ul className="ws-list" aria-label={`${kindLabel(kind)} paths`}>{c.changes[kind].paths.map(path => <li key={path} className="ws-mono ws-id-full">{path}</li>)}</ul>
+                {more ? <p className="ws-row-meta">{more}</p> : null}
+              </div>
+            );
+          })}
+        </>
+      )}
+    </>
+  );
+}
+
+/* What changed between the two latest succeeded scans: read once opened, and again when a newer scan has succeeded. */
+function WhatChanged({ send, assetId, latest }: { readonly send: Send; readonly assetId: string; readonly latest: string | null }): ReactElement {
+  const [wanted, setWanted] = useState(false);
+  const [count, setCount] = useState(0);
+  const [changes, setChanges] = useState<Loaded<Changes>>({ kind: 'loading' });
+  useEffect(() => {
+    if (!wanted) return undefined;
+    let live = true;
+    setChanges({ kind: 'loading' });
+    void (async () => {
+      const answer = await send('GET', changesPath(assetId));
+      if (live) setChanges(loaded(answer, readChanges, 'What changed between the scans of this repository could not be read.'));
+    })();
+    return () => { live = false; };
+  }, [send, assetId, latest, wanted, count]);
+  return (
+    <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) setWanted(true); }}>
+      <summary>What changed</summary>
+      {changes.kind === 'loading' ? <Reading what="Comparing the two latest succeeded scans…" /> : null}
+      {changes.kind === 'failed' ? <Failed said={changes.said} retry={() => setCount(n => n + 1)} /> : null}
+      {changes.kind === 'ready' ? <ChangesBody changes={changes.value} /> : null}
+    </details>
+  );
+}
+
 /* A repository's scans, read again on request and, while one is still going and the page is visible, every two seconds. */
 function useScans(send: Send, assetId: string, visible: boolean): { readonly scans: Loaded<readonly Scan[]>; readonly again: () => void } {
   const [scans, setScans] = useState<Loaded<readonly Scan[]>>({ kind: 'loading' });
@@ -221,6 +282,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
               </button>
             ) : null}
           </div>
+          <WhatChanged send={send} assetId={repository.assetId} latest={list.find(one => one.state === 'succeeded')?.scanId ?? null} />
         </>
       ) : null}
     </section>

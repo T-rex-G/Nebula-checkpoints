@@ -302,6 +302,22 @@ const sbom = one => ({
   components: one.components.map(c => ({ type: 'library', 'bom-ref': `component-${c.ordinal}`, name: c.name, version: c.version, purl: c.purl }))
 });
 
+/*
+ * What changed between each repository's two latest succeeded scans (nv_authority_pg::changes): payments-api's two are
+ * compared, with more modified paths than the plane names; website has one succeeded scan, the others none.
+ */
+const side = one => ({ scanId: one.scanId, commitSha: one.commit, finishedAt: one.finishedAt, listedAt: one.listedAt, treeTruncated: one.listedAt ? false : null });
+const named = (count, name) => ({ count, paths: Array.from({ length: Math.min(count, 100) }, (_, i) => name(i)) });
+function changes(repo) {
+  const [to, from] = (SCANS[repo.assetId] ?? []).filter(one => one.state === 'succeeded').map(side);
+  const base = { assetId: repo.assetId, fullName: repo.fullName, from: from ?? null, to: to ?? null };
+  if (!from) return { ...base, status: 'unknown', reason: 'fewer_than_two_scans', changes: null };
+  return { ...base, status: 'compared', reason: null, changes: {
+    added: named(2, i => ['src/routes/refunds.ts', 'src/routes/refunds.test.ts'][i]), removed: named(1, () => 'src/legacy/charge.js'),
+    modified: named(103, i => `src/handlers/h${String(i).padStart(3, '0')}.ts`), uncompared: named(1, () => 'vendor/sdk')
+  } };
+}
+
 const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'];
 
 /*
@@ -323,6 +339,9 @@ function answer(url, { empty = false } = {}) {
   if (deps && !repo) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
   if (repo && !deps[2]) return ok(dependencies(repo));
   if (repo) return DEPENDENCIES[repo.assetId] ? ok(sbom(dependencies(repo))) : { status: 404, body: { code: 'SBOM_UNAVAILABLE', error: 'No bill of materials.' } };
+  const changed = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/changes$/.exec(where.pathname);
+  const asset = changed && REPOSITORIES.find(one => one.assetId === changed[1]);
+  if (changed) return asset ? ok(changes(asset)) : { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
   return null;
 }
 

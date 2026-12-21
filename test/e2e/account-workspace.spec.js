@@ -674,6 +674,16 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Code analysed');
   await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Stopped here');
   await expect(infra.getByRole('button', { name: 'Scan again: octo-owner/infra' })).toBeDisabled();
+  /* What changed: the plane's exact counts with the paths it names; one succeeded scan is nothing to compare, never a nought. */
+  const payments = page.getByRole('region', { name: 'octo-owner/payments-api' });
+  await payments.getByText('What changed', { exact: true }).click();
+  await expect(payments.locator('.ws-stat').filter({ hasText: 'Modified' })).toContainText('103');
+  await expect(payments.getByRole('list', { name: 'Modified paths' }).getByRole('listitem')).toHaveCount(100);
+  await expect(payments).toContainText('The first 100 of 103, in byte order.');
+  await expect(payments).toContainText('whether they changed is not known');
+  await website.getByText('What changed', { exact: true }).click();
+  await expect(website).toContainText('fewer than two succeeded scans');
+  await expect(website.locator('.ws-stat')).toHaveCount(0);
   await noGraveViolation(page);
   await shoot(page, info, 'history');
   /* Read back once cancelled, the scan it ended stays open under the reader: a read that finds it ended does not shut it. */

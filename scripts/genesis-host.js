@@ -61,12 +61,14 @@ const SECRET_BYTES = 48;
 const USERS = { plane: 10001, server: 10002, worker: 10003 };
 
 /*
- * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, and whether it may
+ * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, whether it may
  * look dependencies up (ADR-114: the deployment's opt-in, and a loopback base the plane itself refuses in
- * production, so a base set there by mistake stops the plane rather than being dropped unseen). The push limit
- * shares the NV_NATIVE_ prefix but is the server's (server-settings.ts), so it stays with the server.
+ * production, so a base set there by mistake stops the plane rather than being dropped unseen), and the probe its
+ * site routes read through (mission section 6: a lab's fixture or loopback probe, which a production plane refuses
+ * for the same reason). The push limit shares the NV_NATIVE_ prefix but is the server's (server-settings.ts), so it
+ * stays with the server.
  */
-const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$)/;
+const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$)/;
 /* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
 const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
 

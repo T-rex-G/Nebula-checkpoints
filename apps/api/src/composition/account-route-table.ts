@@ -11,8 +11,9 @@
  *                     OAuth callback (it returns to the page saying sign-in is
  *                     unavailable and exchanges nothing) and alpha end (it only
  *                     clears a cookie). An allowed route still runs its guards.
- *                     Also the connected-asset and code-security routes
- *                     bridged to the native control plane (NX-4, NX-5),
+ *                     Also the connected-asset, site and code-security
+ *                     routes bridged to the native control plane (NX-4,
+ *                     NX-5, mission section 6),
  *                     registered only where one is configured: the plane
  *                     authenticates the session and makes its own refusals.
  *   provider-session  every route behind a GitHub session: 401 AUTH_REQUIRED,
@@ -64,6 +65,15 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['POST', '/api/assets/v1/connections/:connectionId/disconnect', 'allow'],
   ['POST', '/api/assets/v1/repositories/:assetId/select', 'allow'],
   ['POST', '/api/assets/v1/repositories/:assetId/deselect', 'allow'],
+  ['GET', '/api/assets/v1/sites', 'allow'],
+  ['POST', '/api/assets/v1/sites', 'allow'],
+  ['GET', '/api/assets/v1/sites/:assetId', 'allow'],
+  ['DELETE', '/api/assets/v1/sites/:assetId', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/challenge', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/verify', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/policy', 'allow'],
+  ['DELETE', '/api/assets/v1/sites/:assetId/policy', 'allow'],
+  ['POST', '/api/assets/v1/sites/:assetId/observe', 'allow'],
   ['GET', '/api/code-security/v1/scans', 'allow'],
   ['POST', '/api/code-security/v1/scans', 'allow'],
   ['GET', '/api/code-security/v1/scans/:scanId', 'allow'],

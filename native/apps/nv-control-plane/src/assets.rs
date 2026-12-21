@@ -71,6 +71,8 @@ pub struct Assets {
     pub(crate) lookups: Option<crate::lookups::Lookups>,
     /// Set once a claim finds the schema is not this build's: the plane stops.
     pub(crate) schema_moved: Arc<tokio::sync::watch::Sender<bool>>,
+    /// The sites' verification capability and accepted names (mission §6): none read unless the deployment names one.
+    pub(crate) sites: crate::sites::Sites,
 }
 
 impl Assets {
@@ -95,6 +97,7 @@ impl Assets {
             ruleset_pin: None,
             lookups: None,
             schema_moved: Arc::new(tokio::sync::watch::Sender::new(false)),
+            sites: crate::sites::Sites::default(),
         }
     }
 
@@ -109,6 +112,13 @@ impl Assets {
     #[must_use]
     pub fn with_lookups(mut self, lookups: crate::lookups::Lookups) -> Self {
         self.lookups = Some(lookups);
+        self
+    }
+
+    /// Reads sites through `sites`' probe, and accepts the names its policy does (mission §6).
+    #[must_use]
+    pub fn with_sites(mut self, sites: crate::sites::Sites) -> Self {
+        self.sites = sites;
         self
     }
 
@@ -270,12 +280,7 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "ASSET_NOT_LISTED",
             "GitHub no longer lists that repository for the installation.",
         ),
-        // No route serves sites yet; a site's own refusal reads as one.
-        Refused::Site(_) => (
-            StatusCode::CONFLICT,
-            "SITE_REFUSED",
-            "The site cannot do that now.",
-        ),
+        Refused::Site(refusal) => crate::sites::refusal_of(refusal),
     };
     refuse(status, code, message, correlation)
 }

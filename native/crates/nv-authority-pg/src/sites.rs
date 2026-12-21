@@ -97,6 +97,15 @@ pub struct Issued {
     pub instructions: Instructions,
 }
 
+/// A site's open challenge: where its verification reads, never its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenChallenge {
+    pub challenge_id: String,
+    pub method: Method,
+    /// The exact target it was issued for.
+    pub target: String,
+}
+
 /// An observation admitted: what the plane may read, and under which epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
@@ -439,6 +448,63 @@ impl AssetStore {
                 }))
             })
         })
+        .await
+    }
+
+    /// The live site's challenge not yet consumed, for its owner, so the
+    /// plane knows where to read it: `None` when it has none open (048 keeps
+    /// at most one). Whether it still stands is [`Self::verify_site`]'s to judge.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    pub async fn open_challenge(
+        &self,
+        principal: &str,
+        workspace: &str,
+        asset_id: &str,
+    ) -> Outcome<Option<OpenChallenge>> {
+        let (w, a) = (workspace.to_owned(), asset_id.to_owned());
+        self.snapshot(
+            Scope::Owner {
+                principal,
+                workspace,
+            },
+            move |c| {
+                Box::pin(async move {
+                    let live: Option<i32> = sqlx::query_scalar(
+                        "SELECT 1 FROM nv_asset_sites
+                          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state <> 'removed'",
+                    )
+                    .bind(&w)
+                    .bind(&a)
+                    .fetch_optional(&mut *c)
+                    .await?;
+                    if live.is_none() {
+                        return Ok(Err(Refused::Unknown));
+                    }
+                    let row = sqlx::query(
+                        "SELECT challenge_id::text AS challenge_id, method, target
+                           FROM nv_asset_site_challenges
+                          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND consumed_at IS NULL",
+                    )
+                    .bind(&w)
+                    .bind(&a)
+                    .fetch_optional(&mut *c)
+                    .await?;
+                    let Some(row) = row else {
+                        return Ok(Ok(None));
+                    };
+                    let method = Method::from_text(&row.try_get::<String, _>("method")?)
+                        .ok_or_else(|| decode("a method"))?;
+                    Ok(Ok(Some(OpenChallenge {
+                        challenge_id: row.try_get("challenge_id")?,
+                        method,
+                        target: row.try_get("target")?,
+                    })))
+                })
+            },
+        )
         .await
     }
 

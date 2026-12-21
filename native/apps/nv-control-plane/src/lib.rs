@@ -27,7 +27,9 @@ pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
 pub mod lookups;
+pub mod probe;
 pub mod scans;
+pub mod sites;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -328,6 +330,7 @@ pub fn router_for(
             .merge(scans::routes(assets.clone()))
             .merge(dependencies::routes(assets.clone()))
             .merge(changes::routes(assets.clone()))
+            .merge(sites::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)

@@ -96,6 +96,9 @@ const ROUTES = [
   ['GET', `/api/code-security/v1/scans?assetId=${ID}&assetId=twice`],
   ['GET', `/api/code-security/v1/scans/${ID}`],
   ['POST', `/api/code-security/v1/scans/${ID}/cancel`],
+  ['GET', `/api/code-security/v1/assets/${ID}/dependencies`],
+  ['GET', `/api/code-security/v1/assets/${ID}/dependencies/sbom`],
+  ['DELETE', `/api/code-security/v1/assets/${ID}/dependencies/consent`],
   /* Spelt otherwise, it still goes on as received: the plane, not the bridge, decides what a path names. */
   ['GET', '/API/assets/v1/OVERVIEW?x=%2F']
 ];
@@ -151,6 +154,12 @@ const BROWSER = {
     assert.deepEqual(chosen(scan.headers), ['content-type', 'cookie', CORRELATION_HEADER], 'a JSON body adds its type and nothing else');
     assert.equal(scan.headers['content-type'], 'application/json');
     assert.deepEqual(JSON.parse(scan.body.toString('utf8')), { assetId: ID });
+    /* An owner's consent goes on as JSON too; the plane, not the bridge, decides which sources it may name. */
+    const consent = { sources: ['osv'], registry: false };
+    await bridge.ask(`/api/code-security/v1/assets/${ID}/dependencies/consent`, { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json' }, body: JSON.stringify(consent) });
+    const consented = native.seen.at(-1);
+    assert.deepEqual([consented.method, consented.url, chosen(consented.headers)], ['POST', `/api/code-security/v1/assets/${ID}/dependencies/consent`, ['content-type', 'cookie', CORRELATION_HEADER]]);
+    assert.deepEqual(JSON.parse(consented.body.toString('utf8')), consent);
     /* A client's retry key goes on with it, as it came: the plane decides whether it is well formed. */
     await bridge.ask('/api/code-security/v1/scans', { method: 'POST', headers: { ...BROWSER, 'content-type': 'application/json', 'idempotency-key': 'retry-key-0001' }, body: JSON.stringify({ assetId: ID }) });
     const keyed = native.seen.at(-1);
@@ -260,5 +269,5 @@ const BROWSER = {
     await stalled.close();
   }
 
-  console.log(`native assets bridge tests passed (${ROUTES.length + 2} browser requests and 2 deliveries forwarded; 9 refusals)`);
+  console.log(`native assets bridge tests passed (${ROUTES.length + 3} browser requests and 2 deliveries forwarded; 9 refusals)`);
 })().catch(error => { console.error(error); process.exit(1); });

@@ -128,7 +128,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
           {scan.finishedAt ? <Stat label="Finished"><When at={scan.finishedAt} /></Stat> : null}
           {attempt ? <Stat label="Attempt">{attempt}</Stat> : null}
           {waited ? <Stat label="Queued for">{waited}</Stat> : null}
-          {ran ? <Stat label={scan.finishedAt ? 'Ran for' : 'Running for'}>{ran}</Stat> : null}
+          {ran ? <Stat label={scan.finishedAt || scan.lapsedAt ? 'Ran for' : 'Running for'}>{ran}</Stat> : null}
           {/* From the request: the time in the queue is in it. */}
           {took ? <Stat label="Request to finish">{took}</Stat> : null}
           {isActive(scan.state) && scan.lastProgressAt ? <Stat label="Last progress"><When at={scan.lastProgressAt} /></Stat> : null}

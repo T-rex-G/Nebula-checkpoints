@@ -1635,6 +1635,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             field("maxAttempts"),
             field("failedStage"),
             field("retryAt"),
+            field("lapsedAt"),
         ),
         (
             json!("running"),
@@ -1642,6 +1643,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             Value::Null,
             json!(1),
             json!(3),
+            Value::Null,
             Value::Null,
             Value::Null
         )
@@ -2102,6 +2104,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         &json!({ "critical": 7, "serious": 30, "warning": 90, "source": "default" })
     );
     assert_eq!(at(assessed, &["latestScan", "retryAt"]), &json!(null));
+    assert_eq!(at(assessed, &["latestScan", "lapsedAt"]), &json!(null));
     // The broker's own count beside the worker's claim: both files released,
     // nothing withheld or unanswered, and their bytes twice: read one at a
     // time, then again in one batch, each read charged, each file once.

@@ -118,6 +118,9 @@ pub struct ScanView {
     /// For a running scan whose lease lapsed, with attempts left and not
     /// asked to stop: when it may be claimed again. Else none.
     pub retry_at: Option<String>,
+    /// For a running scan whose latest attempt's lease lapsed: when it did.
+    /// None while an attempt holds it, after an earlier one lapsed too.
+    pub lapsed_at: Option<String>,
     /// The store's clock when this was read, to measure the times above against.
     pub observed_at: String,
 }
@@ -493,6 +496,8 @@ const VIEW: &str = "SELECT s.scan_id::text, s.asset_id::text, r.full_name, s.com
        to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp()
                      AND s.attempts < s.max_attempts AND NOT s.cancel_requested
                     THEN s.lease_expires_at + s.attempts * make_interval(secs => 30) END AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS retry_text,
+       to_char(CASE WHEN s.state = 'running' AND s.lease_expires_at < clock_timestamp() THEN s.lease_expires_at END
+               AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS lapsed_text,
        to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS observed_text
   FROM nv_code_scans s JOIN nv_asset_repositories r ON r.asset_id = s.asset_id AND r.workspace_id = s.workspace_id";
 
@@ -522,6 +527,7 @@ fn view(row: &PgRow) -> Result<ScanView, sqlx::Error> {
         last_progress_at: row.try_get("progress_text")?,
         failed_stage: row.try_get("failed_stage")?,
         retry_at: row.try_get("retry_text")?,
+        lapsed_at: row.try_get("lapsed_text")?,
         observed_at: row.try_get("observed_text")?,
     })
 }

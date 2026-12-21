@@ -110,6 +110,9 @@ pub struct ScanRecord {
     /// left and not asked to stop: when it may be claimed again (the claim's
     /// own test). Else none.
     pub retry_at: Option<String>,
+    /// For a running scan whose latest attempt's lease lapsed: when it did.
+    /// None while an attempt holds it, after an earlier one lapsed too.
+    pub lapsed_at: Option<String>,
 }
 
 /// What a succeeded scan read, in the numbers its coverage gives.
@@ -214,7 +217,9 @@ fn scan_columns(alias: &str, p: &str) -> String {
          to_char(CASE WHEN {alias}.state = 'running' AND {alias}.lease_expires_at < clock_timestamp()
                            AND {alias}.attempts < {alias}.max_attempts AND NOT {alias}.cancel_requested
                       THEN {alias}.lease_expires_at + {alias}.attempts * make_interval(secs => {RETRY_BACKOFF_SECONDS}) END
-                 AT TIME ZONE 'UTC', {TIME}) AS {p}retry_at"
+                 AT TIME ZONE 'UTC', {TIME}) AS {p}retry_at,
+         to_char(CASE WHEN {alias}.state = 'running' AND {alias}.lease_expires_at < clock_timestamp()
+                      THEN {alias}.lease_expires_at END AT TIME ZONE 'UTC', {TIME}) AS {p}lapsed_at"
     )
 }
 
@@ -240,6 +245,7 @@ fn scan_record(row: &PgRow, p: &str) -> Result<Option<ScanRecord>, sqlx::Error> 
         finding_count: row.try_get(get("finding_count").as_str())?,
         failed_stage: row.try_get(get("failed_stage").as_str())?,
         retry_at: row.try_get(get("retry_at").as_str())?,
+        lapsed_at: row.try_get(get("lapsed_at").as_str())?,
     }))
 }
 

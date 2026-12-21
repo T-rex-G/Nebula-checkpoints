@@ -172,7 +172,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const record = (over = {}) => ({
     scanId: 'scan-1', state: 'succeeded', reason: 'published', commit: 'c'.repeat(40), engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
     rulesetDigest: RULESET, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
-    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, ...over
+    finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, lapsedAt: null, ...over
   });
   const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
@@ -268,6 +268,9 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     answer([], [], 1, false, [asset('x', { latestScan: { ...record(), retryAt: undefined } })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: 'soon' }) })]),
     answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20 10:05' }) })]),
+    /* When a running scan's lease ran out: the plane's UTC instant or null, and always said. */
+    answer([], [], 1, false, [asset('x', { latestScan: { ...record(), lapsedAt: undefined } })]),
+    answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', lapsedAt: 'a while ago' }) })]),
     /* A result's days: three whole numbers from 1 to 365 and whose they are, or null, and always said. */
     answer([], [], 1, false, [asset('x', done(0, { sla: undefined }))]),
     answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7, serious: 30, warning: 90 } }))]),
@@ -278,11 +281,15 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     answer([], [], 1, false, [asset('x', done(0, { sla: { critical: 7.5, serious: 30, warning: 90 } }))]),
     answer([], [], 1, false, [asset('x', done(0, { sla: [7, 30, 90] }))])
   ]) assert.equal(model.readStanding(bad), null, `${JSON.stringify(bad).slice(0, 120)} is refused`);
-  const lapsed = model.readStanding(answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20T10:05:30Z' }) })]));
+  const lapsed = model.readStanding(answer([], [], 1, false, [asset('x', { latestScan: record({ state: 'running', retryAt: '2026-12-20T10:05:30Z', lapsedAt: '2026-12-20T10:05:00Z' }) })]));
   assert.equal(lapsed.assets[0].latestScan.retryAt, '2026-12-20T10:05:30Z', 'when a lapsed scan may be tried again is kept');
   assert.equal(scanModel.scanSentence(lapsed.assets[0].latestScan, at => at), 'Waiting to try again, from 2026-12-20T10:05:30Z.');
   /* The findings answer gives no time once the attempts are spent: the scan is not said to wait. */
   assert.equal(scanModel.lapseOf(record({ state: 'running', attempts: 3, retryAt: null })), null);
+  /* A retry holding its lease after an earlier attempt stopped: the findings answer says it has not lapsed, so it is scanning. */
+  const retrying = record({ state: 'running', attempts: 2, retryAt: null, lapsedAt: null, failedStage: 'analysing' });
+  assert.equal(scanModel.scanSentence(retrying, at => at), 'Scanning the repository at this commit.');
+  assert.equal(scanModel.lapseOf(record({ state: 'running', attempts: 3, retryAt: null, lapsedAt: '2026-12-20T10:05:00Z', failedStage: 'analysing' })), 'ending');
 
   /*
    * ---- Days to act: from first seen, on the days the result names and whose, never a day not known ----

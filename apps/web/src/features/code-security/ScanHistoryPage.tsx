@@ -113,7 +113,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
             <div className="ws-fact"><dt className="ws-fact-label">Queued for</dt><dd className="ws-fact-value">{waited ?? (scan.startedAt || active ? 'Not recorded' : 'It never started')}</dd></div>
             {/* A scan still queued has not run yet, which its stages say; "never" is only for one that ended so. */}
             {scan.state === 'queued' ? null : (
-              <div className="ws-fact"><dt className="ws-fact-label">{scan.finishedAt ? 'Ran for' : 'Running for'}</dt><dd className="ws-fact-value">{ran ?? (scan.startedAt ? 'Not recorded' : 'It never ran')}</dd></div>
+              <div className="ws-fact"><dt className="ws-fact-label">{scan.finishedAt || scan.lapsedAt ? 'Ran for' : 'Running for'}</dt><dd className="ws-fact-value">{ran ?? (scan.startedAt ? 'Not recorded' : 'It never ran')}</dd></div>
             )}
             {scan.lastProgressAt && active ? <div className="ws-fact"><dt className="ws-fact-label">Last progress</dt><dd className="ws-fact-value"><When at={scan.lastProgressAt} /></dd></div> : null}
           </dl>

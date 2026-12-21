@@ -25,7 +25,7 @@ const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const record = (over = {}) => ({
   scanId: uuid(1), state: 'succeeded', reason: 'published', commit: 'c'.repeat(40), engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
   rulesetDigest: DIGEST, attempts: 1, maxAttempts: 3, requestedAt: '2026-12-20T10:00:00Z', startedAt: '2026-12-20T10:00:01Z',
-  finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, ...over
+  finishedAt: '2026-12-20T10:01:00Z', findingCount: 0, failedStage: null, retryAt: null, lapsedAt: null, ...over
 });
 const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, ...over });
 const asset = (n, over = {}) => ({

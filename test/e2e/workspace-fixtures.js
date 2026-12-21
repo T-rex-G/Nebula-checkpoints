@@ -45,7 +45,7 @@ const OBSERVED = '2026-12-20T09:45:00Z';
 /* A scan as the plane lists it (ScanView): attempts, the stage it is at and when, and where an attempt that did not succeed stopped. */
 const view = (n, repo, commit, over) => ({
   scanId: scan(n), assetId: repo.assetId, fullName: repo.fullName, commit, findingCount: null, finishedAt: null, startedAt: null, listedAt: null,
-  attempts: 1, maxAttempts: 3, stage: 'finished', progress: null, lastProgressAt: null, failedStage: null, retryAt: null, observedAt: OBSERVED, ...over,
+  attempts: 1, maxAttempts: 3, stage: 'finished', progress: null, lastProgressAt: null, failedStage: null, retryAt: null, lapsedAt: null, observedAt: OBSERVED, ...over,
   stageAt: over.stageAt ?? over.finishedAt ?? null
 });
 const SCANS = {
@@ -72,7 +72,7 @@ const SCANS = {
     /* Its first attempt stopped answering while analysing; it may be claimed again once its backoff is over. */
     view(41, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'running', reason: 'running', requestedAt: '2026-12-20T09:31:00Z',
       startedAt: '2026-12-20T09:31:04Z', listedAt: '2026-12-20T09:31:09Z', stage: 'analysing', stageAt: '2026-12-20T09:33:40Z', failedStage: 'analysing',
-      retryAt: '2026-12-20T09:45:30Z', lastProgressAt: '2026-12-20T09:34:10Z' }),
+      retryAt: '2026-12-20T09:45:30Z', lapsedAt: '2026-12-20T09:35:10Z', lastProgressAt: '2026-12-20T09:34:10Z' }),
     /* Stopped before it started: the repository's access changed while it waited. */
     view(40, { assetId: id(4), fullName: `${OWNER}/infra` }, COMMIT.infra, { state: 'fenced', reason: 'authority_changed', requestedAt: '2026-12-19T10:00:00Z',
       finishedAt: '2026-12-19T10:00:41Z' })
@@ -196,7 +196,7 @@ const DETAILS = {
 const record = one => ({
   scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine: 'uranus', engineVersion: '3.0.0', ruleset: 'uranus-3.0.0',
   rulesetDigest: RULESET, attempts: one.attempts ?? 1, maxAttempts: one.maxAttempts ?? 3, requestedAt: one.requestedAt,
-  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage, retryAt: one.retryAt
+  startedAt: one.startedAt, finishedAt: one.finishedAt, findingCount: one.findingCount, failedStage: one.failedStage, retryAt: one.retryAt, lapsedAt: one.lapsedAt
 });
 /* The days payments-api's audit policy file sets; every other repository sets none, so the defaults apply to it. */
 const SLA = { [id(1)]: { critical: 3, serious: 2, warning: 60, source: 'repository' } };

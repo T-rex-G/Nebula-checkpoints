@@ -86,6 +86,8 @@ export interface ScanRecord {
   readonly findingCount: number | null; readonly failedStage: ScanStage | null;
   /* For a running scan whose last attempt stopped answering with attempts left: when it may be tried again. Else null. */
   readonly retryAt: string | null;
+  /* For a running scan whose latest attempt stopped answering: when its lease ran out. Null while an attempt holds it. */
+  readonly lapsedAt: string | null;
 }
 /* Whose days a result's clock holds: the repository's audit policy file, or the defaults for a file that could not be read or none at all. */
 export const CLOCK_SOURCES = Object.freeze(['repository', 'invalid', 'default'] as const);
@@ -200,13 +202,13 @@ const isSlaDays = (value: unknown): value is number => isCount(value) && value >
 
 function readScanRecord(one: unknown): ScanRecord | null {
   if (!isRecord(one) || !isText(one.scanId) || !oneOf(SCAN_STATES, one.state) || !isText(one.reason) || !isText(one.commit)) return null;
-  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt } = one;
+  const { engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts, requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt, lapsedAt } = one;
   if (!isText(engine) || !isText(engineVersion) || !isText(ruleset) || !textOrNullOk(rulesetDigest) || !isCount(attempts) || !isCount(maxAttempts)) return null;
   if (!isText(requestedAt) || !textOrNullOk(startedAt) || !textOrNullOk(finishedAt) || !countOrNull(findingCount)) return null;
-  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage)) || !instantOrNull(retryAt)) return null;
+  if (!(failedStage === null || oneOf(SCAN_STAGES, failedStage)) || !instantOrNull(retryAt) || !instantOrNull(lapsedAt)) return null;
   return {
     scanId: one.scanId, state: one.state, reason: one.reason, commit: one.commit, engine, engineVersion, ruleset, rulesetDigest, attempts, maxAttempts,
-    requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt
+    requestedAt, startedAt, finishedAt, findingCount, failedStage, retryAt, lapsedAt
   };
 }
 

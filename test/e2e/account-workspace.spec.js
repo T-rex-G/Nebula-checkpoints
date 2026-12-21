@@ -720,6 +720,8 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   await expect(lapsed.locator('details')).toHaveAttribute('open', '');
   await expect(lapsed).toContainText('The last attempt stopped answering while analysing the code.');
   await expect(lapsed).toContainText('Waiting to try again, from ');
+  /* It ran until its lease ran out (09:31:04 to 09:35:10), not on to the plane's clock (09:45:00). */
+  await expect(lapsed).toContainText(/Ran for\s*4 min 6 s/);
   /* Waiting to try again, nothing is in progress: the stage its last attempt reached is where it stopped (0d365cf0). */
   await expect(lapsed.locator('[data-state="current"]')).toHaveCount(0);
   await expect(lapsed.locator('[data-state="stopped"]')).toContainText('Code analysed');
@@ -742,7 +744,7 @@ test('scan history says each scan\'s state, attempt, stages and what to do, and 
   const ended = value => {
     if (Array.isArray(value)) value.forEach(ended);
     else if (value && typeof value === 'object') {
-      if (value.scanId === LAPSED) Object.assign(value, { state: 'cancelled', retryAt: null });
+      if (value.scanId === LAPSED) Object.assign(value, { state: 'cancelled', retryAt: null, lapsedAt: null });
       Object.values(value).forEach(ended);
     }
   };

@@ -55,6 +55,8 @@ export interface Scan {
   readonly failedStage: ScanStage | null;
   /* For a running scan whose last attempt stopped answering: when it may be tried again. */
   readonly retryAt: string | null;
+  /* For a running scan whose latest attempt stopped answering: when its lease ran out. Null while an attempt holds it. */
+  readonly lapsedAt: string | null;
   /* The service's clock when it answered, which times are measured against. */
   readonly observedAt: string | null;
 }
@@ -154,7 +156,8 @@ function readScan(one: unknown): Scan | null {
   if (!(findingCount === null || findingCount === undefined || isCount(findingCount))) return null;
   const times = {
     startedAt: maybe(one.startedAt, isText), listedAt: maybe(one.listedAt, isText), stageAt: maybe(one.stageAt, isText),
-    lastProgressAt: maybe(one.lastProgressAt, isText), retryAt: maybe(one.retryAt, isText), observedAt: maybe(one.observedAt, isText)
+    lastProgressAt: maybe(one.lastProgressAt, isText), retryAt: maybe(one.retryAt, isText), lapsedAt: maybe(one.lapsedAt, isText),
+    observedAt: maybe(one.observedAt, isText)
   };
   const attempts = maybe(one.attempts, isCount);
   const maxAttempts = maybe(one.maxAttempts, isCount);
@@ -166,7 +169,7 @@ function readScan(one: unknown): Scan | null {
   return {
     scanId, assetId, fullName, commit: commitOrNull, state, reason: said, requestedAt, finishedAt: finishedAt ?? null, findingCount: findingCount ?? null,
     startedAt: times.startedAt ?? null, listedAt: times.listedAt ?? null, stageAt: times.stageAt ?? null, lastProgressAt: times.lastProgressAt ?? null,
-    retryAt: times.retryAt ?? null, observedAt: times.observedAt ?? null, attempts: attempts ?? null, maxAttempts: maxAttempts ?? null,
+    retryAt: times.retryAt ?? null, lapsedAt: times.lapsedAt ?? null, observedAt: times.observedAt ?? null, attempts: attempts ?? null, maxAttempts: maxAttempts ?? null,
     stage: stage ?? null, failedStage: failedStage ?? null, progress: progress ? { done: progress.done, total: progress.total } : null
   };
 }
@@ -284,31 +287,21 @@ const STATE_SENTENCES: Readonly<Record<ScanState, string>> = Object.freeze({
 export const stateLabel = (state: ScanState): string => STATE_LABELS[state];
 export const stateSentence = (state: ScanState): string => STATE_SENTENCES[state];
 /*
- * A running scan whose attempt stopped answering, as the service says it (scans.rs VIEW): with retryAt when it will be
- * tried again ('waiting'); without one when no attempt is left or a cancel was asked, still naming the stage that
- * attempt reached as failedStage, and it will end with no result ('ending'). A later attempt running after an earlier
- * one stopped keeps that failedStage too, so from attempt 2 on the two read alike unless the scan's own stage, where the
- * answer gives it, differs from it (then it is running): 'unsure', said to be neither scanning nor ending. Null for any
- * other scan.
+ * A running scan whose latest attempt stopped answering, as the service says it (lapsedAt, scans.rs VIEW): with retryAt
+ * when it will be tried again ('waiting'); without one when no attempt is left or a cancel was asked, and it will end
+ * with no result ('ending'). Null for any other scan, a later attempt running after an earlier one stopped included.
  */
-type Lapsed = Pick<Scan, 'state' | 'retryAt' | 'failedStage'> & {
-  readonly attempts: number | null; readonly maxAttempts: number | null; readonly stage?: ScanStage | null;
-};
-export function lapseOf(scan: Lapsed): 'waiting' | 'ending' | 'unsure' | null {
-  if (scan.state !== 'running') return null;
-  if (scan.retryAt) return 'waiting';
-  if (!scan.failedStage || (scan.stage && scan.stage !== scan.failedStage)) return null;
-  return scan.attempts === 1 ? 'ending' : 'unsure';
+type Lapsed = Pick<Scan, 'state' | 'retryAt' | 'lapsedAt'>;
+export function lapseOf(scan: Lapsed): 'waiting' | 'ending' | null {
+  if (scan.state !== 'running' || !scan.lapsedAt) return null;
+  return scan.retryAt ? 'waiting' : 'ending';
 }
-const LAPSE_SENTENCES = Object.freeze({
-  ending: 'The scan stopped answering and will not be tried again, so it will end with no result.',
-  unsure: 'The scan may have stopped answering. If it has, it will not be tried again and will end with no result.'
-});
-/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or ending, or may be; not scanning. */
+const ENDING_SENTENCE = 'The scan stopped answering and will not be tried again, so it will end with no result.';
+/* A scan's sentence, its times as `time` writes them: a lapsed running scan is waiting to try again from when it may, or ending; not scanning. */
 export function scanSentence(scan: Lapsed, time: (at: string) => string): string {
   const lapse = lapseOf(scan);
   if (lapse === 'waiting' && scan.retryAt) return `Waiting to try again, from ${time(scan.retryAt)}.`;
-  return lapse && lapse !== 'waiting' ? LAPSE_SENTENCES[lapse] : STATE_SENTENCES[scan.state];
+  return lapse === 'ending' ? ENDING_SENTENCE : STATE_SENTENCES[scan.state];
 }
 
 /*
@@ -374,15 +367,14 @@ export function attemptText(scan: Scan): string | null {
 
 /*
  * A running scan whose attempt stopped answering (lapseOf): tried again from scan.retryAt, or not, for want of attempts
- * or because a cancel was asked; or one the answer does not say has. scanSentence, said beside it, says when, or that the
- * scan will end with no result, so neither is said twice.
+ * or because a cancel was asked. scanSentence, said beside it, says when, or that the scan will end with no result, so
+ * neither is said twice.
  */
 export function retryText(scan: Scan): string | null {
   const lapse = lapseOf(scan);
   if (!lapse) return null;
   const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
   if (lapse === 'waiting') return `The last attempt stopped answering${where}. It will be tried again.`;
-  if (lapse === 'unsure') return `This attempt or an earlier one stopped answering${where}; the service's answer does not say which.`;
   if (scan.maxAttempts === null || scan.attempts === null) return `The last attempt stopped answering${where}.`;
   return scan.attempts >= scan.maxAttempts
     ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}.`
@@ -420,7 +412,7 @@ export function recoveryText(scan: Scan): string | null {
  * that did not succeed stops at the stage its latest attempt reached; the stages after it were not reached, and when
  * that stage was not recorded the rest is said to be unrecorded, never done.
  */
-export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded', 'unknown'] as const);
+export const TIMELINE_STATES = Object.freeze(['done', 'current', 'stopped', 'skipped', 'next', 'unrecorded'] as const);
 export type TimelineState = (typeof TIMELINE_STATES)[number];
 export interface TimelineStage { readonly stage: ScanStage; readonly state: TimelineState; readonly at: string | null }
 const END = 'finished';
@@ -448,9 +440,8 @@ export function stageTimeline(scan: Scan): readonly TimelineStage[] {
   if (scan.state === 'succeeded') return [...WORK.map(stage => at(stage, 'done')), at(END, 'done')];
   const reached = reachedAt(scan);
   if (isActive(scan.state)) {
-    /* Lapsed: the last attempt stopped at its stage; nothing is in progress until a next attempt, if any. Not known: either. */
-    const lapse = lapseOf(scan);
-    const reachedState: TimelineState = lapse === 'unsure' ? 'unknown' : lapse ? 'stopped' : 'current';
+    /* Lapsed: the last attempt stopped at its stage; nothing is in progress until a next attempt, if any. */
+    const reachedState: TimelineState = lapseOf(scan) ? 'stopped' : 'current';
     return [...WORK.map((stage, index) => {
       if (index < reached) return at(stage, 'done');
       return at(stage, index === reached ? reachedState : 'next');
@@ -468,8 +459,7 @@ export function stageTimeline(scan: Scan): readonly TimelineStage[] {
 }
 
 const TIMELINE_WORDS: Readonly<Record<TimelineState, string>> = Object.freeze({
-  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded',
-  unknown: 'in progress or stopped here, not known'
+  done: 'done', current: 'in progress', stopped: 'stopped here', skipped: 'not reached', next: 'to come', unrecorded: 'not recorded'
 });
 export const timelineWord = (state: TimelineState): string => TIMELINE_WORDS[state];
 const STAGE_TITLES: Readonly<Record<ScanStage, string>> = Object.freeze({
@@ -484,12 +474,12 @@ export function earlierAttemptText(scan: Scan): string | null {
   return `An earlier attempt stopped while ${stageLabel(scan.failedStage)}; this is attempt ${scan.attempts}${scan.maxAttempts ? ` of ${scan.maxAttempts}` : ''}.`;
 }
 
-/* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going. */
+/* How long a scan waited to start, and how long it has run or ran: from the service's own times, its clock for a scan still going, to its lapse for one that stopped answering. */
 export function queuedFor(scan: Scan): string | null {
   return elapsedText(scan.requestedAt, scan.startedAt ?? (scan.state === 'queued' ? scan.observedAt : null));
 }
 export function ranFor(scan: Scan): string | null {
-  return scan.startedAt ? elapsedText(scan.startedAt, scan.finishedAt ?? scan.observedAt) : null;
+  return scan.startedAt ? elapsedText(scan.startedAt, scan.finishedAt ?? scan.lapsedAt ?? scan.observedAt) : null;
 }
 
 /* How much of a whole a part is, from 0 to 1, for a meter drawn beside its numbers; null when there is no whole to draw. */

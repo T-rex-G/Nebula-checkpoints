@@ -1776,6 +1776,10 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
         ("running", None, Some("scanning"))
     );
     assert!(
+        lapsed.lapsed_at.is_some(),
+        "the scan says its attempt lapsed, and when"
+    );
+    assert!(
         store
             .claim_scan(
                 "race-retry",
@@ -1804,6 +1808,10 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
             ended.retry_at.is_none()
         ),
         ("finished", Some("scanning"), 3, 3, None, true)
+    );
+    assert_eq!(
+        ended.lapsed_at, None,
+        "an ended scan holds no lease to lapse"
     );
     assert!(ended.started_at.is_some() && ended.listed_at.is_some() && ended.finished_at.is_some());
     assert_eq!(
@@ -1977,10 +1985,16 @@ async fn a_lapsed_attempt_names_its_own_stage_in_its_backoff() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(beat, Verdict::Go);
+    let running = view_of(&store, &first).await?;
     assert_eq!(
-        view_of(&store, &first).await?.failed_stage.as_deref(),
+        running.failed_stage.as_deref(),
         Some("listing"),
         "while attempt 2 runs, attempt 1 is the last that stopped"
+    );
+    assert_eq!(
+        (running.lapsed_at, latest(&store, &first).await?.lapsed_at),
+        (None, None),
+        "attempt 2 holds its lease: the scan and the assessment say it has not lapsed"
     );
     lapse(&scratch, &first.scan, 1).await?;
     let waiting = view_of(&store, &first).await?;
@@ -1998,6 +2012,7 @@ async fn a_lapsed_attempt_names_its_own_stage_in_its_backoff() -> Outcome {
         (record.failed_stage.as_deref(), record.retry_at.is_some()),
         (Some("publishing"), true)
     );
+    assert!(waiting.lapsed_at.is_some() && record.lapsed_at.is_some());
     lapse(&scratch, &first.scan, 2 * RETRY_BACKOFF_SECONDS + 1).await?;
     store
         .claim_scan(

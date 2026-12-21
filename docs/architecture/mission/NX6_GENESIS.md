@@ -296,7 +296,7 @@ Node 26.15.0. Its host runs as root, to supervise only, and the image
 makes the three users; the code and the plane's binary are root's, so no
 process may change them. Run it with only what the host needs to change
 users and stop them: `--cap-drop ALL`, then `SETUID`, `SETGID`, `CHOWN` and
-`KILL`, and `no-new-privileges`. Nebula's own rule IAC-001 (a container
+`KILL`, and `no-new-privileges`. Nebulavisory's own rule IAC-001 (a container
 that runs as root) flags the image for that. This session has no Docker daemon, so the
 image is first built by Render (§5.5). The runtime stage installs
 `ca-certificates`: the slim Node image purges them after installing Node,
@@ -992,24 +992,32 @@ is done: the owner revoked the temporary Render API key, removed its network sec
 - **Settings reach the process that judges them.** The host gives the dependency-lookup opt-in to the plane alone; it was
   dropped before, so the opt-in could never have taken effect. The site probe's settings follow the same rule.
 - **No migration under live writers.** The runner refuses pending migrations while a scan holds a live lease or a plane
-  session is open, and a hosted-alpha production deployment refuses the override. The plane works on one schema only: it
+  session is open, and a hosted-alpha production deployment refuses the override. An override used elsewhere is said in
+  the log and in the migration tool's result. The plane works on one schema only: it
   claims nothing while a migration runs and stops once the newest migration is not the one it was built for.
 - **The runtime role holds a list, not a default.** The schema's default privileges gave that role rows on every new
   table. The grant statements now revoke them and name each table, and a production server whose role holds more is not
-  ready until they run again. The hosted-contract test runs as such a role.
+  ready until they run again. The hosted-contract test runs as such a role. `scripts/db-role-grants.js sql` writes the
+  statements as a file `psql` runs; the runbooks had piped the tool's JSON into it.
+- **A first install passes the gate.** The migration gate asks for a backup, and the backup tool refused a database with
+  no migration in it. It now takes an empty one, and still refuses tables no migration recorded. The whole path (backup,
+  verify, migrate, grants, check) was run on a local PostgreSQL 16 over verified TLS, with an owner without `CREATEROLE`
+  as on the VPS: that owner's run of the grants is refused whole, and a superuser's passes the check.
 - **Every lookup attempt is recorded (046)**, one cut by a timeout included, instead of staying charged and unanswered.
 - **An advisory shown under a finding was looked up (047, ADR-114 §5).** The engine's advisory ids are claims. At
   publication the plane binds them to the scan's own answers for that package version, and the findings page says which
   are bound and which are not.
 - **Three users, three sets of secrets.** The plane, the server and the worker run as 10001, 10002 and 10003, each with
-  its own copies. The host refuses to start when the worker could read an original. This closes the gap 13.10 records
+  its own copies. In production with connected assets the host refuses to start when the worker could read an original,
+  and the VPS entrypoint stops on a secret file that anybody but root may open. This closes the gap 13.10 records
   for a host that runs them so; the hosted development service still runs an earlier build.
 - **Upgrades are tested from a populated 042 database**, with an interrupted migration and a schema mismatch.
 
 ### 14.2 Code security
 - **Admission, fairness and back-pressure.** A workspace has at most ten scans queued or running; one more is refused
   `SCAN_QUEUE_FULL`, audited, and queues nothing. A worker takes the oldest scan of the workspace with the fewest
-  running, so one backlog starves nobody, and a queued scan says how many are ahead of it.
+  running, and between equals of the one served longest ago, so one backlog starves nobody with a single worker either
+  (049 indexes that order). A queued scan says how many of its workspace's scans are ahead of it.
 - **A provider contract (ADR-117).** Identity, credential, pinned revision, tree, blob and signed delivery are one trait.
   GitHub's adapter is the only one a release compiles, and a test holds that. A second, synthetic adapter exists in
   tests alone: identities never collide, credentials and deliveries never cross, and a tree answered for another
@@ -1019,8 +1027,9 @@ is done: the owner revoked the temporary Render API key, removed its network sec
 ### 14.3 Domains and sites (048, ADR-118, ADR-119)
 - **A site is a name whose control is proven.** An owner registers a domain or a host by its canonical name. Addresses,
   ports, paths, wildcards and reserved names are refused, each with its own code. A domain is proven by a DNS TXT
-  record, a host by that or by a file over HTTPS. The token is shown once and only its digest is kept; a challenge lasts
-  at most 72 hours and is read once, whatever that read shows; a proof stands for seven days.
+  record, a host by that or by a file over HTTPS. The token is shown once and only its digest is kept. A challenge lasts
+  at most 72 hours, may be read twenty times until it proves control, and is completed only by the owner it was issued
+  to. A proof stands for seven days. A workspace has at most 100 live sites.
 - **Monitoring is scoped and passive.** A policy names its checks (certificate, published email policy, home page
   security headers), an interval, a daily budget and an end. Rust admits each observation against it, for the site's own
   name only. A result that arrives after a revocation, a removal or a new proof is refused as stale.
@@ -1028,16 +1037,51 @@ is done: the owner revoked the temporary Render API key, removed its network sec
   production accepts; an in-process fixture; and a lab on `127.0.0.1`. There is no public resolver or client in the
   code. Until the owner approves one, a production deployment only registers sites: a challenge, a verification and an
   observation are refused `SITE_CHECKS_OFF` with nothing recorded, and the page says so before anyone publishes a record.
-- **Findings are judged on read** from the latest observation of each check, by fourteen rules, and never stored.
+- **Findings are judged on read** from the latest observation of each check, by fifteen rules, and never stored. A check
+  that was read and could not be judged in full says why, so finding nothing is not taken for a clean result.
 - **In the workspace**, Domains & sites is a page of Assets, held at desktop, 390 and 320 pixels and by keyboard.
 
 ### 14.4 The two Neural experiences (ADR-116, ADR-119)
 - **Code Security** opens on the overview alone and reads a repository when it is opened, as one bounded document made in
   the plane. Each relation is observed, verified or inferred and names the record that holds it. Each part is cut at its
   cap and says so. What was not recorded is named unknown, and a disconnected repository keeps its history.
-- **Security Assessments** relates each proven site to its checks and what they found. A site not proven stands alone.
+- **Security Assessments** relates each proven site to its checks and what they found. A site never proven stands alone,
+  and one whose proof has expired keeps what was last read of it, said as such.
 
 ### 14.5 Hosting and CI
 - **A VPS profile** ([DEPLOY_VPS](../../operations/DEPLOY_VPS.md)) for a planned 4 vCPU and 16 GB: the three users, the
   worker held to the plane's port by a firewall rule, and secrets outside the image. Nothing was bought or deployed.
 - **CI proposals** ([CI_PROPOSALS](CI_PROPOSALS.md)). No workflow, trigger or required check changed.
+
+### 14.6 Reviews, tests and qualification
+- **Three independent read-only reviews** of the whole continuation up to `40d9c65e`: security and authority, data and
+  correctness, and product truth and accessibility. Their findings were read against the code and fixed in
+  `af1ec90e` (the plane), `ee48ddcd` (the web app) and `1078d31d` (operations). The ones that mattered most:
+  - *Plane.* One worker and equal leases let one workspace's backlog go first every time. A challenge was spent by its
+    first read, so a slow DNS record cost the owner a new token. `127.0.0.0x1` was accepted as a name. A finding on
+    `pyyaml` did not meet the lookup of `PyYAML`. A page that answered an error read as having no weakness.
+  - *Web.* A late read could overwrite the answer of an action. A refusal left the page showing the state it had just
+    been told was wrong. A site whose proof had expired lost what was known of it.
+  - *Operations.* The runbooks' grant step could not run as written. A first install could not pass its own gate. The
+    role check did not read three ways a role may hold more than it should.
+- **Left as they are**, by choice: a publication refused for a contradicted advisory, and a `verified` binding read back,
+  are held by unit tests and not yet on PostgreSQL (ADR-114). Docker is not available here, so the images and
+  `compose.yaml` were not built or started; the entrypoint and the worker's firewall rules were run without it.
+
+### 14.7 Owner decisions
+These replace the list in 13.11. None is taken by this branch.
+
+1. **Development database.** Approve applying migrations 043 to 049 to it, with the plane stopped and a backup taken, then
+   running the runtime role's grants and the writer's grants again (`NX0_RECONCILIATION.md` 12.6 item 4), and deploying
+   this head to the development service.
+2. **Dependency lookups.** Decide whether a hosted deployment may make them (`NV_DEPENDENCY_LOOKUPS=1`). It sends package
+   names, with each owner's consent, to the hosts ADR-114 names. It stays off until then.
+3. **Uranus 3.0.1.** Approve or decline the candidate (`URANUS_3.0.1_CANDIDATE.md`). The release stays 3.0.0.
+4. **The envelope.** The free 512 MiB instance scans `d7191f85` and says its analysis was limited by memory; a full
+   analysis needs about 1 GiB (13.2). The VPS profile (14.5) is planned for 4 vCPU and 16 GB and is not bought.
+5. **CI policy.** Approve or decline each proposal of `CI_PROPOSALS.md` on its own.
+6. **Public site checks.** Approve or decline building the public resolver and client, with its own scope and environment.
+   Until then a production deployment registers sites and reads none.
+7. **Hosted findings.** Grant read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should
+   be adjudicated (13.9).
+8. **Acceptance** of pull request #92, and its merge.

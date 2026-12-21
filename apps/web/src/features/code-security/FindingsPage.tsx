@@ -23,8 +23,8 @@ import { SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit, verd
 import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
-  comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, currentStanding, noResultText, nothingOpenText, VERDICTS, blockerText
+  comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
+  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -38,10 +38,6 @@ const UNREADABLE = 'The findings could not be read: the service answered in a fo
  * The standing, read when the page opens and again after a decision; what is shown stays until the next answer replaces
  * it. Counted as it stands now: a repository no longer selected or listed is left out of the numbers and the list.
  */
-const readCurrent = (body: unknown): Standing | null => {
-  const read = readStanding(body);
-  return read ? currentStanding(read) : null;
-};
 function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonly reload: () => void } {
   const [standing, setStanding] = useState<Loaded<Standing>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -49,7 +45,7 @@ function useStanding(send: Send): { readonly standing: Loaded<Standing>; readonl
     let live = true;
     void (async () => {
       const answer = await send('GET', findingsPath());
-      if (live) setStanding(loaded(answer, readCurrent, UNREADABLE));
+      if (live) setStanding(loaded(answer, readCurrentStanding, UNREADABLE));
     })();
     return () => { live = false; };
   }, [send, attempt]);

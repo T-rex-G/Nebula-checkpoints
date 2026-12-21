@@ -20,7 +20,7 @@ import { ACTIVITY_PATH, readActivity } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
 import { SCAN_STATES, SEVERITIES, readScans, scansPath, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import type { Scan, Severity } from '../code-security/scan-model.ts';
-import { DISPOSITIONS, currentStanding, findingsPath, readStanding, statusLabel } from '../code-security/standing-model.ts';
+import { DISPOSITIONS, findingsPath, readCurrentStanding, statusLabel } from '../code-security/standing-model.ts';
 import type { Standing } from '../code-security/standing-model.ts';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import { ZOOM, zoomAround, zoomStep } from './graph-camera.ts';
@@ -44,11 +44,6 @@ interface Reads {
   readonly activity: Loaded<Activity>;
 }
 
-const readCurrent = (body: unknown): Standing | null => {
-  const read = readStanding(body);
-  return read ? currentStanding(read) : null;
-};
-
 /* The three reads, each on its own: one that fails takes nothing from the others. */
 function useReads(deps: PageDeps): Reads {
   const send = useSend(deps);
@@ -59,7 +54,7 @@ function useReads(deps: PageDeps): Reads {
       const [overview, standing, activity] = await Promise.all([send('GET', OVERVIEW_PATH), send('GET', findingsPath()), send('GET', ACTIVITY_PATH)]);
       if (!live) return;
       setReads({
-        overview: loaded(overview, readOverview, UNREAD.overview), standing: loaded(standing, readCurrent, UNREAD.findings),
+        overview: loaded(overview, readOverview, UNREAD.overview), standing: loaded(standing, readCurrentStanding, UNREAD.findings),
         activity: loaded(activity, readActivity, UNREAD.activity)
       });
     })();

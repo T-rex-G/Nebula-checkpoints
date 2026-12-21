@@ -19,7 +19,7 @@ import type { Overview } from '../assets/assets-model.ts';
 import { Failed, Meter, Reading, Stat, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { SEVERITIES, meterOf, severityLabel, shortCommit } from '../code-security/scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLabel } from '../code-security/standing-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, readCurrentStanding, staleLabel } from '../code-security/standing-model.ts';
 import type { Standing } from '../code-security/standing-model.ts';
 import type { ScanState } from '../code-security/scan-model.ts';
 import { Posture, SeverityMark } from '../code-security/FindingsPage.tsx';
@@ -228,7 +228,7 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
   const can = { assets: open('workspace.assets'), integrations: open('management.integrations'), code: open('security.code'), findings: open('workspace.findings'), activity: open('workspace.activity') };
   const [again, setAgain] = useState(0);
   const overview = useRead<Overview>(send, can.assets || can.integrations ? OVERVIEW_PATH : null, readOverview, `The connected assets ${READ_FAILED}.`, again);
-  const standing = useRead<Standing>(send, can.findings ? findingsPath() : null, readStanding, `The findings ${READ_FAILED}.`, again);
+  const standing = useRead<Standing>(send, can.findings ? findingsPath() : null, readCurrentStanding, `The findings ${READ_FAILED}.`, again);
   const activity = useRead<Activity>(send, can.activity ? ACTIVITY_PATH : null, readActivity, `The activity ${READ_FAILED}.`, again);
   const ready = <T,>(value: Loaded<T> | null): T | null => (value?.kind === 'ready' ? value.value : null);
   const value = ready(standing);

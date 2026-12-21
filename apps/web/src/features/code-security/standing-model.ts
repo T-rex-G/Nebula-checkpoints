@@ -356,6 +356,11 @@ export function currentStanding(standing: Standing): Standing {
     assetsScanned: Math.max(0, standing.assetsScanned - excluded.filter(asset => asset.latestSucceeded).length)
   };
 }
+/* The answer read and counted as it stands now: how every page that counts findings reads it. */
+export const readCurrentStanding = (body: unknown): Standing | null => {
+  const read = readStanding(body);
+  return read ? currentStanding(read) : null;
+};
 
 const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
 

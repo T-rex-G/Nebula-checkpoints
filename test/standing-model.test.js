@@ -234,6 +234,11 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.deepEqual(current.tracked.map(one => one.assetId), [finding().assetId]);
   assert.equal(current.assetsScanned, 1);
   assert.equal(model.currentStanding(model.readStanding(answer([finding()]))).tracked.length, 1, 'nothing to leave out, nothing left out');
+  /* The reader the Overview, Findings and Neural share counts the same way, so no page counts a deselected repository. */
+  const shared = model.readCurrentStanding(answer([finding(), finding({ assetId: 'asset-gone', fullName: 'acme/gone', findingId: 'f2' })], [], 2, false,
+    [asset('one', { ...done(1), assetId: 'asset-1', fullName: 'acme/api' }), asset('gone', { ...done(1), selected: false })]));
+  assert.deepEqual([shared.tracked.map(one => one.assetId), shared.assetsScanned], [[finding().assetId], 1]);
+  assert.equal(model.readCurrentStanding({ tracked: 'no' }), null, 'an unreadable answer stays unread');
 
   /* Read only as the service writes it. */
   for (const bad of [

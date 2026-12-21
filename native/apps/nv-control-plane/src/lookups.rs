@@ -719,10 +719,12 @@ pub(crate) async fn lookups(
         "sha256": answer.body_sha256,
         "body": if matches!(answer.status, "checked" | "unknown") { answer.body.clone() } else { None },
     });
-    let recorded = assets.store.record_lookup(&lookup, answer).await;
-    unrecorded.0 = None;
-    match recorded {
-        Ok(_) => finish(Json(reply).into_response(), &correlation),
+    match assets.store.record_lookup(&lookup, answer).await {
+        Ok(_) => {
+            unrecorded.0 = None;
+            finish(Json(reply).into_response(), &correlation)
+        }
+        // Left armed: the guard records the charge unavailable once this returns.
         Err(_) => unavailable(&correlation),
     }
 }
@@ -874,6 +876,11 @@ mod tests {
     fn a_source_is_given_up_on_before_the_route_cuts_the_request() {
         // The charge before and the record after need their time too.
         assert!(DEADLINE + Duration::from_secs(2) < crate::Limits::DEFAULT.request_timeout);
+        // And a charge is ended as stranded only once no request can still answer it.
+        assert!(
+            Duration::from_secs(nv_authority_pg::lookups::STRANDED_SECONDS.into())
+                > crate::Limits::DEFAULT.request_timeout
+        );
     }
 
     #[test]

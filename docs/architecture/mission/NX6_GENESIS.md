@@ -659,8 +659,8 @@ Where a change can hurt most, and what catches it. Developer feedback runs first
 
 | Risk | Fast feedback (minutes) | Release qualification |
 | --- | --- | --- |
-| A workspace reads or changes another's assets, findings, decisions or activity | `cargo test -p nv-authority-pg --test assets` (10 scenarios, including other-account refusals and the activity bound) | CI `native` on PostgreSQL 16 and 17; `native-slice` (another workspace reads none of it) |
-| A revocation, lease or standing change races a scan step | `--test scan_races` (13 deterministic races) | CI `native` |
+| A workspace reads or changes another's assets, findings, decisions or activity | `cargo test -p nv-authority-pg --test assets` (other-account refusals and the activity bound); `--test scan_races another_workspace_changes_nothing` (every call on another workspace's ids refused, the owner's scans, grants, connections, decisions and audit unchanged) and `row_security_keeps_workspaces_apart_behind_the_filters` (every table with row security, a cross-workspace insert refused) | CI `native` on PostgreSQL 16 and 17; `native-slice` (another workspace reads none of it) |
+| A revocation, lease or standing change races a scan step | `--test scan_races` (deterministic races; a deselection and reselection, and a proof older than a day, fence a scan in flight) | CI `native` |
 | An untrusted worker publishes evidence beyond what was released, or of the wrong shape or size | plane unit tests (`evidence_is_held_…`, `lines_are_counted_…`, `evidence_larger_…`, `coverage_by_class_…`); store refusal cases `beyond-0001`, `trace-0001/2` and `classes-0001` to `0004`; `test/scan-worker.test.js` | CI `native`, `native-slice` |
 | A decision is lost, replayed as another, or outlives its day | store `decide-0001` to `0007` plus the changed-key refusals; plane `a_decision_day_…`; `test/standing-model.test.js` | `native-slice` (record, retry, refuse, history) |
 | A route is exposed or bridged that should not be | `test/account-route-policy.test.js`, `test/native-assets-bridge.test.js`, oracle `test/oracles/intended-changes.js` | CI `server-compiled` (`account-route-policy-server`) |

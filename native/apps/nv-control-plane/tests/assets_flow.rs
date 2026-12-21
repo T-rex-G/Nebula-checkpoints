@@ -190,7 +190,7 @@ fn sources(
     }
 }
 
-fn scenario(plane_base: &str) -> Value {
+fn scenario(plane_base: &str, overreach: bool) -> Value {
     let files = |name: &str| json!([{ "path": "README.md", "content": format!("# {name}\n") }, { "path": "src/app.js", "content": "export const answer = 42;\n" }]);
     json!({
         "app_id": 42,
@@ -220,11 +220,16 @@ fn scenario(plane_base: &str) -> Value {
             { "id": 201, "full_name": "someone-else/gamma", "default_branch": "main", "private": true, "files": files("gamma") },
             { "id": 301, "full_name": "octo-org/delta", "default_branch": "main", "private": true, "files": files("delta") }
         ],
-        "token_overreach": false
+        "token_overreach": overreach
     })
 }
 
 async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
+    start_with(false).await
+}
+
+/// The gate, its provider granting more than asked when `overreach`.
+async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, String), Failure> {
     let mut scratch = Scratch::new().await?;
     let reader = scratch.reader().await?;
     let writer = scratch.role(&ASSET_WRITES).await?;
@@ -260,7 +265,7 @@ async fn start() -> Result<(Gate, Account, String, Account, String), Failure> {
         nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
     let plane = plane_listener.local_addr()?;
     let plane_base = format!("http://{plane}");
-    let sim = Sim::new(scenario(&plane_base), key.public_der())?;
+    let sim = Sim::new(scenario(&plane_base, overreach), key.public_der())?;
     let app = sim_router(sim.clone());
     tokio::spawn(async move {
         let _ = axum::serve(sim_listener, app).await;
@@ -890,6 +895,7 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
     owner.close().await?;
     assert_eq!(verifiers, 0);
     drop((alice, bob));
+    only_reads_and_token_exchanges(&gate.sim);
     gate.scratch.drop().await
 }
 
@@ -960,6 +966,133 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         (at(&alpha_now, &["presence"]), at(&alpha_now, &["selected"])),
         (&json!("removed"), &json!(false))
     );
+    gate.sim
+        .update_installation(7, &json!({ "repositories": [102] }))?;
+    // Signed with another secret: refused before anything is recorded.
+    let forged_body = removed.to_string();
+    let forged_signature =
+        codec::webhook_signature(b"another-webhook-secret-0123456789", forged_body.as_bytes());
+    let forged = http(
+        gate.plane,
+        "POST",
+        "/api/assets/v1/webhooks/github",
+        None,
+        &[
+            ("X-GitHub-Event", "installation_repositories"),
+            ("X-GitHub-Delivery", "delivery-forged"),
+            ("X-Hub-Signature-256", &forged_signature),
+            ("Content-Type", "application/json"),
+        ],
+        &forged_body,
+    )
+    .await?;
+    assert_eq!(
+        (forged.status, at(&forged.body, &["code"])),
+        (401, &json!("WEBHOOK_SIGNATURE"))
+    );
+    // What a webhook may change: each repository's presence and selection,
+    // and the grants.
+    let standing = |overview: &Value| -> Vec<Value> {
+        at(overview, &["repositories"])
+            .as_array()
+            .map_or_else(Vec::new, |all| {
+                all.iter()
+                    .map(|one| {
+                        json!([
+                            at(one, &["assetId"]),
+                            at(one, &["presence"]),
+                            at(one, &["selected"])
+                        ])
+                    })
+                    .collect()
+            })
+    };
+    let grants = || async {
+        let mut owner = gate.scratch.owner().await?;
+        let rows: Option<String> = sqlx::query_scalar(
+            "SELECT string_agg(state || ':' || authority_id::text, ',' ORDER BY authority_id) FROM nv_asset_grants",
+        )
+        .fetch_one(&mut owner)
+        .await?;
+        owner.close().await?;
+        Ok::<_, Failure>(rows)
+    };
+    let (before, held) = (
+        standing(&gate.overview(&alice_cookie).await?),
+        grants().await?,
+    );
+    // 'added' naming a repository GitHub does not list: the plane asks GitHub
+    // again, and nothing widens. The same signed body under a new delivery id
+    // is applied again, and again only asks GitHub.
+    let added = json!({ "action": "added", "installation": { "id": 7 }, "repositories_added": [{ "id": 999 }] });
+    for delivery in ["delivery-added", "delivery-added-replayed"] {
+        assert_eq!(
+            gate.webhook("installation_repositories", delivery, &added, true)
+                .await?
+                .status,
+            202
+        );
+        assert_eq!(
+            standing(&gate.overview(&alice_cookie).await?),
+            before,
+            "{delivery}"
+        );
+        assert_eq!(grants().await?, held, "{delivery}");
+    }
+    // A captured signed body replayed under a new delivery id is applied
+    // again, by design: GitHub's redeliveries keep their delivery id, and a
+    // refusal by the body's digest could drop a later removal whose body is
+    // the same. Bodies only narrow, or make the plane ask GitHub again, so a
+    // replay can take away what GitHub has since given back, never give.
+    gate.sim
+        .update_installation(7, &json!({ "repositories": [101, 102] }))?;
+    let readded = json!({ "action": "added", "installation": { "id": 7 }, "repositories_added": [{ "id": 101 }] });
+    assert_eq!(
+        gate.webhook(
+            "installation_repositories",
+            "delivery-readded",
+            &readded,
+            true
+        )
+        .await?
+        .status,
+        202
+    );
+    let presence = |overview: &Value| {
+        at(overview, &["repositories"])
+            .as_array()
+            .and_then(|all| {
+                all.iter()
+                    .find(|one| at(one, &["assetId"]) == &json!(alpha))
+            })
+            .map(|one| {
+                (
+                    at(one, &["presence"]).clone(),
+                    at(one, &["selected"]).clone(),
+                )
+            })
+    };
+    assert_eq!(
+        presence(&gate.overview(&alice_cookie).await?),
+        Some((json!("listed"), json!(false))),
+        "GitHub lists alpha again: listed, and not selected again by itself"
+    );
+    assert_eq!(
+        gate.webhook(
+            "installation_repositories",
+            "delivery-1-replayed",
+            &removed,
+            true
+        )
+        .await?
+        .status,
+        202
+    );
+    assert_eq!(
+        presence(&gate.overview(&alice_cookie).await?),
+        Some((json!("removed"), json!(false))),
+        "the replay narrows again"
+    );
     // A signed body sent again under another event's name takes no effect.
     let relabelled =
         json!({ "action": "deleted", "installation": { "id": 7 }, "repository": { "id": 102 } });
@@ -1001,8 +1134,8 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         .await?;
     owner.close().await?;
     assert_eq!(
-        deliveries, 3,
-        "one row per delivery id, none for an unsigned or malformed one"
+        deliveries, 7,
+        "one row per delivery id, none for an unsigned, forged or malformed one"
     );
 
     // A second flow for an installation of every repository: held, never verified.
@@ -1040,6 +1173,7 @@ async fn webhooks_are_signed_applied_once_and_an_all_repositories_install_is_hel
         (&json!("failed"), &json!("all_repositories"))
     );
     drop(alice);
+    only_reads_and_token_exchanges(&gate.sim);
     gate.scratch.drop().await
 }
 
@@ -2242,5 +2376,395 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         Some(0),
         "nothing published under a revoked authority"
     );
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
+/// Every request the provider answered is a read, or one of the two token
+/// exchanges: nothing this plane does writes to GitHub.
+fn only_reads_and_token_exchanges(sim: &Sim) {
+    for logged in sim.requests() {
+        let installation_token = logged
+            .path
+            .strip_prefix("/app/installations/")
+            .and_then(|rest| rest.strip_suffix("/access_tokens"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        let exchange = logged.method == "POST"
+            && (logged.path == "/login/oauth/access_token" || installation_token);
+        assert!(
+            logged.method == "GET" || exchange,
+            "a provider write: {} {}",
+            logged.method,
+            logged.path
+        );
+    }
+}
+
+/// The rows a denial must leave as they were, whole: scans, grants,
+/// connections, repositories, findings and decisions, and the count of
+/// recorded (not denied) audit events.
+async fn snapshot(gate: &Gate) -> Result<String, Failure> {
+    let mut owner = gate.scratch.owner().await?;
+    let rows: String = sqlx::query_scalar(
+        "SELECT concat_ws(' | ',
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_code_scans t),
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_asset_grants t),
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_asset_connections t),
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_asset_repositories t),
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_code_scan_findings t),
+            (SELECT string_agg(t::text, ',' ORDER BY t::text) FROM nv_code_finding_decisions t),
+            (SELECT count(*)::text FROM nv_asset_audit WHERE decision = 'record'))",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(rows)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_tenant_and_a_lapsed_session_change_nothing_and_a_deselect_stops_a_scan() -> Outcome
+{
+    let (gate, _alice, alice_cookie, bob, bob_cookie) = start().await?;
+    let setup = gate.to_setup(&alice_cookie).await?;
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("connected")
+    );
+    let overview = gate.overview(&alice_cookie).await?;
+    let alpha = at(
+        at(&overview, &["repositories"])
+            .as_array()
+            .and_then(|all| all.first())
+            .ok_or("alpha")?,
+        &["assetId"],
+    )
+    .as_str()
+    .ok_or("an asset id")?
+    .to_owned();
+    let select = format!("/api/assets/v1/repositories/{alpha}/select");
+    let deselect = format!("/api/assets/v1/repositories/{alpha}/deselect");
+    assert_eq!(
+        gate.plane("POST", &select, Some(&alice_cookie))
+            .await?
+            .status,
+        200
+    );
+
+    // Alice's scan, read and published with one finding.
+    let scans = "/api/code-security/v1/scans";
+    let json_type = ("Content-Type", "application/json");
+    let ask = json!({ "assetId": alpha }).to_string();
+    let admitted = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &ask,
+    )
+    .await?;
+    assert_eq!(admitted.status, 202, "{:?}", admitted.body);
+    let scan_id = at(&admitted.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let claimed = gate
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+        .await?;
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    let tree = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    let app = at(&tree.body, &["entries"])
+        .as_array()
+        .and_then(|entries| entries.get(1))
+        .map(|entry| at(entry, &["sha"]).clone())
+        .and_then(|sha| sha.as_str().map(str::to_owned))
+        .ok_or("src/app.js")?;
+    assert_eq!(
+        gate.worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{app}"),
+            Some(&lease),
+            ""
+        )
+        .await?
+        .status,
+        200
+    );
+    let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
+        "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
+    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": false,
+        "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 60 } });
+    let publication =
+        json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
+            .to_string();
+    let published = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{scan_id}/publish"),
+            Some(&lease),
+            &publication,
+        )
+        .await?;
+    assert_eq!(published.status, 200, "{:?}", published.body);
+    let listed = gate
+        .plane(
+            "GET",
+            &format!("/api/code-security/v1/findings?assetId={alpha}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!(listed.status, 200, "{:?}", listed.body);
+    let finding_id = at(&listed.body, &["tracked"])
+        .as_array()
+        .and_then(|all| all.first())
+        .map(|one| at(one, &["findingId"]).clone())
+        .and_then(|id| id.as_str().map(str::to_owned))
+        .ok_or_else(|| format!("a finding id in {}", listed.body))?;
+    let decisions = format!("/api/code-security/v1/assets/{alpha}/findings/{finding_id}/decisions");
+    assert_eq!(
+        gate.plane("GET", &decisions, Some(&alice_cookie))
+            .await?
+            .status,
+        200,
+        "the owner reads the decisions Bob is refused"
+    );
+
+    // Bob, signed in to his own workspace, names Alice's ids: each is unknown
+    // to him, reads show nothing of hers, and nothing changes anywhere.
+    let rows = snapshot(&gate).await?;
+    let asked = gate.sim.requests().len();
+    let decision = json!({ "disposition": "false_positive", "reason": "not mine", "idempotencyKey": "bob-decision-0001" }).to_string();
+    let cancel = format!("{scans}/{scan_id}/cancel");
+    let findings = format!("/api/code-security/v1/findings?assetId={alpha}");
+    let read_scan = format!("{scans}/{scan_id}");
+    let attempts: [(&'static str, &str, &str); 6] = [
+        ("POST", &deselect, ""),
+        ("POST", &cancel, ""),
+        ("GET", &decisions, ""),
+        ("POST", &decisions, &decision),
+        ("GET", &findings, ""),
+        ("GET", &read_scan, ""),
+    ];
+    let nobody = "00000000-0000-4000-8000-000000000000";
+    for (index, (method, target, body)) in attempts.into_iter().enumerate() {
+        let answer = http(
+            gate.plane,
+            method,
+            target,
+            Some(&bob_cookie),
+            &[json_type],
+            body,
+        )
+        .await?;
+        if answer.status == 200 {
+            // A read within Bob's own workspace: about Alice's ids he reads
+            // what he reads about ids that never existed, and it is empty.
+            let elsewhere = target.replace(&alpha, nobody).replace(&scan_id, nobody);
+            let nowhere = http(
+                gate.plane,
+                method,
+                &elsewhere,
+                Some(&bob_cookie),
+                &[json_type],
+                body,
+            )
+            .await?;
+            assert_eq!(
+                (method, answer.status, &answer.body),
+                ("GET", nowhere.status, &nowhere.body),
+                "attempt {index}"
+            );
+            assert!(
+                answer.body.as_object().is_some_and(|fields| fields
+                    .values()
+                    .all(|v| v.as_array().is_none_or(Vec::is_empty))),
+                "attempt {index} lists nothing: {}",
+                answer.body
+            );
+        } else {
+            assert!(
+                matches!(answer.status, 404 | 409),
+                "attempt {index}: {} {:?}",
+                answer.status,
+                answer.body
+            );
+        }
+        let text = answer.body.to_string();
+        for hers in [alpha.as_str(), scan_id.as_str(), "octo-owner", "src/app.js"] {
+            assert!(!text.contains(hers), "attempt {index} shows {hers}: {text}");
+        }
+    }
+
+    // Bob's sessions that lapsed: one past its verification, one past its end.
+    let (reverify, ended) = (value_of(None), value_of(None));
+    let mut owner = gate.scratch.owner().await?;
+    session(
+        &mut owner,
+        &bob,
+        &reverify,
+        &new_lineage(),
+        Some("-1 minute"),
+        "12 hours",
+    )
+    .await?;
+    session(
+        &mut owner,
+        &bob,
+        &ended,
+        &new_lineage(),
+        Some("-2 minutes"),
+        "-1 minute",
+    )
+    .await?;
+    owner.close().await?;
+    for (cookie, code) in [
+        (&reverify, "ACCOUNT_REVERIFY"),
+        (&ended, "ACCOUNT_SIGNED_OUT"),
+    ] {
+        let selecting = http(gate.plane, "POST", &select, Some(cookie), &[], "").await?;
+        let scanning = http(gate.plane, "POST", scans, Some(cookie), &[json_type], &ask).await?;
+        for answer in [selecting, scanning] {
+            assert_eq!(
+                (answer.status, at(&answer.body, &["code"])),
+                (401, &json!(code)),
+                "{:?}",
+                answer.body
+            );
+        }
+    }
+    assert_eq!(snapshot(&gate).await?, rows, "no denial changed a row");
+    assert_eq!(gate.sim.requests().len(), asked, "no denial asked GitHub");
+
+    // Alice deselects mid-scan: the scan reads no more and publishes nothing.
+    let second = http(
+        gate.plane,
+        "POST",
+        scans,
+        Some(&alice_cookie),
+        &[json_type],
+        &ask,
+    )
+    .await?;
+    assert_eq!(second.status, 202, "{:?}", second.body);
+    let second_id = at(&second.body, &["scanId"])
+        .as_str()
+        .ok_or("a scan id")?
+        .to_owned();
+    let claimed = gate
+        .worker("POST", "/internal/scans/v1/claim", None, &claim_body())
+        .await?;
+    let lease = at(&claimed.body, &["leaseToken"])
+        .as_str()
+        .ok_or("a lease")?
+        .to_owned();
+    let tree = format!("/internal/scans/v1/{second_id}/tree");
+    assert_eq!(
+        gate.worker("GET", &tree, Some(&lease), "").await?.status,
+        200
+    );
+    assert_eq!(
+        gate.plane("POST", &deselect, Some(&alice_cookie))
+            .await?
+            .status,
+        200
+    );
+    let asked = gate.sim.requests().len();
+    let stopped = gate.worker("GET", &tree, Some(&lease), "").await?;
+    assert_eq!(
+        (stopped.status, at(&stopped.body, &["code"])),
+        (409, &json!("SCAN_STOPPED"))
+    );
+    let refused = gate
+        .worker(
+            "POST",
+            &format!("/internal/scans/v1/{second_id}/publish"),
+            Some(&lease),
+            &publication,
+        )
+        .await?;
+    assert_eq!(refused.status, 409, "{:?}", refused.body);
+    assert_eq!(
+        gate.sim.requests().len(),
+        asked,
+        "a stopped scan asks GitHub nothing"
+    );
+    let fenced = gate
+        .plane("GET", &format!("{scans}/{second_id}"), Some(&alice_cookie))
+        .await?;
+    assert_eq!(
+        at(&fenced.body, &["scan", "state"]),
+        &json!("fenced"),
+        "{:?}",
+        fenced.body
+    );
+    assert_eq!(
+        at(&fenced.body, &["findings"]).as_array().map(Vec::len),
+        Some(0),
+        "nothing published after the deselection"
+    );
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_overreaching_token_serves_nothing() -> Outcome {
+    let (gate, _alice, alice_cookie, _bob, _bob_cookie) = start_with(true).await?;
+    let setup = gate.to_setup(&alice_cookie).await?;
+    let callback = gate.to_callback(&setup, &alice_cookie).await?;
+    // Verification asks for metadata alone; a token that also holds contents
+    // fails the connection before the token lists anything.
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&alice_cookie))
+            .await?
+            .location,
+        landing("held")
+    );
+    let overview = gate.overview(&alice_cookie).await?;
+    let connection = first_connection(&overview);
+    assert_eq!(
+        (at(&connection, &["state"]), at(&connection, &["reason"])),
+        (&json!("failed"), &json!("token_scope_mismatch"))
+    );
+    assert_eq!(
+        at(&overview, &["repositories"]).as_array().map(Vec::len),
+        Some(0),
+        "no repository is known through a connection that failed"
+    );
+    let log = gate.sim.requests();
+    assert!(
+        log.iter()
+            .any(|entry| entry.method == "POST"
+                && entry.path == "/app/installations/7/access_tokens"),
+        "a token was asked for"
+    );
+    assert!(
+        log.iter().all(|entry| {
+            !entry.path.starts_with("/repos/") && entry.path != "/installation/repositories"
+        }),
+        "nothing was read with it: {:?}",
+        log.iter().map(|entry| &entry.path).collect::<Vec<_>>()
+    );
+    let mut owner = gate.scratch.owner().await?;
+    let (scans, files): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM nv_code_scans), (SELECT count(*) FROM nv_code_scan_files)",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!((scans, files), (0, 0), "no scan, no source");
+    only_reads_and_token_exchanges(&gate.sim);
     gate.scratch.drop().await
 }

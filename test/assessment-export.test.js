@@ -360,6 +360,14 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(sarif.runs.length, 1);
 }
 
+/* Told to a reader, each repository is in one part by its latest scan: a full result under a newer failed scan is not also read in full. */
+{
+  const retried = { ...done(2, 2, 0), latestScan: record({ scanId: uuid(3), state: 'failed', reason: 'engine_error', findingCount: null }) };
+  const { json } = exportsOf(answer({ assets: [done(1, 1, 0), retried] }));
+  assert.equal(json.counts.complete, 2, 'the JSON counts results read in full, across the statuses');
+  assert.deepEqual(exported.scopeParts(json.counts), ['1 read in full', '1 last scan failed']);
+}
+
 /* Cut short: what the service says it cut is carried, and an export holds no more than its caps, saying so. */
 {
   const flagged = exportsOf(answer({ assets: [done(1, 1, 1)], tracked: [finding(1, 1, 'f-1')], trackedTruncated: true, assetsTruncated: true }));

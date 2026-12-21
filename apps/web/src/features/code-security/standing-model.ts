@@ -325,6 +325,8 @@ export interface Assessment {
   readonly withResult: number;
   readonly complete: number;
   readonly byStatus: Readonly<Record<AssetStatus, number>>;
+  /* The counted assets with no result read in full (counted - complete), by status: a last scan that failed after one read in full is not here. */
+  readonly shortByStatus: Readonly<Record<AssetStatus, number>>;
   /* Selected before, or scanned, and no longer selected or listed: shown with their status, not counted. */
   readonly notCounted: number;
   readonly truncated: boolean;
@@ -333,12 +335,13 @@ export interface Assessment {
 export function assess(standing: Standing, now: Date): Assessment {
   const all = standing.assets.map(asset => assetStanding(asset, now));
   const counted = all.filter(one => one.counted);
-  const byStatus = Object.fromEntries(ASSET_STATUSES.map(status => [status, counted.filter(one => one.status === status).length])) as Record<AssetStatus, number>;
+  const tally = (rows: readonly AssetStanding[]): Record<AssetStatus, number> =>
+    Object.fromEntries(ASSET_STATUSES.map(status => [status, rows.filter(one => one.status === status).length])) as Record<AssetStatus, number>;
   const withResult = counted.filter(one => one.asset.latestSucceeded);
+  const short = counted.filter(one => !one.asset.latestSucceeded || !coverageComplete(one.asset.latestSucceeded.coverage));
   return {
-    counted: counted.length, withResult: withResult.length,
-    complete: withResult.filter(one => one.asset.latestSucceeded && coverageComplete(one.asset.latestSucceeded.coverage)).length,
-    byStatus, notCounted: all.length - counted.length, truncated: standing.assetsTruncated
+    counted: counted.length, withResult: withResult.length, complete: counted.length - short.length,
+    byStatus: tally(counted), shortByStatus: tally(short), notCounted: all.length - counted.length, truncated: standing.assetsTruncated
   };
 }
 
@@ -378,10 +381,11 @@ export function nothingOpenText(assessment: Assessment): string {
 
 /* What is missing from the numbers, or null when every counted repository was read in full. */
 export function coverageCaveat(assessment: Assessment): string | null {
-  const { byStatus, counted, complete } = assessment;
+  const { shortByStatus, counted, complete } = assessment;
   if (counted === complete && !assessment.truncated) return null;
-  const parts = ASSET_STATUSES.filter(status => status !== 'zero_findings' && status !== 'findings' && byStatus[status] > 0)
-    .map(status => `${byStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
+  /* Only the statuses of the repositories short of a full read, so the parts add up to the count they explain. */
+  const parts = ASSET_STATUSES.filter(status => shortByStatus[status] > 0)
+    .map(status => `${shortByStatus[status]} ${assetStatusLabel(status).toLowerCase()}`);
   const which = parts.length ? ` (${parts.join(', ')})` : '';
   const cut = assessment.truncated ? ' Only the first 1,000 repositories were assessed.' : '';
   return `${counted - complete} of ${repositories(counted)} ${counted - complete === 1 ? 'has' : 'have'} no scan that read it in full${which}: findings there may be missing.${cut}`;

@@ -90,7 +90,7 @@ function CoverageBand({ counts, rows }: { readonly counts: CoverageCounts; reado
           {counts.selected}{counts.listed === null ? null : <Meter ratio={meterOf(counts.selected, counts.listed)} />}
         </Stat>
         <Stat label="With a result" detail={`of ${counts.selected} selected`}>{counts.scanned}<Meter ratio={meterOf(counts.scanned, counts.selected)} /></Stat>
-        <Stat label="Read in full" detail={`of ${counts.scanned} with a result`}>{counts.complete}<Meter ratio={meterOf(counts.complete, counts.scanned)} /></Stat>
+        <Stat label="Read in full" detail={`of ${counts.selected} selected, at the latest scan`}>{counts.complete}<Meter ratio={meterOf(counts.complete, counts.selected)} /></Stat>
         <Stat label="Not current" detail="a newer scan did not finish, or the result is old">{counts.stale}</Stat>
         <Stat label="Dependency advisories" detail="packages are listed, not looked up">Not checked</Stat>
       </dl>

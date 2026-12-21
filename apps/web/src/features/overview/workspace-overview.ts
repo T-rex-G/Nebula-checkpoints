@@ -55,8 +55,12 @@ export interface CoverageCounts {
   /* Repositories listed by a verified connection: what could be selected. Null when the connections were not read. */
   readonly listed: number | null;
   readonly selected: number;
-  /* Selected repositories with a scan that finished with a result, and of those, the ones read in full and in part. */
+  /* Selected repositories with a scan that finished with a result, whatever scan came after. */
   readonly scanned: number;
+  /*
+   * Selected repositories whose latest scan finished with a result read in full, and in part: by the latest scan, as the
+   * coverage split counts them, so with unsuccessful, inProgress and neverScanned they add up to selected.
+   */
   readonly complete: number;
   readonly partial: number;
   /* Selected repositories whose latest scan failed, was cancelled or was stopped. */
@@ -78,8 +82,8 @@ export function coverageCounts(overview: Overview | null, standing: Standing, no
     listed: overview ? overview.repositories.filter(one => one.presence === 'listed' && verified.has(one.connectionId)).length : null,
     selected: assessment.counted,
     scanned: assessment.withResult,
-    complete: assessment.complete,
-    partial: assessment.withResult - assessment.complete,
+    complete: byStatus.zero_findings + byStatus.findings,
+    partial: byStatus.partial,
     unsuccessful: byStatus.failed + byStatus.cancelled + byStatus.fenced,
     inProgress: byStatus.in_progress,
     neverScanned: byStatus.not_scanned,
@@ -163,11 +167,10 @@ function scanStep(input: StepInputs): Draft {
   const rows = input.rows ?? [];
   const split = coverageSplit(rows);
   const scanned = rows.filter(one => one.result).length;
-  const partly = rows.filter(one => one.result && !one.complete).length;
   if (scanned) {
     const said = `${scanned} of ${plural(rows.length, 'selected repository', 'selected repositories')} scanned`;
     const caveats = [
-      partly ? `${partly} read in part` : '', split.unsuccessful ? `${split.unsuccessful} with a last scan that did not finish` : '',
+      split.partial ? `${split.partial} read in part` : '', split.unsuccessful ? `${split.unsuccessful} with a last scan that did not finish` : '',
       split.running ? `${split.running} scanning` : '', split.never ? `${split.never} never scanned` : ''
     ].filter(Boolean);
     return { ...base, state: caveats.length ? 'attention' : 'done', detail: caveats.length ? `${said}; ${caveats.join(', ')}.` : `${said}, every eligible file read.`, action: 'Open Code review' };

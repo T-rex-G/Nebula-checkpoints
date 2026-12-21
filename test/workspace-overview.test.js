@@ -54,9 +54,12 @@ const deselected = { ...standing, assets: standing.assets.map(one => (one.assetI
 assert.ok(!repositoryRows(deselected, NOW).some(row => row.assetId === infra.assetId));
 
 /* ---- Coverage, counted ---------------------------------------------------------------------- */
-assert.deepEqual(coverageCounts(assets, standing, NOW), {
-  listed: 5, selected: 4, scanned: 2, complete: 1, partial: 1, unsuccessful: 2, inProgress: 1, neverScanned: 0, stale: 1, notCounted: 0
+const counted = coverageCounts(assets, standing, NOW);
+assert.deepEqual(counted, {
+  listed: 5, selected: 4, scanned: 2, complete: 1, partial: 0, unsuccessful: 2, inProgress: 1, neverScanned: 0, stale: 1, notCounted: 0
 });
+/* Read in full and in part by the latest scan, as the split below counts them: a partial result whose newer scan failed is not also read in part. */
+assert.equal(counted.complete + counted.partial + counted.unsuccessful + counted.inProgress + counted.neverScanned, counted.selected, 'each selected repository is counted once');
 assert.equal(coverageCounts(assets, deselected, NOW).notCounted, 1);
 assert.equal(coverageCounts(null, standing, NOW).listed, null, 'unread connections are not counted as none');
 const unverified = { ...assets, connections: assets.connections.map(one => ({ ...one, state: 'stale' })) };
@@ -74,7 +77,8 @@ const said = steps => steps.map(step => `${step.id}:${step.state}`);
 const populated = nextSteps({ open: all, overview: assets, rows, standing });
 assert.deepEqual(said(populated), ['connect:done', 'choose:done', 'scan:attention', 'review:current'],
   'scans that did not finish and one still going need attention, and do not hold back reviewing what is open');
-assert.equal(populated[2].detail, '2 of 4 selected repositories scanned; 1 read in part, 2 with a last scan that did not finish, 1 scanning.');
+/* Each repository in one caveat, by its latest scan: the partial result whose newer scan failed is said once, as not finished. */
+assert.equal(populated[2].detail, '2 of 4 selected repositories scanned; 2 with a last scan that did not finish, 1 scanning.');
 assert.match(populated[3].detail, /^5 open findings to decide on; 2 decided\.$/);
 assert.deepEqual(populated.map(step => step.to), ['/workspace/management/integrations', '/workspace/assets', '/workspace/security/code', '/workspace/findings']);
 

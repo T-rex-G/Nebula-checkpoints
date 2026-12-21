@@ -26,7 +26,7 @@ import {
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText
 } from './standing-model.ts';
-import { assessmentCounts, assessmentScope, exportName, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
+import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
 import type { Assessment, Decision, DecisionRequest, DispositionState, Filters, Standing, Summary, Tracked } from './standing-model.ts';
@@ -669,14 +669,12 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
 function ReportScope({ scope }: { readonly scope: AssessmentScope }): ReactElement {
   const counts = assessmentCounts(scope);
   const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
-  const parts = ([
-    ['complete', 'read in full'], ['partial', 'read in part'], ['failed', 'last scan failed'], ['cancelled', 'last scan cancelled'],
-    ['fenced', 'last scan stopped'], ['inProgress', 'scanning'], ['notScanned', 'never scanned'], ['stale', 'not current']
-  ] as const).filter(([key]) => (counts[key] ?? 0) > 0).map(([key, words]) => `${counts[key]} ${words}`);
+  const parts = scopeParts(counts);
+  const stale = counts.stale ?? 0;
   return (
     <div className="ws-report-scope">
       <p className="ws-text">
-        In scope: {repositories(counts.assessed ?? 0)} selected and listed by GitHub{parts.length ? ` (${parts.join(', ')})` : ''}.
+        In scope: {repositories(counts.assessed ?? 0)} selected and listed by GitHub{parts.length ? ` (${parts.join(', ')})` : ''}{stale ? `; ${stale} of them not current` : ''}.
         {' '}Each is in every export below, finding or not.
       </p>
       {scope.excluded.length ? (

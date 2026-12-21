@@ -141,6 +141,19 @@ export function assessmentCounts(scope: AssessmentScope): Readonly<Record<string
   };
 }
 
+/*
+ * The repositories in scope as a reader is told them: each in one part by its latest scan, so the parts add up to
+ * what was assessed. A result read in full under a newer scan that failed is that scan's part; 'not current' cuts across.
+ */
+export function scopeParts(counts: Readonly<Record<string, number>>): string[] {
+  const read = (key: string): number => counts[key] ?? 0;
+  const parts: readonly (readonly [number, string])[] = [
+    [read('zeroFindings') + read('withFindings'), 'read in full'], [read('partial'), 'read in part'], [read('failed'), 'last scan failed'],
+    [read('cancelled'), 'last scan cancelled'], [read('fenced'), 'last scan stopped'], [read('inProgress'), 'scanning'], [read('notScanned'), 'never scanned']
+  ];
+  return parts.filter(([count]) => count > 0).map(([count, words]) => `${count} ${words}`);
+}
+
 /* The engine the assessed scans ran: its name and version when they all name one (null when none or several), and every ruleset digest. */
 function engineOf(scope: AssessmentScope): { readonly name: string | null; readonly version: string | null; readonly rulesetDigests: readonly string[] } {
   const records = scope.assets.flatMap(one => [one.asset.latestScan, one.asset.latestSucceeded]).filter((one): one is ScanRecord => one !== null);

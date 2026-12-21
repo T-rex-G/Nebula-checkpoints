@@ -175,7 +175,7 @@ test('the overview leads with posture and next steps, and keeps identifiers out 
   const steps = page.getByRole('region', { name: 'Next steps' });
   await expect(steps).toContainText('2 of 4 done');
   await expect(steps.locator('[aria-current="step"]')).toContainText('Review findings');
-  await expect(steps).toContainText('1 read in part, 2 with a last scan that did not finish, 1 scanning');
+  await expect(steps).toContainText('2 with a last scan that did not finish, 1 scanning');
   const repositories = page.getByRole('region', { name: 'Open findings by repository' });
   await expect(repositories).toContainText('Counted from an earlier scan: a newer scan did not finish with a result');
   await expect(repositories).toContainText('Last scan failed');

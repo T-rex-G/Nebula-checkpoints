@@ -382,4 +382,24 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.match(model.scanReasonText('authority_changed'), /^Access to the repository changed/);
 }
 
+/* Backpressure: a queued scan says how many of its workspace's scans are ahead of it (ADR-113 §2). */
+{
+  /* The workspace bound is 10 live scans (LIVE_SCANS_PER_WORKSPACE), so at most 9 can be ahead of a queued one. */
+  const MOST_AHEAD = 9;
+  const NONE_AHEAD = 0;
+  const ONE_AHEAD = 1;
+  const detailOf = ahead => readScanDetail({ scan: scan({ state: 'queued', ...(ahead === undefined ? {} : { queuedAhead: ahead }) }) });
+  const queued = ahead => detailOf(ahead).scan;
+  assert.equal(queued(MOST_AHEAD).queuedAhead, MOST_AHEAD, 'a count is read');
+  assert.equal(model.aheadText(queued(MOST_AHEAD)), `${MOST_AHEAD} ahead`);
+  assert.equal(model.aheadText(queued(ONE_AHEAD)), `${ONE_AHEAD} ahead`);
+  assert.equal(model.aheadText(queued(NONE_AHEAD)), 'next in line', 'none ahead');
+  assert.equal(model.aheadText(queued(undefined)), null, 'a service that does not say says nothing');
+  const NOT_COUNTS = [-1, 1.5, '2'];
+  for (const bad of NOT_COUNTS) assert.equal(detailOf(bad), null, `${JSON.stringify(bad)} is not a count: the scan is refused, as any malformed field refuses it`);
+  assert.equal(queued(null).queuedAhead, undefined, 'null says nothing');
+  assert.equal(model.aheadText({ state: 'running', queuedAhead: ONE_AHEAD }), null, 'only a queued scan has a place in the queue');
+  assert.equal(model.aheadText({ state: 'succeeded', queuedAhead: NONE_AHEAD }), null);
+}
+
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

@@ -257,7 +257,7 @@ order.
 A host that runs as root, as the image's does, runs the three as three
 system users (`nv-plane` 10001, `nv-server` 10002, `nv-worker` 10003). None
 may then read another's environment (`/proc/<pid>/environ`), signal it or
-open its secrets. Each secret is a copy of its own, mode 0400 and owned by
+open the copies of its secrets. Each secret is a copy of its own, mode 0400 and owned by
 the process that reads it, in root's directories, which the others may not
 list: the GitHub App's files for the plane alone, its paths rewritten, and
 the worker's secret once for the plane and once for the worker. The host
@@ -265,15 +265,17 @@ removes the copies when it exits. A host that is not root cannot change
 users: it logs `host-isolation` with `users: false`, and in production it
 refuses connected assets rather than run the worker, which reads untrusted
 code, as the plane's and the server's user. `test/genesis-host.test.js`
-checks this on real users when it runs as root, and says it skipped that
-case when it does not (CI's runner is not root).
+checks this on real users when it runs as root, the real worker and a stub
+server included, and says it skipped that case when it does not (CI's
+runner is not root).
 
 The limits of that. The three still share one kernel and one network
 namespace: the worker's own code reaches nothing but its broker, but the
 operating system does not yet confine its egress (phase 2). The originals
-of the secret files stay where the platform mounted them, readable by
-whoever it allowed. The host itself runs as root and holds the whole
-environment.
+of the secret files stay where the platform mounted them. A root host logs
+`host-secret-exposed` for one that others, or a group other than root's, may
+read, and in production with connected assets it refuses to start. The host
+itself runs as root and holds the whole environment.
 
 The plane refuses the asset store's role without the GitHub App. So until
 the deployment names that role (`NV_NATIVE_ASSETS_DATABASE_URL`), the host
@@ -285,7 +287,8 @@ runs accounts only:
 - no worker runs.
 
 The vertical slice now launches the stack through this host, so every CI
-run of `native-slice` exercises it.
+run of `native-slice` exercises it, as a host that is not root: the three
+users are exercised only where `test/genesis-host.test.js` runs as root.
 
 `deploy/genesis/Dockerfile` builds one image from the repository's pins:
 the plane in Rust 1.100.1, then the web build and runtime dependencies on

@@ -21,15 +21,18 @@
 # The host runs as root, to supervise only: it runs the plane, the server and
 # the worker as three system users of their own (nv-plane 10001, nv-server
 # 10002, nv-worker 10003, the USERS of scripts/genesis-host.js), so none may
-# read another's environment, signal it or open its secrets, and it gives each
-# its own copy of its secret files. The code and the plane's binary are root's,
-# so no process may change them. Run the container with no more than the host
-# needs to do that:
+# read another's environment, signal it or open the copies of its secrets, and
+# it gives each its own copy of its secret files. The originals stay as the
+# platform mounted them; the host logs one that others, or a group other than
+# root's, may read, and refuses it in production with connected assets. The
+# code and the plane's binary are root's, so no process may change them. Run
+# the container with no more than the host needs to do that:
 #   --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
 #   --cap-add KILL --security-opt no-new-privileges
-# Without these capabilities the host cannot change users, and a production
-# host with connected assets refuses to start. The three still share one
-# kernel and one network; the worker's egress is not confined here.
+# A root host without SETUID or SETGID refuses to start in every mode, since
+# it starts the plane as its user; one without CHOWN refuses whenever a secret
+# file or connected assets are configured. The three still share one kernel
+# and one network; the worker's egress is not confined here.
 
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS native
 WORKDIR /build

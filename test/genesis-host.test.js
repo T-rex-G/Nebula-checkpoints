@@ -130,6 +130,8 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
     if (tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = tmp;
   }
 
+  const free = () => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+
   /*
    * Three users and secrets in custody, with the spawn and the chown injected. A root host runs the plane, the server
    * and the worker each as its own user, and gives each its own copy of its secrets: the GitHub App's files to the plane
@@ -144,7 +146,6 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
       if (port) servers.push(net.createServer(socket => socket.end()).listen(Number(port), '127.0.0.1'));
       return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill() {} });
     };
-    const free = () => new Promise(resolve => { const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
     const originals = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-test-'));
     const key = path.join(originals, 'key.pem');
     fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
@@ -178,6 +179,32 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
       assert.equal(mine.length, 0, 'refused before anything starts');
       await main({ ...(await env()), NODE_ENV: 'test' }, { root: false, run: fake(mine), chown: () => assert.fail('no chown') });
       assert.deepEqual(mine.map(options => [options.uid, options.gid]), [[undefined, undefined], [undefined, undefined], [undefined, undefined]]);
+
+      /*
+       * The originals stay as mounted, so a root host checks them: one that others, or a group other than root's, may read is logged,
+       * and in production with connected assets refused before anything starts, since the worker's user could open it.
+       */
+      const secret = path.join(originals, 'worker-secret');
+      fs.writeFileSync(secret, 'a'.repeat(96), { mode: 0o644 });
+      fs.chmodSync(key, 0o644);
+      const heard = [];
+      const write = process.stdout.write;
+      process.stdout.write = chunk => { heard.push(String(chunk)); return true; };
+      try {
+        const refused = [];
+        await assert.rejects(main(await env(), { root: true, run: fake(refused), chown: () => {} }), /NV_GITHUB_PRIVATE_KEY_FILE may be read by others/);
+        assert.equal(refused.length, 0, 'refused before anything starts');
+        const started = [];
+        await main({ ...(await env()), NODE_ENV: 'test' }, { root: true, run: fake(started), chown: () => {} });
+        assert.equal(started.length, 3, 'outside production it is logged, and the host starts');
+        fs.chmodSync(key, 0o600);
+        await assert.rejects(main({ ...(await env()), NV_SCAN_WORKER_SECRET_FILE: secret }, { root: true, run: fake(refused), chown: () => {} }),
+          /NV_SCAN_WORKER_SECRET_FILE may be read/, 'the operator\'s worker secret is checked too');
+      } finally {
+        process.stdout.write = write;
+      }
+      const exposed = heard.filter(line => line.startsWith('{"component":"host"')).map(line => JSON.parse(line)).filter(entry => entry.event === 'host-secret-exposed').map(entry => entry.name);
+      assert.deepEqual(exposed, ['NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_SCAN_WORKER_SECRET_FILE']);
     } finally {
       for (const server of servers) server.close();
       fs.rmSync(originals, { recursive: true, force: true });
@@ -186,9 +213,12 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
 
   /*
    * The same on real files and real users, where the tests run as root (CI's runner is not: there this case is
-   * skipped, and says so). The host runs as root; its plane is a stub that prints what it was given and waits. The
-   * plane runs as its own user; the worker's user cannot open the plane's secrets, read its environment or signal it,
-   * and can open its own copy; SIGTERM stops the host, and the copies go with it.
+   * skipped, and says so). The host runs as root, with root's HOME as in the image; its plane is a stub that prints
+   * what it was given and listens, and its server a stub that listens, so the host starts the real worker. The plane
+   * runs as its own user; the worker's user cannot open the plane's secrets, read its environment or signal it, and can
+   * open its own copy; the server and the worker run as theirs, as the kernel reports them; SIGTERM stops the host, and
+   * the copies go with it. The server and the worker run this Node: where its path is closed to the three users (a
+   * private install), the plane's stub waits instead of listening, so neither starts, and the case says so.
    */
   if (process.getuid() !== 0) {
     console.log('genesis host: the case on real users needs root, and is skipped');
@@ -197,18 +227,30 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
     let host = null;
     try {
       fs.chmodSync(bin, 0o755);
+      const shared = spawnSync(process.execPath, ['-e', ''], { uid: USERS.worker, gid: USERS.worker }).status === 0;
+      if (!shared) console.log('genesis host: this Node is not executable by the three users, so the real server and worker are not started');
+      const listen = `exec "${process.execPath}" -e "require('node:net').createServer(socket => socket.end()).listen(Number(process.env.NV_NATIVE_LISTEN.split(':')[1]), '127.0.0.1')"`;
       const stub = path.join(bin, 'plane');
-      fs.writeFileSync(stub, '#!/bin/sh\necho "pid=$$ uid=$(id -u) key=$NV_GITHUB_PRIVATE_KEY_FILE secret=$NV_SCAN_WORKER_SECRET_FILE"\nexec sleep 60\n', { mode: 0o755 });
+      fs.writeFileSync(stub, `#!/bin/sh\necho "pid=$$ uid=$(id -u) key=$NV_GITHUB_PRIVATE_KEY_FILE secret=$NV_SCAN_WORKER_SECRET_FILE"\n${shared ? listen : 'exec sleep 60'}\n`, { mode: 0o755 });
+      const server = path.join(bin, 'server.js');
+      fs.writeFileSync(server, "require('node:net').createServer(socket => socket.end()).listen(Number(process.env.PORT), '127.0.0.1');\n", { mode: 0o644 });
       const key = path.join(bin, 'key.pem');
       fs.writeFileSync(key, 'PRIVATE KEY', { mode: 0o600 });
       host = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'genesis-host.js')], { stdio: ['ignore', 'pipe', 'inherit'], env: {
-        PATH: '/usr/bin:/bin', PORT: '1', NV_HOST_PLANE_BINARY: stub, NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://plane:authority@db/nv',
+        PATH: '/usr/bin:/bin', HOME: '/root', PORT: String(await free()), NV_HOST_PLANE_BINARY: stub, NV_HOST_SERVER_ENTRY: server,
+        NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://plane:authority@db/nv',
         NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://plane:assets@db/nv', NV_GITHUB_PRIVATE_KEY_FILE: key, NODE_ENV: 'production' } });
-      const said = await new Promise((resolve, reject) => {
-        let out = '';
-        host.stdout.on('data', chunk => { out += chunk; const line = /\[plane\] (pid=.*)\n/.exec(out); if (line) resolve(line[1]); });
-        host.once('exit', code => reject(new Error(`the host exited (${code}) before the plane spoke: ${out}`)));
+      let out = '';
+      host.stdout.on('data', chunk => { out += chunk; });
+      /* What the host has said, once it says it; refused if the host exits first. */
+      const heard = pattern => new Promise((resolve, reject) => {
+        const check = () => { const match = pattern.exec(out); if (match) { host.stdout.off('data', check); host.off('exit', early); resolve(match[1]); } };
+        const early = code => reject(new Error(`the host exited (${code}) before it said ${pattern}: ${out}`));
+        host.stdout.on('data', check);
+        host.once('exit', early);
+        check();
       });
+      const said = await heard(/\[plane\] (pid=.*)\n/);
       const given = Object.fromEntries(said.split(' ').map(pair => pair.split('=')));
       assert.equal(given.uid, String(USERS.plane), 'the plane runs as its own user');
       const as = (who, command) => spawnSync('/bin/sh', ['-c', command], { uid: USERS[who], gid: USERS[who], encoding: 'utf8' });
@@ -229,6 +271,22 @@ assert(!('NV_DEPENDENCY_LOOKUPS' in planeEnvironment({ NODE_ENV: 'production', P
       assert.equal(own.stdout, as('plane', `cat ${given.secret}`).stdout, 'each reads its own copy of the one secret');
       assert.match(as('plane', `tr '\\0' '\\n' < /proc/${given.pid}/environ`).stdout, /^NV_NATIVE_AUTHORITY_DATABASE_URL=postgresql:\/\/plane:authority@db\/nv$/m, 'the plane itself may');
       assert.equal(fs.statSync(given.key).uid, USERS.plane);
+      if (shared) {
+        /* The real worker says it started once it has read its own copy of the secret; then each child's uids, as the kernel holds them. */
+        await heard(/\[worker\] (\{"event":"scan-worker-started")/);
+        const uids = {};
+        for (const pid of fs.readdirSync('/proc').filter(entry => /^\d+$/.test(entry))) {
+          try {
+            const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+            if (!new RegExp(`^PPid:\\t${host.pid}$`, 'm').test(status)) continue;
+            const command = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+            const who = command.includes('scan-worker.ts') ? 'worker' : command.includes(server) ? 'server' : 'plane';
+            uids[who] = /^Uid:\t(\d+)\t(\d+)\t(\d+)\t(\d+)$/m.exec(status).slice(1).map(Number);
+          } catch { /* gone between the listing and the read */ }
+        }
+        const four = uid => [uid, uid, uid, uid];
+        assert.deepEqual(uids, { plane: four(USERS.plane), server: four(USERS.server), worker: four(USERS.worker) }, 'real, effective, saved and file-system uid of each');
+      }
       host.kill('SIGTERM');
       assert.equal(await new Promise(resolve => host.once('exit', resolve)), 0);
       assert(!fs.existsSync(dir), 'stopped, the host leaves no secret behind');

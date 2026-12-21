@@ -18,13 +18,16 @@
  *
  * A host that runs as root (deploy/genesis/Dockerfile) runs the three as three
  * users (USERS), so none may read another's environment (/proc/<pid>/environ),
- * signal it or open its secret files: each secret is a copy of its own, 0400
- * and owned by the one process that reads it (custody), removed when the host
- * exits. A host that is not root cannot, and says so (host-isolation); in
- * production it refuses connected assets rather than run the worker, which
- * reads untrusted code, as the plane's and the server's own user. The three
- * still share one kernel and one network: the worker's egress is not yet
- * confined by the operating system.
+ * signal it or open the copies of its secret files: each secret is a copy of
+ * its own, 0400 and owned by the one process that reads it (custody), removed
+ * when the host exits. The originals stay as the platform mounted them: one
+ * that others, or a group other than root's, may read is logged
+ * (host-secret-exposed), and in production with connected assets the host
+ * refuses to start rather than leave it to the worker. A host that is not root cannot change users, and says so
+ * (host-isolation); in production it refuses connected assets rather than run
+ * the worker, which reads untrusted code, as the plane's and the server's own
+ * user. The three still share one kernel and one network: the worker's egress
+ * is not yet confined by the operating system.
  *
  * Connected assets need the GitHub App: the plane refuses to start with the
  * asset store's role and no App. Until the deployment names that role
@@ -187,6 +190,12 @@ function custody(dir, owner, name, text, chown = null) {
   return file;
 }
 
+/* Whether a secret's original is open to more than its owner and root: its mode lets others read it, or a group that is not root's. */
+function exposed(file) {
+  const { mode, gid } = fs.statSync(file);
+  return Boolean(mode & 0o004) || (Boolean(mode & 0o040) && gid !== 0);
+}
+
 /* A process's lines on the host's own output, each marked with its name; run as the user given (uid and gid), if any. */
 function start(name, command, args, env, run = spawn, user = {}) {
   const child = run(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], ...user });
@@ -234,9 +243,15 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   /*
    * The plane's secret files and the worker's secret, each in custody: the GitHub App's files copied for the plane
    * alone, its paths rewritten to the copies; the worker's secret, the operator's or one made here, copied once for
-   * the plane and once for the worker. The originals stay where the platform put them.
+   * the plane and once for the worker. The originals stay where the platform put them, so a root host checks that
+   * neither others nor a group other than root's may read them: the copies protect nothing if the worker may open one.
    */
   const github = Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]);
+  const originals = [...github, ...(assets && env.NV_SCAN_WORKER_SECRET_FILE ? ['NV_SCAN_WORKER_SECRET_FILE'] : [])];
+  for (const name of root ? originals.filter(name => exposed(env[name])) : []) {
+    log('host-secret-exposed', { name });
+    if (assets && env.NODE_ENV === 'production') throw new Error(`${name} may be read by others or by a group other than root's: make it 0400 or 0600`);
+  }
   const planeFiles = {};
   let workerSecret = null;
   if (assets || github.length) {

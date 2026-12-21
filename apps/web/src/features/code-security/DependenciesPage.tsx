@@ -1,94 +1,238 @@
 /*
- * Code Security -> Dependencies (NX-6), as it honestly stands: no scan looks the packages it lists up in an advisory
- * database yet, so no known vulnerability in a dependency is reported anywhere in the workspace. The page says so first,
- * then what the scans did read of each repository's manifests, lockfiles and pipelines (the scanner's own class counts
- * of its latest result), then the supply-chain findings Uranus makes from those files. No inventory, advisory or
- * score is shown that the service does not have.
- *
- * The class counts come from each counted repository's latest result: one scan read each, at most
- * DEPENDENCY_REPOSITORIES of them.
+ * Code Security -> Dependencies (NX-6, ADR-114). For each counted repository, at most DEPENDENCY_REPOSITORIES of them:
+ * what its owner allowed to be asked about its packages, the package inventory of its latest succeeded scan, how far
+ * each package was checked against advisories, and its software bill of materials; then the supply-chain findings
+ * Uranus makes from manifests, lockfiles and pipelines. Every statement is the service's own (dependencies-model.ts):
+ * nothing reads as clean unless every package was checked with a complete answer.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import type { ReactElement } from 'react';
 
-import { Callout, Reading, loaded, useSend } from '../assets/AssetPages.tsx';
-import type { PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
+import { NO_ANSWER, failureText } from '../assets/assets-model.ts';
+import { Callout, Failed, Outcome, Reading, Stat, StatusChip, When, loaded, succeeded, useSend } from '../assets/AssetPages.tsx';
+import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
 import { RepoName } from './AssetCoverage.tsx';
-import { FindingsPage } from './FindingsPage.tsx';
+import {
+  SOURCES, advisoryLook, advisoryVerdict, checkLabel, checkLook, consentBody, consentPath, coverageLines, dependenciesPath, isCycloneDx, isGranted,
+  kindLabel, lookupsLine, readDependencies, sbomName, sbomPath, scopeLines, sourceLabel
+} from './dependencies-model.ts';
+import type { Component, Consent, Dependencies, Source } from './dependencies-model.ts';
+import { FindingsPage, download } from './FindingsPage.tsx';
 import type { FindingsScope } from './FindingsPage.tsx';
-import { readScanDetail, scanPath } from './scan-model.ts';
-import type { CoverageClass } from './scan-model.ts';
+import { shortCommit } from './scan-model.ts';
 import { findingsPath, readStanding } from './standing-model.ts';
 
 export const DEPENDENCY_REPOSITORIES = 12;
-/* The scanner's classes that hold what a dependency check would read (scan-model.ts classLabel). */
-const MANIFESTS = 'manifests';
-const LOCKS = 'locks_and_pipelines';
+/* The BOM is saved to be read by a person as well as a tool. */
+const JSON_INDENT = 2;
+const UNREADABLE = 'The answer about this repository\'s dependencies could not be read, so nothing is shown.';
 
-interface Read { readonly row: RepositoryRow; readonly classes: readonly CoverageClass[] | null | 'unread' }
-
-function classCell(read: Read, name: string): ReactElement | string {
-  if (!read.row.result) return 'No result yet';
-  if (read.classes === 'unread') return 'Could not be read';
-  const one = read.classes?.find(entry => entry.name === name);
-  if (!read.classes || !one) return 'Not counted by that scan';
-  return <>{one.released} of {one.inTree} read</>;
+/* What the owner allowed, and the owner's controls to grant or withdraw it; the plane refuses anyone else. */
+function ConsentBlock({ send, assetId, consent, onChanged }: { readonly send: Send; readonly assetId: string; readonly consent: Consent | null; readonly onChanged: () => void }): ReactElement {
+  const [chosen, setChosen] = useState<readonly Source[]>([]);
+  const [registry, setRegistry] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState('');
+  const group = useId();
+  const body = consentBody(chosen, registry);
+  const act = async (method: 'POST' | 'DELETE'): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    const answer = await send(method, consentPath(assetId), method === 'POST' ? body : undefined);
+    setBusy(false);
+    if (!answer) { setSaid(NO_ANSWER); return; }
+    if (!succeeded(answer)) { setSaid(failureText(answer)); return; }
+    setSaid(method === 'POST' ? 'Consent recorded. The next scan asks what it allows.' : 'Consent withdrawn. No later scan asks any third party.');
+    onChanged();
+  };
+  const pick = (source: Source, on: boolean): void => setChosen(now => (on ? [...now, source] : now.filter(one => one !== source)));
+  return (
+    <>
+      <h4 className="ws-subtitle">Consent to ask third parties</h4>
+      {consent ? (
+        <dl className="ws-stats">
+          <Stat label="Sources allowed">{consent.sources.length ? consent.sources.map(sourceLabel).join(', ') : 'None'}</Stat>
+          <Stat label="Package registries">{consent.registry ? 'Allowed' : 'Not allowed'}</Stat>
+          <Stat label={isGranted(consent) ? 'Granted' : 'Withdrawn'}><When at={consent.decidedAt} />{consent.byYou ? ', by you' : ', by another owner'}</Stat>
+        </dl>
+      ) : <p className="ws-text">No consent has been given, so no package of this repository has been sent to any third party, and none was asked about.</p>}
+      <p className="ws-text ws-muted">
+        Granting lets the service send the names and versions of this repository&apos;s packages to the sources you tick, and to each package&apos;s own
+        registry if you tick that. They are third parties, outside this workspace. Only an owner of the repository can grant or withdraw consent.
+      </p>
+      <form className="ws-form" onSubmit={event => { event.preventDefault(); void act('POST'); }}>
+        <div className="ws-field" role="group" aria-labelledby={group}>
+          <p className="ws-field-label" id={group}>Sources to ask</p>
+          {SOURCES.map(source => (
+            <label key={source} className="ws-text">
+              <input type="checkbox" checked={chosen.includes(source)} onChange={event => pick(source, event.currentTarget.checked)} /> {sourceLabel(source)}
+            </label>
+          ))}
+          <label className="ws-text">
+            <input type="checkbox" checked={registry} onChange={event => setRegistry(event.currentTarget.checked)} /> Each package&apos;s registry
+          </label>
+        </div>
+        <div className="ws-actions">
+          <button type="submit" className="ws-btn ws-btn-primary ws-btn-small" disabled={!body || busy}>{busy ? 'Saving…' : 'Grant consent'}</button>
+          {isGranted(consent) ? (
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={busy} onClick={() => void act('DELETE')}>Withdraw consent</button>
+          ) : null}
+        </div>
+      </form>
+      <Outcome said={said} />
+    </>
+  );
 }
 
-function useWhatWasRead(deps: PageDeps): readonly Read[] | null | 'failed' {
-  const send = useSend(deps);
-  const [reads, setReads] = useState<readonly Read[] | null | 'failed'>(null);
+function AdvisoryCell({ component }: { readonly component: Component }): ReactElement {
+  return (
+    <span className="ws-cell-stack">
+      <StatusChip look={advisoryLook(component)}>{checkLabel(component.advisory)}</StatusChip>
+      {component.advisories.length ? <span className="ws-mono">{component.advisories.join(', ')}</span> : null}
+    </span>
+  );
+}
+
+function SbomDownload({ send, d, commitSha }: { readonly send: Send; readonly d: Dependencies; readonly commitSha: string }): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState('');
+  const take = async (): Promise<void> => {
+    setBusy(true);
+    const answer = await send('GET', sbomPath(d.assetId));
+    setBusy(false);
+    if (!answer) { setSaid(NO_ANSWER); return; }
+    if (!succeeded(answer)) { setSaid(failureText(answer)); return; }
+    if (!isCycloneDx(answer.body)) { setSaid('The bill of materials could not be read, so nothing was saved.'); return; }
+    // shortcut: saves the parsed JSON re-serialised, not the served bytes; serve a raw body through Send if byte identity matters.
+    download(sbomName(commitSha), 'application/vnd.cyclonedx+json', `${JSON.stringify(answer.body, null, JSON_INDENT)}\n`);
+    setSaid('');
+  };
+  return (
+    <>
+      <div className="ws-actions">
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={busy} aria-label={`Download SBOM (CycloneDX 1.5): ${d.fullName}`}
+          onClick={() => void take()}>{busy ? 'Reading…' : 'Download SBOM (CycloneDX 1.5)'}</button>
+      </div>
+      <Outcome said={said} />
+    </>
+  );
+}
+
+/* The inventory of the latest succeeded scan: where it is from, how far it was checked, and each package. */
+function Inventory({ send, d }: { readonly send: Send; readonly d: Dependencies }): ReactElement {
+  const { scan, components } = d;
+  const lookups = lookupsLine(d.lookups);
+  return (
+    <>
+      <h4 className="ws-subtitle">Packages</h4>
+      {scan ? (
+        <dl className="ws-stats">
+          <Stat label="From the scan of">
+            <span className="ws-mono">{shortCommit(scan.commitSha)}</span><span className="ws-sr">, commit {scan.commitSha}</span>
+          </Stat>
+          <Stat label="Finished"><When at={scan.finishedAt} /></Stat>
+          <Stat label="Repository read">{scan.coverageComplete ? 'In full' : 'In part'}</Stat>
+          <Stat label="Packages kept" detail={`of ${scan.listed} listed`}>{scan.kept}</Stat>
+        </dl>
+      ) : null}
+      <p className="ws-summary">{advisoryVerdict(d)}</p>
+      {scan?.inventory ? (
+        <>
+          <ul className="ws-list">
+            {[...scopeLines(scan), ...coverageLines(d.coverage), ...(lookups ? [lookups] : [])].map(line => <li key={line}>{line}</li>)}
+          </ul>
+          <SbomDownload send={send} d={d} commitSha={scan.commitSha} />
+        </>
+      ) : null}
+      {components.length ? (
+        <>
+          <table className="ws-table ws-only-wide">
+            <caption className="ws-sr">Packages in {d.fullName}, with their advisory and licence checks</caption>
+            <thead>
+              <tr>
+                <th scope="col">Package</th><th scope="col">Version</th><th scope="col">Ecosystem</th><th scope="col">Dependency</th>
+                <th scope="col">Declared in</th><th scope="col">Advisories (OSV)</th><th scope="col">Licence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {components.map(one => (
+                <tr key={one.ordinal}>
+                  <th scope="row" className="ws-mono">{one.name}</th><td className="ws-mono">{one.version}</td><td>{one.ecosystem}</td><td>{kindLabel(one)}</td>
+                  <td className="ws-mono">{one.path}</td><td><AdvisoryCell component={one} /></td>
+                  <td><StatusChip look={checkLook(one.licence)}>{checkLabel(one.licence)}</StatusChip></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <ul className="ws-cards ws-only-narrow" aria-label={`Packages in ${d.fullName}`}>
+            {components.map(one => (
+              <li key={one.ordinal} className="ws-mini">
+                <p className="ws-row-title ws-mono">{one.name} {one.version}</p>
+                <p className="ws-row-meta">{one.ecosystem} · {kindLabel(one)} · declared in <span className="ws-mono">{one.path}</span></p>
+                <p className="ws-row-meta">Advisories (OSV): <AdvisoryCell component={one} /></p>
+                <p className="ws-row-meta">Licence: <StatusChip look={checkLook(one.licence)}>{checkLabel(one.licence)}</StatusChip></p>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/* One repository's dependencies, read when the page opens and again after its consent changes; what is shown stays until the next answer. */
+function RepositoryDependencies({ send, row }: { readonly send: Send; readonly row: RepositoryRow }): ReactElement {
+  const [state, setState] = useState<Loaded<Dependencies>>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  const reload = useCallback(() => setAttempt(n => n + 1), []);
   useEffect(() => {
     let live = true;
     void (async () => {
-      const standing = loaded(await send('GET', findingsPath()), readStanding, '');
-      if (standing.kind !== 'ready') { if (live) setReads('failed'); return; }
-      const rows = repositoryRows(standing.value, new Date()).slice(0, DEPENDENCY_REPOSITORIES);
-      const all = await Promise.all(rows.map(async (row): Promise<Read> => {
-        if (!row.result) return { row, classes: null };
-        const detail = loaded(await send('GET', scanPath(row.result.scanId)), readScanDetail, '');
-        return { row, classes: detail.kind === 'ready' ? detail.value.coverage?.classes ?? null : 'unread' };
-      }));
-      if (live) setReads(all);
+      const answer = await send('GET', dependenciesPath(row.assetId));
+      if (live) setState(loaded(answer, readDependencies, UNREADABLE));
     })();
     return () => { live = false; };
-  }, [send]);
-  return reads;
+  }, [send, row.assetId, attempt]);
+  return (
+    /* Named by the repository as written: the heading's parts may wrap apart. */
+    <section className="ws-block" aria-label={row.fullName}>
+      <h3 className="ws-section-title"><RepoName name={row.fullName} /></h3>
+      {state.kind === 'loading' ? <Reading what="Reading this repository's dependencies…" /> : null}
+      {state.kind === 'failed' ? <Failed said={state.said} retry={reload} /> : null}
+      {state.kind === 'ready' ? (
+        <>
+          <ConsentBlock send={send} assetId={row.assetId} consent={state.value.consent} onChanged={reload} />
+          <Inventory send={send} d={state.value} />
+        </>
+      ) : null}
+    </section>
+  );
 }
 
-function WhatWasRead({ deps }: { readonly deps: PageDeps }): ReactElement {
-  const reads = useWhatWasRead(deps);
-  if (reads === null) return <Reading what="Reading what the scans read…" />;
-  if (reads === 'failed') return <p className="ws-text ws-muted">What the scans read could not be read just now.</p>;
-  if (!reads.length) return <p className="ws-text ws-muted">No repository is selected, so no manifest has been read.</p>;
+function Repositories({ deps }: { readonly deps: PageDeps }): ReactElement {
+  const send = useSend(deps);
+  const [rows, setRows] = useState<Loaded<readonly RepositoryRow[]>>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const standing = loaded(await send('GET', findingsPath()), readStanding, 'The workspace\'s repositories could not be read, so nothing is shown.');
+      if (live) setRows(standing.kind === 'ready' ? { kind: 'ready', value: repositoryRows(standing.value, new Date()) } : standing);
+    })();
+    return () => { live = false; };
+  }, [send, attempt]);
+  if (rows.kind === 'loading') return <Reading what="Reading the workspace's repositories…" />;
+  if (rows.kind === 'failed') return <Failed said={rows.said} retry={() => setAttempt(n => n + 1)} />;
+  if (!rows.value.length) return <p className="ws-text ws-muted">No repository is selected, so no package has been listed or checked.</p>;
+  const shown = rows.value.slice(0, DEPENDENCY_REPOSITORIES);
   return (
     <>
-      <table className="ws-table ws-only-wide">
-        <caption className="ws-sr">Manifests, lockfiles and pipelines each repository's latest result read, and whether advisories were checked</caption>
-        <thead>
-          <tr><th scope="col">Repository</th><th scope="col">Manifests and build files</th><th scope="col">Lockfiles and pipelines</th><th scope="col">Advisories</th></tr>
-        </thead>
-        <tbody>
-          {reads.map(read => (
-            <tr key={read.row.assetId}>
-              <th scope="row"><RepoName name={read.row.fullName} /></th>
-              <td>{classCell(read, MANIFESTS)}</td><td>{classCell(read, LOCKS)}</td><td>Not checked</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <ul className="ws-cards ws-only-narrow" aria-label="What each repository's latest result read">
-        {reads.map(read => (
-          <li key={read.row.assetId} className="ws-mini">
-            <p className="ws-row-title"><RepoName name={read.row.fullName} /></p>
-            <p className="ws-row-meta">Manifests and build files: {classCell(read, MANIFESTS)}</p>
-            <p className="ws-row-meta">Lockfiles and pipelines: {classCell(read, LOCKS)}</p>
-            <p className="ws-row-meta">Advisories: not checked</p>
-          </li>
-        ))}
-      </ul>
+      {rows.value.length > shown.length ? (
+        <Callout tone="info"><p className="ws-text">Showing the first {shown.length} of {rows.value.length} repositories; the others are not shown here.</p></Callout>
+      ) : null}
+      {shown.map(row => <RepositoryDependencies key={row.assetId} send={send} row={row} />)}
     </>
   );
 }
@@ -96,20 +240,13 @@ function WhatWasRead({ deps }: { readonly deps: PageDeps }): ReactElement {
 export function DependenciesPage({ deps, link, scope }: { readonly deps: PageDeps; readonly link: PageLinkOf; readonly scope: FindingsScope }): ReactElement {
   return (
     <>
-      <section className="ws-card" aria-labelledby="wsAdvisoriesTitle">
-        <h2 className="ws-card-title" id="wsAdvisoriesTitle">Dependency advisories are not checked yet</h2>
-        <Callout tone="serious">
-          <p className="ws-text">
-            No scan looks up the packages it lists in an advisory database yet, so a known vulnerability in a dependency is not reported anywhere in
-            this workspace. That is not a clean result for dependencies.
-          </p>
-        </Callout>
+      <section className="ws-card" aria-labelledby="wsDependenciesTitle">
+        <h2 className="ws-card-title" id="wsDependenciesTitle">Packages and advisories</h2>
         <p className="ws-text">
-          The lookup is being built as a governed path, in which the service rather than the scanner asks advisory sources, within a quota for each
-          scan. Until it is in place, there is no package inventory, advisory or software bill of materials here.
+          The packages each repository&apos;s latest successful scan listed from its manifests and lockfiles, and what the sources its owner allowed said
+          about them. A package counts as checked only where the source answered; anything less is said as it is, never as clean.
         </p>
-        <h3 className="ws-subtitle">What the scans did read</h3>
-        <WhatWasRead deps={deps} />
+        <Repositories deps={deps} />
       </section>
       <FindingsPage deps={deps} link={link} scope={scope} />
     </>

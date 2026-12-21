@@ -714,11 +714,23 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   await noGraveViolation(page);
   await shoot(page, info, 'exposure');
   await page.goto('/workspace/security/code/dependencies');
-  const advisories = page.getByRole('region', { name: 'Dependency advisories are not checked yet' });
-  await expect(advisories).toContainText('a known vulnerability in a dependency is not reported anywhere in this workspace');
-  await expect(advisories.getByText('6 of 6 read').filter({ visible: true })).toBeVisible();
-  await expect(advisories.getByText('No result yet').filter({ visible: true }).first()).toBeVisible();
-  await expect(page.getByRole('main')).not.toContainText(/CVE-|CVSS|EPSS|vulnerable package/);
+  const packages = page.getByRole('region', { name: 'Packages and advisories' });
+  const payments = packages.getByRole('region', { name: 'octo-owner/payments-api' });
+  await expect(payments).toContainText('1 package has advisories in OSV. Not every package was checked, so there may be more.');
+  await expect(payments).toContainText('2 of 3 packages checked against OSV.');
+  await expect(payments).toContainText('OSV (osv.dev), deps.dev');
+  await expect(payments.getByText('GHSA-35jh-r3h4-6jhm').filter({ visible: true })).toBeVisible();
+  await expect(payments.getByText('Scan\'s lookup quota used up').filter({ visible: true })).toBeVisible();
+  const [bom] = await Promise.all([page.waitForEvent('download'), payments.getByRole('button', { name: /^Download SBOM/ }).click()]);
+  /* A name of fixed words and the commit: nothing a repository or a person named. */
+  expect(bom.suggestedFilename()).toBe('nebulavisory-sbom-3f9a1c2.cdx.json');
+  expect(JSON.parse(fs.readFileSync(await bom.path(), 'utf8'))).toMatchObject({ bomFormat: 'CycloneDX', specVersion: '1.5' });
+  const website = packages.getByRole('region', { name: 'octo-owner/website' });
+  await expect(website).toContainText('No consent has been given');
+  await expect(website).toContainText('The scan did not read the whole repository (files past the budget not read), so packages may be missing.');
+  await expect(website.getByText('Not asked (no consent)', { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(packages.getByRole('region', { name: 'octo-owner/mobile-app' })).toContainText('No scan of this repository has succeeded yet');
+  await expect(page.getByRole('main')).not.toContainText(/No known advisory|clean result for dependencies|CVSS/);
   await noGraveViolation(page);
   await shoot(page, info, 'dependencies');
 });

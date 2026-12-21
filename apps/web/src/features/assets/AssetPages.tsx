@@ -23,14 +23,14 @@ import type { Answer, Connection, Glyph, Look, Overview, Repository, Tone } from
 
 /* What a page needs of the shell: the server, and the account flow when the server refuses the session. */
 export interface PageDeps {
-  readonly api: (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<Answer>;
+  readonly api: (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<Answer>;
   readonly reauthenticate: () => void;
 }
 
 /* A link to another page of the workspace, drawn by the shell; `name` when the text alone does not say all of it, starting with the text. */
 export type PageLinkOf = (to: string, text: string, name?: string) => ReactElement;
 
-export type Send = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<Answer | null>;
+export type Send = (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<Answer | null>;
 
 const OK_FROM = 200;
 const OK_BELOW = 300;

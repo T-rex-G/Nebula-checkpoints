@@ -60,7 +60,7 @@ import { attachSpotlight } from '../components/spotlight.ts';
 type SignedIn = Extract<AccountState, { kind: 'signed-in' }>;
 
 export interface WorkspaceShellDeps {
-  readonly api: (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<ApiAnswer>;
+  readonly api: (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => Promise<ApiAnswer>;
   readonly signOut: () => void;
   /* The server refused the session: the account flow looks again, and signs the page in again or closes it. */
   readonly reauthenticate: () => void;
@@ -162,8 +162,8 @@ const SECRETS: FindingsScope = Object.freeze({
 });
 const DEPENDENCIES: FindingsScope = Object.freeze({
   categories: Object.freeze(['dependencies', 'supply-chain', 'licences']),
-  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines: install steps, pinning and licences, from the files themselves. Packages are not checked against advisories, as said above.</p>,
-  none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Packages were not checked against advisories.'
+  lead: <p className="ws-text">What Uranus found in manifests, lockfiles and build pipelines: install steps, pinning and licences, from the files themselves. Each package's advisory check is shown above, by repository.</p>,
+  none: 'Nothing was found in the manifests, lockfiles and pipelines the latest scans read. Each package\'s advisory check is shown above, by repository.'
 });
 
 interface BodyProps {

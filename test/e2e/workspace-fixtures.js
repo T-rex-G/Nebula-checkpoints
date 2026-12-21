@@ -262,6 +262,44 @@ const ACTIVITY = {
 };
 
 /* The features the hosted deployment serves in account mode (apps/api/src/composition/session-routes.ts). */
+/*
+ * Each selected repository's dependencies as the plane answers (ADR-114): payments-api allowed OSV and deps.dev, and one
+ * of its packages has an advisory while another was past the scan's lookup quota; website gave no consent, so nothing
+ * was asked; the others never had a succeeded scan. The BOM is served only where an inventory was published.
+ */
+const check = (status, complete = status === 'checked') => ({ status, lookupId: status === 'not_asked' ? null : 'lookup-osv-1', complete });
+const pkg = (ordinal, name, version, advisory, advisories = [], over = {}) => ({
+  ordinal, ecosystem: 'npm', name, version, purl: `pkg:npm/${name}@${version}`, source: 'lock', direct: true, dev: false, path: 'package-lock.json',
+  advisory, advisories, licence: check(advisory.status === 'not_asked' ? 'not_asked' : 'checked'), registry: check('not_asked'), ...over
+});
+const inventory = (scanId, commitSha, kept, coverageComplete, coverageLimits = []) => ({
+  scanId, commitSha, finishedAt: '2026-12-20T09:30:00Z', coverageComplete, coverageLimits, inventory: true, listed: kept, kept, publishedAt: '2026-12-20T09:29:58Z'
+});
+const DEPENDENCIES = {
+  [payments.assetId]: {
+    consent: { sources: ['osv', 'deps_dev'], registry: false, decidedAt: '2026-12-19T12:00:00Z', byYou: true },
+    scan: inventory(scan(11), COMMIT.payments, 3, true),
+    components: [
+      pkg(0, 'lodash', '4.17.20', check('checked'), ['GHSA-35jh-r3h4-6jhm']), pkg(1, 'express', '4.21.2', check('checked')),
+      pkg(2, 'left-pad', '1.3.0', check('quota_exhausted'), [], { direct: false, dev: true })
+    ],
+    coverage: { checked: 2, quota_exhausted: 1 },
+    lookups: [{ lookupId: 'lookup-osv-1', kind: 'osv_query', source: 'osv', status: 'checked', fromCache: false, askedAt: '2026-12-20T09:29:00Z',
+      fetchedAt: '2026-12-20T09:29:01Z', httpStatus: 200, answerSha256: RULESET, expiresAt: '2026-12-21T09:29:01Z', fresh: true, subjects: 2 }]
+  },
+  [website.assetId]: {
+    consent: null,
+    scan: inventory(scan(21), COMMIT.website, 1, false, ['skipped_budget']),
+    components: [pkg(0, 'react', '18.3.1', check('not_asked'))], coverage: { not_asked: 1 }, lookups: []
+  }
+};
+const dependencies = repo => ({ assetId: repo.assetId, fullName: repo.fullName, consent: null, scan: null, components: [], coverage: {}, lookups: [], ...DEPENDENCIES[repo.assetId] });
+const sbom = one => ({
+  bomFormat: 'CycloneDX', specVersion: '1.5', serialNumber: `urn:uuid:${one.scan.scanId}`, version: 1,
+  metadata: { component: { type: 'application', 'bom-ref': 'asset', name: one.fullName, version: one.scan.commitSha } },
+  components: one.components.map(c => ({ type: 'library', 'bom-ref': `component-${c.ordinal}`, name: c.name, version: c.version, purl: c.purl }))
+});
+
 const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'];
 
 /*
@@ -278,7 +316,12 @@ function answer(url, { empty = false } = {}) {
   const one = /^\/api\/code-security\/v1\/scans\/([0-9a-f-]+)$/.exec(where.pathname);
   if (one) return DETAILS[one[1]] ? ok(DETAILS[one[1]]) : { status: 404, body: {} };
   if (/\/decisions$/.test(where.pathname)) return ok({ decisions: [] });
+  const deps = /^\/api\/code-security\/v1\/assets\/([0-9a-f-]+)\/dependencies(\/sbom)?$/.exec(where.pathname);
+  const repo = deps && REPOSITORIES.find(one => one.assetId === deps[1]);
+  if (deps && !repo) return { status: 404, body: { code: 'ASSET_NOT_FOUND', error: 'No such asset.' } };
+  if (repo && !deps[2]) return ok(dependencies(repo));
+  if (repo) return DEPENDENCIES[repo.assetId] ? ok(sbom(dependencies(repo))) : { status: 404, body: { code: 'SBOM_UNAVAILABLE', error: 'No bill of materials.' } };
   return null;
 }
 
-module.exports = { answer, HOSTED_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, OWNER };
+module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, OWNER };

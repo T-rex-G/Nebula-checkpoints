@@ -602,6 +602,7 @@ const NOT_FOLLOWED: Readonly<Record<string, (count: number) => string>> = Object
 const SAID_BY_NUMBERS = /^(tree_truncated|unreadable_files|skipped_.+)$/;
 const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
+  dependency_advisories_incomplete: 'Some dependency advisory lookups were not answered, so the advisory check is incomplete.',
   findings_truncated: 'Not every finding could be published: the least severe were held back.',
   analysis_time_limit: 'The data-flow trace stopped at its time limit: files it did not reach were checked against the rules only.',
   analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
@@ -610,7 +611,8 @@ const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: $
 /* Each limit in a few words, for a summary of many scans; one with no words here as recorded. */
 const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
   skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
-  unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked', findings_truncated: 'least severe findings held back'
+  unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked',
+  dependency_advisories_incomplete: 'advisory check incomplete', findings_truncated: 'least severe findings held back'
 });
 export const limitShort = (limit: string): string => LIMIT_SHORT[limit] ?? limit.replaceAll('_', ' ');
 

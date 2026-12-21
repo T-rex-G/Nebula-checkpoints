@@ -68,7 +68,7 @@ export function SeverityMark({ severity, zero = false, children }: { readonly se
   );
 }
 
-function download(name: string, type: string, text: string): void {
+export function download(name: string, type: string, text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const anchor = document.createElement('a');
   anchor.href = url;

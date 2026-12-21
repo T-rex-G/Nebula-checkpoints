@@ -1,0 +1,234 @@
+/*
+ * An asset's dependencies as the control plane answers for them (ADR-114): the owner's consent to ask third parties
+ * about its packages, the package inventory of its latest succeeded scan, each package's checks, and the lookups behind
+ * them. Read strictly: anything not in the form the plane writes makes the whole answer unreadable, except a check or a
+ * lookup whose status this page does not know, which is kept as null rather than guessed.
+ *
+ * The words here never call a repository clean unless every package it kept was checked against OSV with a complete
+ * answer, from a scan that read the whole repository and kept every package it listed.
+ */
+import { isCommitSha, isSha256Hex } from '../../../../../packages/contracts/src/ids.ts';
+import type { Look } from '../assets/assets-model.ts';
+import { limitShort, shortCommit } from './scan-model.ts';
+
+export const SOURCES = Object.freeze(['osv', 'deps_dev', 'epss', 'kev'] as const);
+export type Source = (typeof SOURCES)[number];
+export const CHECK_STATUSES = Object.freeze(['checked', 'unknown', 'unavailable', 'rate_limited', 'quota_exhausted', 'not_asked'] as const);
+export type CheckStatus = (typeof CHECK_STATUSES)[number];
+export const LOOKUP_STATUSES = Object.freeze(['asking', 'checked', 'unknown', 'unavailable', 'rate_limited'] as const);
+export type LookupStatus = (typeof LOOKUP_STATUSES)[number];
+
+/* Sources empty with registry false is a withdrawal. */
+export interface Consent { readonly sources: readonly Source[]; readonly registry: boolean; readonly decidedAt: string; readonly byYou: boolean }
+export interface InventoryScan {
+  readonly scanId: string; readonly commitSha: string; readonly finishedAt: string; readonly coverageComplete: boolean;
+  readonly coverageLimits: readonly string[]; readonly inventory: boolean; readonly listed: number; readonly kept: number; readonly publishedAt: string | null;
+}
+export interface Check { readonly status: CheckStatus; readonly lookupId: string | null; readonly complete: boolean }
+/* A check is null where its status is not one this page knows. */
+export interface Component {
+  readonly ordinal: number; readonly ecosystem: string; readonly name: string; readonly version: string; readonly purl: string | null;
+  readonly source: string; readonly direct: boolean; readonly dev: boolean; readonly path: string;
+  readonly advisory: Check | null; readonly advisories: readonly string[]; readonly licence: Check | null; readonly registry: Check | null;
+}
+export interface Lookup {
+  readonly lookupId: string; readonly kind: string; readonly source: string; readonly status: LookupStatus; readonly fromCache: boolean | null;
+  readonly askedAt: string; readonly fetchedAt: string | null; readonly httpStatus: number | null; readonly answerSha256: string | null;
+  readonly expiresAt: string | null; readonly fresh: boolean; readonly subjects: number;
+}
+/* Packages by their advisory status; `incomplete` counts the checked ones whose answer was incomplete; `unrecognised` any status this page does not know. */
+export interface DependencyCoverage { readonly counts: Readonly<Partial<Record<CheckStatus, number>>>; readonly incomplete: number; readonly unrecognised: number }
+export interface Dependencies {
+  readonly assetId: string; readonly fullName: string; readonly consent: Consent | null; readonly scan: InventoryScan | null;
+  readonly components: readonly Component[]; readonly coverage: DependencyCoverage; readonly lookups: readonly (Lookup | null)[];
+}
+
+const BASE = '/api/code-security/v1/assets';
+export const dependenciesPath = (assetId: string): string => `${BASE}/${encodeURIComponent(assetId)}/dependencies`;
+export const sbomPath = (assetId: string): string => `${dependenciesPath(assetId)}/sbom`;
+export const consentPath = (assetId: string): string => `${dependenciesPath(assetId)}/consent`;
+
+/* ---- Reading: undefined is not what the plane writes, and refuses the whole answer ---- */
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const isBool = (value: unknown): value is boolean => typeof value === 'boolean';
+const textOrNull = (value: unknown): value is string | null => value === null || isText(value);
+const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(one => one === value);
+const textList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+
+function readConsent(one: unknown): Consent | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one) || !Array.isArray(one.sources) || !isBool(one.registry) || !isText(one.decidedAt) || !isBool(one.byYou)) return undefined;
+  const sources = one.sources.filter((source): source is Source => oneOf(SOURCES, source));
+  if (sources.length !== one.sources.length || new Set(sources).size !== sources.length) return undefined;
+  return { sources, registry: one.registry, decidedAt: one.decidedAt, byYou: one.byYou };
+}
+
+function readScan(one: unknown): InventoryScan | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one)) return undefined;
+  const { scanId, commitSha, finishedAt, coverageComplete, coverageLimits, inventory, listed, kept, publishedAt } = one;
+  if (!isText(scanId) || !isText(commitSha) || !isCommitSha(commitSha) || !isText(finishedAt) || !isBool(coverageComplete) || !textList(coverageLimits)) return undefined;
+  if (!isBool(inventory) || !isCount(listed) || !isCount(kept) || !textOrNull(publishedAt)) return undefined;
+  return { scanId, commitSha, finishedAt, coverageComplete, coverageLimits: [...coverageLimits], inventory, listed, kept, publishedAt };
+}
+
+function readCheck(one: unknown): Check | null | undefined {
+  if (!isRecord(one) || !isText(one.status) || !textOrNull(one.lookupId) || !isBool(one.complete)) return undefined;
+  return oneOf(CHECK_STATUSES, one.status) ? { status: one.status, lookupId: one.lookupId, complete: one.complete } : null;
+}
+
+function readComponent(one: unknown): Component | undefined {
+  if (!isRecord(one)) return undefined;
+  const { ordinal, ecosystem, name, version, purl, source, direct, dev, path, advisories } = one;
+  if (!isCount(ordinal) || !isText(ecosystem) || !isText(name) || typeof version !== 'string' || !textOrNull(purl) || !isText(source)) return undefined;
+  if (!isBool(direct) || !isBool(dev) || typeof path !== 'string' || !textList(advisories)) return undefined;
+  const advisory = readCheck(one.advisory);
+  const licence = readCheck(one.licence);
+  const registry = readCheck(one.registry);
+  if (advisory === undefined || licence === undefined || registry === undefined) return undefined;
+  return { ordinal, ecosystem, name, version, purl, source, direct, dev, path, advisory, advisories: [...advisories], licence, registry };
+}
+
+function readLookup(one: unknown): Lookup | null | undefined {
+  if (!isRecord(one)) return undefined;
+  const { lookupId, kind, source, status, fromCache, askedAt, fetchedAt, httpStatus, answerSha256, expiresAt, fresh, subjects } = one;
+  if (!isText(lookupId) || !isText(kind) || !isText(source) || !isText(status) || !(fromCache === null || isBool(fromCache)) || !isText(askedAt)) return undefined;
+  if (!textOrNull(fetchedAt) || !(httpStatus === null || isCount(httpStatus)) || !(answerSha256 === null || (isText(answerSha256) && isSha256Hex(answerSha256)))) return undefined;
+  if (!textOrNull(expiresAt) || !isBool(fresh) || !isCount(subjects)) return undefined;
+  if (!oneOf(LOOKUP_STATUSES, status)) return null;
+  return { lookupId, kind, source, status, fromCache, askedAt, fetchedAt, httpStatus, answerSha256, expiresAt, fresh, subjects };
+}
+
+function readCoverage(one: unknown): DependencyCoverage | undefined {
+  if (!isRecord(one) || !Object.values(one).every(isCount)) return undefined;
+  const count = (key: string): number => { const value = one[key]; return isCount(value) ? value : 0; };
+  const counts: Partial<Record<CheckStatus, number>> = Object.fromEntries(CHECK_STATUSES.filter(status => Object.hasOwn(one, status)).map(status => [status, count(status)]));
+  const unrecognised = Object.keys(one).filter(key => key !== 'incomplete' && !oneOf(CHECK_STATUSES, key)).reduce((sum, key) => sum + count(key), 0);
+  return { counts, incomplete: count('incomplete'), unrecognised };
+}
+
+/* An asset's dependencies, or null when the answer is not in the form the plane writes. */
+export function readDependencies(body: unknown): Dependencies | null {
+  if (!isRecord(body) || !isText(body.assetId) || !isText(body.fullName) || !Array.isArray(body.components) || !Array.isArray(body.lookups)) return null;
+  const consent = readConsent(body.consent);
+  const scan = readScan(body.scan);
+  const coverage = readCoverage(body.coverage);
+  const components = body.components.map(readComponent);
+  const lookups = body.lookups.map(readLookup);
+  if (consent === undefined || scan === undefined || coverage === undefined) return null;
+  const kept = components.filter((one): one is Component => one !== undefined);
+  const read = lookups.filter((one): one is Lookup | null => one !== undefined);
+  if (kept.length !== components.length || read.length !== lookups.length) return null;
+  if (!scan && kept.length) return null;
+  return { assetId: body.assetId, fullName: body.fullName, consent, scan, components: kept, coverage, lookups: read };
+}
+
+/* ---- Saying it ---- */
+
+const SOURCE_LABELS: Readonly<Record<Source, string>> = Object.freeze({ osv: 'OSV (osv.dev)', deps_dev: 'deps.dev', epss: 'EPSS (FIRST)', kev: 'KEV (CISA)' });
+export const sourceLabel = (source: Source): string => SOURCE_LABELS[source];
+
+const CHECK_LABELS: Readonly<Record<CheckStatus, string>> = Object.freeze({
+  checked: 'Checked', unknown: 'Unknown: no usable answer', unavailable: 'Source unavailable', rate_limited: 'Rate limited by the source',
+  quota_exhausted: 'Scan\'s lookup quota used up', not_asked: 'Not asked (no consent)'
+});
+/* A check in a few words; a checked one whose answer was incomplete says so. */
+export function checkLabel(check: Check | null): string {
+  if (!check) return 'Status not recognised';
+  return check.status === 'checked' && !check.complete ? 'Checked, incomplete' : CHECK_LABELS[check.status];
+}
+
+const GOOD: Look = Object.freeze({ tone: 'good', glyph: 'check' });
+const PARTIAL: Look = Object.freeze({ tone: 'warning', glyph: 'alert' });
+const NOT_ASKED: Look = Object.freeze({ tone: 'neutral', glyph: 'dash' });
+const FOUND: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
+export function checkLook(check: Check | null): Look {
+  if (check?.status === 'not_asked') return NOT_ASKED;
+  return check?.status === 'checked' && check.complete ? GOOD : PARTIAL;
+}
+/* A package's advisory check: a package with an advisory is marked as found, whatever else is said. */
+export const advisoryLook = (component: Component): Look => (component.advisories.length ? FOUND : checkLook(component.advisory));
+
+export const kindLabel = (component: Component): string => `${component.direct ? 'Direct' : 'Indirect'}${component.dev ? ', development only' : ''}`;
+
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+const packages = (count: number): string => plural(count, 'package', 'packages');
+
+const STATUS_PHRASES: Readonly<Record<Exclude<CheckStatus, 'checked'>, string>> = Object.freeze({
+  not_asked: 'not asked (no consent)', unknown: 'asked, with no usable answer', unavailable: 'not checked: the source was unavailable',
+  rate_limited: 'not checked: the source limited the rate of questions', quota_exhausted: 'not checked: the scan\'s lookup quota was used up'
+});
+
+/* How far the advisory check went, from the plane's own counts: what was checked out of every package it counted, then each other status. */
+export function coverageLines(coverage: DependencyCoverage): readonly string[] {
+  const { counts, incomplete, unrecognised } = coverage;
+  const total = CHECK_STATUSES.reduce((sum, status) => sum + (counts[status] ?? 0), unrecognised);
+  const lines = [`${counts.checked ?? 0} of ${packages(total)} checked against OSV.`];
+  if (incomplete) lines.push(`${plural(incomplete, 'of those answers was', 'of those answers were')} incomplete.`);
+  lines.push(...CHECK_STATUSES.flatMap(status => {
+    const count = counts[status] ?? 0;
+    return status !== 'checked' && count ? [`${packages(count)} ${STATUS_PHRASES[status]}.`] : [];
+  }));
+  if (unrecognised) lines.push(`${packages(unrecognised)} with a status this page does not recognise.`);
+  return lines;
+}
+
+/* Why the inventory may not hold every package: the scan's own limits, and packages it listed but did not keep. */
+export function scopeLines(scan: InventoryScan): readonly string[] {
+  const lines: string[] = [];
+  if (!scan.coverageComplete) {
+    const limits = scan.coverageLimits.map(limitShort);
+    lines.push(`The scan did not read the whole repository${limits.length ? ` (${limits.join(', ')})` : ''}, so packages may be missing.`);
+  }
+  if (scan.kept < scan.listed) lines.push(`The scan listed ${packages(scan.listed)} and kept ${scan.kept}; the rest are not shown or checked.`);
+  return lines;
+}
+
+/* Every package kept, checked against OSV with a complete answer, by the plane's counts and by each package. */
+function everyChecked(d: Dependencies): boolean {
+  const { counts, incomplete, unrecognised } = d.coverage;
+  const total = CHECK_STATUSES.reduce((sum, status) => sum + (counts[status] ?? 0), unrecognised);
+  return total > 0 && counts.checked === total && incomplete === 0
+    && d.components.every(one => one.advisory?.status === 'checked' && one.advisory.complete);
+}
+
+/* The advisory result in one sentence; clean only over every package, checked, from a scan that missed none. */
+export function advisoryVerdict(d: Dependencies): string {
+  const { scan } = d;
+  if (!scan) return 'No scan of this repository has succeeded yet, so there is no package inventory and nothing has been checked.';
+  if (!scan.inventory) return 'The latest successful scan published no package inventory, so nothing has been checked.';
+  const whole = scan.coverageComplete && scan.kept === scan.listed;
+  if (!d.components.length) return whole ? 'The scan found no packages in the manifests and lockfiles it read.' : 'The scan kept no packages, and it did not read or keep everything, so this is not a clean result.';
+  const found = d.components.filter(one => one.advisories.length).length;
+  const all = everyChecked(d) && whole;
+  if (found) return `${plural(found, 'package has', 'packages have')} advisories in OSV.${all ? '' : ' Not every package was checked, so there may be more.'}`;
+  if (all) return `No known advisory in OSV for any of the ${packages(d.components.length)}.`;
+  return 'No advisory was found in the answers OSV gave, but not every package was checked, so this is not a clean result.';
+}
+
+/* The lookups' answers: how many the service's cache still holds as given. */
+export function lookupsLine(lookups: readonly (Lookup | null)[]): string | null {
+  if (!lookups.length) return null;
+  const known = lookups.filter((one): one is Lookup => one !== null);
+  const fresh = known.filter(one => one.fresh).length;
+  const unread = lookups.length - known.length;
+  return `${fresh} of ${plural(lookups.length, 'lookup', 'lookups')} behind these answers ${fresh === 1 ? 'is' : 'are'} still fresh in the service's cache; `
+    + `the rest have expired or are no longer held${unread ? `, and ${unread} had a status this page does not recognise` : ''}.`;
+}
+
+/* What a grant sends: the sources chosen, in the plane's order, each once; null when nothing is chosen, which the plane refuses. */
+export function consentBody(sources: readonly Source[], registry: boolean): { readonly sources: readonly Source[]; readonly registry: boolean } | null {
+  const chosen = SOURCES.filter(one => sources.includes(one));
+  return chosen.length || registry ? { sources: chosen, registry } : null;
+}
+
+/* A consent that still allows something to be asked. */
+export const isGranted = (consent: Consent | null): boolean => Boolean(consent && (consent.sources.length || consent.registry));
+
+/* A CycloneDX 1.5 document, as the plane serves the BOM. */
+export const isCycloneDx = (body: unknown): boolean => isRecord(body) && body.bomFormat === 'CycloneDX' && body.specVersion === '1.5';
+/* A file name of fixed words and the commit: nothing a repository or a person named, as the workspace's other exports. */
+export const sbomName = (commitSha: string): string => `nebulavisory-sbom-${shortCommit(commitSha)}.cdx.json`;

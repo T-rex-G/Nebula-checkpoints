@@ -183,6 +183,9 @@ for (const [limit, said] of [['analysis_time_limit', /time limit/], ['analysis_m
   assert.equal(cut.headline, 'Incomplete: the scanner reported that it did not analyse the whole repository.', limit);
   assert(cut.details.some(line => said.test(line) && /checked against the rules only/.test(line)), `${limit}: ${cut.details}`);
 }
+/* Advisories asked and not all answered: said as incomplete, never as checked. */
+assert.deepEqual(coverageStatement(coverage({ limits: ['dependency_advisories_incomplete'] })).details.slice(-1),
+  ['Some dependency advisory lookups were not answered, so the advisory check is incomplete.']);
 for (const one of [partial, unfollowed]) assert.doesNotMatch(coverageStatement(one).details.join(' '), /skipped_|unreadable_files|tree_truncated/, 'no code is shown as words');
 
 /* The result in one sentence; never clean over less than complete coverage. */
@@ -339,6 +342,7 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(earlierAttemptText(spent), null, 'an ended scan says where it stopped instead');
   assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
   assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
+  assert.equal(limitShort('dependency_advisories_incomplete'), 'advisory check incomplete');
   assert.match(model.scanReasonText('authority_changed'), /^Access to the repository changed/);
 }
 

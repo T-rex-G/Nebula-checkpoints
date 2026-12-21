@@ -628,6 +628,11 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(detail).toContainText("2 days from first seen, on the repository's audit policy file: critical 3, serious 2, warning 60 days");
   await noGraveViolation(page);
   await page.goto('/workspace/reports');
+  /* The bill of materials is Dependencies' CycloneDX download, never "not available yet". */
+  const sbom = page.getByRole('region', { name: 'Software bill of materials' });
+  await expect(sbom).toContainText('CycloneDX 1.5');
+  await expect(sbom).not.toContainText('Not available yet');
+  await expect(sbom.getByRole('link', { name: 'Go to Dependencies' })).toHaveAttribute('href', '/workspace/security/code/dependencies');
   const report = page.getByRole('region', { name: 'What the report covers' });
   await expect(report).toContainText('octo-owner/mobile-app');
   await expect(report).toContainText('Last scan failed');

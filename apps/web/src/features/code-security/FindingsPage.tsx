@@ -760,8 +760,10 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />
       <section className="ws-card ws-card-quiet" aria-labelledby="wsSbomTitle">
         <h2 className="ws-card-title" id="wsSbomTitle">Software bill of materials</h2>
-        <p className="ws-text">Not available yet. A CycloneDX or SPDX export needs the scan to publish the dependency inventory it reads, which it does not do yet.</p>
-        <div className="ws-actions">{link('/workspace/findings', 'Go to Findings')}</div>
+        <p className="ws-text">
+          Each repository&apos;s bill of materials is on Dependencies: a CycloneDX 1.5 document of the packages its latest successful scan kept. SPDX is not offered.
+        </p>
+        <div className="ws-actions">{link('/workspace/security/code/dependencies', 'Go to Dependencies')}</div>
       </section>
     </>
   );

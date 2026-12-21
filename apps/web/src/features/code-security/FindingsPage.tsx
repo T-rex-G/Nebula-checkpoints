@@ -24,7 +24,7 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf
+  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -674,6 +674,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
+          {selected && !current ? <Callout tone="info"><p className="ws-text">{unlistedText(value, selected)}</p></Callout> : null}
           <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
           {shown.length ? (
             <ul className="ws-rows ws-finding-list">

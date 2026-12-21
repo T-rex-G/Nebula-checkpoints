@@ -337,4 +337,15 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.match(model.staleLine(['newer_scan_unsuccessful'], 'Result from an earlier scan'), /^Result from an earlier scan: /);
 }
 
+/* ---- A finding the address names that is not listed: said, with only a reason the plane gave ---- */
+{
+  const ASSET = '11111111-1111-4111-8111-111111111111';
+  const gone = { findingId: 'f-gone', assetId: ASSET };
+  assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: true }, `${ASSET}/f-gone`),
+    'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.');
+  assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: false }, `${ASSET}/f-other`),
+    'The finding this address names is not among the findings listed here, so nothing is opened.', 'no reason the plane did not give');
+  assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');
+}
+
 console.log('standing model tests passed');

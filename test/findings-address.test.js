@@ -31,6 +31,12 @@ const hostile = addressFilters('?severity=catastrophic&verdict=certain&status=fi
 assert.deepEqual(hostile, { filters: NO_FILTERS, finding: null });
 assert.equal(addressFilters('?finding=%3Cscript%3E/x').finding, null, 'a finding id of another shape is not opened');
 assert.equal(addressFilters('?finding=only-one-part').finding, null);
+assert.equal(addressFilters('?finding=..%2Fx').finding, null, 'a path step is not an id');
+/* An engine's own id the plane keeps (migration 039: ^[A-Za-z0-9_-]{1,128}$) may start with "_" or "-", and still opens. */
+for (const id of ['_x', '-rule-7']) {
+  const named = `5a1b2c3d-0000-4000-8000-000000000001/${id}`;
+  assert.equal(addressFilters(filtersSearch(NO_FILTERS, named)).finding, named, id);
+}
 assert.equal(addressFilters(`?q=${'a'.repeat(QUERY_MAX + 50)}`).filters.query.length, QUERY_MAX, 'the search is bounded');
 assert.equal(addressFilters('?repo=all&category=all&severity=all').filters.assetId, 'all');
 /* Another default view (a part of Code Security keeps its own) is honoured both ways. */

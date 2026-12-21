@@ -15,9 +15,10 @@ import type { Filters } from './standing-model.ts';
 const NAMES = Object.freeze({ query: 'q', severity: 'severity', verdict: 'verdict', status: 'status', trend: 'since', assetId: 'repo', category: 'category' } as const);
 const FINDING = 'finding';
 export const QUERY_MAX = 200;
-/* An id as the plane mints a finding's or an asset's: "5a1b2c3d-0000-4000-8000-000000000001" and "f-sql-orders" match; "a b" and "" do not.
-   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9%5D%5BA-Za-z0-9._%3A-%5D%7B0%2C127%7D%24&testString=f-sql-orders%0Aa%20b */
-const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/* An id as the plane mints a finding's or an asset's: "5a1b2c3d-0000-4000-8000-000000000001", "f-sql-orders" and an engine's
+   own "_x" (scan-worker.ts keeps any id of migration 039's ^[A-Za-z0-9_-]{1,128}$) match; "a b", ".." and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%5BA-Za-z0-9._%3A-%5D%7B0%2C127%7D%24&testString=f-sql-orders%0A_x%0Aa%20b%0A.. */
+const ID = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}$/;
 /* A category as Uranus names one: "supply-chain" matches; "Supply Chain" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C31%7D%24&testString=supply-chain%0ASupply%20Chain */
 const CATEGORY = /^[a-z][a-z0-9-]{0,31}$/;

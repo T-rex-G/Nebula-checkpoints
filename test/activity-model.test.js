@@ -122,6 +122,11 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
   const decided = eventLink(event({ stage: 'triage', findingId: 'f-md5-token' }));
   assert.deepEqual(decided, { to: `/workspace/findings?status=all&repo=${ASSET}&finding=${ASSET}%2Ff-md5-token`, text: 'Open the finding' });
   assert.equal(addressFilters(decided.to.slice(decided.to.indexOf('?'))).finding, `${ASSET}/f-md5-token`, 'the findings page opens it');
+  /* Every id activity accepts (migration 045) is one the findings page opens, an engine's own "_x" and "-x" included. */
+  for (const id of ['_x', '-x', 'A'.repeat(128)]) {
+    const link = eventLink(event({ stage: 'triage', findingId: id }));
+    assert.equal(addressFilters(link.to.slice(link.to.indexOf('?'))).finding, `${ASSET}/${id}`, id);
+  }
   assert.equal(eventLink(event({ stage: 'triage', findingId: 'f-1', assetId: null, fullName: null })), null, 'no repository, no address for the finding');
   assert.equal(eventLink(event({ stage: 'select', reason: 'granted' })).to, `/workspace/security/code?asset=${ASSET}`);
   assert.deepEqual(eventLink(event({ stage: 'verify', assetId: null, fullName: null })), { to: '/workspace/management/integrations', text: 'Open Integrations' });

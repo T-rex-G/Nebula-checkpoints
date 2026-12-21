@@ -281,7 +281,7 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   /* The scans answer gives a lapsed scan's time even with no attempt left: it is spent and will end, never waiting. */
   const spentLapse = running({ retryAt: '2026-12-15T09:03:00Z', failedStage: 'analysing', attempts: 3 });
   assert.equal(retryText(spentLapse),
-    'The last attempt stopped answering while analysing the code, and it was the last of 3. No attempt is left, so the scan will end with no result.');
+    'The last attempt stopped answering while analysing the code, and it was the last of 3.', 'scanSentence, said beside it, says it will end');
   assert.equal(model.lapseOf(spentLapse), 'spent');
   assert.equal(model.scanSentence(spentLapse, at => at), 'No attempt is left, so the scan will end with no result.');
   assert.ok(!/wait/i.test(model.scanSentence(spentLapse, at => at)), 'a spent scan is never said to be waiting');

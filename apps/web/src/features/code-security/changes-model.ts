@@ -36,14 +36,18 @@ export const changesPath = (assetId: string): string => `/api/code-security/v1/a
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+/* A time as the plane writes one (changes.rs TIME): "2026-12-21T04:00:00Z". */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const isInstant = (value: unknown): value is string => typeof value === 'string' && INSTANT.test(value);
 
+/* The broker records a listing and whether GitHub truncated it together, so one is null exactly when the other is. */
 function readSide(one: unknown): Side | null | undefined {
   if (one === null) return null;
   if (!isRecord(one)) return undefined;
   const { scanId, commitSha, finishedAt, listedAt, treeTruncated } = one;
-  if (!isText(scanId) || !isText(commitSha) || !isCommitSha(commitSha) || !isText(finishedAt)) return undefined;
-  if (!(listedAt === null || isText(listedAt)) || !(treeTruncated === null || typeof treeTruncated === 'boolean')) return undefined;
-  return { scanId, commitSha, finishedAt, listedAt, treeTruncated };
+  if (!isText(scanId) || !isText(commitSha) || !isCommitSha(commitSha) || !isInstant(finishedAt)) return undefined;
+  if (listedAt === null && treeTruncated === null) return { scanId, commitSha, finishedAt, listedAt, treeTruncated };
+  return isInstant(listedAt) && typeof treeTruncated === 'boolean' ? { scanId, commitSha, finishedAt, listedAt, treeTruncated } : undefined;
 }
 
 /* A kind's paths: as many as its count, up to PATHS, and never more. */
@@ -72,7 +76,8 @@ export function readChanges(body: unknown): Changes | null {
   const { assetId, fullName, status, reason } = body;
   const from = readSide(body.from);
   const to = readSide(body.to);
-  if (from === undefined || to === undefined) return null;
+  /* The plane names the latest scan first: an earlier one with no latest is not what it writes. */
+  if (from === undefined || to === undefined || (from && !to)) return null;
   const expected = reasonOf(from, to);
   if (reason !== expected) return null;
   if (expected !== null) return status === 'unknown' && body.changes === null ? { assetId, fullName, status, reason: expected, from, to, changes: null } : null;

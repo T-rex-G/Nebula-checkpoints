@@ -6,6 +6,7 @@
  *
  *   - the answer is read only as the plane writes it (nv_authority_pg::changes); anything else refuses the whole answer;
  *   - its status and reason must be the ones its two sides give, so an answer cannot claim counts the plane would not have;
+ *   - each time is an instant as the plane writes it, and a side's listing and its truncation are both given or neither;
  *   - each kind names as many paths as its count, up to 100, and never more;
  *   - an answer the plane could not compare carries no counts, and says why in words.
  */
@@ -38,8 +39,7 @@ for (const [reason, from, to, words] of [
   ['fewer_than_two_scans', null, null, /fewer than two succeeded scans/],
   ['fewer_than_two_scans', null, side(2), /fewer than two succeeded scans/],
   ['listing_missing', side(1, { listedAt: null, treeTruncated: null }), side(2), /kept no listing/],
-  ['listing_truncated', side(1), side(2, { treeTruncated: true }), /cut short/],
-  ['listing_truncated', side(1, { treeTruncated: null }), side(2), /cut short/]
+  ['listing_truncated', side(1), side(2, { treeTruncated: true }), /cut short/]
 ]) {
   const one = readChanges(unknown(reason, from, to));
   assert.ok(one && one.status === 'unknown' && one.changes === null, reason);
@@ -65,6 +65,11 @@ for (const [what, value] of [
   ['two whole listings called unknown', unknown('listing_truncated', side(1), side(2))],
   ['a side without a commit', compared({ to: side(2, { commitSha: 'main' }) })],
   ['a side without a finish', compared({ from: side(1, { finishedAt: undefined }) })],
+  ['a finish not a time', compared({ from: side(1, { finishedAt: 'yesterday' }) })],
+  ['a listing not a time', compared({ to: side(2, { listedAt: 'whenever' }) })],
+  ['a listing with no word on truncation', unknown('listing_truncated', side(1, { treeTruncated: null }), side(2))],
+  ['a truncation with no listing', unknown('listing_missing', side(1, { listedAt: null, treeTruncated: false }), side(2))],
+  ['an earlier scan with no latest', unknown('fewer_than_two_scans', side(1), null)],
   ['a kind missing', compared({ changes: { added: paths(1), removed: paths(0), modified: paths(0) } })],
   ['a count not a count', compared({ changes: { ...compared().changes, added: paths(1, { count: -1 }) } })],
   ['paths beyond the count', compared({ changes: { ...compared().changes, added: { count: 1, paths: ['a', 'b'] } } })],

@@ -428,6 +428,19 @@ export function noResultText(assessment: Assessment): string {
   return `No scan has finished with a result yet: ${tried.join(', ')}. That is not a clean result.`;
 }
 
+/*
+ * Said when the address names a finding ("assetId/findingId") that is not listed, so a link that opens nothing says
+ * so: not seen by its repository's latest scan when the plane lists it so, else not among those listed, which may be
+ * past the first 5,000 the service returned. No other reason is given, as none is known.
+ */
+export function unlistedText(standing: Standing, key: string): string {
+  if (standing.resolved.some(one => `${one.assetId}/${one.findingId}` === key)) {
+    return 'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.';
+  }
+  const cut = standing.trackedTruncated ? ' The service returned only its first 5,000 findings, most severe first, so it may be past them.' : '';
+  return `The finding this address names is not among the findings listed here, so nothing is opened.${cut}`;
+}
+
 function readDecision(one: unknown): Decision | null {
   if (!isRecord(one) || !isText(one.decisionId) || !isText(one.assetId) || !isText(one.findingId) || !oneOf(DISPOSITIONS, one.disposition)) return null;
   if (typeof one.reason !== 'string' || !isText(one.decidedAt) || typeof one.byYou !== 'boolean') return null;

@@ -272,6 +272,10 @@ test('findings keep their filters and the finding opened in the address', async 
   if (isPhone(info)) await more.click();
   await expect(page.getByRole('combobox', { name: 'Severity' })).toHaveValue('all');
   await expect(page.locator('#wsFindingDetail')).toHaveCount(0);
+  /* A finding of the right shape that is not listed opens nothing, and the page says so rather than nothing. */
+  await page.goto('/workspace/findings?finding=5a1b2c3d-0000-4000-8000-000000000001%2F_gone');
+  await expect(page.getByRole('main')).toContainText('The finding this address names is not among the findings listed here, so nothing is opened.');
+  await expect(page.locator('#wsFindingDetail')).toHaveCount(0);
   /* Secrets & Exposure is the same view, narrowed to its area. */
   await page.goto('/workspace/security/code/exposure');
   await expect(heading(page)).toHaveText('Secrets & Exposure');

@@ -363,13 +363,16 @@ export function attemptText(scan: Scan): string | null {
   return `Attempt ${scan.attempts} of ${scan.maxAttempts}`;
 }
 
-/* A running scan whose last attempt stopped answering: tried again from scan.retryAt while attempts remain (scanSentence says when), or none is left. */
+/*
+ * A running scan whose last attempt stopped answering: tried again from scan.retryAt while attempts remain, or none is
+ * left. scanSentence, said beside it, says when, or that the scan will end with no result, so neither is said twice.
+ */
 export function retryText(scan: Scan): string | null {
   const lapse = lapseOf(scan);
   if (!lapse) return null;
   const where = scan.failedStage ? ` while ${stageLabel(scan.failedStage)}` : '';
   return lapse === 'spent'
-    ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}. ${SPENT_SENTENCE}`
+    ? `The last attempt stopped answering${where}, and it was the last of ${scan.maxAttempts}.`
     : `The last attempt stopped answering${where}. It will be tried again.`;
 }
 

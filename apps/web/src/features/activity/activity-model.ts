@@ -313,8 +313,9 @@ export function meaningOf(event: ActivityEvent): string | null {
 const FINDINGS_PAGE = '/workspace/findings';
 const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
 /*
- * Where a record leads: its scan, the finding a triage decision named (opened, whatever its status), its repository's
- * finding decisions when it named none, its repository, or its connection. Ids go only into the address.
+ * Where a record leads: its scan, the finding a triage decision named (opened whatever its status while it is listed;
+ * the findings page says so when it is not), its repository's finding decisions when it named none, its repository, or
+ * its connection. Ids go only into the address.
  */
 export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
   const asset = event.assetId ? encodeURIComponent(event.assetId) : null;

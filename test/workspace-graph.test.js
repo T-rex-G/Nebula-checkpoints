@@ -41,6 +41,9 @@ const kinds = nodes => Object.fromEntries(graphModel.NODE_KINDS.map(kind => [kin
   assert.equal(new Set(graph.nodes.map(one => one.id)).size, graph.nodes.length, 'each record once');
   assert.equal(node(`repository:${docs.assetId}`).detail, 'Not selected');
   assert.equal(node(`repository:${website.assetId}`).detail, 'Last scan failed');
+  /* A good look on a repository says a full read, never 'Findings' beside a check. */
+  const good = graph.nodes.filter(one => one.kind === 'repository' && one.look.tone === 'good');
+  assert.ok(good.length > 0 && good.every(one => one.detail === 'Read in full'), 'a good look is said as a full read');
   assert.equal(node(`finding:${payments.assetId}/f-sql-orders`).severity, 'critical');
   assert.equal(node(`finding:${payments.assetId}/f-debug-log`).state, 'finding:accepted_risk');
   assert.equal(node(`decision:${payments.assetId}/f-md5-token`).label, 'False positive');

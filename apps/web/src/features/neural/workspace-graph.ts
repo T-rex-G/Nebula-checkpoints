@@ -23,7 +23,7 @@ import { decisionLook, reasonLabel, stageLabel as activityStageLabel } from '../
 import type { Scan, ScanState, Severity } from '../code-security/scan-model.ts';
 import { SEVERITIES, locationOf, scanLook, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import type { AssetStanding, Standing, Tracked } from '../code-security/standing-model.ts';
-import { assetStanding, assetStatusLabel, assetStatusLook, statusLabel, statusOf } from '../code-security/standing-model.ts';
+import { assetCoverageWord, assetStanding, assetStatusLook, statusLabel, statusOf } from '../code-security/standing-model.ts';
 import { FIT, ZOOM } from './graph-camera.ts';
 import type { CameraTarget } from './graph-camera.ts';
 import { shortestPath } from './graph-path.ts';
@@ -150,7 +150,7 @@ export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
     const chosen = selected ? 'Selected' : 'Not selected';
     add({
       id: repositoryId(assetId), kind: 'repository', label: fullName,
-      detail: standing ? assetStatusLabel(standing.status) : chosen,
+      detail: standing ? assetCoverageWord(standing.status) : chosen,
       look: standing ? assetStatusLook(standing.status) : NEUTRAL, severity: null, state: null, assetId, at: null,
       ids: [['Repository', assetId]], to: `/workspace/security/code?asset=${enc(assetId)}`
     });

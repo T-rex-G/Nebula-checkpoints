@@ -270,6 +270,12 @@ pub(crate) fn refused(refusal: Refused, correlation: &str) -> Response {
             "ASSET_NOT_LISTED",
             "GitHub no longer lists that repository for the installation.",
         ),
+        // No route serves sites yet; a site's own refusal reads as one.
+        Refused::Site(_) => (
+            StatusCode::CONFLICT,
+            "SITE_REFUSED",
+            "The site cannot do that now.",
+        ),
     };
     refuse(status, code, message, correlation)
 }

@@ -1,0 +1,742 @@
+//! Sites (NX-6 continuation, mission §6, migration 048): a domain or a host a
+//! workspace registers with no provider, the proof that it controls one, and
+//! the passive monitoring its owner authorises.
+//!
+//! Like the rest of the crate it decides over facts handed in and reads
+//! nothing: no resolver, no socket, no clock. The control plane reads DNS or
+//! fetches the well-known file through its own bounded verification
+//! capability and hands in what it saw; the store reads the challenge, the
+//! site and its policy in the transaction that acts on them.
+//!
+//! - [`canonical`] gives the one name a site may have: lowercase LDH ASCII,
+//!   two labels or more, nothing a URL or an address could add. A domain site
+//!   covers that name and nothing else: no subdomain, redirect target, CDN,
+//!   address or other host.
+//! - [`fits`] says which method can prove which kind: a DNS TXT record proves
+//!   a domain or a host, an HTTPS well-known file a host only.
+//! - [`instructions`] and [`verdict`] are the two halves of a challenge: what
+//!   the owner publishes, and whether what was read back proves it. Only the
+//!   token's SHA-256 is kept; the token itself goes back to the owner once.
+//!   An answer that could not be read is [`Verdict::Unavailable`], never a
+//!   proof.
+//! - [`terms_hold`] bounds a monitoring policy, and [`admit`] decides each
+//!   observation under it: a verified site whose proof is fresh, a live
+//!   policy that allows the class, the least interval kept and the daily
+//!   budget not spent. Control is not permission for active testing: the
+//!   classes are passive observations only.
+
+use sha2::{Digest, Sha256};
+
+use crate::asset::{AssetKind, BasisKind, ProofMethod, max_proof_age_micros, method_fits};
+use crate::session::{Instant, hex_digit, is_base64url};
+
+const HOUR_MICROS: i64 = 3_600_000_000;
+
+/// How long a challenge stays open (048 allows at most 72 hours).
+pub const CHALLENGE_LIFETIME_MICROS: i64 = 72 * HOUR_MICROS;
+
+/// The window a policy's daily budget is counted over.
+pub const BUDGET_WINDOW_MICROS: i64 = 24 * HOUR_MICROS;
+
+/// The longest name a site may have, in bytes.
+pub const MAX_TARGET_BYTES: usize = 253;
+
+/// The longest label of a name, in bytes.
+pub const MAX_LABEL_BYTES: usize = 63;
+
+/// The label a DNS challenge is published under, before the site's name.
+pub const CHALLENGE_LABEL: &str = "_nebulavisory-challenge";
+
+/// The path an HTTPS challenge is served under, before the challenge's id.
+pub const WELL_KNOWN_PATH: &str = "/.well-known/nebulavisory-verification/";
+
+/// The least interval between two observations of one class, in seconds.
+pub const MIN_INTERVAL_SECONDS: u32 = 3_600;
+
+/// The greatest interval a policy may name, in seconds (a week).
+pub const MAX_INTERVAL_SECONDS: u32 = 604_800;
+
+/// The most observations a policy admits in a day.
+pub const MAX_DAILY_BUDGET: u32 = 24;
+
+/// The longest a policy may stand, in seconds (90 days).
+pub const MAX_POLICY_SECONDS: u32 = 7_776_000;
+
+/// Top-level names that never reach a customer's public site.
+const RESERVED: [&str; 4] = ["localhost", "local", "internal", "arpa"];
+
+/// Top-level names reserved for testing (RFC 2606): a local lab's only.
+const LAB_ONLY: [&str; 3] = ["test", "example", "invalid"];
+
+/// Which names a deployment accepts: server-held configuration, never a
+/// value a request carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// A customer's public names only.
+    Customer,
+    /// A local lab: the testing names (`.test`, `.example`, `.invalid`) as well.
+    LocalLab,
+}
+
+/// Why a name is not a site's canonical name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetRefusal {
+    Empty,
+    /// Longer than [`MAX_TARGET_BYTES`].
+    TooLong,
+    /// A `user@` part.
+    Userinfo,
+    /// A path, query, fragment or scheme (`/`, `\`, `?`, `#`).
+    Path,
+    /// An IPv4 or IPv6 address, bracketed or not, with or without a port.
+    IpLiteral,
+    Port,
+    Wildcard,
+    TrailingDot,
+    /// A character outside lowercase letters, digits, `-` and `.` (after
+    /// uppercase ASCII is lowered): an underscore, a space, a U-label.
+    Character,
+    /// An empty label, or one longer than [`MAX_LABEL_BYTES`].
+    LabelLength,
+    /// A label that starts or ends with `-`.
+    Hyphen,
+    /// Fewer than two labels.
+    SingleLabel,
+    /// A top-level label shorter than two characters, or all digits.
+    TopLevel,
+    /// `localhost`, or under `.localhost`, `.local`, `.internal` or `.arpa`.
+    Reserved,
+    /// Under `.test`, `.example` or `.invalid` where the policy is not a lab's.
+    LabOnly,
+}
+
+impl TargetRefusal {
+    /// The reason as the store and the audit record it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "target_empty",
+            Self::TooLong => "target_too_long",
+            Self::Userinfo => "target_userinfo",
+            Self::Path => "target_path",
+            Self::IpLiteral => "target_ip_literal",
+            Self::Port => "target_port",
+            Self::Wildcard => "target_wildcard",
+            Self::TrailingDot => "target_trailing_dot",
+            Self::Character => "target_character",
+            Self::LabelLength => "target_label_length",
+            Self::Hyphen => "target_hyphen",
+            Self::SingleLabel => "target_single_label",
+            Self::TopLevel => "target_top_level",
+            Self::Reserved => "target_reserved",
+            Self::LabOnly => "target_lab_only",
+        }
+    }
+}
+
+const fn is_ldh(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+}
+
+/// The canonical name `input` stands for, or why it has none. Uppercase ASCII
+/// is lowered; nothing else is changed, trimmed or decoded (an
+/// internationalised name is given as its A-labels).
+///
+/// # Errors
+///
+/// The first [`TargetRefusal`] the name meets.
+pub fn canonical(input: &str, policy: Policy) -> Result<String, TargetRefusal> {
+    use std::net::{IpAddr, SocketAddr};
+    if input.is_empty() {
+        return Err(TargetRefusal::Empty);
+    }
+    if input.len() > MAX_TARGET_BYTES {
+        return Err(TargetRefusal::TooLong);
+    }
+    if input.contains('@') {
+        return Err(TargetRefusal::Userinfo);
+    }
+    if input.contains(['/', '\\', '?', '#']) {
+        return Err(TargetRefusal::Path);
+    }
+    if input.starts_with('[')
+        || input.parse::<IpAddr>().is_ok()
+        || input.parse::<SocketAddr>().is_ok()
+    {
+        return Err(TargetRefusal::IpLiteral);
+    }
+    if input.contains(':') {
+        return Err(TargetRefusal::Port);
+    }
+    if input.contains('*') {
+        return Err(TargetRefusal::Wildcard);
+    }
+    if input.ends_with('.') {
+        return Err(TargetRefusal::TrailingDot);
+    }
+    let name = input.to_ascii_lowercase();
+    for label in name.split('.') {
+        if !label.bytes().all(is_ldh) {
+            return Err(TargetRefusal::Character);
+        }
+        if label.is_empty() || label.len() > MAX_LABEL_BYTES {
+            return Err(TargetRefusal::LabelLength);
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(TargetRefusal::Hyphen);
+        }
+    }
+    let (rest, top) = name.rsplit_once('.').unwrap_or(("", name.as_str()));
+    if RESERVED.contains(&top) {
+        return Err(TargetRefusal::Reserved);
+    }
+    if policy == Policy::Customer && LAB_ONLY.contains(&top) {
+        return Err(TargetRefusal::LabOnly);
+    }
+    if rest.is_empty() {
+        return Err(TargetRefusal::SingleLabel);
+    }
+    if top.len() < 2 || top.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(TargetRefusal::TopLevel);
+    }
+    Ok(name)
+}
+
+/// What kind of site it is. A domain covers its name only; a host is one
+/// machine's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteKind {
+    Domain,
+    Host,
+}
+
+impl SiteKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Domain => "domain",
+            Self::Host => "host",
+        }
+    }
+
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        Some(match text {
+            "domain" => Self::Domain,
+            "host" => Self::Host,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn asset_kind(self) -> AssetKind {
+        match self {
+            Self::Domain => AssetKind::Domain,
+            Self::Host => AssetKind::Host,
+        }
+    }
+}
+
+/// How control of a site is proven.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    DnsTxt,
+    HttpsWellKnown,
+}
+
+impl Method {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DnsTxt => "dns_txt",
+            Self::HttpsWellKnown => "https_well_known",
+        }
+    }
+
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        Some(match text {
+            "dns_txt" => Self::DnsTxt,
+            "https_well_known" => Self::HttpsWellKnown,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn proof_method(self) -> ProofMethod {
+        match self {
+            Self::DnsTxt => ProofMethod::DnsTxt,
+            Self::HttpsWellKnown => ProofMethod::HttpsWellKnown,
+        }
+    }
+
+    /// How long a proof by this method stands: the asset contract's proof age.
+    #[must_use]
+    pub const fn proof_lifetime_micros(self) -> i64 {
+        max_proof_age_micros(self.proof_method())
+    }
+}
+
+/// Whether `method` can prove control of a site of `kind`: the asset
+/// contract's own rule for technical control.
+#[must_use]
+pub const fn fits(method: Method, kind: SiteKind) -> bool {
+    method_fits(
+        method.proof_method(),
+        BasisKind::TechnicalControl,
+        kind.asset_kind(),
+    )
+}
+
+/// Whether `token` has the shape of a challenge or ticket token: 32 bytes
+/// from the plane's secure random source, base64url without padding (43
+/// characters), as `nv_github::codec::random_value(32)` makes them.
+#[must_use]
+pub fn is_token(token: &str) -> bool {
+    token.len() == 43 && token.bytes().all(is_base64url)
+}
+
+/// Lowercase hex of SHA-256: what the store keeps of a token.
+#[must_use]
+pub fn token_digest(token: &[u8]) -> String {
+    Sha256::digest(token)
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            text.push(hex_digit(byte >> 4));
+            text.push(hex_digit(byte & 0x0f));
+            text
+        })
+}
+
+/// Whether two digests are equal, in time that depends on their length only.
+fn same_digest(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .fold(0u8, |differs, (a, b)| differs | (a ^ b))
+            == 0
+}
+
+/// Where a challenge is read back: the DNS name its TXT record is published
+/// under, or the HTTPS URL its file is served at. Nothing read anywhere else
+/// proves it.
+#[must_use]
+pub fn location(method: Method, target: &str, challenge_id: &str) -> String {
+    match method {
+        Method::DnsTxt => format!("{CHALLENGE_LABEL}.{target}"),
+        Method::HttpsWellKnown => format!("https://{target}{WELL_KNOWN_PATH}{challenge_id}"),
+    }
+}
+
+/// The TXT value of a challenge: `nv1=<challenge id>.<token>`.
+fn txt_value(challenge_id: &str, token: &str) -> String {
+    format!("nv1={challenge_id}.{token}")
+}
+
+/// What the owner publishes to answer a challenge. It carries the token: it
+/// is given to the owner once and kept nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Instructions {
+    /// A TXT record `value` under the name `name`.
+    DnsTxt { name: String, value: String },
+    /// A file at `url` whose body is exactly `body`, served over HTTPS.
+    HttpsWellKnown { url: String, body: String },
+}
+
+/// The instructions for a challenge issued with `token`.
+#[must_use]
+pub fn instructions(method: Method, target: &str, challenge_id: &str, token: &str) -> Instructions {
+    let at = location(method, target, challenge_id);
+    match method {
+        Method::DnsTxt => Instructions::DnsTxt {
+            name: at,
+            value: txt_value(challenge_id, token),
+        },
+        Method::HttpsWellKnown => Instructions::HttpsWellKnown {
+            url: at,
+            body: token.to_owned(),
+        },
+    }
+}
+
+/// A challenge as the store holds it: never its token.
+#[derive(Debug, Clone, Copy)]
+pub struct Challenge<'a> {
+    pub challenge_id: &'a str,
+    /// The exact target it was issued for.
+    pub target: &'a str,
+    pub method: Method,
+    pub token_digest: &'a str,
+    pub expires_at: Instant,
+    /// Used by a verification already, or replaced by a later challenge.
+    pub consumed: bool,
+}
+
+/// What the verification capability read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Nothing could be read: a timeout, a refused address, a resolver or TLS
+    /// failure, a redirect, a body over the bound.
+    Unavailable,
+    /// The name has no TXT record, or the file is not there.
+    Absent,
+    /// The TXT strings at the name (each one record's strings joined), or the
+    /// file's body.
+    Found(Vec<Vec<u8>>),
+}
+
+/// What was read, where, and by which method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub method: Method,
+    /// The DNS name queried or the URL fetched, exactly.
+    pub location: String,
+    pub answer: Answer,
+}
+
+/// What a challenge's evidence shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The token was found where the challenge put it: control is proven.
+    Verified,
+    Absent,
+    /// Something was found there, but not this challenge's token.
+    Mismatch,
+    Expired,
+    /// The challenge was used already, or replaced.
+    Consumed,
+    /// The challenge or the evidence is for another target, place or method
+    /// than the site's.
+    WrongTarget,
+    /// Nothing could be read. It proves nothing, either way.
+    Unavailable,
+}
+
+impl Verdict {
+    /// The reason as the audit records it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Verified => "site_verified",
+            Self::Absent => "site_verification_absent",
+            Self::Mismatch => "site_verification_mismatch",
+            Self::Expired => "site_verification_expired",
+            Self::Consumed => "site_verification_consumed",
+            Self::WrongTarget => "site_verification_wrong_target",
+            Self::Unavailable => "site_verification_unavailable",
+        }
+    }
+
+    /// The outcome the challenge is consumed with (048), or `None` when it
+    /// was consumed already and nothing changes.
+    #[must_use]
+    pub const fn outcome(self) -> Option<&'static str> {
+        match self {
+            Self::Verified => Some("verified"),
+            Self::Absent => Some("absent"),
+            Self::Mismatch | Self::WrongTarget => Some("mismatch"),
+            Self::Expired => Some("expired"),
+            Self::Unavailable => Some("unavailable"),
+            Self::Consumed => None,
+        }
+    }
+}
+
+/// Whether `value` carries the challenge's token, compared by digest in
+/// constant time.
+fn proves(challenge: &Challenge<'_>, value: &[u8]) -> bool {
+    let token = match challenge.method {
+        Method::DnsTxt => {
+            let prefix = format!("nv1={}.", challenge.challenge_id);
+            value.strip_prefix(prefix.as_bytes())
+        }
+        Method::HttpsWellKnown => Some(value),
+    };
+    token.is_some_and(|token| same_digest(&token_digest(token), challenge.token_digest))
+}
+
+/// What `evidence` shows of `challenge`, for the site whose target is now
+/// `site_target`, at `now`: a used, expired or misplaced challenge first,
+/// then what was read. Only the token at the challenge's own location, by
+/// its own method, for the site's unchanged target, is a proof.
+#[must_use]
+pub fn verdict(
+    challenge: &Challenge<'_>,
+    site_target: &str,
+    evidence: &Evidence,
+    now: Instant,
+) -> Verdict {
+    if challenge.consumed {
+        return Verdict::Consumed;
+    }
+    if now >= challenge.expires_at {
+        return Verdict::Expired;
+    }
+    let expected = location(challenge.method, challenge.target, challenge.challenge_id);
+    if challenge.target != site_target
+        || evidence.method != challenge.method
+        || evidence.location != expected
+    {
+        return Verdict::WrongTarget;
+    }
+    match &evidence.answer {
+        Answer::Unavailable => Verdict::Unavailable,
+        Answer::Absent => Verdict::Absent,
+        Answer::Found(values) if values.is_empty() => Verdict::Absent,
+        Answer::Found(values) => {
+            if values.iter().any(|value| proves(challenge, value)) {
+                Verdict::Verified
+            } else {
+                Verdict::Mismatch
+            }
+        }
+    }
+}
+
+/// What a policy may observe: passive reads only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    /// The certificate the host presents, and when it expires.
+    TlsCertificate,
+    /// The domain's published email policy (SPF, DMARC).
+    DnsEmailPolicy,
+    /// The security headers of the host's landing page.
+    SecurityHeaders,
+}
+
+impl Class {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TlsCertificate => "tls_certificate",
+            Self::DnsEmailPolicy => "dns_email_policy",
+            Self::SecurityHeaders => "security_headers",
+        }
+    }
+
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        Some(match text {
+            "tls_certificate" => Self::TlsCertificate,
+            "dns_email_policy" => Self::DnsEmailPolicy,
+            "security_headers" => Self::SecurityHeaders,
+            _ => return None,
+        })
+    }
+}
+
+/// What an owner asks a monitoring policy to allow.
+#[derive(Debug, Clone, Copy)]
+pub struct Terms<'a> {
+    pub classes: &'a [Class],
+    pub interval_seconds: u32,
+    pub daily_budget: u32,
+    /// How long it stands from its approval.
+    pub lifetime_seconds: u32,
+}
+
+/// Whether the terms are within what a policy may allow: at least one class,
+/// none twice; an interval of an hour to a week; one to
+/// [`MAX_DAILY_BUDGET`] observations a day; a life of at most 90 days.
+#[must_use]
+pub fn terms_hold(terms: &Terms<'_>) -> bool {
+    let distinct = terms.classes.iter().enumerate().all(|(at, class)| {
+        !terms
+            .classes
+            .iter()
+            .skip(at.saturating_add(1))
+            .any(|other| other == class)
+    });
+    !terms.classes.is_empty()
+        && distinct
+        && (MIN_INTERVAL_SECONDS..=MAX_INTERVAL_SECONDS).contains(&terms.interval_seconds)
+        && (1..=MAX_DAILY_BUDGET).contains(&terms.daily_budget)
+        && (1..=MAX_POLICY_SECONDS).contains(&terms.lifetime_seconds)
+}
+
+/// Where a site stands, as the store holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteState {
+    Pending,
+    Verified,
+    Removed,
+}
+
+impl SiteState {
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        Some(match text {
+            "pending" => Self::Pending,
+            "verified" => Self::Verified,
+            "removed" => Self::Removed,
+            _ => return None,
+        })
+    }
+}
+
+/// Whether a site is verified with a proof that still stands at `now`.
+#[must_use]
+pub fn verified_now(state: SiteState, verified_until: Option<Instant>, now: Instant) -> bool {
+    state == SiteState::Verified && verified_until.is_some_and(|until| now < until)
+}
+
+/// A site's live policy, as the store holds it.
+#[derive(Debug, Clone, Copy)]
+pub struct LivePolicy<'a> {
+    pub classes: &'a [Class],
+    pub interval_seconds: u32,
+    pub daily_budget: u32,
+    pub expires_at: Instant,
+}
+
+/// An observation asked for, and the facts it is decided on, read in the
+/// transaction that would admit it.
+#[derive(Debug, Clone, Copy)]
+pub struct Admission<'a> {
+    pub state: SiteState,
+    pub verified_until: Option<Instant>,
+    /// The site's canonical target.
+    pub site_target: &'a str,
+    /// The target the observation would reach.
+    pub target: &'a str,
+    /// The site's policy that is not revoked, if any.
+    pub policy: Option<LivePolicy<'a>>,
+    pub class: Class,
+    /// When the latest observation of this class was admitted.
+    pub last_of_class: Option<Instant>,
+    /// How many observations of the site were admitted in the last day.
+    pub admitted_in_window: u32,
+    pub now: Instant,
+}
+
+/// Why an observation is not admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    Removed,
+    /// Pending: control was never proven.
+    NotVerified,
+    /// Verified once, but the proof is past its seven days.
+    ProofExpired,
+    /// Another target than the site's exact canonical one.
+    ScopeExpansion,
+    /// No policy, or only a revoked one.
+    NoPolicy,
+    PolicyExpired,
+    ClassNotAllowed,
+    /// Within the policy's interval of the last observation of this class.
+    TooSoon,
+    /// The day's budget is spent.
+    BudgetSpent,
+}
+
+impl Denial {
+    /// The reason as the audit records it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Removed => "site_observation_site_removed",
+            Self::NotVerified => "site_observation_not_verified",
+            Self::ProofExpired => "site_observation_proof_expired",
+            Self::ScopeExpansion => "site_observation_scope_expansion",
+            Self::NoPolicy => "site_observation_no_policy",
+            Self::PolicyExpired => "site_observation_policy_expired",
+            Self::ClassNotAllowed => "site_observation_class_not_allowed",
+            Self::TooSoon => "site_observation_too_soon",
+            Self::BudgetSpent => "site_observation_budget_spent",
+        }
+    }
+}
+
+/// Whether the observation may be admitted: deny by default, each fact in turn.
+///
+/// # Errors
+///
+/// The first [`Denial`] the facts meet.
+pub fn admit(facts: &Admission<'_>) -> Result<(), Denial> {
+    let now = facts.now;
+    match facts.state {
+        SiteState::Removed => return Err(Denial::Removed),
+        SiteState::Pending => return Err(Denial::NotVerified),
+        SiteState::Verified => {}
+    }
+    if !verified_now(facts.state, facts.verified_until, now) {
+        return Err(Denial::ProofExpired);
+    }
+    if facts.target != facts.site_target {
+        return Err(Denial::ScopeExpansion);
+    }
+    let Some(policy) = facts.policy else {
+        return Err(Denial::NoPolicy);
+    };
+    if now >= policy.expires_at {
+        return Err(Denial::PolicyExpired);
+    }
+    if !policy.classes.contains(&facts.class) {
+        return Err(Denial::ClassNotAllowed);
+    }
+    let interval = i64::from(policy.interval_seconds).saturating_mul(1_000_000);
+    if facts
+        .last_of_class
+        .is_some_and(|last| now.micros().saturating_sub(last.micros()) < interval)
+    {
+        return Err(Denial::TooSoon);
+    }
+    if facts.admitted_in_window >= policy.daily_budget {
+        return Err(Denial::BudgetSpent);
+    }
+    Ok(())
+}
+
+/// Whether an observation admitted under `admitted_epoch` may still be
+/// recorded: the site is not removed, its epoch has not moved, and the policy
+/// it was admitted under is not revoked.
+#[must_use]
+pub fn still_current(
+    state: SiteState,
+    site_epoch: i64,
+    admitted_epoch: i64,
+    policy_revoked: bool,
+) -> bool {
+    state != SiteState::Removed && site_epoch == admitted_epoch && !policy_revoked
+}
+
+/// Why the store refused a site operation, beyond the asset store's own
+/// refusals (not an owner, not found).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The name is not a canonical site name.
+    Target(TargetRefusal),
+    /// The workspace already has a live site with this target.
+    Exists,
+    /// The method cannot prove a site of this kind.
+    MethodUnfit,
+    /// The policy's terms are out of range.
+    Terms,
+    /// The site is not verified, or its proof has expired.
+    NotVerified,
+    /// The observation is not admitted.
+    Denied(Denial),
+    /// The ticket names an observation already admitted, or already recorded.
+    TicketUsed,
+    /// The result arrived after a revocation, a removal or a new
+    /// verification: it is refused, and the observation is marked stale.
+    Stale,
+}
+
+impl Refusal {
+    /// The reason as the store and the audit record it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Target(refusal) => refusal.reason(),
+            Self::Exists => "site_exists",
+            Self::MethodUnfit => "site_method_unfit",
+            Self::Terms => "site_policy_terms",
+            Self::NotVerified => "site_not_verified",
+            Self::Denied(denial) => denial.reason(),
+            Self::TicketUsed => "site_ticket_used",
+            Self::Stale => "site_observation_stale",
+        }
+    }
+}

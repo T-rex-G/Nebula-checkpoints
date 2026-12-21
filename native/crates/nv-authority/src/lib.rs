@@ -17,6 +17,10 @@
 //!   for a given purpose, now? Nothing grants it yet: no asset is connected
 //!   before NX-4, so every asset question is refused.
 //!
+//! A site, a domain or host a workspace registers without any provider
+//! ([`site`]), meets its own checks: its canonical name, the challenge that
+//! proves control of it, and the passive monitoring its owner authorised.
+//!
 //! A decision that admits carries a [`workspace::Stamp`] of the facts it
 //! rested on, and [`workspace::recheck`] holds a later step (a queued action,
 //! a publication) to those same facts read again.
@@ -29,4 +33,5 @@
 pub mod asset;
 pub mod connection;
 pub mod session;
+pub mod site;
 pub mod workspace;

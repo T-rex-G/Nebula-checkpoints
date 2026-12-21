@@ -1,0 +1,316 @@
+# Nebulavisory on one VPS (planning profile; nothing here is bought or live).
+# The runbook is docs/operations/DEPLOY_VPS.md. Validate without a daemon:
+#   docker compose -f deploy/vps/compose.yaml config
+#
+# Four services, one failure domain:
+#   proxy     Caddy, the only service that publishes ports (80, 443), TLS.
+#   app-net   holds the app's network namespace and loads worker-egress.nft
+#             into it before the app starts, so the scan worker (uid 10003)
+#             may reach the plane's loopback port and nothing else.
+#   app       the genesis image (deploy/genesis/Dockerfile): the host runs as
+#             root to supervise and runs the plane, the server and the worker
+#             as 10001, 10002 and 10003 (scripts/genesis-host.js USERS).
+#   postgres  PostgreSQL 17 on the internal data network only, TLS required.
+#
+# Secrets are files under deploy/vps/secrets/ (git-ignored, made at bootstrap),
+# given to the containers as compose secrets. A value the app reads from its
+# environment is a file under /run/secrets/env/ named after the variable;
+# app-entrypoint.sh exports each non-empty one and then runs the host. Nothing
+# secret is in this file, in app.env or in any committed file.
+#
+# Images: the app and app-net are built here from pinned bases. postgres and
+# caddy are named by tag: pin each by digest at bootstrap (runbook, "Images").
+#
+# Limits are sized for a 4 vCPU / 16 GB machine from the measured envelope
+# (NX6_GENESIS.md 13.2: a full trace needs 560-594 MiB for the whole host, and
+# 1 CPU / 1 GiB analysed it fully): 3.6 CPUs and about 8.3 GiB in all, the rest
+# left to the host, its page cache and backups.
+
+name: nebulavisory
+
+services:
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      NV_SITE_ADDRESS: ${NV_SITE_ADDRESS:-localhost}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+    depends_on:
+      app-net:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    # The image's caddy binary carries the file capability to bind low ports.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  app-net:
+    build:
+      context: .
+      dockerfile: app-net.Dockerfile
+    image: nebulavisory-app-net:local
+    restart: unless-stopped
+    init: true
+    command:
+      - sh
+      - -ec
+      - nft -f /etc/nv/worker-egress.nft && exec sleep infinity
+    configs:
+      - source: worker_egress
+        target: /etc/nv/worker-egress.nft
+    networks:
+      edge:
+        aliases:
+          - app
+      data: {}
+    healthcheck:
+      test:
+        - CMD
+        - nft
+        - list
+        - table
+        - inet
+        - nv_worker_egress
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    cap_drop:
+      - ALL
+    # To load the rules into the namespace it holds; it runs nothing else.
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.1"
+          memory: 32M
+          pids: 16
+
+  app:
+    build:
+      context: ../..
+      dockerfile: deploy/genesis/Dockerfile
+    image: nebulavisory-genesis:${NV_IMAGE_TAG:-local}
+    restart: unless-stopped
+    network_mode: service:app-net
+    depends_on:
+      app-net:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: ./app.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: "10000"
+      NV_HOST_PLANE_PORT: "7810"
+      NV_DATABASE_MIGRATION_MODE: verify
+      NV_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github/client-secret
+      NV_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github/private-key.pem
+      NV_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github/webhook-secret
+    entrypoint:
+      - /bin/sh
+      - /etc/nv/app-entrypoint.sh
+    secrets:
+      - source: database_url
+        target: /run/secrets/env/DATABASE_URL
+      - source: authority_database_url
+        target: /run/secrets/env/NV_NATIVE_AUTHORITY_DATABASE_URL
+      - source: assets_database_url
+        target: /run/secrets/env/NV_NATIVE_ASSETS_DATABASE_URL
+      - source: session_secret
+        target: /run/secrets/env/SESSION_SECRET
+      - source: snapshot_signing_secret
+        target: /run/secrets/env/NV_SNAPSHOT_SIGNING_SECRET
+      - source: github_client_secret
+        target: /run/secrets/github/client-secret
+      - source: github_private_key
+        target: /run/secrets/github/private-key.pem
+      - source: github_webhook_secret
+        target: /run/secrets/github/webhook-secret
+    configs:
+      - source: app_entrypoint
+        target: /etc/nv/app-entrypoint.sh
+      - source: pg_ca_crt
+        target: /etc/nv/pg-ca.crt
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:10000/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    cap_drop:
+      - ALL
+    # What the host needs to run three users and keep their secrets: change
+    # user and group, chown each copy to its reader, signal the children.
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+          pids: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    user: postgres
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/nv/pg-server.crt
+      - -c
+      - ssl_key_file=/run/secrets/pg_server_key
+      - -c
+      - ssl_min_protocol_version=TLSv1.3
+      - -c
+      - hba_file=/etc/nv/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - shared_buffers=1GB
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_superuser_password
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-local=peer --auth-host=scram-sha-256
+    secrets:
+      - pg_superuser_password
+      - pg_server_key
+    configs:
+      - source: pg_server_crt
+        target: /etc/nv/pg-server.crt
+      - source: pg_hba
+        target: /etc/nv/pg_hba.conf
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - -U
+        - postgres
+        - -d
+        - postgres
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=8m
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    shm_size: 256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 4G
+          pids: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
+
+networks:
+  edge: {}
+  data:
+    internal: true
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  pg_data: {}
+
+configs:
+  caddyfile:
+    file: ./Caddyfile
+  worker_egress:
+    file: ./worker-egress.nft
+  app_entrypoint:
+    file: ./app-entrypoint.sh
+  pg_hba:
+    file: ./pg_hba.conf
+  pg_server_crt:
+    file: ./secrets/pg-server.crt
+  pg_ca_crt:
+    file: ./secrets/pg-ca.crt
+
+secrets:
+  database_url:
+    file: ./secrets/env/DATABASE_URL
+  authority_database_url:
+    file: ./secrets/env/NV_NATIVE_AUTHORITY_DATABASE_URL
+  assets_database_url:
+    file: ./secrets/env/NV_NATIVE_ASSETS_DATABASE_URL
+  session_secret:
+    file: ./secrets/env/SESSION_SECRET
+  snapshot_signing_secret:
+    file: ./secrets/env/NV_SNAPSHOT_SIGNING_SECRET
+  github_client_secret:
+    file: ./secrets/github/client-secret
+  github_private_key:
+    file: ./secrets/github/private-key.pem
+  github_webhook_secret:
+    file: ./secrets/github/webhook-secret
+  pg_superuser_password:
+    file: ./secrets/pg_superuser_password
+  pg_server_key:
+    file: ./secrets/pg_server_key

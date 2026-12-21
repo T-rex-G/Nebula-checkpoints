@@ -4,6 +4,9 @@ dist/
 .env
 .env.*
 !.env.example
+# The VPS profile's secrets and settings (docs/operations/DEPLOY_VPS.md): made on the machine, never committed.
+deploy/vps/secrets/
+deploy/vps/app.env
 *.log
 .DS_Store
 __MACOSX/

@@ -1,0 +1,343 @@
+# Deploy Nebulavisory on one VPS (planning profile)
+
+Status: a plan for a VPS the owner may buy later. Nothing has been bought and nothing
+here has run live. The profile is in [`deploy/vps/`](../../deploy/vps/compose.yaml):
+`compose.yaml`, the worker's egress rules `worker-egress.nft`, `pg_hba.conf`, the
+`Caddyfile`, the app's entrypoint and `app.env.example`. It has been validated only by
+`docker compose -f deploy/vps/compose.yaml config`, which needs no daemon (the machine it
+was written on had the Docker client and no daemon, so no container has been started
+from it), and by `test/vps-deployment.test.js`. That test checks the file's grants, ports,
+networks, limits and secrets. As root, it also loads the egress rules into a network
+namespace of its own and shows the worker reach the plane's port and nothing else.
+
+## What runs
+
+| Service | What it is | Reachable from | Grants beyond none | Limits |
+| --- | --- | --- | --- | --- |
+| `proxy` | Caddy: TLS, the only published ports (80, 443) | the internet | `NET_BIND_SERVICE` | 0.5 CPU, 256 MiB |
+| `app-net` | holds the app's network namespace and loads `worker-egress.nft` into it | nothing | `NET_ADMIN` | 0.1 CPU, 32 MiB |
+| `app` | the genesis image (`deploy/genesis/Dockerfile`): plane, server and worker | the proxy, on `edge` | `SETUID`, `SETGID`, `CHOWN`, `KILL` | 2 CPU, 4 GiB |
+| `postgres` | PostgreSQL 17, TLS 1.3 and SCRAM for every TCP client | the app, on `data` (internal) | none | 1 CPU, 4 GiB |
+
+Every container drops all capabilities and adds only those listed. None is privileged,
+none mounts the Docker socket or any path of the VPS, every root filesystem is read-only
+(writable `tmpfs` where a process needs one), and `no-new-privileges` is set. Inside
+`app` the host runs as root only to supervise. It runs the plane, the server and the
+worker as 10001, 10002 and 10003, and gives each a 0400 copy of its own secrets
+([NX6 §5.1](../architecture/mission/NX6_GENESIS.md)). `worker-egress.nft` lets uid 10003
+reach the plane's broker on `127.0.0.1:7810` and refuses every other packet that user
+sends. The three processes still share one kernel.
+
+**Sizing.** The limits come from the measured envelope
+([NX6 §13.2](../architecture/mission/NX6_GENESIS.md)). A full trace of the reference
+repository needs 560–594 MiB for the whole host, and 1 CPU with 1 GiB analysed it fully.
+The app gets four times that memory, for heavier repositories and the server's own
+load. The PostgreSQL figures are a plan, not a measurement. Together the services take
+3.6 of 4 vCPU and about 8.3 of 16 GB, which leaves the host its page cache, SSH and backups.
+
+**One failure domain.** One machine, one database and one app instance. There is no high
+availability and no failover. A host reboot, a Docker upgrade, an app deploy or a
+PostgreSQL update is an outage, short when planned. Recovery point: the last off-host
+backup (daily, so up to 24 hours). Recovery time: a new VPS, this bootstrap and a
+restore, measured in hours. If either must be smaller, this profile does not meet it.
+
+## 1. Secure bootstrap
+
+1. Provision Debian 12 or Ubuntu 24.04 LTS with 4 vCPU and 16 GB. Use the provider's
+   SSH key injection, not a root password. Note the provider's console access, for when
+   SSH is shut out.
+2. Create one administrative user with sudo and an Ed25519 key. Apply §2 (SSH) and §3
+   (firewall) before anything else listens.
+3. Install Docker Engine and the Compose plugin from Docker's apt repository. Check the
+   repository key's fingerprint against Docker's documentation. Then run
+   `docker compose version`.
+4. Clone the repository to `/srv/nebulavisory` at the reviewed commit, and record
+   `git rev-parse HEAD`.
+5. **Images.** `postgres:17` and `caddy:2` are named by tag. Resolve each to a digest
+   (`docker buildx imagetools inspect postgres:17`), and write `image: postgres:17@sha256:…`
+   and `image: caddy:2@sha256:…` into `compose.yaml` with the date and the reason, as
+   `deploy/genesis/Dockerfile` does for its bases. Check the postgres user's uid with
+   `docker run --rm --entrypoint id postgres:17@sha256:… -u postgres`. 999 is assumed below.
+6. Make the secrets (next section), then copy `deploy/vps/app.env.example` to
+   `deploy/vps/app.env` and fill it in. Put `NV_SITE_ADDRESS=<domain>` in
+   `deploy/vps/.env`. Point the domain's A/AAAA records at the VPS.
+7. Start the database alone (`docker compose up -d postgres`) and create the roles and
+   the database (§8, "First install"). Then migrate with the gate and grant (§8), and
+   start everything: `docker compose up -d --build`.
+8. Check: `https://<domain>/healthz` answers 200, and `/readyz` names the latest
+   migration. `docker compose ps` shows every service healthy.
+   `docker compose exec app-net nft list table inet nv_worker_egress` shows the rules.
+   `ss -tlnp` on the VPS shows only 22, 80 and 443 listening beyond loopback.
+
+### Secrets
+
+Every secret is a file under `deploy/vps/secrets/`. Git ignores that directory, and
+compose mounts the files as secrets. A file under `secrets/env/` becomes the variable it
+is named after, read by root alone in the app's entrypoint, and an empty file leaves its
+variable unset. Nothing secret is in `compose.yaml`, `app.env` or `.env`, and the test
+fails if a secret name is given a value there.
+
+```bash
+cd /srv/nebulavisory/deploy/vps
+umask 077
+mkdir -p secrets/env secrets/github
+openssl rand -hex 32 > secrets/env/SESSION_SECRET
+openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
+openssl rand -hex 32 > secrets/pg_superuser_password
+# Empty until the GitHub step (NX0_RECONCILIATION.md 12.6): accounts only.
+touch secrets/env/NV_NATIVE_ASSETS_DATABASE_URL secrets/github/client-secret \
+  secrets/github/private-key.pem secrets/github/webhook-secret
+```
+
+The database URLs are written once their roles exist (§8). Each one is
+`postgresql://<role>:<password>@postgres:5432/nebulavisory?sslmode=verify-full&sslrootcert=/etc/nv/pg-ca.crt`,
+in `secrets/env/DATABASE_URL` (runtime role), `secrets/env/NV_NATIVE_AUTHORITY_DATABASE_URL`
+(native reader) and, at the GitHub step, `secrets/env/NV_NATIVE_ASSETS_DATABASE_URL`
+(native writer).
+
+**PostgreSQL TLS.** Make the CA on the operator's workstation. Its key never reaches the
+VPS and is kept offline, encrypted.
+
+```bash
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1825 \
+  -subj "/CN=Nebulavisory PostgreSQL CA" -keyout pg-ca.key -out pg-ca.crt \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -subj "/CN=postgres" -keyout pg_server_key -out pg-server.csr
+printf 'subjectAltName=DNS:postgres,DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' > pg-server.ext
+openssl x509 -req -in pg-server.csr -CA pg-ca.crt -CAkey pg-ca.key -CAcreateserial \
+  -days 397 -extfile pg-server.ext -out pg-server.crt
+```
+
+Copy `pg_server_key`, `pg-server.crt` and `pg-ca.crt` into `secrets/`. `postgres` is the
+name the app connects to. `localhost` serves the operator's tunnel (§8). Then set owners
+and modes. The containers see each file with its owner and mode on the VPS.
+
+```bash
+chown -R root:root secrets && chmod -R go-rwx secrets
+chown 999:999 secrets/pg_superuser_password secrets/pg_server_key
+chmod 0644 secrets/pg-server.crt secrets/pg-ca.crt
+```
+
+Renew the server certificate before its 397 days end. The date is in
+`openssl x509 -enddate -noout -in secrets/pg-server.crt`. Back up the secrets directory
+encrypted and offline, apart from the database backups.
+
+## 2. Key-only SSH
+
+Put this in `/etc/ssh/sshd_config.d/10-nebulavisory.conf`:
+
+```
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+AllowUsers <admin>
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding local
+```
+
+`AllowTcpForwarding local` keeps the operator's database tunnel (§8) and nothing more.
+Run `sshd -t` and reload `ssh`. Keep the current session open, and prove a new login from
+a second terminal before you close it.
+
+## 3. Firewall
+
+The host's own rules admit SSH from the operator's addresses and nothing else. Docker
+handles published ports through its own forwarding rules, so the proxy's 80 and 443 do
+not pass the host's input chain. Only the proxy publishes, and the test fails if another
+service is given a port. Do not start the host file with `flush ruleset`: reloading it
+would delete Docker's tables and cut every container off. Use a table of the host's own,
+in `/etc/nftables.conf`, with `nftables.service` enabled:
+
+```
+table inet nv_host
+delete table inet nv_host
+table inet nv_host {
+  set admin_v4 { type ipv4_addr; elements = { 203.0.113.10 } }
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif "lo" accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    tcp dport 22 ip saddr @admin_v4 accept
+  }
+}
+```
+
+The worker's egress is a separate matter: `worker-egress.nft` lives in the app's own
+namespace. `app-net` loads it, and the app starts only once `app-net` is healthy.
+
+## 4. Patching
+
+- **Host.** `unattended-upgrades` for security updates. Reboot in a stated window when
+  `/var/run/reboot-required` appears. A Docker Engine update restarts every container,
+  which is an outage.
+- **Images.** Every base is pinned by digest. Once a month, and on any advisory that
+  touches Node, Rust, Debian, PostgreSQL or Caddy, resolve the digests again. Record why,
+  rebuild, and deploy as in §7.
+- **PostgreSQL.** A 17.x update is a new digest: back up (§5), then
+  `docker compose up -d postgres`. A major version is a dump and restore into a new
+  volume, planned on its own.
+- **The application.** Deploy only a commit that passed the repository's CI.
+
+## 5. Backups: encrypted, off-host, tested
+
+Every day, a root systemd timer runs the dump inside the database container, through its
+socket with peer authentication. It encrypts the dump to a public key on its way to disk:
+the VPS can write backups but cannot read them. The private key is kept offline.
+
+```bash
+#!/bin/bash
+# /usr/local/sbin/nv-backup
+set -euo pipefail
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+cd /srv/nebulavisory/deploy/vps
+docker compose exec -T postgres pg_dump -U postgres --format=custom --no-owner --no-privileges nebulavisory \
+  | age -R /etc/nebulavisory/backup-recipients.txt > "/var/backups/nebulavisory/nv-$stamp.dump.age"
+```
+
+Copy each file off the host the same day, to storage in another provider or region that
+keeps versions and refuses deletion for the retention period (an append-only credential
+on the VPS). Keep 7 daily, 4 weekly and 12 monthly copies. A backup holds no privileges:
+after a restore, run the grants again (§8).
+
+**Restore test, monthly.** Restore the newest off-host copy on a machine other than the
+VPS, into a throwaway PostgreSQL of the same digest:
+
+```bash
+docker run --rm -d --name nv-restore-test -e POSTGRES_PASSWORD=throwaway postgres:17@sha256:…
+docker exec nv-restore-test sh -c 'until pg_isready -U postgres; do sleep 1; done; createdb -U postgres nebulavisory'
+age -d -i backup-identity.txt nv-<stamp>.dump.age \
+  | docker exec -i nv-restore-test pg_restore -U postgres -d nebulavisory --no-owner --exit-on-error
+docker exec nv-restore-test psql -U postgres -d nebulavisory -Atc \
+  "SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1"
+docker stop nv-restore-test
+```
+
+Record the date, the file, its size, the newest migration, and the row counts of a few
+tables next to production's. A backup not restored in the last 35 days counts as unproven.
+
+## 6. Monitoring
+
+- `https://<domain>/healthz` checked every minute from outside the VPS, with an alert
+  after three failures. Read `/readyz` after every deploy.
+- Container health: alert when `docker compose ps` shows a service unhealthy or
+  restarting.
+- Host: disk at 80% (the `pg_data` volume, `/var/lib/docker`, the backup spool), memory,
+  and OOM kills (`journalctl -k | grep -i oom`, and `.State.OOMKilled` on each container).
+- App: `NV_HOST_MEASURE_MS=60000` in `app.env` logs each process's memory, and the peaks
+  when it stops. Compare them with the 4 GiB limit. Scans that report
+  `analysis_memory_limit` mean the envelope is too small.
+- Worker egress: `docker compose exec app-net nft list table inet nv_worker_egress`. A
+  rising counter on the reject rule means the worker tried to reach something other than
+  the plane: investigate.
+- Certificates: Caddy renews its own. Alert at 14 days before expiry, and on the
+  PostgreSQL server certificate's date (§1).
+- Backups: alert when the newest off-host copy is older than 26 hours, or under half the
+  size of the one before it.
+- Logs rotate at 10–20 MB times five per service (`logging` in `compose.yaml`). Ship them
+  off the host if they must outlive it.
+
+## 7. Upgrades and their limits
+
+There is one app instance, so there is no rolling or blue-green upgrade. Every app deploy
+is a short outage: the proxy answers 502 while the host starts the plane, the server and
+the worker in turn.
+
+- **No migration.** Run `NV_IMAGE_TAG=<commit> docker compose build app` and then
+  `NV_IMAGE_TAG=<commit> docker compose up -d app`, and check `/healthz` and `/readyz`.
+  To go back, run the same command with the previous tag.
+- **With a migration**, use §8. An application cannot be rolled back across a migration
+  ([runbook 06](runbooks/06-failed-deploy-rollback.md)). The way back is the backup taken
+  in §8.
+- **If `app-net` restarts**, the app should keep the namespace it joined, and the rules
+  with it, but lose its network until it is recreated. That failure would be closed, not
+  open. This has not been tried, because no Docker daemon was available. Run
+  `docker compose up -d --force-recreate app-net app`.
+- **After a reboot**, Docker restarts the containers by itself, without compose's order.
+  The worker starts only after the plane and the server are listening, and the rules load
+  in well under a second. That is an order of events, not a guarantee. After every reboot,
+  check that the table is present (§6) before you trust the worker's confinement.
+
+## 8. Migration and grant procedure
+
+You need the operator's workstation, at the same commit, with Node and the PostgreSQL 17
+client. The owner's credential and `NV_BACKUP_KEY_BASE64` stay on that workstation and
+are never written to the VPS ([DEPLOY_RENDER_NEON.md](DEPLOY_RENDER_NEON.md), "The role
+the service runs as").
+
+1. **Stop the plane.** `docker compose stop app` stops the plane, the server and the
+   worker together (the host stops them in reverse order). The proxy answers 502.
+   A migration such as 043 must be applied with the plane stopped, and only a plane built
+   at it or later may start afterwards
+   ([NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md)).
+2. **Open a tunnel.** Read the database's address on the data network with
+   `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nebulavisory-postgres-1`,
+   then run `ssh -N -L 127.0.0.1:55432:<address>:5432 <admin>@<vps>`. Set
+   `DATABASE_URL='postgresql://<owner>:<password>@localhost:55432/nebulavisory?sslmode=verify-full'`
+   and `PGSSLROOTCERT=<absolute path of pg-ca.crt>`. `localhost` is in the server
+   certificate, so the name is still verified.
+3. **Back up.** `node scripts/alpha-db.js backup --output-dir <dir>`, then `verify`, as in
+   [runbook 07](runbooks/07-database-backup-restore.md). Copy the encrypted backup off the
+   host too.
+4. **Migrate with the gate.**
+   `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"` refuses
+   without a fresh backup that decrypts. It applies the migrations and verifies them, and
+   prints what it applied and the latest migration.
+5. **Re-run the grants**, as the owner. The schema's default privileges give the runtime
+   role rows on every new table until this runs.
+   `node scripts/db-role-grants.js statements <runtime> <owner> nebulavisory > grants.sql`.
+   Read the file, then run `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f grants.sql`.
+   Then run the reader's and the writer's grants from
+   [NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md) item 4, with whatever the new
+   migration's header adds, and `REVOKE TEMPORARY ON DATABASE nebulavisory FROM PUBLIC`.
+6. **Check the runtime role**, with the service's own credential:
+   `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
+   must exit 0.
+7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` names the new
+   migration, and the plane's log shows that it verified its roles: it refuses a role that
+   holds more than its grants.
+8. Close the tunnel, and unset the owner's credential and the backup key.
+
+**First install.** In `docker compose exec postgres psql -U postgres`, create the owner,
+runtime, reader and writer roles, each
+`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`. Set each password
+with `\password <role>` so that it never appears on a command line. Then run
+`CREATE DATABASE nebulavisory OWNER <owner>`. Write the URL files (§1, "Secrets"), and
+follow steps 2 to 8. The backup in step 3 is of the empty database, and the gate asks for
+it all the same.
+
+## 9. Moving from Neon and Render
+
+1. **Prepare.** Bootstrap the VPS (§1 to §3) with accounts only. Lower the domain's DNS
+   TTL to 300 seconds a day ahead. Choose the window.
+2. **Role parity.** On the VPS, create the same four roles as on Neon (read them with
+   `\du` there), with the same attributes and new passwords. No Neon password moves.
+   Ownership is checked by role, not by name (`pg_has_role(current_user, relowner, …)`
+   in the migrations), and the grant statements take the names, so keeping the names keeps
+   the procedure the same. Then run the grants as in §8 step 5.
+3. **Freeze.** Set `NV_MAINTENANCE_MODE=1` on Render, or suspend the service, so that
+   nothing more is written to Neon.
+4. **Export.** From the workstation, take the gate's backup of Neon on its direct host
+   (`alpha-db.js backup`, then `verify`). Keep it as the way back. Then copy the data
+   with no plaintext on disk:
+   `pg_dump --format=custom --no-owner --no-privileges "$NEON_OWNER_URL" | pg_restore --no-owner --no-privileges --role=<owner> --exit-on-error -d "$VPS_OWNER_URL"`,
+   with the VPS reached through the tunnel of §8.
+5. **Verify.** On both sides, `nv_schema_migrations` must hold the same rows and
+   checksums, and the row counts of every `nv_` table must match. Run the grants (§8
+   step 5) and the runtime role's check (§8 step 6).
+6. **Cut over.** Start the app on the VPS. Check `/healthz` and `/readyz`, and sign in
+   with a test user. Then move DNS. If the origin changes, update the Clerk authorized
+   parties and `NV_PUBLIC_ORIGIN`, and, once connected assets are on, the GitHub App's
+   callback and webhook URLs.
+7. **Rollback, before the VPS takes writes:** stop the VPS app, set DNS back, and resume
+   Render. Neon is unchanged since the freeze.
+   **Roll forward, after:** the VPS is the truth. Going back to Neon means another freeze
+   and a dump of the VPS into a new Neon branch. Fix forward unless data is at risk.
+   Never run Render and the VPS against their databases at the same time.
+8. **Retire, on the owner's word only.** Keep Render suspended and Neon read-only for 14
+   days, then delete them. Keep the last Neon backup per the retention of §5.

@@ -116,6 +116,13 @@
       "immutableHistory": false
     },
     {
+      "path": "docs/architecture/mission/CI_PROPOSALS.md",
+      "lifecycle": "architecture",
+      "authority": "architecture-mission-record",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
       "path": "docs/architecture/mission/NX6_GENESIS.md",
       "lifecycle": "architecture",
       "authority": "architecture-mission-record",
@@ -425,6 +432,13 @@
     },
     {
       "path": "docs/operations/DEPLOY_RENDER_NEON.md",
+      "lifecycle": "operational",
+      "authority": "authored-operator-guidance",
+      "releaseIncluded": true,
+      "immutableHistory": false
+    },
+    {
+      "path": "docs/operations/DEPLOY_VPS.md",
       "lifecycle": "operational",
       "authority": "authored-operator-guidance",
       "releaseIncluded": true,

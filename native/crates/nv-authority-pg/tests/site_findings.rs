@@ -9,7 +9,9 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority::session::Instant;
-use nv_authority_pg::site_findings::{Severity, covers, findings, rfc3339_micros, unjudged};
+use nv_authority_pg::site_findings::{
+    RULES_VERSION, Severity, covers, findings, rfc3339_micros, unjudged,
+};
 use nv_authority_pg::sites::ObservationView;
 use serde_json::{Value, json};
 
@@ -17,8 +19,13 @@ const AT: &str = "2026-12-21T00:00:00Z";
 const NOW: &str = "2027-01-01T00:00:00Z";
 const HOST: &str = "www.example.com";
 
+const OBSERVATION: &str = "00000000-0000-4000-8000-000000000050";
+
 fn seen(class: &str, result: Value) -> ObservationView {
     ObservationView {
+        observation_id: OBSERVATION.to_owned(),
+        policy_id: "00000000-0000-4000-8000-000000000051".to_owned(),
+        epoch: 2,
         class: class.to_owned(),
         observed_at: AT.to_owned(),
         result,
@@ -482,10 +489,79 @@ fn findings_are_ordered_high_first_then_by_rule_and_evidence_is_bounded() {
             .ok()
             .flatten(),
         Some(json!({
+            "findingId": format!("tls_certificate/certificate_end/{NOW}"), "observationId": OBSERVATION,
+            "rulesVersion": RULES_VERSION,
             "rule": "certificate_expired", "class": "tls_certificate", "severity": "high",
             "evidence": format!("notAfter {NOW}"), "observedAt": AT,
         }))
     );
+}
+
+#[test]
+fn a_finding_keeps_its_id_while_it_is_the_same_problem() {
+    let ids = |observations: &[ObservationView], at: &str| -> Vec<(String, &'static str)> {
+        let at = Instant::from_micros(rfc3339_micros(at).unwrap_or_default());
+        findings(HOST, observations, at)
+            .into_iter()
+            .map(|finding| (finding.finding_id, finding.rule))
+            .collect()
+    };
+    let end = "2027-01-20T00:00:00Z";
+    let one = format!("tls_certificate/certificate_end/{end}");
+    for (at, rule) in [
+        ("2027-01-01T00:00:00Z", "certificate_expiring_soon"),
+        ("2027-01-10T00:00:00Z", "certificate_expiring"),
+        ("2027-01-21T00:00:00Z", "certificate_expired"),
+    ] {
+        assert_eq!(
+            ids(&[certificate(end)], at),
+            [(one.clone(), rule)],
+            "the same certificate ends, whenever it is judged"
+        );
+    }
+    assert_ne!(
+        ids(&[certificate("2027-01-20T00:00:01Z")], NOW),
+        ids(&[certificate(end)], NOW),
+        "another certificate is another finding"
+    );
+    let mut later = headers(json!(200), json!({}));
+    later.observation_id = "00000000-0000-4000-8000-000000000052".to_owned();
+    assert_eq!(
+        ids(&[headers(json!(200), json!({}))], NOW),
+        ids(&[later], NOW),
+        "read again, still missing: the same findings"
+    );
+    let mut all: Vec<String> = ids(&[headers(json!(200), json!({})), certificate(end)], NOW)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let found = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!((found, all.len()), (5, 5), "no two share one: {all:?}");
+}
+
+#[test]
+fn a_certificate_from_tomorrow_is_not_valid_yet() {
+    let from = |not_before: &str| {
+        seen(
+            "tls_certificate",
+            json!({ "notBefore": not_before, "notAfter": "2099-01-01T00:00:00Z", "names": [HOST] }),
+        )
+    };
+    let early = findings(HOST, &[from("2027-01-01T00:00:01Z")], now());
+    assert_eq!(
+        early
+            .iter()
+            .map(|finding| (finding.rule, finding.severity, finding.evidence.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "certificate_not_yet_valid",
+            Severity::High,
+            "notBefore 2027-01-01T00:00:01Z"
+        )]
+    );
+    assert_eq!(rules(HOST, &[from(NOW)]), [], "valid from its first moment");
 }
 
 /// Every header the rules ask for, sent well, with `change` laid over it.
@@ -527,20 +603,24 @@ fn a_check_that_could_not_be_judged_is_named_and_never_reads_as_clean() {
             "{status}"
         );
     }
-    let far = "2099-01-01T00:00:00Z";
-    let whole = json!({ "notAfter": far, "names": [HOST] });
+    let (since, far) = (AT, "2099-01-01T00:00:00Z");
+    let whole = json!({ "notBefore": since, "notAfter": far, "names": [HOST] });
     for (result, expected) in [
         (whole, vec![]),
         (
-            json!({ "names": [HOST] }),
+            json!({ "notBefore": since, "names": [HOST] }),
             vec![("tls_certificate", "certificate_end")],
         ),
         (
-            json!({ "notAfter": "soon", "names": [HOST] }),
+            json!({ "notBefore": since, "notAfter": "soon", "names": [HOST] }),
             vec![("tls_certificate", "certificate_end")],
         ),
         (
-            json!({ "notAfter": far }),
+            json!({ "notBefore": "once", "notAfter": far, "names": [HOST] }),
+            vec![("tls_certificate", "certificate_start")],
+        ),
+        (
+            json!({ "notBefore": since, "notAfter": far }),
             vec![("tls_certificate", "certificate_names")],
         ),
         (
@@ -548,6 +628,7 @@ fn a_check_that_could_not_be_judged_is_named_and_never_reads_as_clean() {
             vec![
                 ("tls_certificate", "certificate_end"),
                 ("tls_certificate", "certificate_names"),
+                ("tls_certificate", "certificate_start"),
             ],
         ),
     ] {
@@ -598,6 +679,17 @@ fn a_fact_kept_in_part_is_not_judged_as_the_whole() {
     let long = [answered(&[(hsts, "includeSubDomains")], Some(&[hsts]))];
     assert_eq!(rules(HOST, &long), []);
     assert_eq!(reasons(&long), [("security_headers", "fact_cut")]);
+
+    // A header that was sent and could not be kept is never a missing one.
+    for name in [hsts, CSP, "x-content-type-options", "x-frame-options"] {
+        let unread = [answered(&[(name, "absent")], Some(&[name]))];
+        assert_eq!(rules(HOST, &unread), [], "{name}");
+        assert_eq!(
+            reasons(&unread),
+            [("security_headers", "fact_cut")],
+            "{name}"
+        );
+    }
 
     let mut record = email(
         json!(["v=spf1 ip4:192.0.2.1"]),

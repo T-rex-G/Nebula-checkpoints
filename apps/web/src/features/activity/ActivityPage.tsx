@@ -255,7 +255,7 @@ export function ActivityPage({ deps, link }: { readonly deps: PageDeps; readonly
           </div>
         </div>
         <FacetSelect label="Stage" value={facets.stage} options={stageOptions} onChange={stage => narrow({ stage })} />
-        <FacetSelect label="Repository" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
+        <FacetSelect label="Repository or site" value={facets.assetId} options={repositoryOptions} onChange={assetId => narrow({ assetId })} />
         <div className="ws-actions ws-activity-tools">
           {anyFacet ? <button type="button" className="ws-btn ws-btn-secondary" onClick={() => { handTo.current = READ_AGAIN_ID; narrow(NO_FACETS); }}>Clear filters</button> : null}
           <button type="button" id={READ_AGAIN_ID} className="ws-btn ws-btn-secondary" onClick={reload}>Read again</button>

@@ -32,6 +32,10 @@ pub const EXPIRING_MICROS: i64 = 1_209_600_000_000;
 /// (low): 30 days, in microseconds.
 pub const EXPIRING_SOON_MICROS: i64 = 2_592_000_000_000;
 
+/// Which version of the rules below judged an observation. It moves with any
+/// change of what a rule shows, so a finding says which rules it came from.
+pub const RULES_VERSION: u32 = 2;
+
 /// How much a finding matters. Ordered high first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +49,16 @@ pub enum Severity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteFinding {
+    /// The same finding from one read of its site to the next: the class and
+    /// the rule, or, for a certificate's end, that certificate's end, so one
+    /// certificate nearing it stays one finding and its replacement is
+    /// another. How much it matters changes under one id, so a decision about
+    /// a finding names its rule as well.
+    pub finding_id: String,
+    /// The observation that shows it.
+    pub observation_id: String,
+    /// [`RULES_VERSION`].
+    pub rules_version: u32,
     /// A stable `snake_case` name.
     pub rule: &'static str,
     /// The class of the observation that shows it.
@@ -64,9 +78,10 @@ pub struct Unjudged {
     /// The class of the observation.
     pub class: &'static str,
     /// `home_page_status` (it did not answer 2xx, so its headers are not the
-    /// page's), `certificate_end` or `certificate_names` (absent or not
-    /// readable), or `fact_cut` (longer than what is kept, and what a rule
-    /// looks for is not in the part kept).
+    /// page's), `certificate_start`, `certificate_end` or `certificate_names`
+    /// (absent or not readable), or `fact_cut` (sent, but longer than what is
+    /// kept or not readable as text, and what a rule looks for is not in the
+    /// part kept).
     pub reason: &'static str,
 }
 
@@ -91,6 +106,9 @@ pub fn findings(target: &str, observations: &[ObservationView], now: Instant) ->
             shown
                 .into_iter()
                 .map(|(rule, severity, evidence)| SiteFinding {
+                    finding_id: finding_id(class, rule, &observation.result),
+                    observation_id: observation.observation_id.clone(),
+                    rules_version: RULES_VERSION,
                     rule,
                     class: class.as_str(),
                     severity,
@@ -102,6 +120,18 @@ pub fn findings(target: &str, observations: &[ObservationView], now: Instant) ->
         .collect();
     found.sort_by(|a, b| (a.severity, a.rule).cmp(&(b.severity, b.rule)));
     found
+}
+
+/// A finding's id within its site ([`SiteFinding::finding_id`]).
+fn finding_id(class: Class, rule: &str, result: &Value) -> String {
+    let class = class.as_str();
+    match rule {
+        "certificate_expired" | "certificate_expiring" | "certificate_expiring_soon" => {
+            let end = not_after(result).map_or("", |(text, _)| text);
+            format!("{class}/certificate_end/{end}")
+        }
+        _ => format!("{class}/{rule}"),
+    }
 }
 
 /// What of `observations` no rule could judge, by class and then reason.
@@ -116,6 +146,10 @@ pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
             };
             let reasons = match class {
                 Class::TlsCertificate => vec![
+                    (
+                        instant_of(result, "notBefore").is_none(),
+                        "certificate_start",
+                    ),
                     (not_after(result).is_none(), "certificate_end"),
                     (
                         !result.get("names").is_some_and(Value::is_array),
@@ -125,8 +159,13 @@ pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
                 Class::SecurityHeaders => vec![
                     (page_headers(result).is_none(), "home_page_status"),
                     (
-                        page_headers(result).is_some()
-                            && (is_cut(result, HSTS) || framing_unknown(result)),
+                        page_headers(result).is_some_and(|headers| {
+                            is_cut(result, HSTS)
+                                || framing_unknown(result)
+                                || [CSP, NOSNIFF].iter().any(|name| {
+                                    is_cut(result, name) && !headers.contains_key(*name)
+                                })
+                        }),
                         "fact_cut",
                     ),
                 ],
@@ -148,7 +187,8 @@ pub fn unjudged(observations: &[ObservationView]) -> Vec<Unjudged> {
     found
 }
 
-/// Whether the probe kept only the start of the fact `name` (`cut` names it).
+/// Whether the probe kept only the start of the fact `name`, or nothing of it
+/// though it was sent (`cut` names it).
 fn is_cut(result: &Value, name: &str) -> bool {
     result
         .get("cut")
@@ -156,18 +196,33 @@ fn is_cut(result: &Value, name: &str) -> bool {
         .is_some_and(|cut| cut.iter().any(|one| one.as_str() == Some(name)))
 }
 
-/// The certificate's end, when it is there and reads as a time.
-fn not_after(result: &Value) -> Option<(&str, i64)> {
-    let text = result.get("notAfter")?.as_str()?;
+/// The certificate's time `name`, when it is there and reads as one.
+fn instant_of<'a>(result: &'a Value, name: &str) -> Option<(&'a str, i64)> {
+    let text = result.get(name)?.as_str()?;
     Some((text, rfc3339_micros(text)?))
 }
 
-/// Expiry from `notAfter` (one finding at most, the most severe), and whether
-/// `names` covers the target. An unparseable or absent `notAfter`, or absent
-/// `names`, shows nothing of its own. The probe keeps a name that covers the
-/// target before any other, so a list it cut still answers for the target.
+/// The certificate's end, when it is there and reads as a time.
+fn not_after(result: &Value) -> Option<(&str, i64)> {
+    instant_of(result, "notAfter")
+}
+
+/// A certificate not valid yet from `notBefore`, expiry from `notAfter` (one
+/// finding at most, the most severe), and whether `names` covers the target.
+/// An unparseable or absent time, or absent `names`, shows nothing of its
+/// own. The probe keeps a name that covers the target before any other, so a
+/// list it cut still answers for the target.
 fn certificate(target: &str, result: &Value, now: Instant) -> Vec<Shown> {
     let mut found = Vec::new();
+    if let Some((text, not_before)) = instant_of(result, "notBefore")
+        && not_before > now.micros()
+    {
+        found.push((
+            "certificate_not_yet_valid",
+            Severity::High,
+            format!("notBefore {text}"),
+        ));
+    }
     if let Some((text, not_after)) = not_after(result) {
         let left = not_after.saturating_sub(now.micros());
         let expiry = if left <= 0 {
@@ -210,6 +265,8 @@ pub fn covers(name: &str, target: &str) -> bool {
 
 const HSTS: &str = "strict-transport-security";
 const CSP: &str = "content-security-policy";
+const NOSNIFF: &str = "x-content-type-options";
+const FRAME_OPTIONS: &str = "x-frame-options";
 
 /// The landing page's kept headers, when it answered 2xx: another answer's
 /// headers are not the page's.
@@ -229,17 +286,17 @@ fn framing_limited(headers: &serde_json::Map<String, Value>) -> bool {
         })
     });
     ancestors
-        || header("x-frame-options").is_some_and(|value| {
+        || header(FRAME_OPTIONS).is_some_and(|value| {
             ["DENY", "SAMEORIGIN"]
                 .iter()
                 .any(|known| value.trim().eq_ignore_ascii_case(known))
         })
 }
 
-/// Whether nothing kept limits framing, while the part of the policy that was
-/// not kept may.
+/// Whether nothing kept limits framing, while a part that was not kept may.
 fn framing_unknown(result: &Value) -> bool {
-    is_cut(result, CSP) && page_headers(result).is_some_and(|headers| !framing_limited(headers))
+    (is_cut(result, CSP) || is_cut(result, FRAME_OPTIONS))
+        && page_headers(result).is_some_and(|headers| !framing_limited(headers))
 }
 
 /// The landing page's security headers, read only when it answered 2xx.
@@ -250,12 +307,12 @@ fn headers(result: &Value) -> Vec<Shown> {
     let header = |name: &str| headers.get(name).and_then(Value::as_str);
     let mut found = Vec::new();
     match header(HSTS) {
+        _ if is_cut(result, HSTS) => {}
         None => found.push((
             "hsts_missing",
             Severity::Medium,
             "no strict-transport-security header".to_owned(),
         )),
-        Some(_) if is_cut(result, HSTS) => {}
         Some(value) if hsts_max_age(value).is_none_or(|age| age < MIN_HSTS_SECONDS) => {
             found.push((
                 "hsts_short",
@@ -265,15 +322,16 @@ fn headers(result: &Value) -> Vec<Shown> {
         }
         Some(_) => {}
     }
-    if header(CSP).is_none() {
+    if header(CSP).is_none() && !is_cut(result, CSP) {
         found.push((
             "csp_missing",
             Severity::Low,
             "no content-security-policy header".to_owned(),
         ));
     }
-    match header("x-content-type-options") {
+    match header(NOSNIFF) {
         Some(value) if value.trim().eq_ignore_ascii_case("nosniff") => {}
+        None if is_cut(result, NOSNIFF) => {}
         Some(value) => found.push((
             "nosniff_missing",
             Severity::Low,
@@ -289,7 +347,7 @@ fn headers(result: &Value) -> Vec<Shown> {
         found.push((
             "framing_unrestricted",
             Severity::Low,
-            header("x-frame-options").map_or_else(
+            header(FRAME_OPTIONS).map_or_else(
                 || "no x-frame-options header and no frame-ancestors directive".to_owned(),
                 |value| format!("x-frame-options: {value}, and no frame-ancestors directive"),
             ),
@@ -426,6 +484,37 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
         .checked_sub(719_468)
 }
 
+/// `at` as the store's views write a time, UTC and to the second. A part of a
+/// second counts as a whole one: a time to wait for is never written early.
+pub(crate) fn rfc3339_text(at: Instant) -> Option<String> {
+    let seconds = at
+        .micros()
+        .checked_add(999_999)?
+        .checked_div_euclid(1_000_000)?;
+    let days = seconds.checked_div_euclid(86_400)?;
+    let rest = seconds.checked_rem_euclid(86_400)?;
+    let started = |year: i64, month: i64| {
+        days_from_civil(year, month, 1).is_some_and(|first_day| first_day <= days)
+    };
+    // From a year that cannot be past the one it is in, to one that cannot be before it.
+    let year = (days.checked_div(366)?.checked_add(1970)?
+        ..=days.checked_div(365)?.checked_add(1970)?)
+        .take_while(|year| started(*year, 1))
+        .last()?;
+    let month = (1..=12).take_while(|month| started(year, *month)).last()?;
+    let day = days
+        .checked_sub(days_from_civil(year, month, 1)?)?
+        .checked_add(1)?;
+    let (hour, minute) = (
+        rest.checked_div(3_600)?,
+        rest.checked_div(60)?.checked_rem(60)?,
+    );
+    let second = rest.checked_rem(60)?;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
 /// Microseconds since the Unix epoch of an RFC 3339 instant, read strictly:
 /// `YYYY-MM-DDTHH:MM:SS`, a fraction of 1 to 9 digits or none, then `Z` or
 /// `+HH:MM` / `-HH:MM`. `None` for any other text, or a date or time that
@@ -490,4 +579,32 @@ pub fn rfc3339_micros(text: &str) -> Option<i64> {
         .checked_sub(offset_minutes.checked_mul(60)?)?
         .checked_mul(1_000_000)?
         .checked_add(micros)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_written_as_it_is_read() {
+        for text in [
+            "1970-01-01T00:00:00Z",
+            "1972-02-29T12:00:59Z",
+            "1999-12-31T23:59:59Z",
+            "2000-02-29T00:00:00Z",
+            "2026-12-31T23:59:59Z",
+            "2027-01-01T00:00:00Z",
+            "2027-03-01T01:02:03Z",
+            "2100-02-28T23:59:59Z",
+            "2400-02-29T00:00:00Z",
+        ] {
+            let at = rfc3339_micros(text).map(Instant::from_micros);
+            assert_eq!(at.and_then(rfc3339_text).as_deref(), Some(text));
+        }
+        assert_eq!(
+            rfc3339_text(Instant::from_micros(1)).as_deref(),
+            Some("1970-01-01T00:00:01Z"),
+            "never earlier than it is"
+        );
+    }
 }

@@ -10,12 +10,16 @@
 #![allow(clippy::too_many_lines)]
 
 use nv_authority::site::{
-    Answer, Class, Denial, Evidence, Instructions, MAX_CHALLENGE_READS, MAX_LIVE_SITES, Method,
-    Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict, token_digest,
+    Answer, Class, Denial, Evidence, Instructions, MAX_CHALLENGE_READS, MAX_DAILY_CHANGES,
+    MAX_LIVE_SITES, Method, Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict, token_digest,
 };
 use nv_authority_pg::Limits;
+use nv_authority_pg::activity::Cursor;
 use nv_authority_pg::assets::{AssetStore, Outcome as Stored, Refused};
-use nv_authority_pg::sites::{Issued, Observed, OpenChallenge, SiteView, Ticket};
+use nv_authority_pg::site_findings::rfc3339_micros;
+use nv_authority_pg::sites::{
+    AttemptView, CheckView, History, Issued, Observed, OpenChallenge, Reservation, SiteView, Ticket,
+};
 use sqlx::Connection;
 
 mod common;
@@ -87,15 +91,61 @@ async fn issue(
 
 async fn admit(
     store: &AssetStore,
-    workspace: &str,
+    who: &Account,
     asset: &str,
     class: Class,
     target: &str,
     seed: char,
 ) -> Stored<Ticket> {
     store
-        .admit_observation(workspace, asset, class, target, &token(seed), CORRELATION)
+        .admit_observation(
+            &who.principal,
+            &who.workspace,
+            asset,
+            class,
+            target,
+            &token(seed),
+            CORRELATION,
+        )
         .await
+}
+
+async fn reserve(store: &AssetStore, who: &Account, asset: &str) -> Stored<Reservation> {
+    store
+        .reserve_verification(&who.principal, &who.workspace, asset, CORRELATION)
+        .await
+}
+
+/// The read reserved for `who`, which must be one.
+async fn reserved(
+    store: &AssetStore,
+    who: &Account,
+    asset: &str,
+) -> Result<OpenChallenge, Failure> {
+    match reserve(store, who, asset)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+    {
+        Reservation::Read(open) => Ok(open),
+        other => Err(format!("a read, not {other:?}").into()),
+    }
+}
+
+/// One whole verification, as the plane makes it: a read reserved, then
+/// settled with what it found.
+async fn verify(
+    store: &AssetStore,
+    who: &Account,
+    asset: &str,
+    answer: Answer,
+) -> Result<Verdict, Failure> {
+    let open = reserved(store, who, asset).await?;
+    store
+        .verify_site(&open.challenge_id, open.read, &dns(answer), CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)
 }
 
 async fn record(store: &AssetStore, seed: char, observed: Observed) -> Stored<()> {
@@ -145,16 +195,11 @@ async fn verified(store: &AssetStore, who: &Account, seed: char) -> Result<Strin
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    let value = value_of(&issued)?;
-    let verdict = store
-        .verify_site(
-            &issued.challenge_id,
-            &dns(Answer::Found(vec![value.into_bytes()])),
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?;
-    assert_eq!(verdict, Ok(Verdict::Verified));
+    let value = value_of(&issued)?.into_bytes();
+    assert_eq!(
+        verify(store, who, &site.asset_id, Answer::Found(vec![value])).await?,
+        Verdict::Verified
+    );
     Ok(site.asset_id)
 }
 
@@ -388,13 +433,7 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         (Answer::Unavailable, Verdict::Unavailable),
         (Answer::Found(vec![forged.into_bytes()]), Verdict::Mismatch),
     ] {
-        assert_eq!(
-            store
-                .verify_site(&first.challenge_id, &dns(answer), CORRELATION)
-                .await
-                .map_err(fail)?,
-            Ok(verdict)
-        );
+        assert_eq!(verify(&store, &a, asset, answer).await?, verdict);
         let still = store
             .site(&a.principal, &a.workspace, asset)
             .await
@@ -407,7 +446,13 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         );
     }
 
-    // A newer challenge supersedes an open one.
+    // A newer challenge supersedes an open one, even while it is being read:
+    // the right record found for the old one proves nothing.
+    let under_way = reserved(&store, &a, asset).await?;
+    assert_eq!(
+        (under_way.challenge_id.as_str(), under_way.read),
+        (first.challenge_id.as_str(), 4)
+    );
     let second = issue(&store, &a, asset, 'C', Method::DnsTxt)
         .await
         .map_err(fail)?
@@ -416,6 +461,7 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         store
             .verify_site(
                 &first.challenge_id,
+                under_way.read,
                 &dns(Answer::Found(vec![value.clone().into_bytes()])),
                 CORRELATION
             )
@@ -425,17 +471,16 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
     );
 
     // The last read a challenge has uses it up, whatever it shows.
-    sqlx::query("UPDATE nv_asset_site_challenges SET reads = $2 WHERE challenge_id = $1::uuid")
-        .bind(&second.challenge_id)
-        .bind(MAX_CHALLENGE_READS - 1)
-        .execute(&mut owner)
-        .await?;
+    sqlx::query(
+        "UPDATE nv_asset_site_challenges SET reads = $2, answered_reads = $2 WHERE challenge_id = $1::uuid",
+    )
+    .bind(&second.challenge_id)
+    .bind(MAX_CHALLENGE_READS - 1)
+    .execute(&mut owner)
+    .await?;
     assert_eq!(
-        store
-            .verify_site(&second.challenge_id, &dns(Answer::Absent), CORRELATION)
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Absent)
+        verify(&store, &a, asset, Answer::Absent).await?,
+        Verdict::Absent
     );
     let spent = store
         .site(&a.principal, &a.workspace, asset)
@@ -443,18 +488,21 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(spent.challenge, None);
-    assert_eq!(
-        store
-            .verify_site(
-                &second.challenge_id,
-                &dns(Answer::Found(vec![value_of(&second)?.into_bytes()])),
-                CORRELATION
-            )
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Consumed),
-        "the right record after the last read proves nothing"
-    );
+    for read in [MAX_CHALLENGE_READS, MAX_CHALLENGE_READS + 1] {
+        assert_eq!(
+            store
+                .verify_site(
+                    &second.challenge_id,
+                    read,
+                    &dns(Answer::Found(vec![value_of(&second)?.into_bytes()])),
+                    CORRELATION
+                )
+                .await
+                .map_err(fail)?,
+            Ok(Verdict::Consumed),
+            "the right record after the last read, or for one never reserved, proves nothing"
+        );
+    }
     let ended: Vec<(i32, Option<String>)> = sqlx::query_as(
         "SELECT reads, outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY issued_at",
     )
@@ -464,12 +512,12 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
     assert_eq!(
         ended,
         [
-            (3, Some("superseded".to_owned())),
+            (4, Some("superseded".to_owned())),
             (MAX_CHALLENGE_READS, Some("absent".to_owned()))
         ]
     );
 
-    // An expired challenge proves nothing, even with the right record.
+    // An expired challenge is not read again.
     let fifth = issue(&store, &a, asset, 'F', Method::DnsTxt)
         .await
         .map_err(fail)?
@@ -487,15 +535,13 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         .map_err(fail)?;
     assert_eq!(lapsed.challenge, None, "an expired challenge is not open");
     assert_eq!(
-        store
-            .verify_site(
-                &fifth.challenge_id,
-                &dns(Answer::Found(vec![value_of(&fifth)?.into_bytes()])),
-                CORRELATION
-            )
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Expired)
+        reserve(&store, &a, asset).await.map_err(fail)?,
+        Ok(Reservation::Ended(Verdict::Expired))
+    );
+    assert_eq!(
+        reserve(&store, &a, asset).await.map_err(fail)?,
+        Ok(Reservation::NoChallenge),
+        "it was ended"
     );
 
     // The right record, beside others, for an open challenge: verified for seven days.
@@ -505,15 +551,8 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         .map_err(fail)?;
     let records = vec![b"v=spf1 -all".to_vec(), value_of(&sixth)?.into_bytes()];
     assert_eq!(
-        store
-            .verify_site(
-                &sixth.challenge_id,
-                &dns(Answer::Found(records)),
-                CORRELATION
-            )
-            .await
-            .map_err(fail)?,
-        Ok(Verdict::Verified)
+        verify(&store, &a, asset, Answer::Found(records)).await?,
+        Verdict::Verified
     );
     let view = store
         .site(&a.principal, &a.workspace, asset)
@@ -532,6 +571,7 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
         store
             .verify_site(
                 &sixth.challenge_id,
+                1,
                 &dns(Answer::Found(vec![value_of(&sixth)?.into_bytes()])),
                 CORRELATION
             )
@@ -558,7 +598,7 @@ async fn a_challenge_proves_control_once_for_its_exact_target() -> Outcome {
     assert!(lasts, "a proof is good for seven days");
     assert_eq!(
         store
-            .verify_site(NEVER_ISSUED, &dns(Answer::Absent), CORRELATION)
+            .verify_site(NEVER_ISSUED, 1, &dns(Answer::Absent), CORRELATION)
             .await
             .map_err(fail)?,
         Err(Refused::Unknown)
@@ -622,7 +662,7 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
     assert_eq!(
         admit(
             &store,
-            w,
+            &a,
             &site,
             Class::TlsCertificate,
             "www.example.com",
@@ -635,19 +675,19 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
         "a domain's policy never reaches another host"
     );
     assert_eq!(
-        admit(&store, w, &site, Class::DnsEmailPolicy, DOMAIN, 'F')
+        admit(&store, &a, &site, Class::DnsEmailPolicy, DOMAIN, 'F')
             .await
             .map_err(fail)?
             .err(),
         Some(Refused::Site(Refusal::Denied(Denial::ClassNotAllowed)))
     );
-    let ticket = admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'F')
+    let ticket = admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'F')
         .await
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!((ticket.epoch, ticket.target.as_str()), (2, DOMAIN));
     assert_eq!(
-        admit(&store, w, &site, Class::SecurityHeaders, DOMAIN, 'F')
+        admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'F')
             .await
             .map_err(fail)?
             .err(),
@@ -655,7 +695,7 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
         "a ticket is used once"
     );
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'G')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'G')
             .await
             .map_err(fail)?
             .err(),
@@ -663,7 +703,7 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
         "the same class again within the interval"
     );
     assert!(
-        admit(&store, w, &site, Class::SecurityHeaders, DOMAIN, 'H')
+        admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'H')
             .await
             .map_err(fail)?
             .is_ok(),
@@ -709,7 +749,7 @@ async fn a_policy_admits_only_what_it_names_at_its_pace() -> Outcome {
         .execute(&mut owner)
         .await?;
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'I')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'I')
             .await
             .map_err(fail)?
             .err(),
@@ -756,7 +796,7 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'H')
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'H')
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -786,7 +826,7 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
         .execute(&mut owner)
         .await?;
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'J')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'J')
             .await
             .map_err(fail)?
             .err(),
@@ -824,7 +864,7 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
     .execute(&mut owner)
     .await?;
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'K')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'K')
             .await
             .map_err(fail)?
             .err(),
@@ -859,7 +899,7 @@ async fn a_revocation_an_expired_proof_or_a_removal_stops_monitoring() -> Outcom
     assert_eq!(view.state, "removed");
     assert!(view.policy.is_none());
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'L')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'L')
             .await
             .map_err(fail)?
             .err(),
@@ -899,7 +939,7 @@ async fn audit_rows(owner: &mut sqlx::PgConnection) -> Result<i64, Failure> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
+async fn a_read_is_reserved_for_the_owner_who_asked_and_counted_first() -> Outcome {
     const HOST: &str = "www.example.com";
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch).await?;
@@ -919,78 +959,107 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
         .map_err(fail)?
         .map_err(fail)?;
     let asset = site.asset_id.as_str();
-    let open = |principal: &str, workspace: &str, asset: &str| {
-        let (principal, workspace, asset) =
-            (principal.to_owned(), workspace.to_owned(), asset.to_owned());
-        let store = store.clone();
-        async move { store.open_challenge(&principal, &workspace, &asset).await }
-    };
+    let under_way = Err(Refused::Site(Refusal::VerificationUnderWay));
 
+    let before = audit_rows(&mut owner).await?;
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
-            .await
-            .map_err(fail)?,
-        Ok(None),
+        reserve(&store, &a, asset).await.map_err(fail)?,
+        Ok(Reservation::NoChallenge),
         "none issued"
     );
+    assert_eq!(audit_rows(&mut owner).await?, before, "nothing to audit");
     let file = issue(&store, &a, asset, 'F', Method::HttpsWellKnown)
         .await
         .map_err(fail)?
         .map_err(fail)?;
-    let before = audit_rows(&mut owner).await?;
+    let first = reserved(&store, &a, asset).await?;
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
-            .await
-            .map_err(fail)?,
-        Ok(Some(OpenChallenge {
+        first,
+        OpenChallenge {
             challenge_id: file.challenge_id.clone(),
             method: Method::HttpsWellKnown,
             target: HOST.to_owned(),
-        }))
+            read: 1,
+        }
     );
+    let counted: (i32, i32) = sqlx::query_as(
+        "SELECT reads, answered_reads FROM nv_asset_site_challenges WHERE challenge_id = $1::uuid",
+    )
+    .bind(&file.challenge_id)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(counted, (1, 0), "counted before anything is read");
+    let before = audit_rows(&mut owner).await?;
     assert_eq!(
-        audit_rows(&mut owner).await?,
-        before,
-        "reading it audits nothing"
+        reserve(&store, &a, asset).await.map_err(fail)?,
+        under_way,
+        "one read of a name at a time"
     );
+    assert_eq!(audit_rows(&mut owner).await?, before);
 
-    // A new challenge supersedes the open one: only the newest is named.
+    // A new challenge supersedes the open one, and waits for the name's read
+    // under way like any other: only the newest is read next.
     let record = issue(&store, &a, asset, 'G', Method::DnsTxt)
         .await
         .map_err(fail)?
         .map_err(fail)?;
     assert_ne!(record.challenge_id, file.challenge_id);
+    assert_eq!(reserve(&store, &a, asset).await.map_err(fail)?, under_way);
+    let absent = Evidence {
+        method: Method::DnsTxt,
+        location: format!("_nebulavisory-challenge.{HOST}"),
+        answer: Answer::Absent,
+    };
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
+        store
+            .verify_site(&file.challenge_id, first.read, &absent, CORRELATION)
             .await
             .map_err(fail)?,
-        Ok(Some(OpenChallenge {
+        Ok(Verdict::Consumed)
+    );
+    let second = reserved(&store, &a, asset).await?;
+    assert_eq!(
+        second,
+        OpenChallenge {
             challenge_id: record.challenge_id.clone(),
             method: Method::DnsTxt,
             target: HOST.to_owned(),
-        }))
+            read: 1,
+        }
     );
 
-    // Read and not there yet, it is still open.
-    let verdict = store
-        .verify_site(
-            &record.challenge_id,
-            &Evidence {
-                method: Method::DnsTxt,
-                location: format!("_nebulavisory-challenge.{HOST}"),
-                answer: Answer::Absent,
-            },
-            CORRELATION,
-        )
-        .await
-        .map_err(fail)?;
-    assert_eq!(verdict, Ok(Verdict::Absent));
+    // Read and not there yet, it is still open, for its next read.
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
+        store
+            .verify_site(&record.challenge_id, second.read, &absent, CORRELATION)
             .await
-            .map_err(fail)?
-            .map(|open| open.map(|open| open.challenge_id)),
-        Ok(Some(record.challenge_id.clone()))
+            .map_err(fail)?,
+        Ok(Verdict::Absent)
+    );
+    assert_eq!(reserved(&store, &a, asset).await?.read, 2);
+    // That one is never answered: past the bound it no longer holds the name,
+    // and it stays counted. Its answer, come late, settles nothing.
+    sqlx::query(
+        "UPDATE nv_asset_site_challenges SET last_read_at = last_read_at - interval '31 seconds' WHERE challenge_id = $1::uuid",
+    )
+    .bind(&record.challenge_id)
+    .execute(&mut owner)
+    .await?;
+    let third = reserved(&store, &a, asset).await?;
+    assert_eq!(third.read, 3);
+    assert_eq!(
+        store
+            .verify_site(&record.challenge_id, 2, &absent, CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Verdict::Consumed)
+    );
+    assert_eq!(
+        store
+            .verify_site(&record.challenge_id, third.read, &absent, CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Verdict::Absent)
     );
 
     // One that another principal asked for is theirs to complete, not this one's.
@@ -1002,39 +1071,45 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
     .execute(&mut owner)
     .await?;
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
-            .await
-            .map_err(fail)?,
-        Ok(None),
+        reserve(&store, &a, asset).await.map_err(fail)?,
+        Ok(Reservation::NoChallenge),
         "bound to who asked"
     );
 
-    // Another workspace's owner, or a non-member, learns nothing of it.
+    // Another workspace's owner learns nothing of it; one who is not this
+    // workspace's owner is refused, and that is audited with who asked.
     issue(&store, &a, asset, 'H', Method::DnsTxt)
         .await
         .map_err(fail)?
         .map_err(fail)?;
     assert_eq!(
-        open(&b.principal, &b.workspace, asset)
-            .await
-            .map_err(fail)?,
+        reserve(&store, &b, asset).await.map_err(fail)?,
         Err(Refused::Unknown)
     );
+    let outsider = Account {
+        workspace: a.workspace.clone(),
+        ..b.clone()
+    };
     assert_eq!(
-        open(&b.principal, &a.workspace, asset)
-            .await
-            .map_err(fail)?,
+        reserve(&store, &outsider, asset).await.map_err(fail)?,
         Err(Refused::NotOwner)
     );
+    let denied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_audit WHERE asset_id = $1::uuid AND actor_principal_id = $2::uuid
+            AND decision = 'deny' AND reason = 'site_verification_not_owner'",
+    )
+    .bind(asset)
+    .bind(&b.principal)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(denied, 1);
     assert_eq!(
-        open(&a.principal, &a.workspace, NEVER_ISSUED)
-            .await
-            .map_err(fail)?,
+        reserve(&store, &a, NEVER_ISSUED).await.map_err(fail)?,
         Err(Refused::Unknown),
         "no such site"
     );
 
-    // A removed site has no open challenge to name.
+    // A removed site has no open challenge to read.
     assert!(
         store
             .remove_site(&a.principal, &a.workspace, asset, CORRELATION)
@@ -1043,9 +1118,7 @@ async fn the_open_challenge_is_named_to_the_owner_only() -> Outcome {
             .is_ok()
     );
     assert_eq!(
-        open(&a.principal, &a.workspace, asset)
-            .await
-            .map_err(fail)?,
+        reserve(&store, &a, asset).await.map_err(fail)?,
         Err(Refused::Unknown)
     );
 
@@ -1108,7 +1181,7 @@ async fn a_site_shows_its_latest_observation_of_each_class_and_what_it_shows() -
     let latest =
         serde_json::json!({ "notAfter": "2099-01-01T00:00:00Z", "names": ["other.example"] });
     let blank = serde_json::json!({ "status": 200, "headers": {} });
-    admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'F')
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'F')
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -1132,7 +1205,7 @@ async fn a_site_shows_its_latest_observation_of_each_class_and_what_it_shows() -
         ),
         ('I', Class::DnsEmailPolicy, Observed::Unavailable),
     ] {
-        admit(&store, w, &site, class, DOMAIN, seed)
+        admit(&store, &a, &site, class, DOMAIN, seed)
             .await
             .map_err(fail)?
             .map_err(fail)?;
@@ -1213,11 +1286,38 @@ async fn a_site_shows_its_latest_observation_of_each_class_and_what_it_shows() -
     };
     assert_eq!(
         keys(json.get("findings").and_then(|all| all.get(0))),
-        ["class", "evidence", "observedAt", "rule", "severity"]
+        [
+            "class",
+            "evidence",
+            "findingId",
+            "observationId",
+            "observedAt",
+            "rule",
+            "rulesVersion",
+            "severity"
+        ]
     );
     assert_eq!(
         keys(json.get("observations").and_then(|all| all.get(0))),
-        ["class", "observedAt", "result"]
+        [
+            "class",
+            "epoch",
+            "observationId",
+            "observedAt",
+            "policyId",
+            "result"
+        ]
+    );
+    assert_eq!(
+        keys(json.get("checks").and_then(|all| all.get(0))),
+        [
+            "class",
+            "current",
+            "due",
+            "lastAttempt",
+            "nextDue",
+            "reason"
+        ]
     );
     let fresh = register(&store, &a, w, "fresh.example.org", Policy::Customer)
         .await
@@ -1250,12 +1350,12 @@ async fn an_observation_never_recorded_is_ended_as_abandoned_by_the_next_admissi
     };
 
     // F is admitted and never recorded: past the bound, the next admission ends it.
-    admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'F')
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'F')
         .await
         .map_err(fail)?
         .map_err(fail)?;
     age(&mut owner, 'F', "121 seconds").await?;
-    admit(&store, w, &site, Class::SecurityHeaders, DOMAIN, 'G')
+    admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'G')
         .await
         .map_err(fail)?
         .map_err(fail)?;
@@ -1284,7 +1384,7 @@ async fn an_observation_never_recorded_is_ended_as_abandoned_by_the_next_admissi
     // One still within the bound is left alone; the abandoned one still counts for its class's interval.
     age(&mut owner, 'G', "60 seconds").await?;
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'H')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'H')
             .await
             .map_err(fail)?
             .err(),
@@ -1302,7 +1402,7 @@ async fn an_observation_never_recorded_is_ended_as_abandoned_by_the_next_admissi
     .execute(&mut owner)
     .await?;
     assert_eq!(
-        admit(&store, w, &site, Class::TlsCertificate, DOMAIN, 'I')
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'I')
             .await
             .map_err(fail)?
             .err(),
@@ -1326,6 +1426,492 @@ async fn an_observation_never_recorded_is_ended_as_abandoned_by_the_next_admissi
         view.observations.is_empty() && view.findings.is_empty(),
         "nothing was recorded"
     );
+    assert_eq!(
+        view.checks
+            .iter()
+            .map(|check| (check.reason, last(check).map(|tried| tried.state.as_str())))
+            .collect::<Vec<_>>(),
+        [
+            (Some("never_read"), Some("abandoned")),
+            (Some("never_read"), Some("abandoned"))
+        ],
+        "read back as abandoned, not as a site that could not be read"
+    );
+    assert!(
+        view.checks
+            .iter()
+            .all(|check| last(check).is_some_and(|tried| tried.ended_at.is_none())),
+        "no answer came back"
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+fn last(check: &CheckView) -> Option<&AttemptView> {
+    check.last_attempt.as_ref()
+}
+
+async fn view(store: &AssetStore, who: &Account, asset: &str) -> Result<SiteView, Failure> {
+    store
+        .site(&who.principal, &who.workspace, asset)
+        .await
+        .map_err(fail)?
+        .map_err(fail)
+}
+
+/// The check of `class` as the site's view says it.
+async fn check(
+    store: &AssetStore,
+    who: &Account,
+    asset: &str,
+    class: &str,
+) -> Result<CheckView, Failure> {
+    view(store, who, asset)
+        .await?
+        .checks
+        .into_iter()
+        .find(|check| check.class == class)
+        .ok_or_else(|| format!("no check of {class}").into())
+}
+
+/// The seconds between two of a view's times.
+fn seconds(from: &str, until: Option<&str>) -> Option<i64> {
+    rfc3339_micros(until?)?
+        .checked_sub(rfc3339_micros(from)?)?
+        .checked_div(1_000_000)
+}
+
+/// What a class shows now is told from what it showed once, with why; the
+/// latest attempt from the latest success; and when the next read is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_says_whether_it_is_current_and_when_it_is_next_due() -> Outcome {
+    const TLS: &str = "tls_certificate";
+    const PAGE: &str = "security_headers";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let w = a.workspace.as_str();
+    let site = verified(&store, &a, 'B').await?;
+    let unapproved = view(&store, &a, &site).await?;
+    assert_eq!(unapproved.checks, [], "nothing allowed, nothing tried");
+    let approve = async || {
+        store
+            .approve_policy(&a.principal, w, &site, &TERMS, CORRELATION)
+            .await
+            .map_err(fail)?
+            .map_err(fail)
+    };
+    let fresh = approve().await?;
+    let said = |check: &CheckView| (check.current, check.reason, check.due);
+    assert_eq!(
+        fresh
+            .checks
+            .iter()
+            .map(|check| (check.class.as_str(), said(check), check.next_due.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (TLS, (false, Some("never_read"), true), None),
+            (PAGE, (false, Some("never_read"), true), None)
+        ],
+        "the classes the policy allows, both due"
+    );
+
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'F')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let reading = check(&store, &a, &site, TLS).await?;
+    assert_eq!(said(&reading), (false, Some("never_read"), false));
+    let tried = last(&reading).ok_or("an attempt")?;
+    assert_eq!(
+        (tried.state.as_str(), tried.ended_at.as_deref()),
+        ("under_way", None)
+    );
+    // `next_due` rounds a part of a second up, a view's times down.
+    assert!(
+        matches!(
+            seconds(&tried.admitted_at, reading.next_due.as_deref()),
+            Some(3600..=3601)
+        ),
+        "due an hour after the last: {reading:?}"
+    );
+    let kept = Observed::Recorded(serde_json::json!({ "subject": "CN=x" }));
+    assert_eq!(record(&store, 'F', kept).await.map_err(fail)?, Ok(()));
+    let read = check(&store, &a, &site, TLS).await?;
+    assert_eq!(said(&read), (true, None, false));
+    let recorded = last(&read).ok_or("an attempt")?;
+    assert_eq!(recorded.state, "recorded");
+    assert!(recorded.ended_at.is_some());
+
+    // A later read fails: the last success is history, still shown and named.
+    age(&mut owner, 'F', "2 hours").await?;
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'G')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        said(&check(&store, &a, &site, TLS).await?),
+        (true, None, false),
+        "still what it shows while the next is read"
+    );
+    assert_eq!(
+        record(&store, 'G', Observed::Unavailable)
+            .await
+            .map_err(fail)?,
+        Ok(())
+    );
+    let failed = view(&store, &a, &site).await?;
+    let [tls, page] = failed.checks.as_slice() else {
+        return Err(format!("two checks: {:?}", failed.checks).into());
+    };
+    assert_eq!(said(tls), (false, Some("last_read_failed"), false));
+    let [shown] = failed.observations.as_slice() else {
+        return Err("one success".into());
+    };
+    let failure = last(tls).ok_or("an attempt")?;
+    assert_eq!(failure.state, "unavailable");
+    assert_ne!(shown.observation_id, failure.observation_id);
+    assert_eq!(
+        Some(shown.policy_id.as_str()),
+        failed
+            .policy
+            .as_ref()
+            .map(|policy| policy.policy_id.as_str())
+    );
+    // Both of the day's reads are spent: the other class waits for the older
+    // to leave the day, two hours sooner than the newer.
+    assert_eq!(said(page), (false, Some("never_read"), false));
+    let waits = seconds(&failure.admitted_at, page.next_due.as_deref());
+    assert!(
+        waits.is_some_and(|waits| (79_190..=79_210).contains(&waits)),
+        "22 hours after the newer: {waits:?}"
+    );
+
+    // Another policy, then none: neither shows what an older one read.
+    approve().await?;
+    let replaced = check(&store, &a, &site, TLS).await?;
+    assert_eq!(said(&replaced), (false, Some("policy_replaced"), false));
+    store
+        .revoke_policy(&a.principal, w, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let revoked = view(&store, &a, &site).await?;
+    assert_eq!(
+        revoked
+            .checks
+            .iter()
+            .map(|check| (check.class.as_str(), said(check), check.next_due.as_deref()))
+            .collect::<Vec<_>>(),
+        [(TLS, (false, Some("no_policy"), false), None)],
+        "what was tried, never due"
+    );
+    sqlx::query("UPDATE nv_asset_sites SET verified_until = now() WHERE asset_id = $1::uuid")
+        .bind(&site)
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(
+        check(&store, &a, &site, TLS).await?.reason,
+        Some("proof_ended")
+    );
+    store
+        .remove_site(&a.principal, w, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let removed = view(&store, &a, &site).await?;
+    assert!(removed.checks.is_empty() && removed.observations.is_empty());
+
+    // The same name registered again starts nothing over: its day is spent.
+    let again = verified(&store, &a, 'C').await?;
+    store
+        .approve_policy(&a.principal, w, &again, &TERMS, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        admit(&store, &a, &again, Class::SecurityHeaders, DOMAIN, 'H')
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(Refused::Site(Refusal::Denied(Denial::BudgetSpent)))
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// What was tried stays readable, a page at a time, for its owner only; past
+/// ninety days what a later success replaced is deleted, and a removed site
+/// with all it kept. The audit of both stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sites_history_is_paged_and_kept_ninety_days() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let b = account(&mut owner).await?;
+    let w = a.workspace.as_str();
+    let site = verified(&store, &a, 'B').await?;
+    store
+        .approve_policy(&a.principal, w, &site, &ALL, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    // Each is read now, then moved into the past: the oldest first.
+    let expiring = serde_json::json!({ "notAfter": "2099-01-01T00:00:00Z", "names": [DOMAIN] });
+    for (seed, observed, days) in [
+        ('F', Observed::Recorded(expiring.clone()), "100 days"),
+        ('G', Observed::Unavailable, "95 days"),
+        ('H', Observed::Recorded(expiring.clone()), "91 days"),
+        ('I', Observed::Unavailable, "90 days 1 hour"),
+        ('J', Observed::Unavailable, "2 hours"),
+    ] {
+        admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, seed)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        assert_eq!(record(&store, seed, observed).await.map_err(fail)?, Ok(()));
+        age(&mut owner, seed, days).await?;
+    }
+    sqlx::query(
+        "UPDATE nv_asset_site_challenges SET issued_at = issued_at - interval '91 days', expires_at = expires_at - interval '91 days'
+          WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .execute(&mut owner)
+    .await?;
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'K')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT ticket_digest FROM nv_asset_site_observations WHERE asset_id = $1::uuid ORDER BY admitted_at",
+    )
+    .bind(&site)
+    .fetch_all(&mut owner)
+    .await?;
+    let digests: Vec<String> = ['H', 'I', 'J', 'K']
+        .map(|seed| token_digest(token(seed).as_bytes()))
+        .into();
+    assert_eq!(
+        kept, digests,
+        "the last success and all tried since stay, however old"
+    );
+    let left: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM nv_asset_site_challenges WHERE asset_id = $1::uuid),
+                (SELECT count(*) FROM nv_asset_audit WHERE asset_id = $1::uuid AND reason = 'site_history_deleted')",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(
+        left,
+        (0, 2),
+        "a used challenge goes too, and each deletion is said"
+    );
+    // Its owner reads each of those events with the site's name, as a repository's are.
+    let events = store
+        .activity(&a.principal, w)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .events;
+    assert!(
+        events.len() > 4
+            && events
+                .iter()
+                .all(|event| event.full_name.as_deref() == Some(DOMAIN)),
+        "every event names its site"
+    );
+
+    let page = async |who: &Account, before: Option<String>| {
+        let before = before.as_deref().and_then(Cursor::parse);
+        store
+            .site_history(
+                &who.principal,
+                &who.workspace,
+                &site,
+                Class::TlsCertificate,
+                before,
+                Some(3),
+            )
+            .await
+            .map_err(fail)
+    };
+    let first = page(&a, None).await?.map_err(fail)?;
+    let states = |history: &History| -> Vec<String> {
+        history
+            .observations
+            .iter()
+            .map(|one| one.attempt.state.clone())
+            .collect()
+    };
+    assert_eq!(
+        states(&first),
+        ["under_way", "unavailable", "unavailable"],
+        "newest first"
+    );
+    let second = page(&a, first.next_cursor).await?.map_err(fail)?;
+    assert_eq!(states(&second), ["recorded"]);
+    assert_eq!(second.next_cursor, None);
+    let [oldest] = second.observations.as_slice() else {
+        return Err("one".into());
+    };
+    assert_eq!(oldest.result.as_ref(), Some(&expiring));
+    assert_eq!(
+        oldest
+            .unjudged
+            .iter()
+            .map(|one| one.reason)
+            .collect::<Vec<_>>(),
+        ["certificate_start"]
+    );
+    assert_eq!(page(&b, None).await?.err(), Some(Refused::Unknown));
+    let outsider = Account {
+        workspace: a.workspace.clone(),
+        ..b.clone()
+    };
+    assert_eq!(page(&outsider, None).await?.err(), Some(Refused::NotOwner));
+
+    // Removed, it is still read; ninety days on, the next registration deletes it.
+    store
+        .remove_site(&a.principal, w, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(page(&a, None).await?.map_err(fail)?.observations.len(), 3);
+    let audited = audit_rows(&mut owner).await?;
+    sqlx::query("UPDATE nv_asset_sites SET removed_at = removed_at - interval '91 days' WHERE asset_id = $1::uuid")
+        .bind(&site)
+        .execute(&mut owner)
+        .await?;
+    register(&store, &a, w, DOMAIN, Policy::Customer)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(page(&a, None).await?.err(), Some(Refused::Unknown));
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid",
+    )
+    .bind(&site)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!(left, 0, "all it kept goes with it");
+    assert_eq!(
+        audit_rows(&mut owner).await?,
+        audited + 2,
+        "its audit stays; the deletion and the registration are said"
+    );
+
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A workspace's reads under way are bounded together, for proofs and under
+/// policies alike, and so are its changes of a day; neither bound ever keeps
+/// it from revoking or removing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workspaces_reads_and_changes_are_bounded() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch).await?;
+    let mut owner = scratch.owner().await?;
+    let a = account(&mut owner).await?;
+    let b = account(&mut owner).await?;
+    let w = a.workspace.as_str();
+    let site = verified(&store, &a, 'B').await?;
+    store
+        .approve_policy(&a.principal, w, &site, &TERMS, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let mut names = Vec::new();
+    for (name, seed) in [("one.org", 'C'), ("two.org", 'D'), ("three.org", 'E')] {
+        let added = register(&store, &a, w, name, Policy::Customer)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        issue(&store, &a, &added.asset_id, seed, Method::DnsTxt)
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        names.push(added.asset_id);
+    }
+    let [one, two, three] = names.as_slice() else {
+        return Err("three names".into());
+    };
+    reserved(&store, &a, one).await?;
+    reserved(&store, &a, two).await?;
+    admit(&store, &a, &site, Class::TlsCertificate, DOMAIN, 'F')
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let full = Refused::Site(Refusal::ReadsUnderWay);
+    assert_eq!(reserve(&store, &a, three).await.map_err(fail)?, Err(full));
+    assert_eq!(
+        admit(&store, &a, &site, Class::SecurityHeaders, DOMAIN, 'G')
+            .await
+            .map_err(fail)?
+            .err(),
+        Some(full)
+    );
+    let elsewhere = verified(&store, &b, 'H').await?;
+    assert!(!elsewhere.is_empty(), "another workspace has its own");
+    record(&store, 'F', Observed::Unavailable)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(reserved(&store, &a, three).await?.read, 1, "one ended");
+
+    sqlx::query(
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, actor_principal_id)
+         SELECT gen_random_uuid(), $1::uuid, now() - interval '1 hour', 'site', 'record', 'site_registered', 'test:day', $2::uuid
+           FROM generate_series(1, $3)",
+    )
+    .bind(w)
+    .bind(&a.principal)
+    .bind(MAX_DAILY_CHANGES)
+    .execute(&mut owner)
+    .await?;
+    let spent = Some(Refused::Site(Refusal::DailyLimit));
+    assert_eq!(
+        register(&store, &a, w, "four.org", Policy::Customer)
+            .await
+            .map_err(fail)?
+            .err(),
+        spent
+    );
+    assert_eq!(
+        issue(&store, &a, one, 'I', Method::DnsTxt)
+            .await
+            .map_err(fail)?
+            .err(),
+        spent
+    );
+    assert_eq!(
+        store
+            .approve_policy(&a.principal, w, &site, &TERMS, CORRELATION)
+            .await
+            .map_err(fail)?
+            .err(),
+        spent
+    );
+    assert!(
+        view(&store, &a, &site).await?.policy.is_some(),
+        "the policy it would have replaced stands"
+    );
+    store
+        .revoke_policy(&a.principal, w, &site, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    store
+        .remove_site(&a.principal, w, one, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
 
     owner.close().await?;
     scratch.drop().await

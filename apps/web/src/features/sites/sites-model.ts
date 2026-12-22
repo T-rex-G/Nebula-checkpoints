@@ -6,7 +6,8 @@
  * A site is a name this workspace registers, proves it controls, and approves passive checks of. Nothing here reads a
  * site itself: the plane does, and only for a name proven and a check approved. The answers are read strictly, as the
  * asset overview is (assets-model.ts): an answer this page does not understand is not shown as an empty one. A site's
- * observations, findings, checks not judged and open challenge are optional in the answer, and absent means none.
+ * observations, findings, checks not judged, standing of each check and open challenge are optional in the answer, and
+ * absent means none.
  */
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer, Look } from '../assets/assets-model.ts';
@@ -15,6 +16,10 @@ export const SITES_PATH = '/api/assets/v1/sites';
 export const SITES_PAGE = '/workspace/assets/sites';
 export const sitePath = (assetId: string): string => `${SITES_PATH}/${encodeURIComponent(assetId)}`;
 export const siteActionPath = (assetId: string, action: 'challenge' | 'verify' | 'policy' | 'observe'): string => `${sitePath(assetId)}/${action}`;
+/* What was tried of one check, newest first, a page at a time; `before` is the cursor the page before gave. */
+const HISTORY_SIZE = 10;
+export const historyPath = (assetId: string, one: CheckClass, before: string | null = null): string =>
+  `${sitePath(assetId)}/observations?${new URLSearchParams({ class: one, limit: String(HISTORY_SIZE), ...(before ? { before } : {}) }).toString()}`;
 
 export const SITE_KINDS = Object.freeze(['domain', 'host'] as const);
 export type SiteKind = (typeof SITE_KINDS)[number];
@@ -38,8 +43,37 @@ export interface SitePolicy {
   readonly expiresAt: string;
   readonly expired: boolean;
 }
-export interface Observation { readonly class: CheckClass; readonly observedAt: string; readonly result: Readonly<Record<string, unknown>> }
-export interface SiteFinding { readonly rule: string; readonly class: CheckClass; readonly severity: SiteSeverity; readonly evidence: unknown; readonly observedAt: string }
+export interface Observation { readonly observationId: string; readonly class: CheckClass; readonly observedAt: string; readonly result: Readonly<Record<string, unknown>> }
+/* `findingId` names the same problem of the site from one read to the next; `observationId` the read that shows it. */
+export interface SiteFinding {
+  readonly findingId: string;
+  readonly observationId: string;
+  readonly rule: string;
+  readonly class: CheckClass;
+  readonly severity: SiteSeverity;
+  readonly evidence: unknown;
+  readonly observedAt: string;
+}
+/* One try at a check, whatever came of it; `endedAt` is null for one under way or never finished. */
+export const ATTEMPT_STATES = Object.freeze(['recorded', 'unavailable', 'stale', 'abandoned', 'under_way'] as const);
+export type AttemptState = (typeof ATTEMPT_STATES)[number];
+export interface Attempt { readonly observationId: string; readonly state: AttemptState; readonly admittedAt: string; readonly endedAt: string | null }
+/* Where a check stands: whether its last successful read is what the site shows now, or why not; and when it may be read next. */
+export interface Check {
+  readonly class: CheckClass;
+  readonly current: boolean;
+  readonly reason: string | null;
+  readonly due: boolean;
+  readonly nextDue: string | null;
+  readonly lastAttempt: Attempt | null;
+}
+/* One try as a check's history keeps it, with what was read and what that showed then. */
+export interface PastAttempt extends Attempt {
+  readonly result: Readonly<Record<string, unknown>> | null;
+  readonly findings: readonly SiteFinding[];
+  readonly unjudged: readonly Unjudged[];
+}
+export interface HistoryPage { readonly attempts: readonly PastAttempt[]; readonly nextCursor: string | null }
 /* A check that was read and that no rule could judge in full, and why: finding nothing in it is not a clean result. */
 export interface Unjudged { readonly class: CheckClass; readonly reason: string }
 /* The challenge still open to be read: never its value, which was shown once. */
@@ -58,6 +92,7 @@ export interface Site {
   readonly observations: readonly Observation[];
   readonly findings: readonly SiteFinding[];
   readonly unjudged: readonly Unjudged[];
+  readonly checks: readonly Check[];
   readonly challenge: OpenChallenge | null;
 }
 
@@ -89,11 +124,28 @@ function readPolicy(one: unknown): SitePolicy | null {
 }
 
 const readObservation = (one: unknown): Observation | null =>
-  (isRecord(one) && oneOf(CLASSES, one.class) && isText(one.observedAt) && isRecord(one.result) ? { class: one.class, observedAt: one.observedAt, result: one.result } : null);
+  (isRecord(one) && isText(one.observationId) && oneOf(CLASSES, one.class) && isText(one.observedAt) && isRecord(one.result)
+    ? { observationId: one.observationId, class: one.class, observedAt: one.observedAt, result: one.result } : null);
 
 const readFinding = (one: unknown): SiteFinding | null =>
-  (isRecord(one) && isText(one.rule) && oneOf(CLASSES, one.class) && oneOf(SITE_SEVERITIES, one.severity) && isText(one.observedAt)
-    ? { rule: one.rule, class: one.class, severity: one.severity, evidence: one.evidence ?? null, observedAt: one.observedAt } : null);
+  (isRecord(one) && isText(one.findingId) && isText(one.observationId) && isText(one.rule) && oneOf(CLASSES, one.class) && oneOf(SITE_SEVERITIES, one.severity)
+    && isText(one.observedAt)
+    ? { findingId: one.findingId, observationId: one.observationId, rule: one.rule, class: one.class, severity: one.severity, evidence: one.evidence ?? null, observedAt: one.observedAt }
+    : null);
+
+const readAttempt = (one: unknown): Attempt | null =>
+  (isRecord(one) && isText(one.observationId) && oneOf(ATTEMPT_STATES, one.state) && isText(one.admittedAt) && orNull(one.endedAt)
+    ? { observationId: one.observationId, state: one.state, admittedAt: one.admittedAt, endedAt: one.endedAt } : null);
+
+function readCheck(one: unknown): Check | null {
+  if (!isRecord(one) || !oneOf(CLASSES, one.class)) return null;
+  const { current, reason, due, nextDue } = one;
+  if (typeof current !== 'boolean' || typeof due !== 'boolean' || !orNull(reason) || !orNull(nextDue)) return null;
+  const lastAttempt = one.lastAttempt === null ? null : readAttempt(one.lastAttempt);
+  /* A check not current says why, and one that is has no reason. */
+  if (current === (reason !== null) || (one.lastAttempt !== null && !lastAttempt)) return null;
+  return { class: one.class, current, reason, due, nextDue, lastAttempt };
+}
 
 const readUnjudged = (one: unknown): Unjudged | null =>
   (isRecord(one) && oneOf(CLASSES, one.class) && isText(one.reason) ? { class: one.class, reason: one.reason } : null);
@@ -111,9 +163,28 @@ export function readSiteRecord(one: unknown): Site | null {
   const observations = every(one.observations, readObservation);
   const findings = every(one.findings, readFinding);
   const unjudged = every(one.unjudged, readUnjudged);
+  const checks = every(one.checks, readCheck);
   const challenge = readOpen(one.challenge);
-  if ((one.policy !== null && !policy) || !observations || !findings || !unjudged || (!challenge && (one.challenge ?? null) !== null)) return null;
-  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings, unjudged, challenge };
+  if ((one.policy !== null && !policy) || !observations || !findings || !unjudged || !checks || (!challenge && (one.challenge ?? null) !== null)) return null;
+  return { assetId, kind, target, state, verifiedMethod, verifiedAt, verifiedUntil, epoch, registeredAt, policy, observations, findings, unjudged, checks, challenge };
+}
+
+function readPast(one: unknown): PastAttempt | null {
+  const attempt = readAttempt(one);
+  if (!attempt || !isRecord(one)) return null;
+  const { result } = one;
+  const findings = every(one.findings, readFinding);
+  const unjudged = every(one.unjudged, readUnjudged);
+  /* Only a read that was recorded keeps a result, and it always does. */
+  if (!findings || !unjudged || (attempt.state === 'recorded') !== isRecord(result)) return null;
+  return { ...attempt, result: isRecord(result) ? result : null, findings, unjudged };
+}
+
+/* A page of one check's history (`{observations, nextCursor}`), or null. */
+export function readHistory(body: unknown): HistoryPage | null {
+  if (!isRecord(body) || !Array.isArray(body.observations) || !orNull(body.nextCursor)) return null;
+  const attempts = every(body.observations, readPast);
+  return attempts && { attempts, nextCursor: body.nextCursor };
 }
 
 /* The list (`{sites}`), or null. */
@@ -306,9 +377,10 @@ export const UNREADABLE_RESULT = 'Could not be read this time: the site did not 
 /* Why a check that was read was not judged in full, by the plane's reason; one with no words here is said by its name. */
 const UNJUDGED_WORDS: Readonly<Record<string, string>> = Object.freeze({
   home_page_status: 'Its headers were not judged: the home page did not answer with success, so what it sent is not what visitors get.',
+  certificate_start: 'Whether the certificate is valid yet was not judged: its start date was absent or could not be read.',
   certificate_end: 'Whether the certificate has expired was not judged: its end date was absent or could not be read.',
   certificate_names: 'Whether the certificate names this site was not judged: its names were absent or could not be read.',
-  fact_cut: 'Not judged in full: what was read is longer than what is kept, and what a rule looks for may be in the part left out.'
+  fact_cut: 'Not judged in full: what was read is longer than what is kept, or not all of it is text, and what a rule looks for may be in the part left out.'
 });
 export const unjudgedText = (one: Unjudged): string => UNJUDGED_WORDS[one.reason] ?? `Not judged in full: ${one.reason.replaceAll('_', ' ')}.`;
 /* How many checks were not judged in full: a check with two reasons is one check. */
@@ -321,6 +393,36 @@ export function latestObservations(site: Site): readonly Observation[] {
     return newest ? [newest] : [];
   });
 }
+
+/* Why a check's last successful read is not what the site shows now (nv_authority::site NotCurrent), and what follows. */
+const NOT_CURRENT: Readonly<Record<string, string>> = Object.freeze({
+  never_read: 'It has not been read successfully, so nothing is known of it.',
+  proof_ended: 'The proof of control has ended, so what was read is history. Prove control again, then observe.',
+  no_policy: 'No monitoring policy stands, so what was read is history. Approve one, then observe.',
+  policy_expired: 'The monitoring policy has ended, so what was read is history. Approve a new one, then observe.',
+  class_not_allowed: 'The monitoring policy does not include this check, so what was read is history.',
+  policy_replaced: 'It was last read under an earlier policy. Observe it again under this one.',
+  proof_renewed: 'Control was proven again since it was last read. Observe it again.',
+  last_read_failed: 'The latest try did not succeed, so what was read before it may no longer be so.',
+  aged: 'It was last read more than 30 days ago. Observe it again.'
+});
+export const notCurrentText = (one: Check): string =>
+  (one.reason ? NOT_CURRENT[one.reason] ?? `What was read is not what the site shows now: ${one.reason.replaceAll('_', ' ')}.` : '');
+/* The checks allowed or ever tried that have no current reading. */
+export const notCurrent = (site: Site): readonly Check[] => site.checks.filter(one => !one.current);
+
+/* What a try came to. */
+const ATTEMPTS: Readonly<Record<AttemptState, string>> = Object.freeze({
+  recorded: 'Read.',
+  unavailable: UNREADABLE_RESULT,
+  stale: 'Not kept: the site, its policy or the owner who asked changed while it was being read.',
+  abandoned: 'Never finished: no answer was recorded, and nothing was concluded from it.',
+  under_way: 'Being read now.'
+});
+export const attemptText = (state: AttemptState): string => ATTEMPTS[state];
+
+/* Whether a check may be read at `now`: the plane's word when it was asked, moved on by the time it gave. */
+export const mayRead = (one: Check, now: number): boolean => one.due || (one.nextDue !== null && Date.parse(one.nextDue) <= now);
 
 /* ---- Findings ---- */
 
@@ -335,6 +437,9 @@ const FINDINGS: Readonly<Record<string, Explained>> = Object.freeze({
   certificate_expiring_soon: { title: 'The certificate last read ends within 30 days',
     why: 'It is still valid, and will need to be replaced before it ends.',
     fix: 'Check that automatic renewal is working, or plan to renew it. If you have already, observe the site again.' },
+  certificate_not_yet_valid: { title: 'The certificate last read is not valid yet',
+    why: 'Its start date is still to come. Until then, browsers warn visitors or refuse to connect.',
+    fix: 'Install a certificate that is valid now, or check the clock of whatever issued this one. If you have already, observe the site again.' },
   certificate_name_mismatch: { title: 'The certificate last read does not name this site',
     why: 'The certificate the site presented when it was last read does not cover this name, so browsers tell visitors the connection is not private.',
     fix: 'Install a certificate whose names include this one. If you have already, observe the site again.' },
@@ -401,10 +506,18 @@ export const findingCounts = (site: Site): Readonly<Record<SiteSeverity, number>
 /* Whether anything was read of a site: an expired proof keeps what was last read, and a name not proven has none. */
 export const wasRead = (site: Site): boolean => (site.state === 'verified' || site.state === 'expired') && (site.observations.length > 0 || site.findings.length > 0);
 
-/* What is said before and after a site's findings: that its proof ended since they were read, and the checks no rule could judge in full. */
+/*
+ * What is said before and after a site's findings: that its proof ended since they were read, the checks no rule could
+ * judge in full, and, of a proven site, the checks with no current reading.
+ */
 export function summaryEnds(site: Site): { readonly before: string; readonly after: string } {
   const unjudged = unjudgedChecks(site);
-  return { before: site.state === 'expired' ? 'Proof expired. Last read: ' : '', after: unjudged ? `; ${plural(unjudged, 'check')} not judged in full` : '' };
+  const expired = site.state === 'expired';
+  const old = expired ? 0 : notCurrent(site).length;
+  return {
+    before: expired ? 'Proof expired. Last read: ' : '',
+    after: `${unjudged ? `; ${plural(unjudged, 'check')} not judged in full` : ''}${old ? `; ${plural(old, 'check')} with no current reading` : ''}`
+  };
 }
 
 /* What a site's findings amount to, never reading as clean when nothing was read or not all of it could be judged. */
@@ -440,6 +553,10 @@ const REFUSALS: Readonly<Record<string, string>> = Object.freeze({
   SITE_POLICY_TERMS: 'Those terms are outside what a policy allows: each check once, every 1 hour to 7 days, 1 to 24 observations in any 24 hours, for up to 90 days.',
   SITE_EXISTS: 'This workspace has registered that name already.',
   SITE_LIMIT: 'This workspace has 100 sites, the most it may have. Remove one before registering another.',
+  SITE_DAILY_LIMIT: 'This workspace has registered sites, issued challenges and approved policies as often as it may in 24 hours. Try again later. You can still revoke a policy or remove a site.',
+  SITE_VERIFICATION_UNDER_WAY: 'This site is being verified already. Wait for that answer, then try again.',
+  SITE_VERIFICATION_LIMIT: 'This name, or this workspace\'s names together, were read for proofs as often as 24 hours allow. Leave what you published in place, and try again tomorrow. Issuing a new challenge does not change this.',
+  SITE_READS_UNDER_WAY: 'As many sites are being read as may be at once. Nothing was read or counted. Try again in a moment.',
   SITE_NOT_VERIFIED: 'Prove control of the site first: a monitoring policy is approved only for a verified site.',
   SITE_TICKET_USED: 'That observation was recorded already. The site below shows it.',
   SITE_OBSERVATION_STALE: 'The site or its policy changed while it was being read, so the result was not kept. Observe it again once the policy\'s interval has passed.',

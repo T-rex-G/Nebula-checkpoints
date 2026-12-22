@@ -24,6 +24,13 @@
 //!   policy that allows the class, the least interval kept and the daily
 //!   budget not spent. Control is not permission for active testing: the
 //!   classes are passive observations only.
+//! - [`still_current`] says whether what an admitted observation brought back
+//!   may still be kept, [`current`] whether what was kept is what the site
+//!   shows now or history, and why, and [`next_due`] when time alone admits
+//!   the next one.
+//!
+//! The bounds on how often names are read are this module's too
+//! ([`MAX_CHALLENGE_READS`] and what follows it); the store counts.
 
 use sha2::{Digest, Sha256};
 
@@ -67,6 +74,22 @@ pub const MAX_LIVE_SITES: i64 = 100;
 
 /// The most times one challenge is read before it is used up (048's CHECK).
 pub const MAX_CHALLENGE_READS: i32 = 20;
+
+/// The most times one name is read for a proof in a day, for one workspace:
+/// three challenges read to their end. Neither a new challenge nor the same
+/// name registered again adds to it.
+pub const MAX_DAILY_READS_OF_NAME: i64 = 60;
+
+/// The most times a workspace's names are read for a proof in a day.
+pub const MAX_DAILY_READS: i64 = 300;
+
+/// The most reads of sites, for a proof or under a policy, one workspace has
+/// under way at once: one for each [`Class`].
+pub const MAX_READS_UNDER_WAY: i64 = 3;
+
+/// The most registrations, challenges and policies a workspace records in a
+/// day. Each leaves a row, whether or not a removal follows.
+pub const MAX_DAILY_CHANGES: i64 = 300;
 
 /// Top-level names that never reach a customer's public site: this machine's
 /// own, a private network's by habit or by default, and the ones another
@@ -359,13 +382,26 @@ fn txt_value(challenge_id: &str, token: &str) -> String {
 }
 
 /// What the owner publishes to answer a challenge. It carries the token: it
-/// is given to the owner once and kept nowhere.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// is given to the owner once and kept nowhere, and its `Debug` says where it
+/// is published, never what.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Instructions {
     /// A TXT record `value` under the name `name`.
     DnsTxt { name: String, value: String },
     /// A file at `url` whose body is exactly `body`, served over HTTPS.
     HttpsWellKnown { url: String, body: String },
+}
+
+impl std::fmt::Debug for Instructions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (method, at) = match self {
+            Self::DnsTxt { name, .. } => ("DnsTxt", name),
+            Self::HttpsWellKnown { url, .. } => ("HttpsWellKnown", url),
+        };
+        f.debug_struct(method)
+            .field("at", at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The instructions for a challenge issued with `token`.
@@ -397,8 +433,9 @@ pub struct Challenge<'a> {
     pub consumed: bool,
 }
 
-/// What the verification capability read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the verification capability read. What it found may be a live token:
+/// its `Debug` counts the values and shows none.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Answer {
     /// Nothing could be read: a timeout, a refused address, a resolver or TLS
     /// failure, a redirect, a body over the bound.
@@ -408,6 +445,16 @@ pub enum Answer {
     /// The TXT strings at the name (each one record's strings joined), or the
     /// file's body.
     Found(Vec<Vec<u8>>),
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("Unavailable"),
+            Self::Absent => f.write_str("Absent"),
+            Self::Found(values) => write!(f, "Found({} values)", values.len()),
+        }
+    }
 }
 
 /// What was read, where, and by which method.
@@ -726,17 +773,154 @@ pub fn admit(facts: &Admission<'_>) -> Result<(), Denial> {
     Ok(())
 }
 
+/// When the observation `facts` ask for is next admitted, if nothing changes:
+/// once the policy's interval since the last of its class has passed and the
+/// day's budget has room again. `day` holds when each observation counted in
+/// the budget was admitted, oldest first. `None` when time alone does not
+/// admit it: the site, its proof or its policy refuses it, or ends first.
+#[must_use]
+pub fn next_due(facts: &Admission<'_>, day: &[Instant]) -> Option<Instant> {
+    match admit(facts) {
+        Ok(()) => return Some(facts.now),
+        Err(Denial::TooSoon | Denial::BudgetSpent) => {}
+        Err(_) => return None,
+    }
+    let (policy, until) = (facts.policy?, facts.verified_until?);
+    let interval = i64::from(policy.interval_seconds).saturating_mul(1_000_000);
+    let after_interval = facts
+        .last_of_class
+        .map(|last| last.micros().saturating_add(interval));
+    // The budget has room once enough of the oldest have left the window.
+    let after_budget = usize::try_from(policy.daily_budget)
+        .ok()
+        .and_then(|budget| day.len().checked_sub(budget))
+        .and_then(|at| day.get(at))
+        .map(|leaves| leaves.micros().saturating_add(BUDGET_WINDOW_MICROS));
+    let due = after_interval.max(after_budget)?.max(facts.now.micros());
+    (due < until.micros() && due < policy.expires_at.micros()).then(|| Instant::from_micros(due))
+}
+
 /// Whether an observation admitted under `admitted_epoch` may still be
-/// recorded: the site is not removed, its epoch has not moved, and the policy
-/// it was admitted under is not revoked.
+/// recorded at `now`: the site's proof stands, its epoch has not moved, and
+/// the policy it was admitted under is neither revoked nor past its end.
 #[must_use]
 pub fn still_current(
     state: SiteState,
+    verified_until: Option<Instant>,
     site_epoch: i64,
     admitted_epoch: i64,
     policy_revoked: bool,
+    policy_expires_at: Instant,
+    now: Instant,
 ) -> bool {
-    state != SiteState::Removed && site_epoch == admitted_epoch && !policy_revoked
+    verified_now(state, verified_until, now)
+        && site_epoch == admitted_epoch
+        && !policy_revoked
+        && now < policy_expires_at
+}
+
+/// How old a successful read may be and still be what a site shows now.
+/// Longer than a policy's longest interval, so a site read as often as its
+/// policy allows never ages between two reads.
+pub const MAX_EVIDENCE_AGE_MICROS: i64 = 30 * 24 * 60 * 60 * 1_000_000;
+
+/// The latest successful read of one class, and what it was made under.
+#[derive(Debug, Clone, Copy)]
+pub struct Evidenced {
+    pub observed_at: Instant,
+    /// The site's epoch when it was admitted.
+    pub epoch: i64,
+    /// Whether it was made under the policy that is live now.
+    pub under_live_policy: bool,
+}
+
+/// Why a site's latest successful read of a class is history, not what the
+/// site shows now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotCurrent {
+    /// No read of this class has succeeded.
+    NeverRead,
+    /// The site is not verified, or its proof has expired.
+    ProofEnded,
+    /// No policy, or only a revoked one.
+    NoPolicy,
+    PolicyExpired,
+    ClassNotAllowed,
+    /// It was made under a policy that has been replaced.
+    PolicyReplaced,
+    /// Control was proven again since, and nothing was read under that proof.
+    ProofRenewed,
+    /// A later read of the class did not succeed.
+    LastReadFailed,
+    /// It is older than [`MAX_EVIDENCE_AGE_MICROS`].
+    Aged,
+}
+
+impl NotCurrent {
+    /// The reason as the site's view says it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NeverRead => "never_read",
+            Self::ProofEnded => "proof_ended",
+            Self::NoPolicy => "no_policy",
+            Self::PolicyExpired => "policy_expired",
+            Self::ClassNotAllowed => "class_not_allowed",
+            Self::PolicyReplaced => "policy_replaced",
+            Self::ProofRenewed => "proof_renewed",
+            Self::LastReadFailed => "last_read_failed",
+            Self::Aged => "aged",
+        }
+    }
+}
+
+/// Whether `latest`, the latest successful read of the class `facts` name, is
+/// what the site shows now: under today's proof and policy, not followed by a
+/// read that failed, and not too old. `facts` are the admission's own, so the
+/// two are judged on one reading of the site.
+///
+/// # Errors
+///
+/// The first [`NotCurrent`] that holds.
+pub fn current(
+    facts: &Admission<'_>,
+    site_epoch: i64,
+    latest: Option<Evidenced>,
+    later_read_failed: bool,
+) -> Result<(), NotCurrent> {
+    let Some(latest) = latest else {
+        return Err(NotCurrent::NeverRead);
+    };
+    if !verified_now(facts.state, facts.verified_until, facts.now) {
+        return Err(NotCurrent::ProofEnded);
+    }
+    let Some(policy) = facts.policy else {
+        return Err(NotCurrent::NoPolicy);
+    };
+    if facts.now >= policy.expires_at {
+        return Err(NotCurrent::PolicyExpired);
+    }
+    if !policy.classes.contains(&facts.class) {
+        return Err(NotCurrent::ClassNotAllowed);
+    }
+    if !latest.under_live_policy {
+        return Err(NotCurrent::PolicyReplaced);
+    }
+    if latest.epoch != site_epoch {
+        return Err(NotCurrent::ProofRenewed);
+    }
+    if later_read_failed {
+        return Err(NotCurrent::LastReadFailed);
+    }
+    if facts
+        .now
+        .micros()
+        .saturating_sub(latest.observed_at.micros())
+        > MAX_EVIDENCE_AGE_MICROS
+    {
+        return Err(NotCurrent::Aged);
+    }
+    Ok(())
 }
 
 /// Why the store refused a site operation, beyond the asset store's own
@@ -749,6 +933,17 @@ pub enum Refusal {
     Exists,
     /// The workspace already has [`MAX_LIVE_SITES`] live sites.
     Limit,
+    /// The workspace made [`MAX_DAILY_CHANGES`] registrations, challenges and
+    /// policies in the last day.
+    DailyLimit,
+    /// Another read of the same name is under way.
+    VerificationUnderWay,
+    /// The name, or the workspace, was read for a proof as often as it may be
+    /// in a day, whatever challenge or registration asked.
+    VerificationLimit,
+    /// As many of the workspace's reads, or of the deployment's, are under
+    /// way as may be at once.
+    ReadsUnderWay,
     /// The method cannot prove a site of this kind.
     MethodUnfit,
     /// The policy's terms are out of range.
@@ -772,6 +967,10 @@ impl Refusal {
             Self::Target(refusal) => refusal.reason(),
             Self::Exists => "site_exists",
             Self::Limit => "site_limit",
+            Self::DailyLimit => "site_daily_limit",
+            Self::VerificationUnderWay => "site_verification_under_way",
+            Self::VerificationLimit => "site_verification_limit",
+            Self::ReadsUnderWay => "site_reads_under_way",
             Self::MethodUnfit => "site_method_unfit",
             Self::Terms => "site_policy_terms",
             Self::NotVerified => "site_not_verified",

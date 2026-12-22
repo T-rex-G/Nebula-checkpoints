@@ -3,15 +3,15 @@
  * of each and what each check found relate. Built from the plane's sites alone (sites-model.ts); nothing is joined that
  * a site's record does not name, and nothing is inferred. No DOM here.
  *
- * A site is the hub. A site proven leads to each check read of it -- one an observation or a finding names -- and each
- * check to the findings it produced; one whose proof has expired keeps what was last read, and says so. A site never
- * proven is drawn as pending and joined to nothing: no check is read for it. Every edge is observed: a field of one
- * record names the other. Ids are the kind and the record's own keys, so the same sites build the same graph every time.
+ * A site is the hub. A site proven leads to each check read or tried of it, and each check to the findings it produced;
+ * one whose reading is not what the site shows now keeps it, and says so and why. A site never proven is drawn as
+ * pending and joined to nothing: no check is read for it. Every edge is observed: a field of one record names the
+ * other. Ids are the kind and the record's own keys, so the same sites build the same graph every time.
  */
 import type { Look } from '../assets/assets-model.ts';
 import {
-  CLASSES, SITES_PAGE, SITE_SEVERITIES, classLabel, explainFinding, findingSummary, groupFindings, kindLabel as siteKindLabel, severityLabel, severityLook,
-  stateLabel, stateLook, unjudgedText
+  CLASSES, SITES_PAGE, SITE_SEVERITIES, attemptText, classLabel, explainFinding, findingSummary, groupFindings, kindLabel as siteKindLabel, notCurrentText, severityLabel,
+  severityLook, stateLabel, stateLook, unjudgedText
 } from '../sites/sites-model.ts';
 import type { CheckClass, Site, SiteSeverity } from '../sites/sites-model.ts';
 import type { Columns, WorkspaceEdge } from './workspace-graph.ts';
@@ -40,6 +40,8 @@ export interface AssessmentNode {
   readonly at: string | null;
   /* A site not proven: drawn, and joined to nothing. */
   readonly pending: boolean;
+  /* A check or a finding whose reading is not what the site shows now. */
+  readonly old: boolean;
   readonly facts: readonly (readonly [string, string])[];
   /* The site in Domains & sites. */
   readonly to: string;
@@ -65,31 +67,40 @@ export function buildAssessmentGraph(sites: readonly Site[]): AssessmentGraph {
     const pending = site.state !== 'verified' && site.state !== 'expired';
     const hub = siteId(site.assetId);
     nodes.set(hub, {
-      id: hub, kind: 'site', label: site.target, look: stateLook(site.state), severity: null, assetId: site.assetId, at: site.verifiedAt, pending, to,
+      id: hub, kind: 'site', label: site.target, look: stateLook(site.state), severity: null, assetId: site.assetId, at: site.verifiedAt, pending, old: false, to,
       detail: pending ? `${stateLabel(site.state)}: not linked, nothing is read` : `${siteKindLabel(site.kind)} · ${findingSummary(site)}`,
       facts: [['Kind', siteKindLabel(site.kind)], ['State', stateLabel(site.state)]]
     });
     if (pending) return;
-    CLASSES.filter(one => site.observations.some(seen => seen.class === one) || site.findings.some(found => found.class === one)).forEach(one => {
-      const check = checkId(site.assetId, one);
+    CLASSES.forEach(one => {
+      const read = site.observations.filter(seen => seen.class === one);
       const findings = groupFindings(site.findings.filter(found => found.class === one)).flatMap(group => group.findings);
+      const standing = site.checks.find(seen => seen.class === one);
+      const tried = standing?.lastAttempt ?? null;
+      /* A check allowed and never tried says nothing about the site, so nothing is drawn for it. */
+      if (!read.length && !findings.length && !tried) return;
+      const check = checkId(site.assetId, one);
       const worst = findings[0];
       const unjudged = site.unjudged.filter(seen => seen.class === one);
-      const quiet = unjudged.length ? UNJUDGED : READ;
+      const why = standing && !standing.current ? [['Not current', notCurrentText(standing)] as const] : [];
+      const old = why.length > 0;
+      const quiet = unjudged.length || old ? UNJUDGED : READ;
+      const shown = read.length || findings.length ? `${findingsText(findings.length)}${unjudged.length ? ', not judged in full' : ''}${old ? ', not current' : ''}` : 'not read successfully';
       nodes.set(check, {
-        id: check, kind: 'check', label: classLabel(one), look: worst ? severityLook(worst.severity) : quiet, severity: null, assetId: site.assetId, pending, to,
-        at: newest(site.observations.filter(seen => seen.class === one).map(seen => seen.observedAt)),
-        detail: `${site.target} · ${findingsText(findings.length)}${unjudged.length ? ', not judged in full' : ''}`,
-        facts: [['Site', site.target], ...unjudged.map(seen => ['Not judged', unjudgedText(seen)] as const)]
+        id: check, kind: 'check', label: classLabel(one), look: worst ? severityLook(worst.severity) : quiet, severity: null, assetId: site.assetId, pending, old, to,
+        at: newest(read.map(seen => seen.observedAt)), detail: `${site.target} · ${shown}`,
+        facts: [['Site', site.target], ...why, ...(tried && tried.state !== 'recorded' ? [['Last try', attemptText(tried.state)] as const] : []),
+          ...unjudged.map(seen => ['Not judged', unjudgedText(seen)] as const)]
       });
       edges.push(observed(hub, check, 'is read by'));
       findings.forEach(found => {
-        const id = `finding:${site.assetId}/${one}/${found.rule}`;
-        /* The same rule twice for one check is one finding: the first groupFindings puts, the most severe and then the newest. */
+        const id = `finding:${site.assetId}/${found.findingId}`;
+        /* One finding, once: the first groupFindings puts, the most severe and then the newest. */
         if (nodes.has(id)) return;
         nodes.set(id, {
-          id, kind: 'finding', label: explainFinding(found.rule).title, detail: `${severityLabel(found.severity)} · ${site.target}`, look: severityLook(found.severity),
-          severity: found.severity, assetId: site.assetId, at: found.observedAt, pending, to, facts: [['Check', classLabel(one)], ['Rule', found.rule]]
+          id, kind: 'finding', label: explainFinding(found.rule).title, detail: `${severityLabel(found.severity)} · ${site.target}${old ? ' · not current' : ''}`,
+          look: severityLook(found.severity), severity: found.severity, assetId: site.assetId, at: found.observedAt, pending, old, to,
+          facts: [['Check', classLabel(one)], ['Rule', found.rule], ...why]
         });
         edges.push(observed(check, id, 'found'));
       });

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use nv_authority::session::Instant;
 use nv_authority::site::{
@@ -27,10 +27,10 @@ use nv_authority_pg::site_findings::findings;
 use nv_authority_pg::sites::{MAX_RESULT_BYTES, ObservationView, Observed};
 use nv_control_plane::probe::{
     DEADLINE, Disabled, Fetched, Fixture, Loopback, MAX_FIXTURE_BYTES, MAX_READ_BYTES,
-    MAX_TXT_RECORDS, Probe, SECURITY_HEADERS, Scenario, SiteProbe, bounded, challenge,
-    email_policy, file_answer, observe, security_headers,
+    MAX_TXT_RECORDS, Probe, SECURITY_HEADERS, Scenario, SiteProbe, bounded, certificate_facts,
+    challenge, email_policy, file_answer, observe, security_headers,
 };
-use nv_control_plane::sites::{Sites, configured, refusal_of};
+use nv_control_plane::sites::{READS_AT_ONCE, Sites, configured, refusal_of};
 use serde_json::{Value, json};
 
 type Outcome = Result<(), Box<dyn Error + Send + Sync>>;
@@ -683,6 +683,9 @@ async fn shown(
         return Err("the observation was not recorded".into());
     };
     let seen = ObservationView {
+        observation_id: ID.to_owned(),
+        policy_id: ID.to_owned(),
+        epoch: 2,
         class: class.as_str().to_owned(),
         observed_at: "2026-12-21T00:00:00Z".to_owned(),
         result,
@@ -766,6 +769,20 @@ async fn what_is_cut_shows_no_false_finding() -> Outcome {
     assert_eq!(
         email_policy(&found(&[&record]), &Answer::Absent).and_then(|kept| kept.get("cut").cloned()),
         Some(json!(["spf"]))
+    );
+    // A NUL is one character `jsonb` cannot hold: the fact is kept without it, and named.
+    assert_eq!(
+        email_policy(&found(&["v=spf1 \0 -all"]), &Answer::Absent),
+        Some(json!({ "spf": ["v=spf1 \u{fffd} -all"], "dmarc": [], "cut": ["spf"] }))
+    );
+    assert_eq!(
+        certificate_facts(
+            &json!({ "subject": "CN=a\0b", "names": ["www.shop.example\0.other.example"] }),
+            "www.shop.example"
+        ),
+        Some(
+            json!({ "subject": "CN=a\u{fffd}b", "names": ["www.shop.example\u{fffd}.other.example"] })
+        )
     );
     Ok(())
 }
@@ -874,7 +891,21 @@ async fn lab_answer(State(lab): State<Lab>, request: Request) -> Response {
         )
             .into_response(),
         "/.well-known/nebulavisory-verification/BIG" => "x".repeat(5000).into_response(),
-        "/" => ([(header::STRICT_TRANSPORT_SECURITY, "max-age=1")], "").into_response(),
+        "/" => (
+            [
+                (
+                    header::STRICT_TRANSPORT_SECURITY,
+                    HeaderValue::from_static("max-age=1"),
+                ),
+                (
+                    header::X_FRAME_OPTIONS,
+                    HeaderValue::from_bytes(b"DENY\xff")
+                        .unwrap_or(HeaderValue::from_static("never")),
+                ),
+            ],
+            "",
+        )
+            .into_response(),
         "/.nv-lab/certificate" => {
             json!({ "subject": "CN=shop.test", "notAfter": "2027-01-01T00:00:00Z" })
                 .to_string()
@@ -953,7 +984,12 @@ async fn loopback_asks_only_its_port_with_the_site_in_host() -> Outcome {
     };
     assert_eq!(
         headers,
-        json!({ "status": 200, "headers": { "strict-transport-security": "max-age=1" } })
+        json!({
+            "status": 200,
+            "headers": { "strict-transport-security": "max-age=1", "x-frame-options": "DENY\u{fffd}" },
+            "cut": ["x-frame-options"],
+        }),
+        "a header that is not text was sent all the same"
     );
     assert_eq!(
         observe(&probe, Class::TlsCertificate, "shop.test").await,
@@ -1022,6 +1058,10 @@ fn every_site_refusal_has_its_code() {
         .chain([
             Refusal::Exists,
             Refusal::Limit,
+            Refusal::DailyLimit,
+            Refusal::VerificationUnderWay,
+            Refusal::VerificationLimit,
+            Refusal::ReadsUnderWay,
             Refusal::MethodUnfit,
             Refusal::Terms,
             Refusal::NotVerified,
@@ -1041,7 +1081,10 @@ fn every_site_refusal_has_its_code() {
         );
         let expected = match refusal {
             Refusal::Target(_) | Refusal::MethodUnfit | Refusal::Terms => StatusCode::BAD_REQUEST,
-            Refusal::Denied(Denial::TooSoon | Denial::BudgetSpent) => StatusCode::TOO_MANY_REQUESTS,
+            Refusal::Denied(Denial::TooSoon | Denial::BudgetSpent)
+            | Refusal::DailyLimit
+            | Refusal::VerificationLimit
+            | Refusal::ReadsUnderWay => StatusCode::TOO_MANY_REQUESTS,
             Refusal::Denied(Denial::ScopeExpansion | Denial::ClassNotAllowed) => {
                 StatusCode::FORBIDDEN
             }
@@ -1054,7 +1097,7 @@ fn every_site_refusal_has_its_code() {
         );
         assert!(codes.insert(code), "{code} is one refusal's only");
     }
-    assert_eq!(codes.len(), 31);
+    assert_eq!(codes.len(), 35);
 }
 
 #[test]
@@ -1064,6 +1107,16 @@ fn an_observation_is_ended_as_abandoned_only_once_no_request_can_record_it() {
         Duration::from_secs(nv_authority_pg::sites::ABANDONED_SECONDS.into()) > timeout,
         "the sweep waits past every observe the plane could still finish"
     );
+    assert!(
+        Duration::from_secs(nv_authority_pg::sites::UNDER_WAY_SECONDS.into()) > timeout,
+        "no read still being made is taken for one that died"
+    );
+    const {
+        assert!(
+            READS_AT_ONCE < nv_control_plane::Limits::DEFAULT.concurrency,
+            "reads never take every place the plane's requests have"
+        );
+    }
     assert!(
         DEADLINE.saturating_add(Duration::from_secs(2)) < timeout,
         "the probe's read and the store's steps fit the request"

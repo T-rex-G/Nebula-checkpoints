@@ -62,6 +62,8 @@ export const NATIVE_ASSET_WEBHOOK_PATH = '/integrations/github/webhook';
  */
 export function nativeDeliveryBucket(headers: Readonly<Record<string, unknown>>): string {
   const hook = headers['x-github-hook-id'];
+  /* GitHub's numeric hook id: matches "512345678"; refuses "", "abc", "-1".
+     https://regex101.com/?flavor=javascript&regex=%5E%5B0-9%5D%7B1%2C20%7D%24&testString=512345678%0Aabc%0A-1 */
   return `native-assets:${typeof hook === 'string' && /^[0-9]{1,20}$/.test(hook) ? hook : 'unidentified'}`;
 }
 
@@ -160,6 +162,7 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
   app.post('/api/assets/v1/sites/:assetId/policy', relayJson);
   app.delete('/api/assets/v1/sites/:assetId/policy', relay);
   app.post('/api/assets/v1/sites/:assetId/observe', relayJson);
+  app.get('/api/assets/v1/sites/:assetId/observations', relay);
   app.get('/api/code-security/v1/scans', relay);
   app.post('/api/code-security/v1/scans', relayJson);
   app.get('/api/code-security/v1/scans/:scanId', relay);

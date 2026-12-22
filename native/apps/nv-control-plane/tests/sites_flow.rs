@@ -21,6 +21,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nv_authority::site::Policy;
@@ -30,7 +31,7 @@ use nv_contracts::envelope::CORRELATION_HEADER;
 use nv_control_plane::assets::Assets;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
 use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe};
-use nv_control_plane::sites::Sites;
+use nv_control_plane::sites::{READS_AT_ONCE, Sites};
 use nv_github::{AppConfig, Base, Github};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -152,8 +153,19 @@ async fn http(
 #[derive(Debug, Clone)]
 struct Held {
     inner: Fixture,
-    entered: Arc<Notify>,
     release: Arc<Notify>,
+    /// How many pages and certificates it was asked to read.
+    reads: Arc<AtomicUsize>,
+}
+
+impl Held {
+    /// Counts the read, then waits. The wait exists before the count says so:
+    /// a release that follows the count always reaches it.
+    async fn held(&self) {
+        let released = self.release.notified();
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        released.await;
+    }
 }
 
 impl SiteProbe for Held {
@@ -163,16 +175,14 @@ impl SiteProbe for Held {
 
     fn get<'a>(&'a self, host: &'a str, path: &'a str) -> Probe<'a, Option<Fetched>> {
         Box::pin(async move {
-            self.entered.notify_one();
-            self.release.notified().await;
+            self.held().await;
             self.inner.get(host, path).await
         })
     }
 
     fn certificate<'a>(&'a self, host: &'a str) -> Probe<'a, Option<Value>> {
         Box::pin(async move {
-            self.entered.notify_one();
-            self.release.notified().await;
+            self.held().await;
             self.inner.certificate(host).await
         })
     }
@@ -193,8 +203,9 @@ struct Gate {
     /// The held probe over the same fixture.
     held: SocketAddr,
     sites: Fixture,
-    entered: Arc<Notify>,
     release: Arc<Notify>,
+    /// How many reads the held probe was asked for.
+    reads: Arc<AtomicUsize>,
 }
 
 /// Serves the plane's routes over `assets`; it must be called within the runtime.
@@ -264,25 +275,25 @@ async fn start() -> Result<(Gate, Who, Who), Failure> {
     );
 
     let sites = Fixture::new();
-    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let release = Arc::new(Notify::new());
+    let reads = Arc::new(AtomicUsize::new(0));
     let plane = serve(
         &sessions,
-        assets.clone().with_sites(Sites {
-            probe: Arc::new(sites.clone()),
-            policy: Policy::LocalLab,
-        }),
+        assets
+            .clone()
+            .with_sites(Sites::new(Arc::new(sites.clone()), Policy::LocalLab)),
     )?;
     let dark = serve(&sessions, assets.clone())?;
     let held = serve(
         &sessions,
-        assets.with_sites(Sites {
-            probe: Arc::new(Held {
+        assets.with_sites(Sites::new(
+            Arc::new(Held {
                 inner: sites.clone(),
-                entered: entered.clone(),
                 release: release.clone(),
+                reads: reads.clone(),
             }),
-            policy: Policy::LocalLab,
-        }),
+            Policy::LocalLab,
+        )),
     )?;
     Ok((
         Gate {
@@ -291,8 +302,8 @@ async fn start() -> Result<(Gate, Who, Who), Failure> {
             dark,
             held,
             sites,
-            entered,
             release,
+            reads,
         },
         Who {
             account: alice,
@@ -809,6 +820,7 @@ async fn held_observation(
     asset: &str,
     class: &str,
 ) -> Result<tokio::task::JoinHandle<Result<Reply, Failure>>, Failure> {
+    let before = gate.reads.load(Ordering::SeqCst);
     let (plane, cookie) = (gate.held, who.cookie.clone());
     let (target, body) = (
         format!("{SITES}/{asset}/observe"),
@@ -824,7 +836,7 @@ async fn held_observation(
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(10), gate.entered.notified()).await?;
+    asked(gate, before.saturating_add(1)).await?;
     Ok(task)
 }
 
@@ -1098,8 +1110,8 @@ async fn every_site_refusal_reaches_the_owner_with_its_code() -> Outcome {
     };
     assert_eq!(
         outcomes,
-        [(3, Some("expired".to_owned()))],
-        "read three times, and ended by its expiry alone"
+        [(2, Some("expired".to_owned()))],
+        "read twice, and ended by its expiry without another read"
     );
     let read = gate
         .ask(&alice, "GET", &format!("{SITES}/{host}"), None)
@@ -1675,5 +1687,540 @@ async fn a_sites_view_carries_its_latest_observations_and_their_findings() -> Ou
         ),
         ("removed".to_owned(), &json!([]), &json!([]))
     );
+    gate.scratch.drop().await
+}
+
+/// Starts a verification on the held plane.
+fn held_verify(
+    gate: &Gate,
+    who: &Who,
+    asset: &str,
+) -> tokio::task::JoinHandle<Result<Reply, Failure>> {
+    let (plane, cookie) = (gate.held, who.cookie.clone());
+    let target = format!("{SITES}/{asset}/verify");
+    tokio::spawn(async move { http(plane, "POST", &target, Some(cookie.as_str()), None).await })
+}
+
+/// Waits until the held probe has been asked for `reads` reads in all.
+async fn asked(gate: &Gate, reads: usize) -> Outcome {
+    for _ in 0..100 {
+        if gate.reads.load(Ordering::SeqCst) >= reads {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("the held probe was never asked for {reads} reads").into())
+}
+
+/// The reads and outcome of each of a site's challenges, oldest first.
+async fn challenges(gate: &Gate, asset: &str) -> Result<Vec<(i32, Option<String>)>, Failure> {
+    let mut owner = gate.scratch.owner().await?;
+    let found = sqlx::query_as(
+        "SELECT reads, outcome FROM nv_asset_site_challenges WHERE asset_id = $1::uuid ORDER BY issued_at",
+    )
+    .bind(asset)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(found)
+}
+
+/// Another signed-in account, for a scenario that ends one's authority.
+async fn another(gate: &Gate) -> Result<Who, Failure> {
+    let mut owner = gate.scratch.owner().await?;
+    let account = account(&mut owner).await?;
+    let cookie = value_of(None);
+    session(
+        &mut owner,
+        &account,
+        &cookie,
+        &new_lineage(),
+        Some("10 minutes"),
+        "12 hours",
+    )
+    .await?;
+    owner.close().await?;
+    Ok(Who { account, cookie })
+}
+
+/// A challenge's last read is made once, however many requests ask for it at
+/// the same moment: each read is reserved before it is made, and one at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_read_is_made_once_however_many_ask() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let host = gate.register(&alice, "host", HOST).await?;
+    gate.issue(&alice, &host, "https_well_known").await?;
+    gate.sites.set(HOST, site_scenario(HOST));
+    gate.sql(
+        "UPDATE nv_asset_site_challenges SET reads = 19 WHERE asset_id = $1::uuid",
+        &host,
+    )
+    .await?;
+    let asking: Vec<_> = (0..8).map(|_| held_verify(&gate, &alice, &host)).collect();
+    asked(&gate, 1).await?;
+    // Time for the seven others to be refused, or (as before 050) to read too.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let made = gate.reads.load(Ordering::SeqCst);
+    gate.release.notify_waiters();
+    let mut refusals = Vec::new();
+    for one in asking {
+        refusals.push(one.await??.refusal());
+    }
+    refusals.sort();
+    assert_eq!(made, 1, "one read for eight requests: {refusals:?}");
+    assert_eq!(
+        challenges(&gate, &host).await?,
+        [(20, Some("absent".to_owned()))]
+    );
+    // More ask than the process has places: one past them is refused there.
+    let refused = [
+        (409, "SITE_VERIFICATION_UNDER_WAY".to_owned()),
+        (429, "SITE_READS_UNDER_WAY".to_owned()),
+    ];
+    assert_eq!(
+        refusals.iter().filter(|one| refused.contains(one)).count(),
+        7,
+        "{refusals:?}"
+    );
+    assert!(refusals.contains(&(409, "SITE_VERIFICATION_ABSENT".to_owned())));
+    gate.scratch.drop().await
+}
+
+/// A read that was made is counted even when its answer is never recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_whose_record_fails_is_still_counted() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let host = gate.register(&alice, "host", HOST).await?;
+    let issued = gate.issue(&alice, &host, "https_well_known").await?;
+    gate.publish(HOST, &issued)?;
+    let verifying = held_verify(&gate, &alice, &host);
+    asked(&gate, 1).await?;
+    // The site stays locked past the store's bound on one wait: nothing is recorded.
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::raw_sql("BEGIN").execute(&mut owner).await?;
+    sqlx::query("SELECT 1 FROM nv_asset_sites WHERE asset_id = $1::uuid FOR UPDATE")
+        .bind(&host)
+        .execute(&mut owner)
+        .await?;
+    gate.release.notify_waiters();
+    assert_eq!(verifying.await??.status, 503);
+    sqlx::raw_sql("ROLLBACK").execute(&mut owner).await?;
+    owner.close().await?;
+    assert_eq!(challenges(&gate, &host).await?, [(1, None)]);
+    gate.scratch.drop().await
+}
+
+/// A name's reads are bounded by the day, whatever challenge or registration
+/// asks for them: neither a new challenge nor the same name registered again
+/// refills them. Another name of the workspace is still read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_challenge_or_registration_does_not_refill_the_days_reads() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let host = gate.register(&alice, "host", HOST).await?;
+    gate.sites.set(HOST, site_scenario(HOST));
+    let verify = format!("{SITES}/{host}/verify");
+    for _ in 0..3 {
+        gate.issue(&alice, &host, "https_well_known").await?;
+        for _ in 0..20 {
+            let absent = gate.ask(&alice, "POST", &verify, None).await?;
+            assert_eq!(
+                absent.refusal(),
+                (409, "SITE_VERIFICATION_ABSENT".to_owned())
+            );
+        }
+    }
+    let limit = (429, "SITE_VERIFICATION_LIMIT".to_owned());
+    gate.issue(&alice, &host, "https_well_known").await?;
+    let refused = gate.ask(&alice, "POST", &verify, None).await?;
+    assert_eq!(refused.refusal(), limit, "a fourth challenge the same day");
+    assert_eq!(
+        challenges(&gate, &host).await?.last(),
+        Some(&(0, None)),
+        "nothing was read for it"
+    );
+
+    gate.ask(&alice, "DELETE", &format!("{SITES}/{host}"), None)
+        .await?;
+    let again = gate.register(&alice, "host", HOST).await?;
+    gate.issue(&alice, &again, "https_well_known").await?;
+    let refused = gate
+        .ask(&alice, "POST", &format!("{SITES}/{again}/verify"), None)
+        .await?;
+    assert_eq!(refused.refusal(), limit, "the same name registered again");
+
+    gate.verified(&alice, "host", "api.shop.test", "https_well_known")
+        .await?;
+    gate.sql(
+        "UPDATE nv_asset_site_challenges SET last_read_at = last_read_at - interval '25 hours'
+          WHERE workspace_id = (SELECT workspace_id FROM nv_asset_sites WHERE asset_id = $1::uuid)",
+        &host,
+    )
+    .await?;
+    let tomorrow = gate
+        .ask(&alice, "POST", &format!("{SITES}/{again}/verify"), None)
+        .await?;
+    assert_eq!(
+        tomorrow.refusal(),
+        (409, "SITE_VERIFICATION_ABSENT".to_owned()),
+        "the next day it is read again"
+    );
+    gate.scratch.drop().await
+}
+
+/// A challenge past its end asks for nothing to be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_challenge_is_not_read() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let host = gate.register(&alice, "host", HOST).await?;
+    let issued = gate.issue(&alice, &host, "https_well_known").await?;
+    gate.publish(HOST, &issued)?;
+    gate.sql(
+        "UPDATE nv_asset_site_challenges SET issued_at = now() - interval '2 hours', expires_at = now() - interval '1 second'
+          WHERE asset_id = $1::uuid",
+        &host,
+    )
+    .await?;
+    let late =
+        tokio::time::timeout(Duration::from_secs(4), held_verify(&gate, &alice, &host)).await???;
+    assert_eq!(
+        late.refusal(),
+        (409, "SITE_VERIFICATION_EXPIRED".to_owned())
+    );
+    assert_eq!(gate.reads.load(Ordering::SeqCst), 0, "nothing was read");
+    assert_eq!(
+        challenges(&gate, &host).await?,
+        [(0, Some("expired".to_owned()))]
+    );
+    gate.scratch.drop().await
+}
+
+/// Authority that ends while a site is read gets nothing of the read: the
+/// result is not kept, not shown and not a proof, and the audit names who asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authority_that_ends_during_a_read_is_given_nothing() -> Outcome {
+    let (gate, ..) = start().await?;
+    let refused = (403, "ASSET_OWNER_ONLY".to_owned());
+    let endings = [
+        "UPDATE nv_identity_principals SET status = 'suspended' WHERE principal_id = $1::uuid",
+        "DELETE FROM nv_account_workspace_members WHERE principal_id = $1::uuid",
+    ];
+    for ending in endings {
+        let who = another(&gate).await?;
+        let principal = who.account.principal.clone();
+        let denied = "SELECT count(*) FROM nv_asset_audit WHERE actor_principal_id = $1::uuid AND decision = 'deny' AND reason LIKE '%\\_not\\_owner'";
+
+        // An observation under way.
+        let host = gate
+            .verified(&who, "host", HOST, "https_well_known")
+            .await?;
+        assert_eq!(
+            gate.approve(&who, &host, &HOST_CLASSES, 4).await?.status,
+            200
+        );
+        let observing = held_observation(&gate, &who, &host, "tls_certificate").await?;
+        gate.sql(ending, &principal).await?;
+        gate.release.notify_waiters();
+        let late = observing.await??;
+        assert_eq!(late.refusal(), refused, "{ending}: {:?}", late.body);
+        assert_eq!(late.at(&["result"]), &Value::Null);
+        assert_eq!(
+            gate.count(
+                "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND state = 'stale' AND result IS NULL",
+                &host
+            )
+            .await?,
+            1,
+            "{ending}: nothing kept"
+        );
+        assert_eq!(
+            gate.count(denied, &principal).await?,
+            1,
+            "{ending}: audited"
+        );
+
+        // A verification under way.
+        let who = another(&gate).await?;
+        let principal = who.account.principal.clone();
+        let host = gate.register(&who, "host", HOST).await?;
+        let issued = gate.issue(&who, &host, "https_well_known").await?;
+        gate.publish(HOST, &issued)?;
+        let before = gate.reads.load(Ordering::SeqCst);
+        let verifying = held_verify(&gate, &who, &host);
+        asked(&gate, before.saturating_add(1)).await?;
+        gate.sql(ending, &principal).await?;
+        gate.release.notify_waiters();
+        assert_eq!(verifying.await??.refusal(), refused, "{ending}");
+        assert_eq!(
+            gate.count(
+                "SELECT count(*) FROM nv_asset_sites WHERE asset_id = $1::uuid AND state = 'pending' AND epoch = 1 AND verified_until IS NULL",
+                &host
+            )
+            .await?,
+            1,
+            "{ending}: no proof was written"
+        );
+        assert_eq!(challenges(&gate, &host).await?, [(1, None)], "{ending}");
+        assert_eq!(
+            gate.count(denied, &principal).await?,
+            1,
+            "{ending}: audited"
+        );
+    }
+
+    // Every session of the owner ended while the read was under way: still the
+    // owner, so the result stands, but the ended session is not shown it.
+    let who = another(&gate).await?;
+    let host = gate
+        .verified(&who, "host", HOST, "https_well_known")
+        .await?;
+    assert_eq!(
+        gate.approve(&who, &host, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let observing = held_observation(&gate, &who, &host, "tls_certificate").await?;
+    gate.sql(
+        "UPDATE nv_identity_principals SET session_epoch = session_epoch + 1 WHERE principal_id = $1::uuid",
+        &who.account.principal,
+    )
+    .await?;
+    gate.release.notify_waiters();
+    let late = observing.await??;
+    assert_eq!(late.refusal(), (401, "ACCOUNT_SIGNED_OUT".to_owned()));
+    assert_eq!(late.at(&["result"]), &Value::Null);
+    assert_eq!(
+        gate.count(
+            "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND state = 'recorded'",
+            &host
+        )
+        .await?,
+        1
+    );
+    gate.scratch.drop().await
+}
+
+/// A policy or a proof that ends while a site is read ends the result with it,
+/// as a revocation does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_or_proof_that_lapses_during_a_read_keeps_nothing() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let host = gate
+        .verified(&alice, "host", HOST, "https_well_known")
+        .await?;
+    assert_eq!(
+        gate.approve(&alice, &host, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    for (class, lapse) in [
+        (
+            "tls_certificate",
+            "UPDATE nv_asset_site_policies SET approved_at = now() - interval '2 hours', expires_at = now() - interval '1 second'
+              WHERE asset_id = $1::uuid AND revoked_at IS NULL",
+        ),
+        (
+            "security_headers",
+            "UPDATE nv_asset_sites SET verified_at = now() - interval '2 days', verified_until = now() - interval '1 second'
+              WHERE asset_id = $1::uuid",
+        ),
+    ] {
+        let observing = held_observation(&gate, &alice, &host, class).await?;
+        gate.sql(lapse, &host).await?;
+        gate.release.notify_waiters();
+        assert_eq!(
+            observing.await??.refusal(),
+            (409, "SITE_OBSERVATION_STALE".to_owned()),
+            "{class}"
+        );
+        assert_eq!(
+            gate.count(
+                "SELECT count(*) FROM nv_asset_site_observations WHERE asset_id = $1::uuid AND (state = 'recorded' OR result IS NOT NULL)",
+                &host
+            )
+            .await?,
+            0,
+            "{class}"
+        );
+        // The policy stands again for the next case.
+        gate.sql(
+            "UPDATE nv_asset_site_policies SET expires_at = approved_at + interval '1 day' WHERE asset_id = $1::uuid AND revoked_at IS NULL",
+            &host,
+        )
+        .await?;
+    }
+    gate.scratch.drop().await
+}
+
+/// Sites that answer slowly hold the reads' own places, never the plane's:
+/// one read more is refused at once, uncounted, and every other route answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_sites_never_hold_every_request() -> Outcome {
+    let (gate, alice, bob) = start().await?;
+    let carol = another(&gate).await?;
+    let mut reading = Vec::new();
+    for who in [&alice, &bob] {
+        for host in ["one.shop.test", "two.shop.test", "three.shop.test"] {
+            let asset = gate.register(who, "host", host).await?;
+            gate.issue(who, &asset, "https_well_known").await?;
+            gate.sites.set(host, site_scenario(host));
+            reading.push(held_verify(&gate, who, &asset));
+        }
+    }
+    asked(&gate, READS_AT_ONCE).await?;
+    let host = gate.register(&carol, "host", HOST).await?;
+    gate.issue(&carol, &host, "https_well_known").await?;
+    gate.sites.set(HOST, site_scenario(HOST));
+    // More than the plane has places for: none may wait for a site.
+    let more: Vec<_> = (0..20).map(|_| held_verify(&gate, &carol, &host)).collect();
+    let answered = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut refusals = Vec::new();
+        for one in more {
+            refusals.push(one.await??.refusal());
+        }
+        let listed = gate
+            .on(gate.held, "GET", SITES, Some(carol.cookie.as_str()), None)
+            .await?;
+        Ok::<_, Failure>((refusals, listed.status))
+    })
+    .await??;
+    let full = (429, "SITE_READS_UNDER_WAY".to_owned());
+    assert_eq!(answered, (vec![full; 20], 200));
+    assert_eq!(gate.reads.load(Ordering::SeqCst), READS_AT_ONCE);
+    assert_eq!(
+        challenges(&gate, &host).await?,
+        [(0, None)],
+        "nothing counted"
+    );
+    gate.release.notify_waiters();
+    for one in reading {
+        assert_eq!(
+            one.await??.refusal(),
+            (409, "SITE_VERIFICATION_ABSENT".to_owned())
+        );
+    }
+    let after = held_verify(&gate, &carol, &host);
+    asked(&gate, READS_AT_ONCE.saturating_add(1)).await?;
+    gate.release.notify_waiters();
+    assert_eq!(
+        after.await??.refusal(),
+        (409, "SITE_VERIFICATION_ABSENT".to_owned()),
+        "a place came free"
+    );
+    gate.scratch.drop().await
+}
+
+/// What was tried of a class is read back a page at a time, by the site's
+/// owner only; and a deployment that reads no site says no check is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sites_checks_and_history_are_read_by_its_owner() -> Outcome {
+    let (gate, alice, bob) = start().await?;
+    let host = gate
+        .verified(&alice, "host", HOST, "https_well_known")
+        .await?;
+    let one = format!("{SITES}/{host}");
+    assert_eq!(
+        gate.approve(&alice, &host, &HOST_CLASSES, 4).await?.status,
+        200
+    );
+    let due = |reply: &Reply, path: &[&str]| -> Vec<Value> {
+        reply
+            .at(path)
+            .get("checks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|check| json!([check.get("class"), check.get("due"), check.get("nextDue")]))
+            .collect()
+    };
+    let (dark, on) = (
+        gate.on(gate.dark, "GET", &one, Some(alice.cookie.as_str()), None)
+            .await?,
+        gate.ask(&alice, "GET", &one, None).await?,
+    );
+    assert_eq!(
+        due(&on, &["site"]),
+        [
+            json!(["tls_certificate", true, null]),
+            json!(["security_headers", true, null])
+        ]
+    );
+    assert_eq!(
+        due(&dark, &["site"]),
+        [
+            json!(["tls_certificate", false, null]),
+            json!(["security_headers", false, null])
+        ],
+        "nothing would be read"
+    );
+
+    let body = json!({ "class": "tls_certificate" });
+    let kept = gate
+        .ask(&alice, "POST", &format!("{one}/observe"), Some(&body))
+        .await?;
+    assert_eq!(kept.status, 200, "{:?}", kept.body);
+    let history = format!("{one}/observations");
+    let page = gate
+        .ask(
+            &alice,
+            "GET",
+            &format!("{history}?class=tls_certificate&limit=1"),
+            None,
+        )
+        .await?;
+    assert_eq!(page.status, 200, "{:?}", page.body);
+    let seen = page
+        .at(&["observations"])
+        .get(0)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        (
+            seen.get("observationId"),
+            seen.get("state"),
+            seen.get("result"),
+            page.at(&["nextCursor"])
+        ),
+        (
+            Some(kept.at(&["observationId"])),
+            Some(&json!("recorded")),
+            Some(kept.at(&["result"])),
+            &Value::Null
+        )
+    );
+    for query in [
+        "",
+        "?class=open_ports",
+        "?class=tls_certificate&limit=0",
+        "?class=tls_certificate&limit=51",
+        "?class=tls_certificate&before=yesterday",
+        "?class=tls_certificate&class=tls_certificate",
+        "?class=tls_certificate&workspace=x",
+    ] {
+        let refused = gate
+            .ask(&alice, "GET", &format!("{history}{query}"), None)
+            .await?;
+        assert_eq!(
+            refused.refusal(),
+            (400, "SITE_REQUEST_INVALID".to_owned()),
+            "{query}"
+        );
+    }
+    let theirs = gate
+        .ask(
+            &bob,
+            "GET",
+            &format!("{history}?class=tls_certificate"),
+            None,
+        )
+        .await?;
+    assert_eq!(theirs.status, 404);
+    let nobody = gate
+        .on(
+            gate.plane,
+            "GET",
+            &format!("{history}?class=tls_certificate"),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(nobody.refusal(), (401, "ACCOUNT_SIGNED_OUT".to_owned()));
     gate.scratch.drop().await
 }

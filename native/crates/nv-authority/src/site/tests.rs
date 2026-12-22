@@ -655,20 +655,210 @@ fn admission_denies_by_default_with_its_reason() {
 }
 
 #[test]
-fn a_result_is_current_only_under_its_epoch() {
-    assert!(still_current(SiteState::Verified, 3, 3, false));
-    assert!(
-        !still_current(SiteState::Verified, 4, 3, false),
-        "the epoch moved"
+fn the_next_observation_is_due_when_time_alone_admits_it() {
+    let at = |micros| Some(Instant::from_micros(micros));
+    let long = Admission {
+        verified_until: at(NOW + 48 * HOUR),
+        policy: Some(LivePolicy {
+            expires_at: Instant::from_micros(NOW + 48 * HOUR),
+            ..POLICY
+        }),
+        ..admission()
+    };
+    assert_eq!(next_due(&long, &[]), at(NOW), "nothing holds it");
+    let read = |minutes: i64| Instant::from_micros(NOW - minutes * 60_000_000);
+    let day = [read(180), read(30)];
+    let soon = Admission {
+        last_of_class: Some(read(30)),
+        admitted_in_window: 1,
+        ..long
+    };
+    assert_eq!(
+        next_due(&soon, &day[1..]),
+        at(NOW + HOUR / 2),
+        "the interval holds it"
     );
-    assert!(
-        !still_current(SiteState::Removed, 3, 3, false),
-        "the site is gone"
+    let spent = Admission {
+        admitted_in_window: 2,
+        ..soon
+    };
+    assert_eq!(
+        next_due(&spent, &day),
+        at(NOW + 21 * HOUR),
+        "the budget holds it until the oldest leaves the day"
     );
-    assert!(
-        !still_current(SiteState::Verified, 3, 3, true),
-        "the policy is revoked"
+    for (what, facts) in [
+        (
+            "the proof ends first",
+            Admission {
+                verified_until: at(NOW + HOUR),
+                ..spent
+            },
+        ),
+        (
+            "the policy ends first",
+            Admission {
+                policy: Some(POLICY),
+                ..spent
+            },
+        ),
+        (
+            "no policy",
+            Admission {
+                policy: None,
+                ..spent
+            },
+        ),
+    ] {
+        assert_eq!(next_due(&facts, &day), None, "{what}");
+    }
+}
+
+#[test]
+fn evidence_is_what_the_site_shows_now_only_under_todays_authority() {
+    let day = 24 * HOUR;
+    let now = Instant::from_micros(40 * day);
+    let live = LivePolicy {
+        expires_at: Instant::from_micros(41 * day),
+        ..POLICY
+    };
+    let facts = Admission {
+        verified_until: Some(Instant::from_micros(41 * day)),
+        policy: Some(live),
+        now,
+        ..admission()
+    };
+    let read = Evidenced {
+        observed_at: Instant::from_micros(10 * day),
+        epoch: 3,
+        under_live_policy: true,
+    };
+    assert_eq!(current(&facts, 3, Some(read), false), Ok(()));
+    let cases = [
+        (facts, 3, None, false, NotCurrent::NeverRead),
+        (
+            Admission {
+                verified_until: Some(now),
+                ..facts
+            },
+            3,
+            Some(read),
+            false,
+            NotCurrent::ProofEnded,
+        ),
+        (
+            Admission {
+                policy: None,
+                ..facts
+            },
+            3,
+            Some(read),
+            false,
+            NotCurrent::NoPolicy,
+        ),
+        (
+            Admission {
+                policy: Some(LivePolicy {
+                    expires_at: now,
+                    ..live
+                }),
+                ..facts
+            },
+            3,
+            Some(read),
+            false,
+            NotCurrent::PolicyExpired,
+        ),
+        (
+            Admission {
+                class: Class::DnsEmailPolicy,
+                ..facts
+            },
+            3,
+            Some(read),
+            false,
+            NotCurrent::ClassNotAllowed,
+        ),
+        (
+            facts,
+            3,
+            Some(Evidenced {
+                under_live_policy: false,
+                ..read
+            }),
+            false,
+            NotCurrent::PolicyReplaced,
+        ),
+        (facts, 4, Some(read), false, NotCurrent::ProofRenewed),
+        (facts, 3, Some(read), true, NotCurrent::LastReadFailed),
+        (
+            facts,
+            3,
+            Some(Evidenced {
+                observed_at: Instant::from_micros(10 * day - 1),
+                ..read
+            }),
+            false,
+            NotCurrent::Aged,
+        ),
+    ];
+    for (facts, epoch, latest, failed, expected) in cases {
+        assert_eq!(current(&facts, epoch, latest, failed), Err(expected));
+    }
+    let mut reasons: Vec<&str> = cases.iter().map(|case| case.4.reason()).collect();
+    reasons.sort_unstable();
+    reasons.dedup();
+    assert_eq!(reasons.len(), cases.len(), "each is said apart");
+}
+
+#[test]
+fn a_token_is_never_debugged() {
+    for method in [Method::DnsTxt, Method::HttpsWellKnown] {
+        let told = format!("{:?}", instructions(method, HOST, ID, TOKEN));
+        assert!(told.contains(HOST) && !told.contains(TOKEN), "{told}");
+    }
+    let read = evidence(
+        Method::DnsTxt,
+        DOMAIN,
+        ID,
+        Answer::Found(vec![dns_value(ID, TOKEN)]),
     );
+    let told = format!("{read:?}");
+    assert!(told.contains("Found(1 values)"), "{told}");
+}
+
+#[test]
+fn a_result_is_kept_only_while_what_admitted_it_stands() {
+    let (now, later) = (Instant::from_micros(NOW), Instant::from_micros(NOW + 1));
+    let kept = |state, until, epoch, revoked, expires| {
+        still_current(state, until, epoch, 3, revoked, expires, now)
+    };
+    let verified = SiteState::Verified;
+    assert!(kept(verified, Some(later), 3, false, later));
+    for (what, kept) in [
+        (
+            "the epoch moved",
+            kept(verified, Some(later), 4, false, later),
+        ),
+        (
+            "the site is gone",
+            kept(SiteState::Removed, None, 3, false, later),
+        ),
+        (
+            "the policy is revoked",
+            kept(verified, Some(later), 3, true, later),
+        ),
+        (
+            "the policy reached its end",
+            kept(verified, Some(later), 3, false, now),
+        ),
+        (
+            "the proof reached its end",
+            kept(verified, Some(now), 3, false, later),
+        ),
+    ] {
+        assert!(!kept, "{what}");
+    }
     let refusal = TargetRefusal::Port;
     assert_eq!(Refusal::Target(refusal).reason(), refusal.reason());
     assert_eq!(

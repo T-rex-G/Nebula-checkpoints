@@ -199,12 +199,20 @@ pub async fn observe(probe: &dyn SiteProbe, class: Class, target: &str) -> Obser
     }
 }
 
-/// At most `max` bytes of `text`, cut at a character's edge.
+/// At most `max` bytes of `text`, cut at a character's edge. A NUL, which
+/// `jsonb` cannot hold, is kept as U+FFFD, like bytes that were not text.
 fn clip(text: &str, max: usize) -> String {
-    text.char_indices()
+    text.replace('\0', "\u{FFFD}")
+        .char_indices()
         .take_while(|(at, c)| at.saturating_add(c.len_utf8()) <= max)
         .map(|(_, c)| c)
         .collect()
+}
+
+/// Whether [`clip`] keeps all of `text`, as it was sent: neither longer than
+/// what is kept, nor holding a part that could not be read as text.
+fn kept_whole(text: &str) -> bool {
+    text.len() <= MAX_FACT_BYTES && !text.contains(['\0', '\u{FFFD}'])
 }
 
 /// `result` with `cut`, the names of the facts kept only in part, when any
@@ -242,7 +250,7 @@ pub fn email_policy(spf: &Answer, dmarc: &Answer) -> Option<Value> {
         ("spf", records(spf, b"v=spf1")?),
         ("dmarc", records(dmarc, b"v=DMARC1")?),
     ] {
-        if found.iter().any(|record| record.len() > MAX_FACT_BYTES) {
+        if !found.iter().all(|record| kept_whole(record)) {
             cut.push(name);
         }
         let shown: Vec<String> = found
@@ -279,7 +287,7 @@ pub fn security_headers(fetched: &Fetched) -> Value {
         } else {
             first.to_owned()
         };
-        if value.len() > MAX_FACT_BYTES {
+        if !kept_whole(&value) {
             cut.push(name);
         }
         kept.insert(name.to_owned(), Value::from(clip(&value, MAX_FACT_BYTES)));
@@ -510,11 +518,15 @@ impl Loopback {
             .ok()?;
         let response = self.client.request(request).await.ok()?;
         let (parts, body) = response.into_parts();
+        // A value that is not text is still a header the site sent.
         let headers = parts
             .headers
             .iter()
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
             })
             .collect();
         let body = Limited::new(body, MAX_READ_BYTES)

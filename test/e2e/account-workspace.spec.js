@@ -1294,11 +1294,27 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   await expect(site).toContainText('CN=www.new-fixture.com');
   await expect(site.getByRole('listitem').filter({ hasText: 'CN=www.new-fixture.com' })).toContainText('Last read');
   await expect(site).toContainText('The certificate last read ends within 14 days');
+  /* Read, it is not offered again until its interval has passed, and the page says from when. */
+  const again = site.getByRole('button', { name: 'Observe now: TLS certificate' });
+  await expect(again).toHaveAttribute('aria-disabled', 'true');
+  await expect(again).toHaveAccessibleDescription(/^It may be read again from /);
+  const asked = sent.length;
+  await again.click({ force: true });
+  expect(sent.length, 'nothing is asked before then').toBe(asked);
   await site.getByRole('button', { name: 'Observe now: DNS email policy' }).click();
   await expect(site.getByRole('region', { name: 'Medium, 2' })).toContainText('No SPF record is published');
   await expect(site.getByRole('region', { name: 'Low, 1' })).toContainText('DMARC only monitors');
   await site.getByRole('button', { name: 'Observe now: Security headers' }).click();
   await expect(site).toContainText('Could not be read');
+  await expect(site.getByRole('listitem').filter({ hasText: 'The security headers the site\'s home page sends.' })).toContainText('Last tried');
+  /* What was tried is read when it is opened, a page at a time: each try with what came of it. */
+  const history = site.locator('details').filter({ has: page.locator('summary[aria-label="History: TLS certificate"]') });
+  await history.locator('summary').click();
+  await expect(history).toContainText('Found: The certificate last read ends within 14 days.');
+  await history.getByRole('button', { name: 'Show older' }).click();
+  await expect(history).toContainText('Never finished: no answer was recorded');
+  await expect(history).toContainText('Found: The certificate last read ends within 14 days.');
+  await expect(history.getByRole('button', { name: 'Show older' })).toHaveCount(0);
   await noGraveViolation(page);
   await shoot(page, info, 'sites-observed');
 
@@ -1346,7 +1362,8 @@ test('domains & sites: an ended proof keeps what was last read, and what could n
   await serveSites(page, siteFixtures.siteStore({
     change: one => (one.assetId === siteFixtures.DOMAIN ? {
       ...one, state: 'expired', findings: one.findings.filter(found => found.class === 'dns_email_policy'),
-      unjudged: [{ class: 'security_headers', reason: 'home_page_status' }]
+      unjudged: [{ class: 'security_headers', reason: 'home_page_status' }],
+      checks: one.checks.map(check => ({ ...check, current: false, reason: 'proof_ended', due: false }))
     } : one)
   }));
   await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
@@ -1356,6 +1373,8 @@ test('domains & sites: an ended proof keeps what was last read, and what could n
   await expect(site).toContainText('Proof ended');
   await expect(site).toContainText('Anything shown below was last read while the proof stood.');
   await expect(site).toContainText('Security headers: Its headers were not judged');
+  await expect(site).toContainText('Not all of this is what the site shows now.');
+  await expect(site).toContainText('TLS certificate: The proof of control has ended, so what was read is history.');
   await expect(site.getByRole('button', { name: /^Observe now/ })).toHaveCount(0);
   await noGraveViolation(page);
   await shoot(page, info, 'sites-expired');
@@ -1363,9 +1382,9 @@ test('domains & sites: an ended proof keeps what was last read, and what could n
   await page.goto('/workspace/neural');
   await page.getByRole('group', { name: 'Experience' }).getByRole('button', { name: 'Security Assessments' }).click();
   const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
-  await expect(card).toContainText('2 sites (1 not proven), 3 checks read and 2 findings.');
+  await expect(card).toContainText('2 sites (1 not proven), 3 checks (0 current) and 2 findings.');
   await card.getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).click();
-  await expect(card.locator('.ws-neural-list')).toContainText('nothing found in what was read, not judged in full');
+  await expect(card.locator('.ws-neural-list')).toContainText('nothing found in what was read, not judged in full, not current');
 });
 
 test('domains & sites: a refusal reads the site again, and a late read never draws over a newer answer', async ({ page }) => {
@@ -1468,7 +1487,7 @@ test('neural switches to security assessments, where only proven sites are linke
   await experience.getByRole('button', { name: 'Security Assessments' }).click();
   await expect(experience.getByRole('button', { name: 'Security Assessments' })).toHaveAttribute('aria-pressed', 'true');
   const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
-  await expect(card).toContainText('2 sites (1 not proven), 3 checks read and 6 findings.');
+  await expect(card).toContainText('2 sites (1 not proven), 3 checks (3 current) and 6 findings.');
   if (!isPhone(info)) {
     await expect(card.locator('.ws-neural-node')).toHaveCount(11);
     await expect(card.locator('.ws-neural-edge')).toHaveCount(9);

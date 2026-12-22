@@ -22,6 +22,7 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgRow};
 
 use crate::role::{RoleProfile, TableGrant, Write};
+use crate::scans::standing;
 use crate::{Custody, Limits, StoreError, classify, pool, verify};
 
 const READ: &[Write] = &[];
@@ -139,15 +140,15 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             row_security: true,
         },
         // A workspace's sites, their challenges, monitoring policies and
-        // observations (048, sites.rs).
+        // observations (048, sites.rs). DELETE: what is past its retention.
         TableGrant {
             table: "nv_asset_sites",
-            writes: INSERT_UPDATE,
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: true,
         },
         TableGrant {
             table: "nv_asset_site_challenges",
-            writes: INSERT_UPDATE,
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: true,
         },
         TableGrant {
@@ -157,7 +158,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
         },
         TableGrant {
             table: "nv_asset_site_observations",
-            writes: INSERT_UPDATE,
+            writes: &[Write::Insert, Write::Update, Write::Delete],
             row_security: true,
         },
         TableGrant {
@@ -172,7 +173,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "049_scan_claim_order";
+pub const SCHEMA: &str = "050_site_authority";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).
@@ -198,6 +199,9 @@ pub(crate) async fn schema_problem(
             .await?;
     Ok((newest.as_deref() != Some(SCHEMA)).then_some(StoreError::Schema(newest)))
 }
+
+/// How a transaction that may write begins.
+const READ_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -475,6 +479,7 @@ impl AssetStore {
     }
 
     /// Runs `work` in one transaction for `scope`, under the store's bounds.
+    /// An owner's is held to the owner's standing again before it commits.
     pub(crate) async fn transact<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(
@@ -483,8 +488,7 @@ impl AssetStore {
             Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
         >,
     {
-        self.transact_as("BEGIN ISOLATION LEVEL READ COMMITTED", scope, work)
-            .await
+        self.transact_as(READ_WRITE, scope, work).await
     }
 
     /// [`Self::transact`], read only and in one snapshot: every statement of
@@ -526,7 +530,22 @@ impl AssetStore {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));
                 }
-                let answer = work(connection).await?;
+                let mut answer = work(connection).await?;
+                // An owner's change commits only while the principal is still
+                // the owner: `enter` read that before any wait of `work`'s.
+                // Read last, after every insert that refers to the principal:
+                // a status change holds the principal's row while it waits
+                // for this lock (040), so an insert after it would deadlock.
+                if let Scope::Owner {
+                    principal,
+                    workspace,
+                } = scope
+                    && begin == READ_WRITE
+                    && answer.is_ok()
+                    && standing(connection, workspace, principal).await?.as_deref() != Some("owner")
+                {
+                    answer = Err(Refused::NotOwner);
+                }
                 let end = if answer.is_ok() { "COMMIT" } else { "ROLLBACK" };
                 sqlx::raw_sql(end).execute(&mut *connection).await?;
                 Ok(answer)
@@ -1651,6 +1670,9 @@ async fn revoke(
     Ok(())
 }
 
+/// Writes one decision. Its instant is the clock's as it is written, not the
+/// transaction's start: decisions of one transaction read back in order, and
+/// one that waited for a lock is not dated before what it waited for.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn audit(
     c: &mut sqlx::PgConnection,
@@ -1664,8 +1686,8 @@ pub(crate) async fn audit(
     asset: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nv_asset_audit(audit_id, workspace_id, stage, decision, reason, correlation_id, actor_principal_id, connection_id, asset_id)
-         VALUES (gen_random_uuid(), $1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid)",
+        "INSERT INTO nv_asset_audit(audit_id, workspace_id, at, stage, decision, reason, correlation_id, actor_principal_id, connection_id, asset_id)
+         VALUES (gen_random_uuid(), $1::uuid, clock_timestamp(), $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid)",
     )
     .bind(workspace)
     .bind(stage)

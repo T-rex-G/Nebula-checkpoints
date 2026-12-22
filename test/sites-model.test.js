@@ -23,14 +23,23 @@ assert.equal(proven.policy.classes.length, 3);
 assert.deepEqual([pending.observations, pending.findings], [[], []]);
 assert.deepEqual(m.readSite({ site: raw }), proven);
 assert.deepEqual(m.readSite({ verdict: 'verified', site: raw }), proven, 'a verify answer carries the site');
-const { observations: _o, findings: _f, unjudged: _u, challenge: _c, ...bare } = raw;
+const { observations: _o, findings: _f, unjudged: _u, checks: _k, challenge: _c, ...bare } = raw;
 assert.deepEqual(m.readSiteRecord(bare)?.observations, [], 'absent observations are none recorded');
 assert.deepEqual(m.readSiteRecord(bare)?.findings, [], 'and absent findings none judged');
-assert.deepEqual([m.readSiteRecord(bare)?.unjudged, m.readSiteRecord(bare)?.challenge], [[], null], 'and nothing said not judged, and no challenge open');
+assert.deepEqual([m.readSiteRecord(bare)?.unjudged, m.readSiteRecord(bare)?.checks, m.readSiteRecord(bare)?.challenge], [[], [], null],
+  'and nothing said not judged, no standing of a check, and no challenge open');
 const partly = { ...raw, unjudged: [{ class: 'security_headers', reason: 'home_page_status' }], challenge: { method: 'dns_txt', expiresAt: '2026-12-23T10:00:00Z' } };
 assert.deepEqual([m.readSiteRecord(partly)?.unjudged, m.readSiteRecord(partly)?.challenge], [partly.unjudged, partly.challenge]);
 const [finding] = raw.findings;
+const [observation] = raw.observations;
+const [standing] = raw.checks;
 for (const [what, change] of [
+  ['an observation with no identity', { observations: [{ ...observation, observationId: undefined }] }], ['a finding with no identity', { findings: [{ ...finding, findingId: '' }] }],
+  ['a finding of no observation', { findings: [{ ...finding, observationId: null }] }], ['checks that are no list', { checks: {} }],
+  ['a check not current for no reason', { checks: [{ ...standing, current: false, reason: null }] }], ['a check current and not', { checks: [{ ...standing, reason: 'aged' }] }],
+  ['a check of a class the plane has not', { checks: [{ ...standing, class: 'ports' }] }], ['a check that does not say if it is due', { checks: [{ ...standing, due: undefined }] }],
+  ['a try in a state the plane has not', { checks: [{ ...standing, lastAttempt: { ...standing.lastAttempt, state: 'lost' } }] }],
+  ['a try that does not say when it ended', { checks: [{ ...standing, lastAttempt: { observationId: 'o', state: 'stale', admittedAt: 'x' } }] }],
   ['an unknown kind', { kind: 'url' }], ['an unknown state', { state: 'active' }], ['a negative epoch', { epoch: -1 }],
   ['an empty target', { target: '' }], ['a time that is no text', { verifiedAt: 7 }],
   ['a class no policy names', { policy: { ...raw.policy, classes: ['port_scan'] } }], ['an expiry that is no flag', { policy: { ...raw.policy, expired: 'no' } }],
@@ -67,6 +76,19 @@ for (const broken of [
   assert.equal(m.readObserved(broken), null, JSON.stringify(broken));
 }
 
+/* ---- A check's history: every try with what came of it, a page at a time ---- */
+const past = { ...standing.lastAttempt, class: 'tls_certificate', policyId: 'p', epoch: 2, result: { subject: 'x' }, findings: [finding], unjudged: [] };
+const failedTry = { ...past, observationId: 'o2', state: 'unavailable', result: null, findings: [] };
+const page = m.readHistory({ observations: [past, failedTry], nextCursor: 'c' });
+assert.deepEqual([page?.attempts.map(one => [one.observationId, one.state, one.findings.length]), page?.nextCursor], [[[past.observationId, 'recorded', 1], ['o2', 'unavailable', 0]], 'c']);
+assert.deepEqual(m.readHistory({ observations: [], nextCursor: null }), { attempts: [], nextCursor: null });
+for (const [what, body] of [
+  ['no list', { nextCursor: null }], ['no word on what follows', { observations: [] }], ['a read kept without what was read', { observations: [{ ...past, result: null }], nextCursor: null }],
+  ['a result of a try that read nothing', { observations: [{ ...failedTry, result: {} }], nextCursor: null }]
+]) assert.equal(m.readHistory(body), null, what);
+assert.equal(m.historyPath('a/b', 'tls_certificate'), '/api/assets/v1/sites/a%2Fb/observations?class=tls_certificate&limit=10');
+assert.equal(m.historyPath('x', 'dns_email_policy', '1_a'), '/api/assets/v1/sites/x/observations?class=dns_email_policy&limit=10&before=1_a');
+
 /* ---- Every refusal the routes answer has its own plain sentence; anything else one fallback ---- */
 const CODES = ['SITE_REQUEST_INVALID', 'SITE_TARGET_EMPTY', 'SITE_TARGET_TOO_LONG', 'SITE_TARGET_USERINFO', 'SITE_TARGET_PATH',
   'SITE_TARGET_IP_LITERAL', 'SITE_TARGET_PORT', 'SITE_TARGET_WILDCARD', 'SITE_TARGET_TRAILING_DOT', 'SITE_TARGET_CHARACTER',
@@ -77,7 +99,8 @@ const CODES = ['SITE_REQUEST_INVALID', 'SITE_TARGET_EMPTY', 'SITE_TARGET_TOO_LON
   'SITE_VERIFICATION_MISMATCH', 'SITE_VERIFICATION_EXPIRED', 'SITE_VERIFICATION_CONSUMED', 'SITE_VERIFICATION_WRONG_TARGET',
   'SITE_OBSERVATION_SCOPE_EXPANSION', 'SITE_OBSERVATION_CLASS_NOT_ALLOWED', 'ASSET_OWNER_ONLY', 'SITE_OBSERVATION_TOO_SOON',
   'SITE_OBSERVATION_BUDGET_SPENT', 'SITE_VERIFICATION_UNAVAILABLE', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_REVERIFY', 'ASSET_NOT_FOUND',
-  'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF', 'SITE_LIMIT'];
+  'ASSETS_UNAVAILABLE', 'SITE_CHECKS_OFF', 'SITE_LIMIT', 'SITE_DAILY_LIMIT', 'SITE_VERIFICATION_UNDER_WAY', 'SITE_VERIFICATION_LIMIT',
+  'SITE_READS_UNDER_WAY'];
 assert.deepEqual([...m.REFUSAL_CODES].sort(), [...CODES].sort(), 'every code the routes answer, and no other');
 const said = CODES.map(code => m.refusalText({ status: 409, body: { code, error: 'the server\'s words', correlationId: 'nvx-00000000000000ff' } }));
 assert.equal(new Set(said).size, CODES.length, 'each code its own sentence');
@@ -103,6 +126,8 @@ for (const code of ['SITE_VERIFICATION_EXPIRED', 'SITE_VERIFICATION_CONSUMED', '
 }
 const [, mostSites] = /MAX_LIVE_SITES: i64 = (\d+);/.exec(site) ?? [];
 assert.ok(sentenceOf('SITE_LIMIT').includes(` ${mostSites} sites`), 'the cap the plane keeps');
+assert.match(sentenceOf('SITE_VERIFICATION_LIMIT'), /Issuing a new challenge does not change this/, 'a limit no new challenge resets');
+assert.match(sentenceOf('SITE_DAILY_LIMIT'), /still revoke a policy or remove a site/, 'a limit never keeps an owner from stopping');
 assert.match(sentenceOf('SITE_OBSERVATION_TOO_SOON'), /a try counts whether or not it could be read/);
 assert.doesNotMatch(sentenceOf('SITE_OBSERVATION_BUDGET_SPENT'), /today|tomorrow/i, 'the budget is of any 24 hours, not of a day');
 assert.match(sentenceOf('ASSETS_UNAVAILABLE'), /not known whether anything changed/, 'an outage does not say what it cannot know');
@@ -179,10 +204,38 @@ const twoReasons = [{ class: 'tls_certificate', reason: 'certificate_end' }, { c
 assert.equal(m.findingSummary({ ...proven, findings: [], unjudged: twoReasons }), 'Nothing found in what was read; 1 check not judged in full', 'one check, whatever its reasons');
 assert.equal(m.findingSummary({ ...proven, unjudged: [...twoReasons, { class: 'security_headers', reason: 'fact_cut' }] }), '2 medium, 4 low; 2 checks not judged in full');
 
+/* ---- A reading that is not what the site shows now is never said without that ---- */
+const standingAs = (...reasons) => ({ ...proven, checks: proven.checks.map((one, at) => (reasons[at] ? { ...one, current: false, reason: reasons[at] } : one)) });
+assert.equal(m.findingSummary(standingAs('last_read_failed')), '2 medium, 4 low; 1 check with no current reading');
+assert.equal(m.findingSummary({ ...standingAs('aged', 'policy_replaced'), findings: [] }), 'Nothing found in what was read; 2 checks with no current reading');
+assert.equal(m.findingSummary({ ...standingAs('proof_ended', 'proof_ended', 'proof_ended'), state: 'expired' }), 'Proof expired. Last read: 2 medium, 4 low', 'an ended proof is said once');
+assert.deepEqual(m.notCurrent(proven), []);
+assert.deepEqual(m.notCurrent(standingAs(null, 'aged')).map(one => [one.class, one.reason]), [['dns_email_policy', 'aged']]);
+/* The reasons and the ends of a try are the plane's, read from its source, so neither can gain one the page has no words for. */
+const store = fs.readFileSync(path.join(__dirname, '..', 'native', 'crates', 'nv-authority-pg', 'src', 'sites.rs'), 'utf8');
+const [, notCurrentCodes] = /impl NotCurrent \{[\s\S]*?match self \{([\s\S]*?)\n {8}\}/.exec(site) ?? [];
+const WHY = [...(notCurrentCodes ?? '').matchAll(/=> "([a-z_]+)"/g)].map(([, code]) => code);
+assert.equal(WHY.length, 9, WHY.join(', '));
+const reasonWords = WHY.map(reason => m.notCurrentText({ ...standing, current: false, reason }));
+assert.equal(new Set(reasonWords).size, WHY.length);
+for (const words of reasonWords) assert.doesNotMatch(words, /_|What was read is not what the site shows now/, words);
+assert.equal(m.notCurrentText({ ...standing, current: false, reason: 'new_reason' }), 'What was read is not what the site shows now: new reason.');
+assert.equal(m.notCurrentText(standing), '');
+for (const state of m.ATTEMPT_STATES) {
+  assert.ok(store.includes(`'${state}'`) || store.includes(`"${state}"`), `${state} is the store's`);
+  assert.doesNotMatch(m.attemptText(state), /_/, state);
+}
+assert.equal(new Set(m.ATTEMPT_STATES.map(m.attemptText)).size, m.ATTEMPT_STATES.length);
+/* When a check may be read again: at once when it is due, from its time when it has one, and otherwise not known. */
+const at = '2026-12-21T09:00:00Z';
+assert.equal(m.mayRead(standing, 0), true);
+assert.deepEqual([-1, 0, 1].map(by => m.mayRead({ ...standing, due: false, nextDue: at }, Date.parse(at) + by)), [false, true, true]);
+assert.equal(m.mayRead({ ...standing, due: false, nextDue: null }, Date.parse(at)), false, 'no time given is not a time passed');
+
 /* The rules, their bounds and the reasons are the store's (site_findings.rs), read from its source, so neither can gain one the page has no words for. */
 const judged = fs.readFileSync(path.join(__dirname, '..', 'native', 'crates', 'nv-authority-pg', 'src', 'site_findings.rs'), 'utf8');
 const RULES = [...new Set([...judged.matchAll(/"([a-z_]+)",\s*Severity::/g)].map(([, rule]) => rule))];
-assert.equal(RULES.length, 15, RULES.join(', '));
+assert.equal(RULES.length, 16, RULES.join(', '));
 const explained = RULES.map(m.explainFinding);
 assert.ok(explained.every(one => one.title && one.why && one.fix && !one.why.includes('no explanation')), 'every rule the store judges is explained, with what to do');
 assert.equal(new Set(explained.map(one => one.title)).size, RULES.length);
@@ -197,7 +250,7 @@ for (const rule of RULES.filter(one => one.startsWith('certificate_'))) {
   assert.match(m.explainFinding(rule).title, /last read/, `${rule} speaks of the certificate that was read, not of the one served now`);
   assert.match(m.explainFinding(rule).fix, /observe the site again/, rule);
 }
-const REASONS = ['home_page_status', 'certificate_end', 'certificate_names', 'fact_cut'];
+const REASONS = ['home_page_status', 'certificate_start', 'certificate_end', 'certificate_names', 'fact_cut'];
 for (const reason of REASONS) {
   assert.ok(judged.includes(`"${reason}"`), `${reason} is the store's`);
   assert.doesNotMatch(m.unjudgedText({ class: 'tls_certificate', reason }), /_/, reason);

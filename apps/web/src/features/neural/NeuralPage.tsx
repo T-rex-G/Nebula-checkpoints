@@ -636,14 +636,16 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   const node = selected ? graph.nodes.find(one => one.id === selected) ?? null : null;
   const count = (kind: AssessmentNode['kind']): number => graph.nodes.filter(one => one.kind === kind).length;
   const pending = graph.nodes.filter(one => one.kind === 'site' && one.pending).length;
+  const current = graph.nodes.filter(one => one.kind === 'check' && !one.old).length;
   return (
     <section className="ws-card ws-neural" aria-labelledby={ids.title}>
       <div className="ws-block-head">
         <h2 className="ws-card-title" id={ids.title}>How this workspace&apos;s sites are assessed</h2>
         <p className="ws-text ws-muted">
-          {count('site')} {assessmentKindLabel('site', count('site')).toLowerCase()} ({pending} not proven), {count('check')} {assessmentKindLabel('check', count('check')).toLowerCase()} read
-          and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each site proven leads to the checks read of it, and each check to what
-          it found. One whose proof has expired keeps what was last read. A site not proven is shown pending and joined to nothing, because no check is read for it.
+          {count('site')} {assessmentKindLabel('site', count('site')).toLowerCase()} ({pending} not proven), {count('check')} {assessmentKindLabel('check', count('check')).toLowerCase()}
+          {' '}({current} current) and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each site proven leads to the checks read of it, and
+          each check to what it found. A check is current while its last reading is what the site shows now; one that is not keeps what was last read, and says why. A site
+          not proven is shown pending and joined to nothing, because no check is read for it.
         </p>
       </div>
       <div className="ws-neural-controls" role="search" aria-label="Narrow the records">

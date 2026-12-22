@@ -22,7 +22,7 @@ const nodeOf = id => graph.nodes.find(node => node.id === id);
 /* ---- Nodes: each site, each check in its own order, each check's findings most severe first ---- */
 assert.deepEqual(ids, [
   `site:${D}`,
-  `check:${D}/tls_certificate`, `finding:${D}/tls_certificate/certificate_expiring`,
+  `check:${D}/tls_certificate`, `finding:${D}/tls_certificate/certificate_end/2026-12-29T00:00:00Z`,
   `check:${D}/dns_email_policy`, `finding:${D}/dns_email_policy/spf_missing`, `finding:${D}/dns_email_policy/dmarc_monitor_only`,
   `check:${D}/security_headers`, `finding:${D}/security_headers/csp_missing`, `finding:${D}/security_headers/framing_unrestricted`,
   `finding:${D}/security_headers/hsts_short`,
@@ -30,7 +30,7 @@ assert.deepEqual(ids, [
 ]);
 assert.equal(new Set(ids).size, ids.length);
 for (const finding of proven.findings) {
-  const node = nodeOf(`finding:${D}/${finding.class}/${finding.rule}`);
+  const node = nodeOf(`finding:${D}/${finding.findingId}`);
   assert.equal(node.severity, finding.severity, `${finding.rule} keeps its severity`);
   assert.equal(node.label, explainFinding(finding.rule).title);
 }
@@ -65,6 +65,20 @@ assert.deepEqual(partly.map(node => [node.detail, node.look.glyph, node.facts.le
   ['example-fixture.com · nothing found in what was read', 'check', 1], ['example-fixture.com · nothing found in what was read', 'check', 1]
 ]);
 
+/* ---- A check whose reading is not current says so and why, as does each finding of it; one tried and never read is drawn, never as clean ---- */
+const failed = { observationId: 'o9', state: 'unavailable', admittedAt: '2026-12-21T09:00:00Z', endedAt: '2026-12-21T09:00:05Z' };
+const aged = buildAssessmentGraph([{ ...proven, findings: [proven.findings[0]], checks: proven.checks.map((one, at) => (at < 2 ? { ...one, current: false, reason: 'last_read_failed', lastAttempt: failed } : one)) }]);
+const agedOf = one => aged.nodes.find(node => node.id === one);
+assert.deepEqual([agedOf(`check:${D}/tls_certificate`).old, agedOf(`check:${D}/tls_certificate`).detail], [true, 'example-fixture.com · 1 finding, not current']);
+assert.deepEqual(agedOf(`check:${D}/tls_certificate`).facts.map(([label]) => label), ['Site', 'Not current', 'Last try']);
+assert.deepEqual([agedOf(`check:${D}/dns_email_policy`).detail, agedOf(`check:${D}/dns_email_policy`).look.glyph], ['example-fixture.com · nothing found in what was read, not current', 'alert']);
+assert.deepEqual([agedOf(`check:${D}/security_headers`).old, agedOf(`check:${D}/security_headers`).look.glyph], [false, 'check']);
+const oldFinding = agedOf(`finding:${D}/${proven.findings[0].findingId}`);
+assert.deepEqual([oldFinding.old, oldFinding.detail.endsWith(' · not current'), oldFinding.facts.at(-1)[0]], [true, true, 'Not current']);
+const neverRead = { ...proven, observations: [], findings: [], checks: [{ ...proven.checks[0], current: false, reason: 'never_read', lastAttempt: failed }, { ...proven.checks[1], current: false, reason: 'never_read', lastAttempt: null }] };
+assert.deepEqual(buildAssessmentGraph([neverRead]).nodes.map(node => [node.id, node.look.glyph, node.detail]).slice(1),
+  [[`check:${D}/tls_certificate`, 'alert', 'example-fixture.com · not read successfully']], 'a check allowed and never tried is not drawn');
+
 /* ---- The same sites, the same graph, whatever the order ---- */
 assert.equal(JSON.stringify(buildAssessmentGraph([...sites].reverse())), JSON.stringify(graph));
 assert.equal(JSON.stringify(buildAssessmentGraph([{ ...proven, findings: [...proven.findings].reverse() }, pending])), JSON.stringify(graph));
@@ -73,9 +87,9 @@ assert.equal(JSON.stringify(buildAssessmentGraph([{ ...proven, findings: [...pro
 const clean = buildAssessmentGraph([{ ...proven, findings: [] }]);
 assert.deepEqual(clean.nodes.filter(node => node.kind === 'check').map(node => node.detail),
   Array.from({ length: 3 }, () => 'example-fixture.com · nothing found in what was read'));
-const unobserved = buildAssessmentGraph([{ ...proven, observations: [], findings: [proven.findings[0]] }]);
+const unobserved = buildAssessmentGraph([{ ...proven, observations: [], checks: [], findings: [proven.findings[0]] }]);
 assert.deepEqual(unobserved.nodes.map(node => node.id),
-  [`site:${D}`, `check:${D}/tls_certificate`, `finding:${D}/tls_certificate/certificate_expiring`]);
+  [`site:${D}`, `check:${D}/tls_certificate`, `finding:${D}/tls_certificate/certificate_end/2026-12-29T00:00:00Z`]);
 const doubled = buildAssessmentGraph([{ ...proven, findings: [proven.findings[0], proven.findings[0]] }]);
 assert.equal(doubled.nodes.filter(node => node.kind === 'finding').length, 1, 'one finding of a rule and check, once');
 assert.deepEqual(buildAssessmentGraph([]), { nodes: [], edges: [] });

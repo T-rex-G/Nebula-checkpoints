@@ -9,20 +9,28 @@
 //! deployment's [`SiteProbe`] and records the verdict; `.../policy` approves
 //! `{classes, intervalSeconds, dailyBudget, lifetimeSeconds}` or, `DELETE`d,
 //! revokes it; `.../observe` admits one observation of `{class}`, reads it,
-//! and records what came back; `DELETE` removes the site. The list says whether
+//! and records what came back; `.../observations?class=` is what was tried
+//! before, a page at a time; `DELETE` removes the site. The list says whether
 //! this deployment reads sites (`checks`); where it does not, a challenge, a
-//! verification and an observation are refused `SITE_CHECKS_OFF`.
+//! verification and an observation are refused `SITE_CHECKS_OFF`, and no
+//! check of a site is due.
 //!
 //! The store decides each step in its own transaction (`nv_authority::site`
-//! for the rules). The plane's own steps (the verification, the admission and
-//! the record) run in the store's system scope, so each route first reads the
-//! site in the owner's scope: another workspace's site, or a caller who is not
-//! its owner, is refused before anything is read from the site.
+//! for the rules), and nothing is read from a site before the step that
+//! counts the read has committed. The plane's own steps run in the store's
+//! system scope for the caller by name: one who is not the workspace's owner
+//! is refused when the read is asked for, and again when its answer is
+//! recorded. The session itself is decided again before what was read is
+//! shown, so one that ended meanwhile is not shown it.
+//!
+//! A read may last seconds, so reads have places of their own
+//! ([`READS_AT_ONCE`]), fewer than the plane's requests have: sites that
+//! answer slowly never keep every other route from being served.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -31,11 +39,13 @@ use nv_authority::session::is_lower_uuid;
 use nv_authority::site::{
     Class, Denial, Instructions, Method, Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict,
 };
+use nv_authority_pg::activity::Cursor;
 use nv_authority_pg::assets::{Outcome, Refused};
-use nv_authority_pg::sites::Observed;
+use nv_authority_pg::sites::{MAX_HISTORY, Observed, Reservation, SiteView};
 use nv_github::codec;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::assets::{Assets, Caller, PREFIX, caller, finish, refuse, refused, unavailable};
 use crate::mint_correlation_id;
@@ -44,21 +54,35 @@ use crate::probe::{self, Disabled, Fixture, Loopback, SiteProbe};
 /// The largest request body a site route reads.
 pub const BODY_LIMIT_BYTES: usize = 4096;
 
+/// The most reads of sites the plane has under way at once, whoever asked:
+/// its requests have 16 places (`Limits::concurrency`), so most stay free.
+pub const READS_AT_ONCE: usize = 6;
+
 /// The deployment's verification capability and the names it accepts.
 #[derive(Debug, Clone)]
 pub struct Sites {
     pub probe: Arc<dyn SiteProbe>,
     /// A customer's public names only, or a local lab's testing names too.
     pub policy: Policy,
+    /// The places of the reads under way, shared by every route's copy.
+    reads: Arc<Semaphore>,
+}
+
+impl Sites {
+    #[must_use]
+    pub fn new(probe: Arc<dyn SiteProbe>, policy: Policy) -> Self {
+        Self {
+            probe,
+            policy,
+            reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
+        }
+    }
 }
 
 impl Default for Sites {
     /// Production's: nothing is read, and only public names are sites.
     fn default() -> Self {
-        Self {
-            probe: Arc::new(Disabled),
-            policy: Policy::Customer,
-        }
+        Self::new(Arc::new(Disabled), Policy::Customer)
     }
 }
 
@@ -103,10 +127,7 @@ pub fn configured(
         }
         _ => return Err("NV_SITE_PROBE must be disabled, fixture or loopback".to_owned()),
     };
-    Ok(Sites {
-        probe,
-        policy: Policy::LocalLab,
-    })
+    Ok(Sites::new(probe, Policy::LocalLab))
 }
 
 /// The status, code and message of a site's own refusal.
@@ -123,6 +144,26 @@ pub const fn refusal_of(refusal: Refusal) -> (StatusCode, &'static str, &'static
             StatusCode::CONFLICT,
             "SITE_LIMIT",
             "The workspace has as many sites as it may: 100. Remove one first.",
+        ),
+        Refusal::DailyLimit => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SITE_DAILY_LIMIT",
+            "The workspace has registered sites, asked for challenges and approved policies as often as it may in a day. Try again tomorrow.",
+        ),
+        Refusal::VerificationUnderWay => (
+            StatusCode::CONFLICT,
+            "SITE_VERIFICATION_UNDER_WAY",
+            "That name is being read already. Try again in a moment.",
+        ),
+        Refusal::VerificationLimit => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SITE_VERIFICATION_LIMIT",
+            "That name, or the workspace's names together, were read for proofs as often as a day allows. Try again tomorrow.",
+        ),
+        Refusal::ReadsUnderWay => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "SITE_READS_UNDER_WAY",
+            "As many sites are being read as may be at once. Nothing was read or counted. Try again in a moment.",
         ),
         Refusal::MethodUnfit => (
             StatusCode::BAD_REQUEST,
@@ -375,6 +416,42 @@ fn checks_off(assets: &Assets, correlation: &str) -> Option<Response> {
     })
 }
 
+/// A place among the reads under way, held until the read is recorded: the
+/// refusal when there is none, before anything is counted.
+fn place(assets: &Assets, correlation: &str) -> Result<OwnedSemaphorePermit, Response> {
+    Arc::clone(&assets.sites.reads)
+        .try_acquire_owned()
+        .map_err(|_| refused(Refused::Site(Refusal::ReadsUnderWay), correlation))
+}
+
+/// The refusal when the session no longer admits `who`, decided again after a
+/// read: what the read brought back is the caller's only while they are.
+async fn still(
+    assets: &Assets,
+    headers: &HeaderMap,
+    who: &Caller,
+    correlation: &str,
+) -> Result<(), Response> {
+    let now = caller(assets, headers, correlation).await?;
+    if now.principal == who.principal && now.workspace == who.workspace {
+        Ok(())
+    } else {
+        Err(refused(Refused::NotOwner, correlation))
+    }
+}
+
+/// The site as this deployment can keep to it: where it reads no site, no
+/// check is due, now or later.
+fn shown(assets: &Assets, mut site: SiteView) -> SiteView {
+    if !assets.sites.probe.reads() {
+        for check in &mut site.checks {
+            check.due = false;
+            check.next_due = None;
+        }
+    }
+    site
+}
+
 fn body_of<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Option<T> {
     serde_json::from_slice(body).ok()
 }
@@ -422,6 +499,7 @@ async fn list(State(assets): State<Assets>, headers: HeaderMap) -> Response {
             } else {
                 "off"
             };
+            let sites: Vec<SiteView> = sites.into_iter().map(|site| shown(&assets, site)).collect();
             (StatusCode::OK, json!({ "checks": checks, "sites": sites }))
         },
     )
@@ -471,7 +549,65 @@ async fn read(
             .site(&who.principal, &who.workspace, &asset_id)
             .await,
         &correlation,
-        |site| (StatusCode::OK, json!({ "site": site })),
+        |site| (StatusCode::OK, json!({ "site": shown(&assets, site) })),
+    )
+}
+
+/// The page of a site's history a query asks for: its `class`, and `before`
+/// (a cursor the plane gave) and `limit` (1 to [`MAX_HISTORY`]) when it says
+/// them. Each at most once; anything else, or a value out of shape, refuses.
+fn history_page(raw: Option<&str>) -> Option<(Class, Option<Cursor>, Option<i64>)> {
+    let (mut class, mut before, mut limit) = (None, None, None);
+    for (key, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        let taken = match key.as_ref() {
+            "class" => class.replace(Class::from_text(&value)?).is_some(),
+            "before" => before.replace(Cursor::parse(&value)?).is_some(),
+            "limit" => limit
+                .replace(
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|n| (1..=MAX_HISTORY).contains(n) && !value.starts_with('+'))?,
+                )
+                .is_some(),
+            _ => return None,
+        };
+        if taken {
+            return None;
+        }
+    }
+    Some((class?, before, limit))
+}
+
+/// What was tried of one class of a site, newest first, a page at a time.
+async fn history(
+    State(assets): State<Assets>,
+    headers: HeaderMap,
+    Path(asset_id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let correlation = mint_correlation_id();
+    let who = match owner(&assets, &headers, &asset_id, &correlation).await {
+        Ok(who) => who,
+        Err(response) => return response,
+    };
+    let Some((class, before, limit)) = history_page(raw.as_deref()) else {
+        return invalid(&correlation);
+    };
+    answer(
+        assets
+            .store
+            .site_history(
+                &who.principal,
+                &who.workspace,
+                &asset_id,
+                class,
+                before,
+                limit,
+            )
+            .await,
+        &correlation,
+        |page| (StatusCode::OK, json!(page)),
     )
 }
 
@@ -550,7 +686,8 @@ async fn challenge(
     )
 }
 
-/// Reads the site's open challenge where it says, and records the verdict.
+/// Reads the site's open challenge where it says, once it is reserved and
+/// counted, and records the verdict.
 async fn verify(
     State(assets): State<Assets>,
     headers: HeaderMap,
@@ -564,13 +701,18 @@ async fn verify(
     if let Some(off) = checks_off(&assets, &correlation) {
         return off;
     }
+    let _place = match place(&assets, &correlation) {
+        Ok(place) => place,
+        Err(response) => return response,
+    };
     let open = match assets
         .store
-        .open_challenge(&who.principal, &who.workspace, &asset_id)
+        .reserve_verification(&who.principal, &who.workspace, &asset_id, &correlation)
         .await
     {
-        Ok(Ok(Some(open))) => open,
-        Ok(Ok(None)) => {
+        Ok(Ok(Reservation::Read(open))) => open,
+        Ok(Ok(Reservation::Ended(verdict))) => return unproven(verdict, &correlation),
+        Ok(Ok(Reservation::NoChallenge)) => {
             return refuse(
                 StatusCode::CONFLICT,
                 "SITE_CHALLENGE_REQUIRED",
@@ -588,28 +730,34 @@ async fn verify(
         &open.challenge_id,
     )
     .await;
-    match assets
+    let verdict = match assets
         .store
-        .verify_site(&open.challenge_id, &evidence, &correlation)
+        .verify_site(&open.challenge_id, open.read, &evidence, &correlation)
         .await
     {
-        Ok(Ok(Verdict::Verified)) => answer(
-            assets
-                .store
-                .site(&who.principal, &who.workspace, &asset_id)
-                .await,
-            &correlation,
-            |site| {
-                (
-                    StatusCode::OK,
-                    json!({ "verdict": "verified", "site": site }),
-                )
-            },
-        ),
-        Ok(Ok(verdict)) => unproven(verdict, &correlation),
-        Ok(Err(refusal)) => refused(refusal, &correlation),
-        Err(_) => unavailable(&correlation),
+        Ok(Ok(verdict)) => verdict,
+        Ok(Err(refusal)) => return refused(refusal, &correlation),
+        Err(_) => return unavailable(&correlation),
+    };
+    if let Err(response) = still(&assets, &headers, &who, &correlation).await {
+        return response;
     }
+    if verdict != Verdict::Verified {
+        return unproven(verdict, &correlation);
+    }
+    answer(
+        assets
+            .store
+            .site(&who.principal, &who.workspace, &asset_id)
+            .await,
+        &correlation,
+        |site| {
+            (
+                StatusCode::OK,
+                json!({ "verdict": "verified", "site": site }),
+            )
+        },
+    )
 }
 
 async fn approve(
@@ -651,7 +799,7 @@ async fn approve(
             )
             .await,
         &correlation,
-        |site| (StatusCode::OK, json!({ "site": site })),
+        |site| (StatusCode::OK, json!({ "site": shown(&assets, site) })),
     )
 }
 
@@ -671,7 +819,7 @@ async fn revoke(
             .revoke_policy(&who.principal, &who.workspace, &asset_id, &correlation)
             .await,
         &correlation,
-        |site| (StatusCode::OK, json!({ "site": site })),
+        |site| (StatusCode::OK, json!({ "site": shown(&assets, site) })),
     )
 }
 
@@ -709,9 +857,14 @@ async fn observe(
     let Some(ticket) = codec::random_value(32) else {
         return unavailable(&correlation);
     };
+    let _place = match place(&assets, &correlation) {
+        Ok(place) => place,
+        Err(response) => return response,
+    };
     let admitted = match assets
         .store
         .admit_observation(
+            &who.principal,
             &who.workspace,
             &asset_id,
             class,
@@ -735,21 +888,25 @@ async fn observe(
         .record_observation(&ticket, &observed, &correlation)
         .await
     {
-        Ok(Ok(())) => finish(
-            Json(json!({
-                "observationId": admitted.observation_id,
-                "class": class.as_str(),
-                "state": state,
-                "result": result,
-            }))
-            .into_response(),
-            &correlation,
-        ),
+        Ok(Ok(())) => {}
         // The probe's result is bounded already; a store that finds it out of range has nothing to keep.
         // The observation stays admitted until the site's next admission ends it as abandoned.
-        Ok(Err(Refused::OutOfRange)) | Err(_) => unavailable(&correlation),
-        Ok(Err(refusal)) => refused(refusal, &correlation),
+        Ok(Err(Refused::OutOfRange)) | Err(_) => return unavailable(&correlation),
+        Ok(Err(refusal)) => return refused(refusal, &correlation),
     }
+    if let Err(response) = still(&assets, &headers, &who, &correlation).await {
+        return response;
+    }
+    finish(
+        Json(json!({
+            "observationId": admitted.observation_id,
+            "class": class.as_str(),
+            "state": state,
+            "result": result,
+        }))
+        .into_response(),
+        &correlation,
+    )
 }
 
 pub fn routes(assets: Assets) -> Router {
@@ -778,6 +935,10 @@ pub fn routes(assets: Assets) -> Router {
         .route(
             &format!("{PREFIX}/sites/{{asset_id}}/observe"),
             post(observe).layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES)),
+        )
+        .route(
+            &format!("{PREFIX}/sites/{{asset_id}}/observations"),
+            get(history),
         )
         .with_state(assets)
 }

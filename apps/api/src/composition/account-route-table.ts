@@ -74,6 +74,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['POST', '/api/assets/v1/sites/:assetId/policy', 'allow'],
   ['DELETE', '/api/assets/v1/sites/:assetId/policy', 'allow'],
   ['POST', '/api/assets/v1/sites/:assetId/observe', 'allow'],
+  ['GET', '/api/assets/v1/sites/:assetId/observations', 'allow'],
   ['GET', '/api/code-security/v1/scans', 'allow'],
   ['POST', '/api/code-security/v1/scans', 'allow'],
   ['GET', '/api/code-security/v1/scans/:scanId', 'allow'],

@@ -17,12 +17,12 @@ import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, Sta
 import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import {
-  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, PROOF_LASTS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, UNREADABLE_RESULT, allowedClasses,
-  checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, kindLabel, latestObservations, methodLabel, methodsFor,
-  readAnswer, readChallenge, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook, siteActionPath, sitePath, stateLabel, stateLook,
-  stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
+  CHECKS_OFF, CLASSES, KIND_HELP, POLICY_DEFAULTS, POLICY_LIMITS, PROOF_LASTS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, allowedClasses, attemptText,
+  checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, historyPath, kindLabel, latestObservations, mayRead, methodLabel,
+  methodsFor, notCurrent, notCurrentText, readAnswer, readChallenge, readHistory, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook,
+  siteActionPath, sitePath, stateLabel, stateLook, stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
 } from './sites-model.ts';
-import type { Challenge, CheckClass, Method, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
+import type { Challenge, CheckClass, HistoryPage, Method, PastAttempt, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
 
 /* A site id as the plane mints it: "5a1b2c3d-0000-4000-8000-000000000001" matches; "../x" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0A..%2Fx */
@@ -31,7 +31,9 @@ const namedSite = (): string | null => {
   const value = new URLSearchParams(window.location.search).get('site');
   return value && MINTED.test(value) ? value : null;
 };
-const UNREAD_SITES = 'This workspace\'s sites could not be read, so none of them is shown.';
+/* A browser's timer holds a signed 32-bit count of milliseconds: a longer wait would end at once. */
+const LONGEST_TIMER = 2_147_483_647;
+const UNREAD_SITES ='This workspace\'s sites could not be read, so none of them is shown.';
 const UNREAD_SITE = 'The site could not be read, so nothing about it is shown.';
 const STALE_SITE = 'The site could not be read again, so what is shown here may be out of date.';
 
@@ -216,11 +218,107 @@ function UnjudgedView({ site }: { readonly site: Site }): ReactElement | null {
   );
 }
 
+/* The checks shown here whose reading is not what the site shows now, each with why; none, nothing. */
+function NotCurrentView({ site }: { readonly site: Site }): ReactElement | null {
+  const old = notCurrent(site).filter(one => site.observations.some(seen => seen.class === one.class));
+  if (!old.length) return null;
+  return (
+    <Callout tone="warning">
+      <p className="ws-text"><b>Not all of this is what the site shows now.</b></p>
+      <ul>{old.map(one => <li key={one.class} className="ws-text">{classLabel(one.class)}: {notCurrentText(one)}</li>)}</ul>
+    </Callout>
+  );
+}
+
+const UNREAD_HISTORY = 'The earlier tries could not be read, so none more is shown.';
+
+/* One try in a check's history: when, what came of it, and what it showed then. */
+function PastRow({ past }: { readonly past: PastAttempt }): ReactElement {
+  return (
+    <li className="ws-row">
+      <div className="ws-row-main">
+        <p className="ws-row-title"><When at={past.admittedAt} /></p>
+        <p className="ws-text">{attemptText(past.state)}</p>
+        {past.result ? (
+          <>
+            <p className="ws-text">{past.findings.length ? `Found: ${past.findings.map(one => explainFinding(one.rule).title).join('; ')}.` : 'Nothing was found in what was read.'}</p>
+            {past.unjudged.map(one => <p key={one.reason} className="ws-text">{unjudgedText(one)}</p>)}
+            <dl className="ws-facts">{resultFacts(past.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl>
+          </>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/* What was tried of one check, newest first: read when it is opened, a page at a time. What is shown stays when a page fails. */
+function CheckHistory({ send, assetId, one }: { readonly send: Send; readonly assetId: string; readonly one: CheckClass }): ReactElement {
+  const [page, setPage] = useState<HistoryPage | null>(null);
+  const [failed, setFailed] = useState<{ readonly said: string; readonly before: string | null } | null>(null);
+  const [reading, setReading] = useState(false);
+  const read = async (before: string | null): Promise<void> => {
+    if (reading) return;
+    setReading(true);
+    setFailed(null);
+    const answer = readAnswer(await send('GET', historyPath(assetId, one, before)), readHistory, UNREAD_HISTORY);
+    setReading(false);
+    if (answer.kind === 'failed') { setFailed({ said: answer.said, before }); return; }
+    setPage(now => ({ attempts: [...(before && now ? now.attempts : []), ...answer.value.attempts], nextCursor: answer.value.nextCursor }));
+  };
+  return (
+    <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) void read(null); }}>
+      <summary aria-label={`History: ${classLabel(one)}`}>History</summary>
+      {page && !page.attempts.length ? <p className="ws-text ws-muted">Nothing was tried yet.</p> : null}
+      {page?.attempts.length ? <ul className="ws-rows">{page.attempts.map(past => <PastRow key={past.observationId} past={past} />)}</ul> : null}
+      {reading ? <Reading what="Reading earlier tries…" /> : null}
+      {failed ? <Failed said={failed.said} retry={() => { void read(failed.before); }} /> : null}
+      {page?.nextCursor && !reading && !failed ? (
+        <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => { void read(page.nextCursor); }}>Show older</button></div>
+      ) : null}
+      {page && !page.nextCursor ? <p className="ws-row-meta">A try is kept for 90 days, and the last successful one for as long as the site is.</p> : null}
+    </details>
+  );
+}
+
+/* One check of a site: what it reads, when it was last read, why that is not current, its last try, and when it may be read next. */
+function CheckRow({ site, one, send, now, offered, busy, working, error, onObserve }: {
+  readonly site: Site; readonly one: CheckClass; readonly send: Send; readonly now: number; readonly offered: boolean; readonly busy: boolean; readonly working: boolean;
+  readonly error: ReactElement | null; readonly onObserve: () => void;
+}): ReactElement {
+  const nextId = useId();
+  const kept = latestObservations(site).find(seen => seen.class === one);
+  const check = site.checks.find(seen => seen.class === one);
+  const tried = check?.lastAttempt;
+  const may = !check || mayRead(check, now);
+  return (
+    <li className="ws-row">
+      <div className="ws-row-main">
+        <p className="ws-row-title">{classLabel(one)}</p>
+        <p className="ws-row-meta">{classReads(one)}</p>
+        <p className="ws-row-meta">{kept ? <>Last read <When at={kept.observedAt} /></> : 'Not observed yet.'}</p>
+        {kept && check && !check.current ? <p className="ws-text">{notCurrentText(check)}</p> : null}
+        {tried && tried.state !== 'recorded' ? <p className="ws-text">Last tried <When at={tried.admittedAt} />. {attemptText(tried.state)}</p> : null}
+        {offered && !may ? <p className="ws-row-meta" id={nextId}>{check?.nextDue ? <>It may be read again from <When at={check.nextDue} />.</> : 'It may not be read just now.'}</p> : null}
+        {kept ? <dl className="ws-facts">{resultFacts(kept.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl> : null}
+        {error}
+        {tried ? <CheckHistory send={send} assetId={site.assetId} one={one} /> : null}
+      </div>
+      {offered ? (
+        <div className="ws-cell-action">
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || !may || undefined} aria-describedby={may ? undefined : nextId}
+            aria-label={`Observe now: ${classLabel(one)}`} onClick={() => { if (may) onObserve(); }}>{working ? 'Reading…' : 'Observe now'}</button>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 function FindingsView({ site }: { readonly site: Site }): ReactElement {
   const groups = groupFindings(site.findings);
   if (!groups.length) {
     return (
       <>
+        <NotCurrentView site={site} />
         <UnjudgedView site={site} />
         <p className="ws-text ws-muted">{site.observations.length
           ? 'Nothing was found in what was read.'
@@ -230,6 +328,7 @@ function FindingsView({ site }: { readonly site: Site }): ReactElement {
   }
   return (
     <>
+      <NotCurrentView site={site} />
       <UnjudgedView site={site} />
       {groups.map(({ severity, findings }) => (
         <section key={severity} className="ws-block" aria-label={`${severityLabel(severity)}, ${findings.length}`}>
@@ -239,7 +338,7 @@ function FindingsView({ site }: { readonly site: Site }): ReactElement {
               const words = explainFinding(finding.rule);
               const evidence = evidenceText(finding.evidence);
               return (
-                <li key={`${finding.class}/${finding.rule}/${finding.observedAt}`} className="ws-row">
+                <li key={finding.findingId} className="ws-row">
                   <div className="ws-row-main">
                     <p className="ws-row-title">{words.title}</p>
                     <p className="ws-text">{words.why}</p>
@@ -267,8 +366,8 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   const [errors, setErrors] = useState<Readonly<Partial<Record<Action, string>>>>({});
   const [issued, setIssued] = useState<Challenge | null>(null);
   const [method, setMethod] = useState<Method>('dns_txt');
-  /* The checks whose last try here could not be read: what is shown of them is from before it. */
-  const [unread, setUnread] = useState<ReadonlySet<CheckClass>>(new Set());
+  /* The time the checks are judged by: moved when the next of them may be read. */
+  const [now, setNow] = useState(() => Date.now());
   const [stale, setStale] = useState(false);
   const [asking, setAsking] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -298,6 +397,14 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     focused.current = true;
     heading.current?.focus();
   }, [standing]);
+  useEffect(() => {
+    if (standing.kind !== 'ready') return undefined;
+    const from = Date.now();
+    const next = Math.min(...standing.value.checks.map(one => (one.nextDue ? Date.parse(one.nextDue) : Number.NaN)).filter(at => at > from));
+    if (!Number.isFinite(next)) return undefined;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - from, LONGEST_TIMER));
+    return () => clearTimeout(timer);
+  }, [standing, now]);
   /* Issued: focus goes to what to publish. */
   useEffect(() => { if (issued) told.current?.focus(); }, [issued]);
 
@@ -330,7 +437,6 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
   const methods = methodsFor(site.kind);
   const chosen = methods.includes(method) ? method : 'dns_txt';
   const allowed = checksOff ? [] : allowedClasses(site);
-  const latest = latestObservations(site);
   const busy = working !== null;
   /* What to publish is shown while its challenge is the one open; one open that this page does not hold the value of is said. */
   const publish = issued && stillOpen(site, issued) ? issued : null;
@@ -373,7 +479,6 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     const answer = await act(one, 'POST', siteActionPath(assetId, 'observe'), { class: one });
     if (!answer) return;
     const recorded = readObserved(answer.body)?.state === 'recorded';
-    setUnread(now => new Set([...now].filter(other => other !== one).concat(recorded ? [] : one)));
     setSaid(`${classLabel(one)} of ${site.target} ${recorded ? 'was read' : 'could not be read'}.`);
     reread();
     onChanged();
@@ -468,27 +573,10 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
           {checksOff ? <p className="ws-text ws-muted">{CHECKS_OFF}</p> : null}
           {allowed.length || checksOff ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
           <ul className="ws-rows">
-            {CLASSES.map(one => {
-              const kept = latest.find(seen => seen.class === one);
-              return (
-                <li key={one} className="ws-row">
-                  <div className="ws-row-main">
-                    <p className="ws-row-title">{classLabel(one)}</p>
-                    <p className="ws-row-meta">{classReads(one)}</p>
-                    {unread.has(one) ? <p className="ws-text">{UNREADABLE_RESULT}</p> : null}
-                    <p className="ws-row-meta">{kept ? <>Last read <When at={kept.observedAt} /></> : 'Not observed yet.'}</p>
-                    {kept ? <dl className="ws-facts">{resultFacts(kept.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl> : null}
-                    {error(one)}
-                  </div>
-                  {allowed.includes(one) ? (
-                    <div className="ws-cell-action">
-                      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} aria-label={`Observe now: ${classLabel(one)}`}
-                        onClick={() => { void observe(one); }}>{working === one ? 'Reading…' : 'Observe now'}</button>
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
+            {CLASSES.map(one => (
+              <CheckRow key={one} site={site} one={one} send={send} now={now} offered={allowed.includes(one)} busy={busy} working={working === one} error={error(one)}
+                onObserve={() => { void observe(one); }} />
+            ))}
           </ul>
         </div>
       )}

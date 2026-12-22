@@ -45,7 +45,7 @@ pub struct Event {
     /// `you`, `member` or `service`.
     pub actor: String,
     pub asset_id: Option<String>,
-    /// The repository's name while the asset is a repository of this workspace.
+    /// The repository's or site's name while this workspace keeps the asset.
     pub full_name: Option<String>,
     pub scan_id: Option<String>,
     /// The audit row's own id: the same event from one read to the next.
@@ -177,11 +177,12 @@ impl AssetStore {
                                 CASE WHEN a.actor_principal_id IS NULL THEN '{service}'
                                      WHEN a.actor_principal_id = $2::uuid THEN '{you}'
                                      ELSE '{member}' END AS actor,
-                                a.asset_id::text AS asset_id, r.full_name, a.job_id::text AS scan_id,
+                                a.asset_id::text AS asset_id, COALESCE(r.full_name, s.target) AS full_name, a.job_id::text AS scan_id,
                                 a.audit_id::text AS event_id, a.scan_stage, a.finding_id,
                                 (extract(epoch FROM a.at) * 1000000)::int8 AS at_micros
                            FROM nv_asset_audit a
                            LEFT JOIN nv_asset_repositories r ON r.asset_id = a.asset_id AND r.workspace_id = $1::uuid
+                           LEFT JOIN nv_asset_sites s ON s.asset_id = a.asset_id AND s.workspace_id = $1::uuid
                           WHERE a.workspace_id = $1::uuid
                             AND ($3::int8 IS NULL
                                  OR (a.at, a.audit_id) < (timestamptz 'epoch' + $3::int8 * interval '1 microsecond', $4::uuid))

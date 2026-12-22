@@ -12,6 +12,7 @@ import type { Look } from '../assets/assets-model.ts';
 import { SCAN_STAGES, stageLabel as scanStageWords } from '../code-security/scan-model.ts';
 import { filtersSearch } from '../code-security/findings-address.ts';
 import { NO_FILTERS } from '../code-security/standing-model.ts';
+import { SITES_PAGE } from '../sites/sites-model.ts';
 
 export const ACTIVITY_PATH = '/api/assets/v1/activity';
 
@@ -53,13 +54,14 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 /* A lowercase UUID: "0a1b2c3d-0000-4000-8000-000000000001" matches; "abc" does not.
    https://regex101.com/?flavor=javascript&regex=%5E%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=0a1b2c3d-0000-4000-8000-000000000001%0Aabc */
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
-   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
 /* A finding id as migration 045 checks it: "f-sql-orders" matches; "f sql" and "" do not.
    https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9_-%5D%7B1%2C128%7D%24&testString=f-sql-orders%0Af%20sql */
 const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/* The plane's cursor, microseconds and an event id: "1766256000123456_0a1b2c3d-0000-4000-8000-000000000001" matches; "yesterday" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B1%2C19%7D_%5B0-9a-f%5D%7B8%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B4%7D-%5B0-9a-f%5D%7B12%7D%24&testString=1766256000123456_0a1b2c3d-0000-4000-8000-000000000001%0Ayesterday */
 const CURSOR = /^\d{1,19}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const NAME_MAX = 200;
+/* A repository's name or a site's: a DNS name is at most 253 characters. */
+const NAME_MAX = 253;
 /* The plane returns at most this many (activity.rs MAX_EVENTS); more is not its answer. */
 export const MAX_EVENTS = 200;
 
@@ -139,7 +141,8 @@ const STAGES: Readonly<Record<string, string>> = Object.freeze({
   admission: 'Scan requested',
   scan: 'Scan',
   cancel: 'Scan cancellation',
-  triage: 'Finding decision'
+  triage: 'Finding decision',
+  site: 'Domain or site'
 });
 /* The stages a filter offers, in the order a repository meets them. */
 export const ACTIVITY_STAGES = Object.freeze(Object.keys(STAGES));
@@ -166,7 +169,38 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   time_budget: 'out of time',
   budget_exceeded: 'over its budget',
   engine_error: 'the scanner stopped on an error',
-  source_unavailable: 'files unavailable from GitHub'
+  source_unavailable: 'files unavailable from GitHub',
+  site_registered: 'registered',
+  site_removed: 'removed by its owner',
+  site_history_deleted: 'history past 90 days deleted',
+  site_challenge_issued: 'challenge issued',
+  site_verification_reserved: 'challenge being read',
+  site_verified: 'control proven',
+  site_verification_absent: 'nothing found where the challenge asks',
+  site_verification_mismatch: 'another value found where the challenge asks',
+  site_verification_expired: 'challenge expired',
+  site_verification_consumed: 'challenge used already',
+  site_verification_wrong_target: 'challenge issued for another name',
+  site_verification_unavailable: 'the name could not be read',
+  site_verification_limit: 'read as often as a day allows',
+  site_verification_not_owner: 'no longer the workspace owner',
+  site_policy_approved: 'monitoring policy approved',
+  site_policy_revoked: 'monitoring policy revoked',
+  site_observation_admitted: 'a check started',
+  site_observation_recorded: 'a check was read',
+  site_observation_unavailable: 'a check could not be read',
+  site_observation_abandoned: 'a check never finished',
+  site_observation_stale: 'the site or its policy changed during the check',
+  site_observation_not_owner: 'no longer the workspace owner',
+  site_observation_site_removed: 'the site was removed',
+  site_observation_not_verified: 'control not proven',
+  site_observation_proof_expired: 'the proof of control had expired',
+  site_observation_no_policy: 'no monitoring policy',
+  site_observation_policy_expired: 'the monitoring policy had ended',
+  site_observation_scope_expansion: 'reached beyond the site',
+  site_observation_class_not_allowed: 'not a check the policy allows',
+  site_observation_too_soon: 'sooner than the policy allows',
+  site_observation_budget_spent: 'the day\'s observations were used up'
 });
 const DECISION_LABELS: Readonly<Record<Decision, string>> = Object.freeze({ allow: 'Allowed', deny: 'Refused', record: 'Recorded' });
 const ACTOR_LABELS: Readonly<Record<Actor, string>> = Object.freeze({ you: 'You', member: 'Another member', service: 'The service' });
@@ -302,7 +336,13 @@ const MEANINGS: Readonly<Record<string, string>> = Object.freeze({
   budget_exceeded: 'The scan has no result.',
   time_budget: 'The scan has no result.',
   not_owner: 'Only the workspace\'s owner may do this; nothing was changed.',
-  unmatched: 'A delivery from GitHub matched no connection here, so it changed nothing.'
+  unmatched: 'A delivery from GitHub matched no connection here, so it changed nothing.',
+  site_verification_reserved: 'It counts as one of the challenge\'s twenty reads, whatever comes back.',
+  site_verification_not_owner: 'Whoever asked no longer owned the workspace, so nothing was proven.',
+  site_observation_unavailable: 'Nothing was concluded from it. It counts toward the policy\'s limits.',
+  site_observation_abandoned: 'No answer was recorded, so nothing was concluded from it.',
+  site_observation_stale: 'The result was not kept.',
+  site_observation_not_owner: 'Whoever asked no longer owned the workspace, so nothing was read for them or kept.'
 });
 export function meaningOf(event: ActivityEvent): string | null {
   const said = own(MEANINGS, event.reason);
@@ -314,11 +354,12 @@ const FINDINGS_PAGE = '/workspace/findings';
 const CONNECTION_STAGES: ReadonlySet<string> = new Set(['connect', 'verify', 'disconnect', 'webhook']);
 /*
  * Where a record leads: its scan, the finding a triage decision named (opened whatever its status while it is listed;
- * the findings page says so when it is not), its repository's finding decisions when it named none, its repository, or
- * its connection. Ids go only into the address.
+ * the findings page says so when it is not), its repository's finding decisions when it named none, its repository, its
+ * site while the workspace keeps it, or its connection. Ids go only into the address.
  */
 export function eventLink(event: ActivityEvent): { readonly to: string; readonly text: string } | null {
   const asset = event.assetId ? encodeURIComponent(event.assetId) : null;
+  if (event.stage === 'site') return asset && event.fullName ? { to: `${SITES_PAGE}?site=${asset}`, text: 'Open the site' } : null;
   if (event.assetId && event.stage === 'triage' && event.findingId) {
     return { to: `${FINDINGS_PAGE}${filtersSearch({ ...NO_FILTERS, status: 'all', assetId: event.assetId }, `${event.assetId}/${event.findingId}`)}`, text: 'Open the finding' };
   }

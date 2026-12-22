@@ -32,7 +32,10 @@ use sqlx::postgres::PgConnection;
 
 mod common;
 
-use common::{ASSET_WRITES, Account, Failure, Outcome, Scratch, account};
+use common::{
+    ASSET_WRITES, Account, Failure, Outcome, PATIENT, Scratch, account, at_least_waiting,
+    someone_waits,
+};
 
 const APP: u64 = 42;
 const CORRELATION: &str = "test:race";
@@ -44,15 +47,6 @@ const BLOB: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// be claimed again at once. A lapse just now is not re-claimable until the
 /// backoff ends (`a_lapsed_attempt_waits_out_its_backoff`).
 const LAPSED_PAST_BACKOFF: &str = "UPDATE nv_code_scans SET lease_expires_at = clock_timestamp() - interval '31 seconds' WHERE scan_id = $1::uuid";
-
-/// Bounds long enough that a test's own pause never ends a transaction; the
-/// production bounds are held to in `a_wait_past_the_bound_fails_closed_and_is_retried`.
-const PATIENT: Limits = Limits {
-    max_connections: 8,
-    acquire: Duration::from_secs(5),
-    statement: Duration::from_secs(15),
-    read: Duration::from_secs(30),
-};
 
 fn fail<E: std::fmt::Debug>(error: E) -> Failure {
     format!("{error:?}").into()
@@ -357,32 +351,6 @@ async fn arrived(on_reached: mpsc::Receiver<()>) -> Outcome {
         .await
         .map_err(fail)?
         .map_err(|_| "the step reached its judge".into())
-}
-
-/// Whether some session of the scratch database waits on a lock now (a row
-/// or an advisory lock), asked of the database for up to five seconds.
-async fn someone_waits(scratch: &Scratch) -> Result<bool, Failure> {
-    at_least_waiting(scratch, 1).await
-}
-
-/// Whether `count` sessions of the scratch database wait on a lock at once,
-/// asked of the database for up to five seconds.
-async fn at_least_waiting(scratch: &Scratch, count: i64) -> Result<bool, Failure> {
-    let mut owner = scratch.owner().await?;
-    for _ in 0..50 {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(&mut owner)
-        .await?;
-        if waiting >= count {
-            owner.close().await?;
-            return Ok(true);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    owner.close().await?;
-    Ok(false)
 }
 
 async fn scan_state(scratch: &Scratch, scan: &str) -> Result<(String, String, i64), Failure> {

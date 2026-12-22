@@ -8,6 +8,8 @@
  */
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   MAX_EVENTS, readActivity, stageLabel, reasonLabel, decisionLabel, actorLabel, decisionLook, decisionCounts, withKeys, arrivals, arrivalsText, shownText,
   activityPath, withOlder, olderStillApplies, stageNote, ACTIVITY_STAGES, NO_FACETS, narrowed, facetCounts, byDay, dayHeading, meaningOf, eventLink
@@ -131,6 +133,25 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
   assert.equal(eventLink(event({ stage: 'select', reason: 'granted' })).to, `/workspace/security/code?asset=${ASSET}`);
   assert.deepEqual(eventLink(event({ stage: 'verify', assetId: null, fullName: null })), { to: '/workspace/management/integrations', text: 'Open Integrations' });
   assert.equal(eventLink(event({ stage: 'some_new_stage', assetId: null, fullName: null })), null, 'nowhere to lead, no link');
+  /* A site is no repository: its record opens the site, while the workspace keeps it. */
+  const seen = event({ stage: 'site', reason: 'site_verified', fullName: 'example-fixture.com' });
+  assert.deepEqual(eventLink(seen), { to: `/workspace/assets/sites?site=${ASSET}`, text: 'Open the site' });
+  assert.equal(eventLink({ ...seen, fullName: null }), null, 'a site whose history was deleted is nowhere to open');
+  assert.ok(readActivity({ events: [event({ stage: 'site', fullName: 'a'.repeat(253) })], truncated: false }), 'the longest name DNS allows');
+}
+
+/* Every reason the site store can audit has words here: its own literals, and what the domain's rules answer. */
+{
+  const crates = path.join(__dirname, '..', 'native', 'crates');
+  const store = fs.readFileSync(path.join(crates, 'nv-authority-pg', 'src', 'sites.rs'), 'utf8');
+  const rules = fs.readFileSync(path.join(crates, 'nv-authority', 'src', 'site.rs'), 'utf8');
+  /* What a request is refused with before anything is written, so never a record. */
+  const unwritten = ['site_exists', 'site_limit', 'site_daily_limit', 'site_verification_under_way', 'site_reads_under_way', 'site_method_unfit', 'site_policy_terms',
+    'site_not_verified', 'site_ticket_used'];
+  const audited = [...new Set([...`${store}${rules}`.matchAll(/"(site_[a-z_]+)"/g)].map(([, reason]) => reason))].filter(reason => !unwritten.includes(reason));
+  assert.ok(audited.length > 25, audited.join(', '));
+  for (const reason of audited) assert.notEqual(reasonLabel(reason), reason.replaceAll('_', ' '), `${reason} has words`);
+  assert.equal(stageLabel('site'), 'Domain or site');
 }
 
 /* How a decision is drawn beside its word: a refusal is critical, an allowance good, a record only information; each its own shape. */

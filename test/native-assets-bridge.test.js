@@ -72,7 +72,7 @@ async function bridgeTo(target, deps = {}) {
   const app = express();
   registerNativeAssetWebhook(app, { target: new URL(target), ...deps });
   app.use(express.json({ limit: '1mb' }));
-  registerNativeAssetRoutes(app, { target: new URL(target), ...deps });
+  registerNativeAssetRoutes(app, { target: new URL(target), serves: { repositories: true, sites: true }, ...deps });
   const served = await listen(app);
   const ask = async (route, { method = 'GET', headers = {}, body } = {}) => {
     const response = await fetch(`${served.origin}${route}`, { method, headers, body, redirect: 'manual' });
@@ -129,8 +129,33 @@ const BROWSER = {
     /NV_NATIVE_ASSETS_URL/, 'the server refuses it at start');
   assert.equal(loadServerSettings({ NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' }, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssets.origin,
     'http://127.0.0.1:7410');
+  /* Which halves are served is the server's to know too: both unless named, and any other word stops it at start. */
+  const halvesOf = env => loadServerSettings(env, { secret: 's'.repeat(48), hostingProfile: 'local' }).nativeAssetHalves;
+  const connected = { NV_NATIVE_ASSETS_URL: 'http://127.0.0.1:7410' };
+  assert.deepEqual([halvesOf({}), halvesOf(connected), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'sites' }), halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'repositories' })],
+    [{ repositories: false, sites: false }, { repositories: true, sites: true }, { repositories: false, sites: true }, { repositories: true, sites: false }]);
+  assert.throws(() => halvesOf({ ...connected, NV_NATIVE_ASSETS_SERVES: 'everything' }), /NV_NATIVE_ASSETS_SERVES must be/);
+  assert.throws(() => halvesOf({ NV_NATIVE_ASSETS_SERVES: 'sites' }), /none are connected/);
 
   const native = await plane();
+  /* A half that is not served has no route here: the plane is asked nothing of it, whatever the path or its spelling. */
+  for (const [serves, absent, present] of [
+    [{ repositories: false, sites: true }, /connections|repositories|overview|code-security/i, /sites|activity/],
+    [{ repositories: true, sites: false }, /sites/, /connections|repositories|overview|code-security|activity/i]
+  ]) {
+    const half = await bridgeTo(native.origin, { serves });
+    try {
+      for (const [method, route] of ROUTES) {
+        const asked = native.seen.length;
+        const { status } = await half.ask(route, { method, headers: BROWSER });
+        const reached = native.seen.length - asked;
+        assert.deepEqual([status, reached], absent.test(route) ? [404, 0] : [200, 1], `${method} ${route} under ${JSON.stringify(serves)}`);
+        assert(absent.test(route) !== present.test(route), `${route} is of one half or the other`);
+      }
+    } finally {
+      await half.close();
+    }
+  }
   const optionsSeen = [];
   const bridge = await bridgeTo(native.origin, { fetch: (url, options) => { optionsSeen.push(options); return fetch(url, options); } });
   try {

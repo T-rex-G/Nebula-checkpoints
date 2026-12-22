@@ -137,6 +137,40 @@ const done = nextSteps({ open: all, overview: assets, rows: whole, standing: dec
 assert.deepEqual([done.state, done.detail], ['done', 'Nothing open at the latest scans; 7 decided.']);
 assert.deepEqual([nextSteps({ open: all, overview: assets, rows: whole, standing: decided })[2].state], ['done'], 'one repository read in full is a scan step done');
 
+/* ---- Domains and sites: their own steps where they are served alone, and figures never called clean ------------- */
+const { siteFigures, siteSentence } = overview;
+const { readSiteList } = require('../apps/web/src/features/sites/sites-model.ts');
+const sites = readSiteList({ checks: 'on', ...require('./fixtures/sites/sites.json') });
+const alone = { integrations: false, assets: false, code: false, findings: false, sites: true };
+const siteSteps = (list, open = alone) => nextSteps({ open, overview: null, rows: null, standing: null, sites: list });
+assert.deepEqual(said(siteSteps(sites)), ['register:done', 'prove:current', 'approve:done'], 'one name proven and checked, one still to prove');
+assert.ok(siteSteps(sites).every(step => step.to === '/workspace/assets/sites'));
+assert.deepEqual(said(siteSteps({ checks: 'on', sites: [] })), ['register:current', 'prove:upcoming', 'approve:upcoming']);
+assert.match(siteSteps({ checks: 'on', sites: [] })[0].detail, /no connection to GitHub/);
+assert.deepEqual(said(siteSteps(null)), ['register:unknown', 'prove:unknown', 'approve:unknown'], 'not read is not "none"');
+/* Where the deployment reads no site, proving is not something left for the owner to do. */
+const off = siteSteps({ ...sites, checks: 'off' });
+assert.deepEqual(said(off), ['register:done', 'prove:unavailable', 'approve:unavailable']);
+assert.equal(stepsDone(off), '1 of 1 done');
+const [proven] = sites.sites;
+const lapsed = siteSteps({ checks: 'on', sites: [{ ...proven, state: 'expired' }] });
+assert.deepEqual(said(lapsed), ['register:done', 'prove:attention', 'approve:current']);
+assert.deepEqual(said(siteSteps({ checks: 'on', sites: [{ ...proven, state: 'removed' }] }))[0], 'register:current', 'a removed name is not one kept');
+assert.equal(said(siteSteps({ checks: 'on', sites: [{ ...proven, policy: { ...proven.policy, expired: true } }] }))[2], 'approve:current', 'an approval that ended approves nothing');
+/* Beside repositories, sites add one step, after theirs. */
+assert.deepEqual(said(nextSteps({ open: { ...all, sites: true }, overview: assets, rows, standing, sites })), [...said(populated), 'register:done']);
+/* The figures: only approved checks of proven names whose answer still stands lend a finding, and a missing one is said. */
+const figures = siteFigures(sites);
+assert.deepEqual([figures.names, figures.proven, figures.approved], [2, 1, proven.policy.classes.length]);
+assert.equal(figures.current, proven.checks.filter(one => one.current).length);
+const none = { high: 0, medium: 0, low: 0 };
+assert.deepEqual(siteFigures({ checks: 'on', sites: [{ ...proven, checks: proven.checks.map(one => ({ ...one, current: false, reason: 'aged' })) }] }).findings, none, 'what no longer stands is not shown as found now');
+assert.deepEqual(siteFigures({ checks: 'on', sites: [{ ...proven, state: 'expired' }] }), { names: 1, proven: 0, approved: 0, current: 0, findings: none });
+assert.match(siteSentence({ ...figures, approved: 3, current: 1 }, 'on'), /^2 approved checks have no current answer, which is not a clean result/);
+assert.match(siteSentence({ ...figures, approved: 3, current: 3 }, 'on'), /not whether it can be attacked/);
+assert.match(siteSentence(figures, 'off'), /not a clean result/);
+assert.match(siteSentence({ ...figures, approved: 0, current: 0 }, 'on'), /nothing has been read/);
+
 /* ---- Each repository's latest scan ------------------------------------------------------------ */
 const recent = recentScans(rows);
 assert.deepEqual(recent.map(one => [one.fullName, one.scan.state]), [

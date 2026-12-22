@@ -120,14 +120,30 @@ fn sources_of(body: &[u8]) -> Result<(Vec<String>, bool), &'static str> {
     Ok((sources, registry))
 }
 
+/// Records the consent `body` names, or its withdrawal without one. Who is
+/// asking is decided before what they ask is read.
 async fn record(
     assets: &Assets,
     headers: &HeaderMap,
     asset_id: &str,
-    consent: (Vec<String>, bool),
+    body: Option<&[u8]>,
     correlation: &str,
 ) -> Result<Value, Response> {
     let who = caller(assets, headers, correlation).await?;
+    if !is_lower_uuid(asset_id) {
+        return Err(refused(Refused::Unknown, correlation));
+    }
+    let consent = match body.map(sources_of).transpose() {
+        Ok(named) => named.unwrap_or_default(),
+        Err(message) => {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "DEPENDENCY_CONSENT_INVALID",
+                message,
+                correlation,
+            ));
+        }
+    };
     match assets
         .store
         .consent_dependencies(
@@ -152,21 +168,7 @@ async fn consent(
     body: Bytes,
 ) -> Response {
     let correlation = mint_correlation_id();
-    if !is_lower_uuid(&asset_id) {
-        return refused(Refused::Unknown, &correlation);
-    }
-    let consent = match sources_of(&body) {
-        Ok(consent) => consent,
-        Err(message) => {
-            return refuse(
-                StatusCode::BAD_REQUEST,
-                "DEPENDENCY_CONSENT_INVALID",
-                message,
-                &correlation,
-            );
-        }
-    };
-    match record(&assets, &headers, &asset_id, consent, &correlation).await {
+    match record(&assets, &headers, &asset_id, Some(&body), &correlation).await {
         Ok(body) => finish(
             (StatusCode::CREATED, Json(body)).into_response(),
             &correlation,
@@ -181,18 +183,7 @@ async fn withdraw(
     Path(asset_id): Path<String>,
 ) -> Response {
     let correlation = mint_correlation_id();
-    if !is_lower_uuid(&asset_id) {
-        return refused(Refused::Unknown, &correlation);
-    }
-    match record(
-        &assets,
-        &headers,
-        &asset_id,
-        (Vec::new(), false),
-        &correlation,
-    )
-    .await
-    {
+    match record(&assets, &headers, &asset_id, None, &correlation).await {
         Ok(body) => finish(Json(body).into_response(), &correlation),
         Err(response) => response,
     }

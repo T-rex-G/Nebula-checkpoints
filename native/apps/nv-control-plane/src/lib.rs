@@ -314,28 +314,36 @@ pub fn router() -> Router {
 /// Without it the route is no route at all: nothing answers for a database
 /// the service was not given.
 pub fn router_with(authority: Option<authority::Authority>) -> Router {
-    router_for(authority, None)
+    router_for(authority, None, None)
 }
 
-/// [`router_with`], with the connected-asset routes when `assets` is given
-/// (ADR-112): they exist only where a database role, a GitHub App and an
-/// origin were all configured.
+/// [`router_with`], with each half of the connected-asset routes that is given
+/// (ADR-112, ADR-119): the repositories' only where a GitHub App and an origin
+/// were configured, the sites' with neither, and activity with either. A half
+/// that is not given is no route at all.
 pub fn router_for(
     authority: Option<authority::Authority>,
-    assets: Option<assets::Assets>,
+    repositories: Option<assets::Assets>,
+    sites: Option<sites::SitePlane>,
 ) -> Router {
     let mut routes = routes(codeowners::Slots::default());
     if let Some(authority) = authority {
         routes = routes.merge(authority::routes(authority));
     }
-    if let Some(assets) = assets {
+    let core = repositories.as_deref().or(sites.as_deref()).cloned();
+    if let Some(core) = core {
+        routes = routes.merge(assets::shared_routes(core));
+    }
+    if let Some(sites) = sites {
+        routes = routes.merge(sites::routes(sites));
+    }
+    if let Some(assets) = repositories {
         routes = routes
             .merge(scans::routes(assets.clone()))
             .merge(dependencies::routes(assets.clone()))
             .merge(changes::routes(assets.clone()))
             .merge(head::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
-            .merge(sites::routes(assets.clone()))
             .merge(assets::routes(assets));
     }
     bounded(routes, &Limits::DEFAULT)

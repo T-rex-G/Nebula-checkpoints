@@ -157,7 +157,7 @@ test('the rail is the workspace\'s, and what is not open here is folded once', a
   /* What is not open is listed once, folded, with how many; never called retired. */
   const fold = nav(page).getByRole('button', { name: 'Not in this workspace' });
   await expect(fold).toHaveAttribute('aria-expanded', 'false');
-  await expect(fold).toContainText('14');
+  await expect(fold).toContainText('15');
   await expect(nav(page).getByRole('link', { name: /^Agent Center/ })).toHaveCount(0);
   await fold.click();
   await expect(fold).toHaveAttribute('aria-expanded', 'true');
@@ -177,8 +177,10 @@ test('the overview leads with posture and next steps, and keeps identifiers out 
   await expect(posture).toContainText('2 are confirmed and 3 need validation');
   await expect(posture).toContainText('of 5 listed');
   const steps = page.getByRole('region', { name: 'Next steps' });
-  await expect(steps).toContainText('2 of 4 done');
+  await expect(steps).toContainText('3 of 5 done');
   await expect(steps.locator('[aria-current="step"]')).toContainText('Review findings');
+  await expect(steps).toContainText('2 names registered.');
+  await expect(page.getByRole('region', { name: 'Domains & sites' })).toContainText('of 2 registered');
   await expect(steps).toContainText('2 with a last scan that did not finish, 1 scanning');
   const repositories = page.getByRole('region', { name: 'Open findings by repository' });
   await expect(repositories).toContainText('Counted from an earlier scan: a newer scan did not finish with a result');
@@ -503,7 +505,7 @@ test('the server\'s word decides what the shell shows', async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 
   /* Another version: this page is out of date. */
-  await openShell(page, '/workspace', () => ({ status: 200, body: { ...RELEASE, version: 2 } }));
+  await openShell(page, '/workspace', () => ({ status: 200, body: { ...RELEASE, version: RELEASE.version + 1 } }));
   await expect(page.getByRole('alert')).toContainText(`This page is out of date: ${PRODUCT_NAME} has changed since it loaded.`);
   await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -1628,6 +1630,64 @@ test('neural switches to security assessments, where only proven sites are linke
   await experience.getByRole('button', { name: 'Code Security' }).click();
   await expect(page.getByRole('region', { name: 'How this workspace connects' })).toBeVisible();
 });
+
+/*
+ * A deployment that serves one half of the connected assets: every page of it works, nothing asks for the other half,
+ * and the other half's pages are closed and say what they need. Drawn at 390 and 320 pixels too.
+ */
+for (const [served, features, elsewhere, neural, closed] of [
+  ['sites', fixtures.SITE_FEATURES, /\/api\/(connections|repositories|overview|code-security)|\/api\/assets\/v1\/(?!sites|activity)/, 'How this workspace\'s sites are assessed',
+    [['/workspace/assets', 'Assets'], ['/workspace/findings', 'Findings'], ['/workspace/security/code', 'Code review'], ['/workspace/management/integrations', 'Integrations']]],
+  ['repositories', fixtures.REPOSITORY_FEATURES, /\/api\/assets\/v1\/sites/, 'How this workspace connects', [['/workspace/assets/sites', 'Domains & sites']]]
+]) {
+  test(`a deployment that serves ${served} alone works without the other half, and says what is closed`, async ({ page }, info) => {
+    const asked = [];
+    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) asked.push(new URL(request.url()).pathname); });
+    await openShell(page, '/workspace', () => ({ status: 200, body: workspaceContract({ ...FACTS, offered: features }) }), { populated: true });
+    const steps = page.getByRole('region', { name: 'Next steps' });
+    const domains = page.getByRole('region', { name: 'Domains & sites' });
+    if (served === 'sites') {
+      await expect(steps.locator('.ws-stepper-title')).toHaveText([/^Add a domain or site/, /^Prove you control it/, /^Approve passive checks/]);
+      await expect(domains).toContainText('of 2 registered');
+      await expect(page.getByRole('region', { name: 'Security posture' })).toHaveCount(0);
+    } else {
+      await expect(steps.locator('.ws-stepper-title')).toHaveCount(4);
+      await expect(domains).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Security posture' })).toBeVisible();
+    }
+    await noGraveViolation(page);
+    await noSidewaysScroll(page);
+    await shoot(page, info, `overview-${served}-only`);
+    /* Neural opens on what is served, with no switch to what is not. */
+    await page.goto('/workspace/neural');
+    await expect(page.getByRole('region', { name: neural })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Experience' })).toHaveCount(0);
+    await noGraveViolation(page);
+    await shoot(page, info, `neural-${served}-only`);
+    await page.goto('/workspace/activity');
+    await expect(heading(page)).toHaveText('Activity');
+    await page.waitForLoadState('networkidle');
+    for (const [address, label] of closed) {
+      await page.goto(address);
+      await expect(heading(page)).toHaveText(label);
+      await expect(page.locator('.ws-closed')).toContainText('Not available');
+      await expect(page.locator('.ws-closed')).toContainText(/opens? once this deployment/);
+      if (label !== 'Integrations') await expect(page.locator('.ws-closed')).toContainText('That is not the same as a clean result');
+    }
+    expect(asked.filter(path => elsewhere.test(path)), 'nothing is asked of the half that is not served').toEqual([]);
+    expect(asked.length).toBeGreaterThan(3);
+    if (isPhone(info)) return;
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      for (const [address, name] of [['/workspace', 'overview'], ['/workspace/neural', 'neural']]) {
+        await page.goto(address);
+        await page.waitForLoadState('networkidle');
+        await noSidewaysScroll(page);
+        await shoot(page, info, `${name}-${served}-only-${width}`);
+      }
+    }
+  });
+}
 
 test('domains & sites and the assessments neural reflow at 390 and 320 pixels', async ({ page }, info) => {
   test.skip(isPhone(info), 'the sizes are set here; once is enough');

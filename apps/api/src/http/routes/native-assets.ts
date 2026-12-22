@@ -19,6 +19,7 @@
 import express from 'express';
 import type { Application, Request, Response } from 'express';
 import { CORRELATION_HEADER } from '../../../../../packages/contracts/src/api-envelope.ts';
+import type { AssetHalves } from '../../../../../packages/contracts/src/asset-halves.ts';
 import { member } from '../../platform/values/fields.ts';
 import { createCorrelationId, sendFailure } from '../errors.ts';
 
@@ -120,8 +121,13 @@ function bridge(deps: NativeAssetRouteDeps) {
   };
 }
 
+/* The browser's routes also say which halves they are of: a half the deployment does not serve has no route here. */
+export interface NativeAssetHalvesDeps extends NativeAssetRouteDeps {
+  readonly serves: AssetHalves;
+}
+
 /* The browser's routes, registered after the account's own where the deployment names a plane. */
-export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRouteDeps): void {
+export function registerNativeAssetRoutes(app: Application, deps: NativeAssetHalvesDeps): void {
   const forward = bridge(deps);
   const headers = (req: Request, res: Response): Record<string, string> => {
     const sent: Record<string, string> = { [CORRELATION_HEADER]: String(res.locals.correlationId || createCorrelationId()) };
@@ -144,39 +150,45 @@ export function registerNativeAssetRoutes(app: Application, deps: NativeAssetRou
     void forward(req, res, { path: req.originalUrl, headers: { ...headers(req, res), ...retry, 'content-type': 'application/json' }, body });
   };
 
-  app.get('/api/assets/v1/overview', relay);
-  app.get('/api/assets/v1/activity', relay);
-  app.post('/api/assets/v1/connections/github/start', relay);
-  app.get('/api/assets/v1/connections/github/setup', relay);
-  app.get('/api/assets/v1/connections/github/callback', relay);
-  app.post('/api/assets/v1/connections/:connectionId/verify', relay);
-  app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
-  app.post('/api/assets/v1/repositories/:assetId/select', relay);
-  app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
-  app.get('/api/assets/v1/sites', relay);
-  app.post('/api/assets/v1/sites', relayJson);
-  app.get('/api/assets/v1/sites/:assetId', relay);
-  app.delete('/api/assets/v1/sites/:assetId', relay);
-  app.post('/api/assets/v1/sites/:assetId/challenge', relayJson);
-  app.post('/api/assets/v1/sites/:assetId/verify', relay);
-  app.post('/api/assets/v1/sites/:assetId/policy', relayJson);
-  app.delete('/api/assets/v1/sites/:assetId/policy', relay);
-  app.post('/api/assets/v1/sites/:assetId/observe', relayJson);
-  app.get('/api/assets/v1/sites/:assetId/observations', relay);
-  app.get('/api/code-security/v1/scans', relay);
-  app.post('/api/code-security/v1/scans', relayJson);
-  app.get('/api/code-security/v1/scans/:scanId', relay);
-  app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
-  app.get('/api/code-security/v1/findings', relay);
-  app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
-  app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);
-  app.get('/api/code-security/v1/assets/:assetId/dependencies', relay);
-  app.get('/api/code-security/v1/assets/:assetId/dependencies/sbom', relay);
-  app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);
-  app.delete('/api/code-security/v1/assets/:assetId/dependencies/consent', relay);
-  app.post('/api/code-security/v1/assets/:assetId/head', relay);
-  app.get('/api/code-security/v1/assets/:assetId/changes', relay);
-  app.get('/api/code-security/v1/assets/:assetId/relationships', relay);
+  if (deps.serves.repositories || deps.serves.sites) {
+    app.get('/api/assets/v1/activity', relay);
+  }
+  if (deps.serves.sites) {
+    app.get('/api/assets/v1/sites', relay);
+    app.post('/api/assets/v1/sites', relayJson);
+    app.get('/api/assets/v1/sites/:assetId', relay);
+    app.delete('/api/assets/v1/sites/:assetId', relay);
+    app.post('/api/assets/v1/sites/:assetId/challenge', relayJson);
+    app.post('/api/assets/v1/sites/:assetId/verify', relay);
+    app.post('/api/assets/v1/sites/:assetId/policy', relayJson);
+    app.delete('/api/assets/v1/sites/:assetId/policy', relay);
+    app.post('/api/assets/v1/sites/:assetId/observe', relayJson);
+    app.get('/api/assets/v1/sites/:assetId/observations', relay);
+  }
+  if (deps.serves.repositories) {
+    app.get('/api/assets/v1/overview', relay);
+    app.post('/api/assets/v1/connections/github/start', relay);
+    app.get('/api/assets/v1/connections/github/setup', relay);
+    app.get('/api/assets/v1/connections/github/callback', relay);
+    app.post('/api/assets/v1/connections/:connectionId/verify', relay);
+    app.post('/api/assets/v1/connections/:connectionId/disconnect', relay);
+    app.post('/api/assets/v1/repositories/:assetId/select', relay);
+    app.post('/api/assets/v1/repositories/:assetId/deselect', relay);
+    app.get('/api/code-security/v1/scans', relay);
+    app.post('/api/code-security/v1/scans', relayJson);
+    app.get('/api/code-security/v1/scans/:scanId', relay);
+    app.post('/api/code-security/v1/scans/:scanId/cancel', relay);
+    app.get('/api/code-security/v1/findings', relay);
+    app.get('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relay);
+    app.post('/api/code-security/v1/assets/:assetId/findings/:findingId/decisions', relayJson);
+    app.get('/api/code-security/v1/assets/:assetId/dependencies', relay);
+    app.get('/api/code-security/v1/assets/:assetId/dependencies/sbom', relay);
+    app.post('/api/code-security/v1/assets/:assetId/dependencies/consent', relayJson);
+    app.delete('/api/code-security/v1/assets/:assetId/dependencies/consent', relay);
+    app.post('/api/code-security/v1/assets/:assetId/head', relay);
+    app.get('/api/code-security/v1/assets/:assetId/changes', relay);
+    app.get('/api/code-security/v1/assets/:assetId/relationships', relay);
+  }
 }
 
 /*

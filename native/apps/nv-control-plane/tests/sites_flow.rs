@@ -9,7 +9,8 @@
 //!
 //! Three planes serve one store: one with a fixture probe and the local lab's
 //! names, one whose probe holds each read until the test releases it, and one
-//! as production is (nothing read, public names only). Nothing here leaves
+//! as production is (nothing read, public names only). None has a GitHub App,
+//! key or issuer: the site routes need none. Nothing here leaves
 //! the machine; every row and name is synthetic; the database and roles are
 //! dropped at the end.
 
@@ -17,7 +18,7 @@
 #![allow(clippy::too_many_lines)]
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -28,11 +29,10 @@ use nv_authority::site::Policy;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
 use nv_contracts::envelope::CORRELATION_HEADER;
-use nv_control_plane::assets::Assets;
+use nv_control_plane::assets::Core;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
 use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe};
-use nv_control_plane::sites::{READS_AT_ONCE, Sites};
-use nv_github::{AppConfig, Base, Github};
+use nv_control_plane::sites::{READS_AT_ONCE, SitePlane, Sites};
 use serde_json::{Value, json};
 use sqlx::Connection;
 use tokio::sync::Notify;
@@ -45,23 +45,10 @@ use common::{
 };
 
 const SITES: &str = "/api/assets/v1/sites";
-/// No GitHub is asked by a site route: the app's addresses lead nowhere.
-const NOWHERE: &str = "http://127.0.0.1:9";
 /// Monitoring of everything a host is observed for, hourly, a few times a day, for a day.
 const HOST_CLASSES: [&str; 2] = ["security_headers", "tls_certificate"];
 /// The lab host most scenarios register.
 const HOST: &str = "www.shop.test";
-
-fn app_key() -> Result<String, Failure> {
-    let made = Command::new("openssl")
-        .args(["genrsa", "-traditional", "2048"])
-        .stderr(Stdio::null())
-        .output()?;
-    if !made.status.success() {
-        return Err("openssl genrsa failed".into());
-    }
-    Ok(String::from_utf8(made.stdout)?)
-}
 
 /// One HTTP/1.1 exchange on a fresh connection.
 #[derive(Debug)]
@@ -208,13 +195,17 @@ struct Gate {
     reads: Arc<AtomicUsize>,
 }
 
-/// Serves the plane's routes over `assets`; it must be called within the runtime.
-fn serve(sessions: &AuthorityStore, assets: Assets) -> Result<SocketAddr, Failure> {
+/// Serves the site routes over `core` with no repository half, as a deployment
+/// without a GitHub App does; it must be called within the runtime.
+fn serve(core: &Core, sites: Sites) -> Result<SocketAddr, Failure> {
     let listener =
         nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
     let address = listener.local_addr()?;
-    let routes =
-        nv_control_plane::router_for(Some(Authority::new(sessions.clone(), false)), Some(assets));
+    let routes = nv_control_plane::router_for(
+        Some(Authority::new(core.sessions.clone(), false)),
+        None,
+        Some(SitePlane::new(core.clone(), sites)),
+    );
     tokio::spawn(async move {
         nv_control_plane::serve(
             listener,
@@ -252,48 +243,27 @@ async fn start() -> Result<(Gate, Who, Who), Failure> {
     let store = AssetStore::connect_lazy_in(&writer, "public", StoreLimits::DEFAULT)
         .map_err(|e| format!("{e:?}"))?;
     store.verify_role().await.map_err(|e| format!("{e:?}"))?;
-    let key_pem = app_key()?;
-    let nowhere = || Base::parse(NOWHERE, true).ok_or("a base");
-    let config = AppConfig::new(
-        42,
-        "nebulavisory-dev",
-        "Iv1simclient",
-        "sim-client-secret-0123456789",
-        &key_pem,
-        "sim-webhook-secret-0123456789",
-        nowhere()?,
-        nowhere()?,
-    )
-    .ok_or("the app's configuration")?;
-    let github = Github::new(config, Duration::from_secs(2)).map_err(|e| format!("{e:?}"))?;
-    let assets = Assets::new(
-        sessions.clone(),
-        ACCOUNT_COOKIE,
+    let core = Core {
+        sessions,
+        cookie: ACCOUNT_COOKIE,
         store,
-        github,
-        NOWHERE.to_owned(),
-    );
+    };
 
     let sites = Fixture::new();
     let release = Arc::new(Notify::new());
     let reads = Arc::new(AtomicUsize::new(0));
-    let plane = serve(
-        &sessions,
-        assets
-            .clone()
-            .with_sites(Sites::new(Arc::new(sites.clone()), Policy::LocalLab)),
-    )?;
-    let dark = serve(&sessions, assets.clone())?;
+    let plane = serve(&core, Sites::new(Arc::new(sites.clone()), Policy::LocalLab))?;
+    let dark = serve(&core, Sites::default())?;
     let held = serve(
-        &sessions,
-        assets.with_sites(Sites::new(
+        &core,
+        Sites::new(
             Arc::new(Held {
                 inner: sites.clone(),
                 release: release.clone(),
                 reads: reads.clone(),
             }),
             Policy::LocalLab,
-        )),
+        ),
     )?;
     Ok((
         Gate {
@@ -2223,4 +2193,97 @@ async fn a_sites_checks_and_history_are_read_by_its_owner() -> Outcome {
         .await?;
     assert_eq!(nobody.refusal(), (401, "ACCOUNT_SIGNED_OUT".to_owned()));
     gate.scratch.drop().await
+}
+
+/// Runs the service itself with `settings` alone in its environment: which
+/// halves it says it serves once it listens, or why it refused to start.
+fn started(settings: &[(&str, &str)]) -> Result<Result<[bool; 2], String>, Failure> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nv-control-plane"))
+        .env_clear()
+        .env("NV_NATIVE_LISTEN", "127.0.0.1:0")
+        .envs(settings.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let lines = BufReader::new(child.stdout.take().ok_or("its output")?).lines();
+    let mut said = Err("it said nothing".into());
+    for line in lines {
+        let line: Value = serde_json::from_str(&line?)?;
+        let field = |name: &str| line.get("fields").and_then(|fields| fields.get(name));
+        if let Some(problem) = field("problem").and_then(Value::as_str) {
+            said = Ok(Err(problem.to_owned()));
+        }
+        if let Some(repositories) = field("serves_repositories") {
+            said = Ok(Ok([
+                repositories == true,
+                field("serves_sites") == Some(&json!(true)),
+            ]));
+            child.kill()?;
+            break;
+        }
+    }
+    child.wait()?;
+    said
+}
+
+/// The service starts with sites alone and no GitHub App named; a missing App
+/// never turns repositories off by itself; and what a deployment serves is one
+/// of three words, or it does not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deployment_without_a_github_app_serves_sites_and_says_so() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let (reader, writer) = (scratch.reader().await?, scratch.role(&ASSET_WRITES).await?);
+    let sessions = [("NV_NATIVE_AUTHORITY_DATABASE_URL", reader.as_str())];
+    let connected = [
+        sessions[0],
+        ("NV_NATIVE_ASSETS_DATABASE_URL", writer.as_str()),
+    ];
+    let serving = |value: &'static str| {
+        [
+            connected[0],
+            connected[1],
+            ("NV_NATIVE_ASSETS_SERVES", value),
+        ]
+    };
+    tokio::task::block_in_place(|| -> Outcome {
+        assert_eq!(started(&sessions)?, Ok([false, false]), "accounts alone");
+        assert_eq!(started(&serving("sites"))?, Ok([false, true]));
+        for settings in [
+            connected.to_vec(),
+            serving("repositories").to_vec(),
+            serving("repositories,sites").to_vec(),
+        ] {
+            let refused = started(&settings)?;
+            assert_eq!(
+                refused,
+                Err("NV_GITHUB_APP_ID is required where repositories are served".to_owned())
+            );
+        }
+        for value in ["", "Sites", "sites,", "sites,repositories", "all"] {
+            let refused = started(&serving(value))?;
+            assert!(
+                matches!(&refused, Err(problem) if problem.contains("must be sites, repositories")),
+                "{value:?}: {refused:?}"
+            );
+        }
+        let refused = started(&[sessions[0], ("NV_NATIVE_ASSETS_SERVES", "sites")])?;
+        assert!(
+            matches!(&refused, Err(problem) if problem.contains("needs NV_NATIVE_ASSETS_DATABASE_URL")),
+            "{refused:?}"
+        );
+        // A lab's probe is refused in production whichever half is served.
+        for value in ["sites", "repositories"] {
+            for probe in ["fixture", "loopback"] {
+                let mut settings = serving(value).to_vec();
+                settings.extend([("NODE_ENV", "production"), ("NV_SITE_PROBE", probe)]);
+                let refused = started(&settings)?;
+                assert!(
+                    matches!(&refused, Err(problem) if problem.starts_with("NV_SITE_PROBE is disabled")),
+                    "{value} {probe}: {refused:?}"
+                );
+            }
+        }
+        Ok(())
+    })?;
+    scratch.drop().await
 }

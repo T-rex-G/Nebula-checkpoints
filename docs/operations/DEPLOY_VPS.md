@@ -91,7 +91,8 @@ openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
 # The scans' credential fingerprints are made under it (ADR-120). Make it once.
 openssl rand -hex 32 > secrets/scan/secret-key
 openssl rand -hex 32 > secrets/pg_superuser_password
-# Empty until the GitHub step (NX0_RECONCILIATION.md 12.6): accounts only.
+# Empty is accounts only. The first is for either half of the connected assets; the
+# three GitHub files are for repositories alone (NX0_RECONCILIATION.md 12.6).
 touch secrets/env/NV_NATIVE_ASSETS_DATABASE_URL secrets/github/client-secret \
   secrets/github/private-key.pem secrets/github/webhook-secret
 ```
@@ -99,8 +100,24 @@ touch secrets/env/NV_NATIVE_ASSETS_DATABASE_URL secrets/github/client-secret \
 The database URLs are written once their roles exist (§8). Each one is
 `postgresql://<role>:<password>@postgres:5432/nebulavisory?sslmode=verify-full&sslrootcert=/etc/nv/pg-ca.crt`,
 in `secrets/env/DATABASE_URL` (runtime role), `secrets/env/NV_NATIVE_AUTHORITY_DATABASE_URL`
-(native reader) and, at the GitHub step, `secrets/env/NV_NATIVE_ASSETS_DATABASE_URL`
+(native reader) and, to serve connected assets, `secrets/env/NV_NATIVE_ASSETS_DATABASE_URL`
 (native writer).
+
+**What is served.** With no writer URL the deployment serves accounts and workspaces only.
+With one, `NV_NATIVE_ASSETS_SERVES` in `app.env` says which halves of the connected assets
+it serves:
+
+| Value | Serves | Needs |
+|---|---|---|
+| `sites` | Domains and sites | No GitHub App; the GitHub files are neither read nor copied, and no scan worker runs |
+| `repositories` | Repositories and code security | The GitHub App's settings and its three files |
+| `repositories,sites`, or unset | Both | As for repositories |
+
+Any other value, or a value without the writer URL, stops the start. A missing GitHub App
+never turns repositories off by itself: the plane refuses to start and says what is missing.
+Before turning repositories off on a deployment that had them, disconnect the
+installations in the workspace or at GitHub: the grants stay in the database, no route here
+can remove them while that half is off, and they are served again when it is back.
 
 **PostgreSQL TLS.** Make the CA on the operator's workstation. Its key never reaches the
 VPS and is kept offline, encrypted.

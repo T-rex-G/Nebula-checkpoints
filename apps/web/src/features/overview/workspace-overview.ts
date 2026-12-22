@@ -12,6 +12,8 @@ import type { Severity } from '../code-security/scan-model.ts';
 import { assetStanding, assess, coverageComplete, isCounted, statusOf } from '../code-security/standing-model.ts';
 import type { AssetStatus, ScanRecord, Standing, StaleReason, SucceededScan } from '../code-security/standing-model.ts';
 import type { Overview } from '../assets/assets-model.ts';
+import { SITES_PAGE } from '../sites/sites-model.ts';
+import type { SiteList, SiteSeverity } from '../sites/sites-model.ts';
 
 export const RECENT_SCANS = 5;
 export const RECENT_EVENTS = 6;
@@ -131,9 +133,45 @@ export function coverageSplit(rows: readonly RepositoryRow[]): Readonly<Record<C
   return counts;
 }
 
+/*
+ * Domains and sites, counted out of what they could be: the names kept that are proven, the checks approved for proven
+ * names whose last answer still stands, and what those answers showed, by severity. A check with no current answer is
+ * counted as such and never as clean, and an answer that no longer stands lends no finding here.
+ */
+export interface SiteFigures {
+  readonly names: number;
+  readonly proven: number;
+  readonly approved: number;
+  readonly current: number;
+  readonly findings: Readonly<Record<SiteSeverity, number>>;
+}
+export function siteFigures(list: SiteList): SiteFigures {
+  const kept = list.sites.filter(one => one.state !== 'removed');
+  const proven = kept.filter(one => one.state === 'verified');
+  const standing = proven.flatMap(site => {
+    const allowed = site.policy && !site.policy.expired ? site.policy.classes : [];
+    const current = allowed.filter(one => site.checks.some(check => check.class === one && check.current));
+    return [{ allowed: allowed.length, current: current.length, findings: site.findings.filter(one => current.includes(one.class)) }];
+  });
+  const sum = (of: (one: (typeof standing)[number]) => number): number => standing.reduce((total, one) => total + of(one), 0);
+  const rated = (severity: SiteSeverity): number => sum(one => one.findings.filter(finding => finding.severity === severity).length);
+  return {
+    names: kept.length, proven: proven.length, approved: sum(one => one.allowed), current: sum(one => one.current),
+    findings: { high: rated('high'), medium: rated('medium'), low: rated('low') }
+  };
+}
+/* What the figures do and do not say, in a sentence. */
+export function siteSentence(figures: SiteFigures, checks: SiteList['checks']): string {
+  if (checks === 'off') return 'This deployment does not read sites, so nothing here has been checked. That is not a clean result.';
+  if (!figures.approved) return 'No check is approved for a proven name, so nothing has been read of any site.';
+  const missing = figures.approved - figures.current;
+  return missing ? `${plural(missing, 'approved check has', 'approved checks have')} no current answer, which is not a clean result.`
+    : 'Every approved check has a current answer. They read only what a site publishes, not whether it can be attacked.';
+}
+
 /* ---- The next steps ---------------------------------------------------------------------- */
 
-export const STEP_IDS = Object.freeze(['connect', 'choose', 'scan', 'review'] as const);
+export const STEP_IDS = Object.freeze(['connect', 'choose', 'scan', 'review', 'register', 'prove', 'approve'] as const);
 export type StepId = (typeof STEP_IDS)[number];
 export type StepState = 'done' | 'current' | 'upcoming' | 'attention' | 'unavailable' | 'unknown';
 
@@ -150,10 +188,11 @@ export interface NextStep {
 
 export interface StepInputs {
   /* Whether each page the steps lead to is open in this workspace. */
-  readonly open: { readonly integrations: boolean; readonly assets: boolean; readonly code: boolean; readonly findings: boolean };
+  readonly open: { readonly integrations: boolean; readonly assets: boolean; readonly code: boolean; readonly findings: boolean; readonly sites: boolean };
   readonly overview: Overview | null;
   readonly rows: readonly RepositoryRow[] | null;
   readonly standing: Standing | null;
+  readonly sites: SiteList | null;
 }
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
@@ -222,6 +261,41 @@ function reviewStep(input: StepInputs, scanned: boolean): Draft {
   };
 }
 
+const SITES = 'the domains and sites';
+const siteStep = <Id extends StepId>(id: Id, title: string): { readonly id: Id; readonly title: string; readonly to: string } => ({ id, title, to: SITES_PAGE });
+
+function registerStep(input: StepInputs): Draft {
+  const base = siteStep('register', 'Add a domain or site');
+  if (!input.sites) return { ...base, ...notRead(SITES) };
+  const kept = input.sites.sites.filter(one => one.state !== 'removed').length;
+  return kept ? { ...base, state: 'done', detail: `${plural(kept, 'name', 'names')} registered.`, action: 'Manage' }
+    : { ...base, state: 'todo', detail: 'Register a domain or host you control. It needs no connection to GitHub.', action: 'Add a name' };
+}
+
+/* Where this deployment reads no site, control can never be proven here: that is the deployment's state, not a step left undone. */
+const CHECKS_OFF = 'This deployment does not read sites, so nothing can be proven or checked here yet.';
+
+function proveStep(input: StepInputs): Draft {
+  const base = siteStep('prove', 'Prove you control it');
+  if (!input.sites) return { ...base, ...notRead(SITES) };
+  if (input.sites.checks === 'off') return { ...base, state: 'unavailable', detail: CHECKS_OFF, to: null, action: '' };
+  const kept = input.sites.sites.filter(one => one.state !== 'removed');
+  const proven = kept.filter(one => one.state === 'verified').length;
+  if (kept.some(one => one.state === 'expired')) return { ...base, state: 'attention', detail: 'A proof has lapsed, so its checks have stopped until control is proven again.', action: 'Prove again' };
+  if (kept.length && proven === kept.length) return { ...base, state: 'done', detail: `${proven} of ${plural(kept.length, 'name', 'names')} proven.`, action: 'Manage' };
+  return { ...base, state: 'todo', detail: kept.length ? `${proven} of ${plural(kept.length, 'name', 'names')} proven.` : 'With a DNS record, or a file served from the site.', action: 'Prove control' };
+}
+
+function approveStep(input: StepInputs): Draft {
+  const base = siteStep('approve', 'Approve passive checks');
+  if (!input.sites) return { ...base, ...notRead(SITES) };
+  if (input.sites.checks === 'off') return { ...base, state: 'unavailable', detail: CHECKS_OFF, to: null, action: '' };
+  const proven = input.sites.sites.filter(one => one.state === 'verified');
+  const approved = proven.filter(one => one.policy && !one.policy.expired).length;
+  if (proven.length && approved === proven.length) return { ...base, state: 'done', detail: `Approved for ${approved} of ${plural(proven.length, 'proven name', 'proven names')}.`, action: 'Manage' };
+  return { ...base, state: 'todo', detail: proven.length ? `Approved for ${approved} of ${plural(proven.length, 'proven name', 'proven names')}.` : 'Nothing is read of a site until you say what, how often and until when.', action: 'Choose the checks' };
+}
+
 /* How many of the steps offered here are done; while any step's read is out or failed, not known rather than counted not done. */
 export function stepsDone(steps: readonly NextStep[]): string {
   if (steps.some(one => one.state === 'unknown')) return 'Not known how many are done';
@@ -229,14 +303,16 @@ export function stepsDone(steps: readonly NextStep[]): string {
 }
 
 /*
- * The four steps from connecting GitHub to reviewing findings. The first still to do is the current one; a step that
- * needs attention says so in its own place, and does not hold back the steps after it.
+ * The four steps from connecting GitHub to reviewing findings; or, where this deployment serves domains and sites and no
+ * repositories, the three from a name to its checks: steps nobody here can take are not listed as work. Served beside
+ * repositories, sites add their first step alone. The first still to do is the current one; a step that needs attention
+ * says so in its own place, and does not hold back the steps after it.
  */
 export function nextSteps(input: StepInputs): readonly NextStep[] {
-  const drafts = [connectStep(input), chooseStep(input)];
-  const scan = scanStep(input);
-  const review = reviewStep(input, (input.rows ?? []).some(one => one.result !== null));
-  const all = [...drafts, scan, review];
+  const { sites, assets, integrations } = input.open;
+  const code = [connectStep(input), chooseStep(input), scanStep(input), reviewStep(input, (input.rows ?? []).some(one => one.result !== null))];
+  const alone = sites && !assets && !integrations;
+  const all = alone ? [registerStep(input), proveStep(input), approveStep(input)] : [...code, ...(sites ? [registerStep(input)] : [])];
   const at = all.findIndex(one => one.state === 'todo');
   return all.map((one, index): NextStep => {
     if (one.state !== 'todo') return { ...one, state: one.state };

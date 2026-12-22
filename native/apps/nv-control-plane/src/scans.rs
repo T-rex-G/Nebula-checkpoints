@@ -1144,6 +1144,10 @@ async fn blob(
     Path((scan_id, sha)): Path<(String, String)>,
 ) -> Response {
     let correlation = mint_correlation_id();
+    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
+        Ok(lease) => lease,
+        Err(response) => return response,
+    };
     if sha.len() != 40
         || !sha
             .bytes()
@@ -1156,10 +1160,6 @@ async fn blob(
             &correlation,
         );
     }
-    let lease = match worker_lease(&assets, &headers, &scan_id, &correlation) {
-        Ok(lease) => lease,
-        Err(response) => return response,
-    };
     let judge = |issuer: Arc<str>| {
         move |step: &Step| verdict(step, Stage::PreAction, Action::ReadContent, &issuer)
     };

@@ -322,7 +322,9 @@ function changes(repo) {
   } };
 }
 
-const HOSTED_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'];
+const REPOSITORY_FEATURES = ['assets', 'integrations', 'code-security', 'findings', 'reports', 'activity', 'neural'];
+const SITE_FEATURES = ['sites', 'activity', 'neural'];
+const HOSTED_FEATURES = [...REPOSITORY_FEATURES, 'sites'];
 
 /*
  * Each repository's relationship document (ADR-116), as the plane writes it (test/fixtures/neural): payments-api a whole
@@ -391,4 +393,4 @@ function answer(url, { empty = false } = {}) {
   return null;
 }
 
-module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };
+module.exports = { answer, DEPENDENCIES, HOSTED_FEATURES, REPOSITORY_FEATURES, SITE_FEATURES, OVERVIEW, STANDING, ACTIVITY, SCANS, DETAILS, REPOSITORIES, RELATIONSHIPS, OWNER };

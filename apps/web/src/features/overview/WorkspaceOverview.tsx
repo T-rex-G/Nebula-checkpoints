@@ -27,7 +27,9 @@ import { CoverageSplit, RepoName } from '../code-security/AssetCoverage.tsx';
 import { lapseOf, scanLook, scanSentence, stateLabel } from '../code-security/scan-model.ts';
 import { ACTIVITY_PATH, actorLabel, decisionLabel, decisionLook, readActivity, reasonLabel, stageLabel, withKeys } from '../activity/activity-model.ts';
 import type { Activity } from '../activity/activity-model.ts';
-import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows, stepsDone } from './workspace-overview.ts';
+import { SITES_PAGE, SITES_PATH, readSiteList } from '../sites/sites-model.ts';
+import type { SiteList } from '../sites/sites-model.ts';
+import { RECENT_EVENTS, advisoryCounts, coverageCounts, nextSteps, recentScans, repositoryRows, siteFigures, siteSentence, stepsDone } from './workspace-overview.ts';
 import type { AdvisoryCounts, CoverageCounts, NextStep, RecentScan, RepositoryRow, StepState } from './workspace-overview.ts';
 
 export { RepoName };
@@ -227,30 +229,58 @@ function RecentActivity({ activity, link }: { readonly activity: Activity; reado
   );
 }
 
+/* The workspace's names and what their approved checks showed: figures out of what they could be, and what they do not say. */
+function SitePosture({ list, link }: { readonly list: SiteList; readonly link: PageLinkOf }): ReactElement {
+  const figures = siteFigures(list);
+  const found = figures.findings.high + figures.findings.medium + figures.findings.low;
+  return (
+    <section className="ws-card ws-site-posture" aria-labelledby="wsOverviewSitesTitle">
+      <div className="ws-card-head">
+        <h2 className="ws-card-title" id="wsOverviewSitesTitle">Domains &amp; sites</h2>
+        {link(SITES_PAGE, 'Open Domains & sites')}
+      </div>
+      {figures.names ? (
+        <>
+          <dl className="ws-stats">
+            <Stat label="Names proven" detail={`of ${figures.names} registered`}>{figures.proven}<Meter ratio={meterOf(figures.proven, figures.names)} /></Stat>
+            <Stat label="Checks current" detail={`of ${figures.approved} approved`}>{figures.current}<Meter ratio={meterOf(figures.current, figures.approved)} /></Stat>
+            <Stat label="Open findings" detail={`${figures.findings.high} high, ${figures.findings.medium} medium, ${figures.findings.low} low`}>{found}</Stat>
+          </dl>
+          <p className="ws-text ws-muted">{siteSentence(figures, list.checks)}</p>
+        </>
+      ) : <p className="ws-text ws-muted">No domain or site is registered in this workspace.</p>}
+    </section>
+  );
+}
+
 const READ_FAILED = 'could not be read';
 
 export function WorkspaceOverview({ contract, deps, link }: { readonly contract: WorkspaceContract; readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
   const open = (id: string): boolean => capabilityOf(contract, id)?.state === 'available';
-  const can = { assets: open('workspace.assets'), integrations: open('management.integrations'), code: open('security.code'), findings: open('workspace.findings'), activity: open('workspace.activity') };
+  const can = { assets: open('workspace.assets'), integrations: open('management.integrations'), code: open('security.code'), findings: open('workspace.findings'), activity: open('workspace.activity'),
+    sites: open('workspace.sites') };
   const [again, setAgain] = useState(0);
   const overview = useRead<Overview>(send, can.assets || can.integrations ? OVERVIEW_PATH : null, readOverview, `The connected assets ${READ_FAILED}.`, again);
   const standing = useRead<Standing>(send, can.findings ? findingsPath() : null, readCurrentStanding, `The findings ${READ_FAILED}.`, again);
   const activity = useRead<Activity>(send, can.activity ? ACTIVITY_PATH : null, readActivity, `The activity ${READ_FAILED}.`, again);
+  const sites = useRead<SiteList>(send, can.sites ? SITES_PATH : null, readSiteList, `The domains and sites ${READ_FAILED}.`, again);
   const ready = <T,>(value: Loaded<T> | null): T | null => (value?.kind === 'ready' ? value.value : null);
   const value = ready(standing);
   const sv = ready(overview);
   const rows = useMemo(() => (value ? repositoryRows(value, new Date()) : null), [value]);
-  const steps = nextSteps({ open: can, overview: sv, rows, standing: value });
-  const failed = [overview, standing, activity].find((one): one is Extract<Loaded<unknown>, { kind: 'failed' }> => one?.kind === 'failed');
+  const steps = nextSteps({ open: can, overview: sv, rows, standing: value, sites: ready(sites) });
+  const failed = [overview, standing, activity, sites].find((one): one is Extract<Loaded<unknown>, { kind: 'failed' }> => one?.kind === 'failed');
   const scans = rows ? recentScans(rows) : [];
 
   return (
     <div className="ws-overview">
       {failed ? <Failed said={failed.said} retry={() => setAgain(n => n + 1)} /> : null}
-      <section className="ws-card ws-posture" aria-labelledby="wsOverviewPostureTitle">
-        <div className="ws-card-head">
-          <h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2>
+      {/* Where only sites are served, their figures are the posture: no card about findings nobody here can have. */}
+      {can.findings || !can.sites ? (
+        <section className="ws-card ws-posture" aria-labelledby="wsOverviewPostureTitle">
+          <div className="ws-card-head">
+            <h2 className="ws-card-title" id="wsOverviewPostureTitle">Security posture</h2>
             {can.findings ? link('/workspace/findings', 'Open Findings') : null}
           </div>
           {!can.findings ? <p className="ws-text ws-muted">Findings are not available in this workspace, so there is no posture to show. Nothing has been checked here, which is not a clean result.</p> : null}
@@ -258,7 +288,10 @@ export function WorkspaceOverview({ contract, deps, link }: { readonly contract:
           {value ? <Posture standing={value} link={link} /> : null}
           {/* With nothing selected there is nothing to count coverage of: no row of noughts. */}
           {value && rows && rows.length ? <CoverageBand counts={coverageCounts(sv, value, new Date())} rows={rows} /> : null}
-      </section>
+        </section>
+      ) : null}
+      {sites?.kind === 'loading' ? <Reading what="Reading the workspace's domains and sites…" /> : null}
+      {sites?.kind === 'ready' ? <SitePosture list={sites.value} link={link} /> : null}
       <div className="ws-overview-mid" data-single={rows && rows.length ? undefined : 'true'}>
         <Steps steps={steps} link={link} />
         {rows && rows.length ? <RepositoryTable rows={rows} link={link} /> : null}

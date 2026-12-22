@@ -38,7 +38,7 @@ export function registerPipeline(app: Application, release: Release, settings: S
    * and page: off unless configured, required where accounts run hosted.
    */
   /* GitHub's deliveries for the native plane's connections, signed and checked there: past the boundary only where that route is registered. */
-  const signedDeliveries = accountsSignIn && settings.settings.nativeAssets ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
+  const signedDeliveries = accountsSignIn && settings.settings.nativeAssetHalves.repositories ? [NATIVE_ASSET_WEBHOOK_PATH] : [];
   if (settings.stagingAccess.config.mode !== 'off') {
     console.log(JSON.stringify({ t: new Date().toISOString(), event: 'staging-access', ...describeStagingAccess(settings.stagingAccess.config), signedDeliveries }));
   }
@@ -118,9 +118,9 @@ export function registerPipeline(app: Application, release: Release, settings: S
     evidenceKey: scopedEvidenceKey, appendEvidence: core.evidenceChain.appendEvidence, liveHub: core.liveHub
   });
   registerWebhookIntakeRoute(app, { receiveGithubWebhook: closedDuringMaintenance(maintenance, receiveGithubWebhook) });
-  /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge is configured (NX-4). */
-  const nativeAssets = settings.settings.nativeAssets;
-  if (accountsSignIn && nativeAssets) registerNativeAssetWebhook(app, { target: nativeAssets, allow: req => allowWebhookRequest(req, nativeDeliveryBucket(req.headers)) });
+  /* GitHub's deliveries for the native control plane's connections, read raw like the intake's, where accounts sign in and the bridge serves repositories (NX-4). */
+  const { nativeAssets, nativeAssetHalves } = settings.settings;
+  if (accountsSignIn && nativeAssets && nativeAssetHalves.repositories) registerNativeAssetWebhook(app, { target: nativeAssets, allow: req => allowWebhookRequest(req, nativeDeliveryBucket(req.headers)) });
   app.use(jsonBody());
   registerWebShellRoutes(app, { webBuild: release.webBuild, accountEntry: accountsSignIn });
   app.use('/api', apiMaintenance(maintenance));

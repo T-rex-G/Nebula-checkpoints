@@ -21,9 +21,10 @@ use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
-use nv_control_plane::assets::Assets;
+use nv_control_plane::assets::{Assets, Core};
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
 use nv_control_plane::lookups::Lookups;
+use nv_control_plane::sites::{SitePlane, Sites};
 use nv_github::{AppConfig, AppKey, Base, Github, codec};
 use nv_github_sim::{Fault, Sim, router as sim_router};
 use serde_json::{Value, json};
@@ -138,6 +139,8 @@ struct Gate {
     dark: SocketAddr,
     /// The plane's routes, to drive one request in process and cut it.
     routes: axum::Router,
+    /// The repository half those routes serve, to compose others from.
+    assets: Assets,
     /// What the plane asked the dependency sources' stand-in, in order.
     outbound: Arc<Mutex<Vec<String>>>,
     /// Whether a claim found the schema moved, and the plane is to stop.
@@ -333,21 +336,21 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
     tokio::spawn(async move {
         let _ = axum::serve(fixture_listener, fixtures).await;
     });
-    let assets = Assets::new(
-        sessions.clone(),
-        ACCOUNT_COOKIE,
+    let core = Core {
+        sessions: sessions.clone(),
+        cookie: ACCOUNT_COOKIE,
         store,
-        github,
-        plane_base.clone(),
-    )
-    .with_worker_secret(WORKER_SECRET)
-    .with_ruleset_pin(RULESET);
+    };
+    let assets = Assets::new(core, github, plane_base.clone())
+        .with_worker_secret(WORKER_SECRET)
+        .with_ruleset_pin(RULESET);
     let dark_listener =
         nv_control_plane::listen("127.0.0.1:0".parse()?, &nv_control_plane::Limits::DEFAULT)?;
     let dark = dark_listener.local_addr()?;
     let dark_routes = nv_control_plane::router_for(
         Some(Authority::new(sessions.clone(), false)),
         Some(assets.clone()),
+        None,
     );
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -364,7 +367,11 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
         .with_lookups(Lookups::new(Some(&fixture_base))?);
     assert!(!format!("{assets:?}").contains(SECRET_KEY));
     let schema_moved = assets.schema_moved();
-    let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
+    let routes = nv_control_plane::router_for(
+        Some(Authority::new(sessions, false)),
+        Some(assets.clone()),
+        None,
+    );
     let served = routes.clone();
     tokio::spawn(async move {
         nv_control_plane::serve(
@@ -385,6 +392,7 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
             plane_base,
             dark,
             routes,
+            assets,
             outbound,
             schema_moved,
         },
@@ -3787,5 +3795,153 @@ async fn a_moved_schema_stops_the_plane() -> Outcome {
         Duration::from_secs(60),
     );
     tokio::time::timeout(Duration::from_secs(5), told).await?;
+    gate.scratch.drop().await
+}
+
+/// The site half's routes, as the browser asks for them.
+const SITE_ROUTES: [&str; 10] = [
+    "GET /api/assets/v1/sites",
+    "POST /api/assets/v1/sites",
+    "GET /api/assets/v1/sites/ID",
+    "DELETE /api/assets/v1/sites/ID",
+    "POST /api/assets/v1/sites/ID/challenge",
+    "POST /api/assets/v1/sites/ID/verify",
+    "POST /api/assets/v1/sites/ID/policy",
+    "DELETE /api/assets/v1/sites/ID/policy",
+    "POST /api/assets/v1/sites/ID/observe",
+    "GET /api/assets/v1/sites/ID/observations",
+];
+/// The repository half's, as the browser or GitHub does.
+const REPOSITORY_ROUTES: [&str; 23] = [
+    "GET /api/assets/v1/overview",
+    "POST /api/assets/v1/connections/github/start",
+    "GET /api/assets/v1/connections/github/setup",
+    "GET /api/assets/v1/connections/github/callback",
+    "POST /api/assets/v1/connections/ID/verify",
+    "POST /api/assets/v1/connections/ID/disconnect",
+    "POST /api/assets/v1/repositories/ID/select",
+    "POST /api/assets/v1/repositories/ID/deselect",
+    "POST /api/assets/v1/webhooks/github",
+    "GET /api/code-security/v1/scans",
+    "POST /api/code-security/v1/scans",
+    "GET /api/code-security/v1/scans/ID",
+    "POST /api/code-security/v1/scans/ID/cancel",
+    "GET /api/code-security/v1/findings",
+    "GET /api/code-security/v1/assets/ID/findings/F/decisions",
+    "POST /api/code-security/v1/assets/ID/findings/F/decisions",
+    "GET /api/code-security/v1/assets/ID/dependencies",
+    "GET /api/code-security/v1/assets/ID/dependencies/sbom",
+    "POST /api/code-security/v1/assets/ID/dependencies/consent",
+    "DELETE /api/code-security/v1/assets/ID/dependencies/consent",
+    "GET /api/code-security/v1/assets/ID/changes",
+    "POST /api/code-security/v1/assets/ID/head",
+    "GET /api/code-security/v1/assets/ID/relationships",
+];
+/// The repository half's, as a scan worker does.
+const WORKER_ROUTES: [&str; 9] = [
+    "POST /internal/scans/v1/claim",
+    "POST /internal/scans/v1/ID/heartbeat",
+    "GET /internal/scans/v1/ID/tree",
+    "GET /internal/scans/v1/ID/blob/SHA",
+    "POST /internal/scans/v1/ID/blobs",
+    "POST /internal/scans/v1/ID/components",
+    "POST /internal/scans/v1/ID/lookups",
+    "POST /internal/scans/v1/ID/publish",
+    "POST /internal/scans/v1/ID/end",
+];
+const ACTIVITY: &str = "GET /api/assets/v1/activity";
+
+/// How many paths `routes` names.
+fn paths(routes: &[&str]) -> usize {
+    routes
+        .iter()
+        .filter_map(|route| route.split_once(' '))
+        .map(|(_, path)| path)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// The four deployments there are: accounts alone, either half, and both. A
+/// half that is not served is no route at all, signed in or not, so nothing of
+/// it answers without its own checks; and each route that is served asks who
+/// is calling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_half_is_served_on_its_own_and_an_absent_one_is_no_route() -> Outcome {
+    // A route added to either half has to be placed in one of the lists above.
+    let declared = |sources: &[&str]| -> usize {
+        sources
+            .iter()
+            .map(|source| source.matches(".route(").count())
+            .sum()
+    };
+    assert_eq!(
+        paths(&SITE_ROUTES),
+        declared(&[include_str!("../src/sites.rs")])
+    );
+    assert_eq!(
+        paths(&REPOSITORY_ROUTES) + paths(&WORKER_ROUTES) + 1,
+        declared(&[
+            include_str!("../src/assets.rs"),
+            include_str!("../src/scans.rs"),
+            include_str!("../src/dependencies.rs"),
+            include_str!("../src/changes.rs"),
+            include_str!("../src/head.rs"),
+            include_str!("../src/relationships.rs"),
+        ])
+    );
+
+    let (gate, _, alice, _, _) = start().await?;
+    let id = "00000000-0000-4000-8000-000000000000";
+    for (repositories, sites) in [(false, false), (false, true), (true, false), (true, true)] {
+        let routes = nv_control_plane::router_for(
+            Some(Authority::new(gate.assets.sessions.clone(), false)),
+            repositories.then(|| gate.assets.clone()),
+            sites.then(|| SitePlane::new(gate.assets.core.clone(), Sites::default())),
+        );
+        let halves: [(bool, &[&str]); 4] = [
+            (sites, &SITE_ROUTES),
+            (repositories, &REPOSITORY_ROUTES),
+            (repositories, &WORKER_ROUTES),
+            (sites || repositories, &[ACTIVITY]),
+        ];
+        for (served, listed) in halves {
+            for route in listed {
+                let (method, path) = route.split_once(' ').ok_or("a method and a path")?;
+                for cookie in [None, Some(alice.as_str())] {
+                    let mut request = axum::extract::Request::builder()
+                        .method(method)
+                        .uri(path.replace("ID", id));
+                    if let Some(value) = cookie {
+                        request = request.header("cookie", format!("{ACCOUNT_COOKIE}={value}"));
+                    }
+                    let answer = tower::ServiceExt::oneshot(
+                        routes.clone(),
+                        request.body(axum::body::Body::empty())?,
+                    )
+                    .await?;
+                    let status = answer.status().as_u16();
+                    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await?;
+                    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                    let code = body.get("code").and_then(Value::as_str).unwrap_or_default();
+                    let said = format!(
+                        "{route}, repositories {repositories}, sites {sites}, signed in {}: {status} {code}",
+                        cookie.is_some()
+                    );
+                    if !served {
+                        assert_eq!((status, code), (404, "NOT_FOUND"), "{said}");
+                        continue;
+                    }
+                    assert!(code != "NOT_FOUND" && status != 405, "{said}");
+                    if WORKER_ROUTES.contains(route) {
+                        assert_eq!((status, code), (401, "SCAN_WORKER_REFUSED"), "{said}");
+                    } else if path.ends_with("/webhooks/github") {
+                        assert_eq!(status, 401, "{said}");
+                    } else if cookie.is_none() && !path.contains("/connections/github/") {
+                        assert_eq!((status, code), (401, "ACCOUNT_SIGNED_OUT"), "{said}");
+                    }
+                }
+            }
+        }
+    }
     gate.scratch.drop().await
 }

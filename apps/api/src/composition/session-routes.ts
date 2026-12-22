@@ -54,6 +54,7 @@ export function registerSessionSurface(app: Application, release: Release, setti
   registerAccountRoutes(app, accountDeps);
   /* An account's sign-in with the identity provider, its session and its workspace: registered only where the deployment names a provider. */
   if (core.accountSessions && core.accountVerifier) {
+    const halves = env.nativeAssetHalves;
     registerAccountSessionRoutes(app, {
       verifier: core.accountVerifier, sessions: core.accountSessions, fail: sendFailure, readCookie, production: () => process.env.NODE_ENV === 'production',
       record: (event, detail) => console.log(JSON.stringify({ level: 'warn', event, ...detail })),
@@ -61,16 +62,21 @@ export function registerSessionSurface(app: Application, release: Release, setti
       /* A sign-in is counted as the subject its verified token names, before the database is asked anything (ADR-105). */
       admitSignIn: (req, res, verified) => admitDeferred(req, res, rateAttribution.subjectKey(verified)),
       /*
-       * The pages the native control plane's routes serve, offered only where the bridge to it is configured (NX-4, NX-5, NX-6).
-       * Neural is drawn in the browser from the assets, findings and activity those routes answer, so it is offered with them.
+       * The pages the native control plane's routes serve, each half's offered only where that half is served (NX-4, NX-5,
+       * NX-6). Activity, and Neural, which the browser draws from what those routes answer, go with either.
        */
-      offered: env.nativeAssets ? ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'] : []
+      offered: [
+        ...(halves.repositories ? ['assets', 'integrations', 'code-security', 'findings', 'reports'] : []),
+        ...(halves.sites ? ['sites'] : []),
+        ...(halves.repositories || halves.sites ? ['activity', 'neural'] : [])
+      ]
     });
     /*
      * The connected-asset and code-security routes, bridged to the native control plane where the deployment names one
-     * (NV_NATIVE_ASSETS_URL): behind this pipeline like the account's own, and decided by the plane.
+     * (NV_NATIVE_ASSETS_URL): behind this pipeline like the account's own, and decided by the plane. A route of a half it
+     * does not serve is not registered, so nothing of it is ever asked of the plane.
      */
-    if (env.nativeAssets) registerNativeAssetRoutes(app, { target: env.nativeAssets });
+    if (env.nativeAssets) registerNativeAssetRoutes(app, { target: env.nativeAssets, serves: halves });
     registerAccountPageRoute(app, {
       page: release.webBuild.accountPage, frontendApi: env.accountIdentity.issuer, publishableKey: env.accountIdentity.publishableKey,
       production: () => process.env.NODE_ENV === 'production'

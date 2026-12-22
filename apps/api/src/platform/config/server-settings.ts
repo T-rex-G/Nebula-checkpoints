@@ -25,6 +25,7 @@ import {
   normalizeGovernanceRuntimeFailureMode
 } from './config.ts';
 import type { HostedAlphaLimits } from '../persistence/hosted-readiness.ts';
+import { assetHalves, type AssetHalves } from '../../../../../packages/contracts/src/asset-halves.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -156,6 +157,8 @@ export interface ServerSettings {
   readonly accountIdentity: ReturnType<typeof loadAccountIdentityConfig>;
   /* The native control plane's loopback origin, for the connected-asset bridge (NX-4); none unless configured. */
   readonly nativeAssets: URL | null;
+  /* Which halves of the connected assets that plane serves: neither without one. */
+  readonly nativeAssetHalves: AssetHalves;
   readonly eventRetentionDays: number;
   readonly sessionRetentionDays: number;
   /* The governance audit's own key, from its own secret when one is configured. */
@@ -199,10 +202,11 @@ export function loadServerSettings(env: Environment, secrets: Pick<ServerSecrets
   }
   const governanceAuditSecret = deriveKey(auditSecret || secrets.secret, KEY_PURPOSES.GOVERNANCE_AUDIT).toString('hex');
   const nativeAssets = loadNativeAssetsUrl(env);
+  const nativeAssetHalves = assetHalves(nativeAssets !== null, env.NV_NATIVE_ASSETS_SERVES);
   return Object.freeze({
     githubApp, governanceRuntimeFailureMode, hostedLimits, publicAlphaLimits,
     gitDataMaxMb, nativePushMaxMb, uploadMaxMb, uploadConcurrency, uploadTimeoutMinutes, staleUploadHours,
-    databaseUrl, alphaAccess, accountIdentity, nativeAssets, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
+    databaseUrl, alphaAccess, accountIdentity, nativeAssets, nativeAssetHalves, eventRetentionDays, sessionRetentionDays, governanceAuditSecret,
     liveClientsPerRepo: hostedLimits?.liveClientsPerRepo ?? clamped(env.NV_LIVE_CLIENTS_PER_REPO, 5, 1, 20),
     liveClientsTotal: hostedLimits?.liveClientsTotal ?? clamped(env.NV_LIVE_CLIENTS_TOTAL, 100, 10, 500),
     oauth,

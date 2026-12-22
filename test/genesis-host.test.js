@@ -64,16 +64,28 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
 }
 
 /*
- * Assets wait for the GitHub App: without the asset store's role the server is given no plane address, so it offers
- * no asset page; with it, the plane's loopback address. The server never sees the plane's roles or the host's own.
+ * The four deployments: without the asset store's role the server is given no plane address, so it offers no asset
+ * page; with it, the plane's loopback address and the halves it serves, by the host's word alone. The GitHub App's
+ * settings reach the plane only where repositories are served. The server never sees the plane's roles or the host's own.
  */
 {
   const plane = 'http://127.0.0.1:7810';
-  const base = { NODE_ENV: 'production', DATABASE_URL: 'postgresql://r', NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_HOST_MEASURE_MS: '1000' };
+  const base = { NODE_ENV: 'production', DATABASE_URL: 'postgresql://r', NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_HOST_MEASURE_MS: '1000',
+    NV_GITHUB_APP_ID: '1', NV_GITHUB_PRIVATE_KEY_FILE: '/run/secrets/key' };
+  const github = env => Object.keys(planeEnvironment(env)).filter(name => name.startsWith('NV_GITHUB_')).length;
   assert.deepEqual(Object.keys(serverEnvironment(base, plane)).sort(), ['DATABASE_URL', 'NODE_ENV']);
-  const connected = serverEnvironment({ ...base, NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_GITHUB_APP_ID: '1' }, plane);
-  assert.deepEqual(Object.keys(connected).sort(), ['DATABASE_URL', 'NODE_ENV', 'NV_NATIVE_ASSETS_URL']);
-  assert.equal(connected.NV_NATIVE_ASSETS_URL, plane);
+  assert.equal(github(base), 0, 'accounts alone have no use for the App');
+  for (const [named, given, app] of [[undefined, 'repositories,sites', 2], ['repositories,sites', 'repositories,sites', 2], ['repositories', 'repositories', 2], ['sites', 'sites', 0]]) {
+    const env = { ...base, NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', ...(named !== undefined && { NV_NATIVE_ASSETS_SERVES: named }) };
+    const connected = serverEnvironment(env, plane);
+    assert.deepEqual(Object.keys(connected).sort(), ['DATABASE_URL', 'NODE_ENV', 'NV_NATIVE_ASSETS_SERVES', 'NV_NATIVE_ASSETS_URL']);
+    assert.deepEqual([connected.NV_NATIVE_ASSETS_URL, connected.NV_NATIVE_ASSETS_SERVES, github(env)], [plane, given, app], `${named}`);
+    assert.equal(planeEnvironment(env).NV_NATIVE_ASSETS_SERVES, named, 'the plane is given the setting as it is, and reads it itself');
+  }
+  for (const named of ['', 'Sites', 'sites,', 'sites,repositories', 'all', 'constructor']) {
+    assert.throws(() => serverEnvironment({ ...base, NV_NATIVE_ASSETS_DATABASE_URL: 'postgresql://w', NV_NATIVE_ASSETS_SERVES: named }, plane), /must be sites, repositories/, named);
+  }
+  assert.throws(() => serverEnvironment({ ...base, NV_NATIVE_ASSETS_SERVES: 'sites' }, plane), /none are connected/);
 }
 
 /*
@@ -251,8 +263,32 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
         }
       }
 
-      /* Not root: the processes run as the host, no copy changes hands; in production, connected assets are refused. */
+      /*
+       * Sites alone: the plane and the server, and no worker, whose secret is not made. The App's files are mounted all
+       * the same (deploy/vps names them always), missing or open to all, and nothing looks at them or is told of them.
+       */
+      {
+        const alone = [];
+        const said = [];
+        const { write } = process.stdout;
+        process.stdout.write = chunk => { said.push(String(chunk)); return true; };
+        try {
+          fs.chmodSync(key, 0o644);
+          await main({ ...(await env()), NV_NATIVE_ASSETS_SERVES: 'sites', NV_GITHUB_WEBHOOK_SECRET_FILE: '/nonexistent/hook', NV_SCAN_SECRET_KEY_FILE: '/nonexistent/scan' },
+            { root: true, run: fake(alone), chown: () => assert.fail('no copy is made') });
+        } finally {
+          process.stdout.write = write;
+          fs.chmodSync(key, 0o600);
+        }
+        assert.deepEqual(alone.map(options => options.uid), [USERS.plane, USERS.server], 'no worker runs');
+        assert(!Object.keys(alone[0].env).some(name => /^NV_GITHUB_|WORKER_SECRET/.test(name)), 'the plane is told of no App and no worker');
+        assert.deepEqual(JSON.parse(said.find(line => line.includes('host-ready'))).sites, true);
+        assert(!said.some(line => line.includes('host-secret-exposed')));
+      }
+
+      /* Not root: the processes run as the host, no copy changes hands; in production, connected assets are refused, either half. */
       const mine = [];
+      await assert.rejects(main({ ...(await env()), NV_NATIVE_ASSETS_SERVES: 'sites' }, { root: false, run: fake(mine), chown: () => assert.fail('no chown') }), /root host/);
       await assert.rejects(main(await env(), { root: false, run: fake(mine), chown: () => assert.fail('no chown') }), /root host/);
       assert.equal(mine.length, 0, 'refused before anything starts');
       await main({ ...(await env()), NODE_ENV: 'test' }, { root: false, run: fake(mine), chown: () => assert.fail('no chown') });

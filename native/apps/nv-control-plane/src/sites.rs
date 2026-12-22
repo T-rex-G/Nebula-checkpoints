@@ -47,7 +47,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::assets::{Assets, Caller, PREFIX, caller, finish, refuse, refused, unavailable};
+use crate::assets::{Caller, Core, PREFIX, caller, finish, refuse, refused, unavailable};
 use crate::mint_correlation_id;
 use crate::probe::{self, Disabled, Fixture, Loopback, SiteProbe};
 
@@ -76,6 +76,29 @@ impl Sites {
             policy,
             reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
         }
+    }
+}
+
+/// What the site routes need. It holds no provider, so no site route can ask
+/// one, and a deployment without a GitHub App serves them all.
+#[derive(Debug, Clone)]
+pub struct SitePlane {
+    core: Core,
+    sites: Sites,
+}
+
+impl SitePlane {
+    #[must_use]
+    pub const fn new(core: Core, sites: Sites) -> Self {
+        Self { core, sites }
+    }
+}
+
+impl std::ops::Deref for SitePlane {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
     }
 }
 
@@ -389,7 +412,7 @@ fn answer<T>(
 
 /// The signed-in owner, and the site the path names in a shape a site's id has.
 async fn owner(
-    assets: &Assets,
+    assets: &SitePlane,
     headers: &HeaderMap,
     asset_id: &str,
     correlation: &str,
@@ -405,7 +428,7 @@ async fn owner(
 /// The refusal where this deployment reads no site (production's state): a
 /// challenge could never be verified nor a check read, so none is issued,
 /// recorded or charged, and the owner is told which it is.
-fn checks_off(assets: &Assets, correlation: &str) -> Option<Response> {
+fn checks_off(assets: &SitePlane, correlation: &str) -> Option<Response> {
     (!assets.sites.probe.reads()).then(|| {
         refuse(
             StatusCode::CONFLICT,
@@ -418,7 +441,7 @@ fn checks_off(assets: &Assets, correlation: &str) -> Option<Response> {
 
 /// A place among the reads under way, held until the read is recorded: the
 /// refusal when there is none, before anything is counted.
-fn place(assets: &Assets, correlation: &str) -> Result<OwnedSemaphorePermit, Response> {
+fn place(assets: &SitePlane, correlation: &str) -> Result<OwnedSemaphorePermit, Response> {
     Arc::clone(&assets.sites.reads)
         .try_acquire_owned()
         .map_err(|_| refused(Refused::Site(Refusal::ReadsUnderWay), correlation))
@@ -427,7 +450,7 @@ fn place(assets: &Assets, correlation: &str) -> Result<OwnedSemaphorePermit, Res
 /// The refusal when the session no longer admits `who`, decided again after a
 /// read: what the read brought back is the caller's only while they are.
 async fn still(
-    assets: &Assets,
+    assets: &SitePlane,
     headers: &HeaderMap,
     who: &Caller,
     correlation: &str,
@@ -442,7 +465,7 @@ async fn still(
 
 /// The site as this deployment can keep to it: where it reads no site, no
 /// check is due, now or later.
-fn shown(assets: &Assets, mut site: SiteView) -> SiteView {
+fn shown(assets: &SitePlane, mut site: SiteView) -> SiteView {
     if !assets.sites.probe.reads() {
         for check in &mut site.checks {
             check.due = false;
@@ -484,7 +507,7 @@ struct ObserveBody {
     class: String,
 }
 
-async fn list(State(assets): State<Assets>, headers: HeaderMap) -> Response {
+async fn list(State(assets): State<SitePlane>, headers: HeaderMap) -> Response {
     let correlation = mint_correlation_id();
     let who = match caller(&assets, &headers, &correlation).await {
         Ok(who) => who,
@@ -505,7 +528,7 @@ async fn list(State(assets): State<Assets>, headers: HeaderMap) -> Response {
     )
 }
 
-async fn register(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) -> Response {
+async fn register(State(assets): State<SitePlane>, headers: HeaderMap, body: Bytes) -> Response {
     let correlation = mint_correlation_id();
     let who = match caller(&assets, &headers, &correlation).await {
         Ok(who) => who,
@@ -534,7 +557,7 @@ async fn register(State(assets): State<Assets>, headers: HeaderMap, body: Bytes)
 }
 
 async fn read(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
 ) -> Response {
@@ -581,7 +604,7 @@ fn history_page(raw: Option<&str>) -> Option<(Class, Option<Cursor>, Option<i64>
 
 /// What was tried of one class of a site, newest first, a page at a time.
 async fn history(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
     RawQuery(raw): RawQuery,
@@ -612,7 +635,7 @@ async fn history(
 }
 
 async fn remove(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
 ) -> Response {
@@ -634,7 +657,7 @@ async fn remove(
 /// Issues a challenge with a fresh token and answers its instructions. The
 /// token is in this answer only: the store keeps its digest, and nothing logs it.
 async fn challenge(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
     body: Bytes,
@@ -689,7 +712,7 @@ async fn challenge(
 /// Reads the site's open challenge where it says, once it is reserved and
 /// counted, and records the verdict.
 async fn verify(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
 ) -> Response {
@@ -761,7 +784,7 @@ async fn verify(
 }
 
 async fn approve(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
     body: Bytes,
@@ -804,7 +827,7 @@ async fn approve(
 }
 
 async fn revoke(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
 ) -> Response {
@@ -826,7 +849,7 @@ async fn revoke(
 /// Admits one observation of the site's own name, reads it through the
 /// probe, and records the bounded result, or that nothing could be read.
 async fn observe(
-    State(assets): State<Assets>,
+    State(assets): State<SitePlane>,
     headers: HeaderMap,
     Path(asset_id): Path<String>,
     body: Bytes,
@@ -909,7 +932,7 @@ async fn observe(
     )
 }
 
-pub fn routes(assets: Assets) -> Router {
+pub fn routes(assets: SitePlane) -> Router {
     Router::new()
         .route(
             &format!("{PREFIX}/sites"),

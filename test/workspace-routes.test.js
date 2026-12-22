@@ -54,9 +54,9 @@ assert.deepEqual(labels('personal'), ['Profile & security', 'Sessions', 'Appeara
 assert.deepEqual(pagesOf('personal').map(page => page.path), ['/workspace/account', '/workspace/account/sessions', '/workspace/account/appearance', '/workspace/account/privacy']);
 assert.ok(WORKSPACE_PAGES.filter(page => page.group === 'code').every(page => page.capability === 'security.code'), 'Code Security\'s areas are its one capability\'s');
 assert.deepEqual(WORKSPACE_PAGES.filter(page => page.part).map(page => page.path),
-  ['/workspace/assets/sites', '/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
-/* Domains & sites is a part of Assets: open exactly when Assets is, with a mark of its own. */
-assert.equal(resolvePage('/workspace/assets/sites').capability, 'workspace.assets');
+  ['/workspace/security/code/exposure', '/workspace/security/code/dependencies', '/workspace/security/code/scans']);
+/* Domains & sites is a capability of its own: a deployment may serve it without repositories, and the reverse. */
+assert.equal(resolvePage('/workspace/assets/sites').capability, 'workspace.sites');
 assert.equal(resolvePage('/workspace/assets/sites').icon, 'sites');
 assert.equal(GROUP_LABELS.code, 'Code Security');
 
@@ -91,7 +91,8 @@ const release = JSON.parse(JSON.stringify(workspaceContract(facts)));
 assert.deepEqual(readContract(release), release, 'the contract this release serves is read as it is');
 const everything = JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: WORKSPACE_CAPABILITIES.map(entry => entry.feature).filter(Boolean) })));
 assert.deepEqual(readContract(everything), everything);
-assert.equal(readContract({ ...release, version: 2 }), 'incompatible', 'another version: the page is out of date, not guessed at');
+assert.equal(readContract({ ...release, version: 1, capabilities: release.capabilities.filter(one => one.id !== 'workspace.sites') }), 'incompatible', 'the contract before sites had a capability');
+assert.equal(readContract({ ...release, version: release.version + 1 }), 'incompatible', 'another version: the page is out of date, not guessed at');
 const malformed = [
   null, [], 'contract', { ...release, version: '1' }, { ...release, workspace: null }, { ...release, session: {} },
   { ...release, capabilities: release.capabilities.slice(1) },
@@ -142,17 +143,27 @@ assert.deepEqual(listed(unread), WORKSPACE_PAGES.filter(page => page.group !== '
 const bare = navigationView(release);
 assert.deepEqual(bare.sections.map(section => [section.group, section.entries.map(entry => entry.page.label)]),
   [['workspace', ['Overview']], ['management', ['Workspace administration']]]);
-assert.deepEqual(bare.closed.map(one => one.label), ['Assets', 'Findings', 'Activity', 'Reports', 'Neural', 'Code Security', 'Security Assessments', 'Cyber Defense',
+assert.deepEqual(bare.closed.map(one => one.label), ['Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural', 'Code Security', 'Security Assessments', 'Cyber Defense',
   'Agent Center', 'AI Providers', 'Tools & Skills', 'Integrations', 'Policies & approvals', 'Audit']);
 assert.ok(bare.closed.every(one => one.said === 'Not available'), 'each closed page says its state');
 assert.ok(!bare.closed.some(one => one.page.part), 'a part of a closed capability is not listed apart from it');
 /* As the hosted deployment serves it: the workspace's results, Code Security's four areas, and Integrations are open. */
-const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'activity', 'reports', 'neural'] }))));
+const hosted = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['assets', 'integrations', 'code-security', 'findings', 'reports', 'sites', 'activity', 'neural'] }))));
 assert.deepEqual(hosted.sections.map(section => section.group), ['workspace', 'code', 'management']);
 assert.deepEqual(hosted.sections.find(section => section.group === 'code').entries.map(entry => entry.page.label), ['Code review', 'Secrets & Exposure', 'Dependencies', 'Scan history']);
 assert.deepEqual(hosted.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label),
   ['Overview', 'Assets', 'Domains & sites', 'Findings', 'Activity', 'Reports', 'Neural']);
-assert.ok(!bare.closed.some(one => one.page.path === '/workspace/assets/sites'), 'a part of closed Assets is not listed apart from it');
+/* Either half of the connected assets alone: the other's pages are closed, each with what it needs, and say so on their own. */
+const half = offered => navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered }))));
+const inWorkspace = view => view.sections.find(section => section.group === 'workspace').entries.map(entry => entry.page.label);
+const sitesAlone = half(['sites', 'activity', 'neural']);
+assert.deepEqual([inWorkspace(sitesAlone), sitesAlone.sections.map(section => section.group)], [['Overview', 'Domains & sites', 'Activity', 'Neural'], ['workspace', 'management']]);
+assert.deepEqual(sitesAlone.closed.map(one => one.label).filter(label => ['Assets', 'Findings', 'Reports', 'Code Security', 'Integrations'].includes(label)),
+  ['Assets', 'Findings', 'Reports', 'Code Security', 'Integrations']);
+const repositoriesAlone = half(['assets', 'integrations', 'code-security', 'findings', 'reports', 'activity', 'neural']);
+assert.deepEqual(inWorkspace(repositoriesAlone), ['Overview', 'Assets', 'Findings', 'Activity', 'Reports', 'Neural']);
+assert.ok(repositoriesAlone.closed.some(one => one.label === 'Domains & sites'));
+assert.match(resolvePage('/workspace/assets/sites').needs, /no connection to GitHub/);
 assert.deepEqual(hosted.closed.map(one => one.label), ['Security Assessments', 'Cyber Defense', 'Agent Center', 'AI Providers', 'Tools & Skills', 'Policies & approvals', 'Audit']);
 /* Agents only when qualified: offered, Agent Center takes its own group. */
 const agents = navigationView(JSON.parse(JSON.stringify(workspaceContract({ ...facts, offered: ['agent-center'] }))));

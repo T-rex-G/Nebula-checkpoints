@@ -14,9 +14,11 @@
 # Nothing secret is built in. The service gives the image its configuration
 # at run time: PORT, the database URLs (DATABASE_URL for the server's
 # runtime role, NV_NATIVE_AUTHORITY_DATABASE_URL for the plane's reader and,
-# once the GitHub App is set up, NV_NATIVE_ASSETS_DATABASE_URL for its
-# writer), the Clerk settings, and the GitHub App's settings with its secrets
-# as files (NV_GITHUB_*_FILE) mounted from the platform's secret files.
+# to serve connected assets, NV_NATIVE_ASSETS_DATABASE_URL for its writer),
+# the Clerk settings, and which halves of the assets are served
+# (NV_NATIVE_ASSETS_SERVES). Repositories also need the GitHub App's settings,
+# its secrets as files (NV_GITHUB_*_FILE) mounted from the platform's secret
+# files; domains and sites need no GitHub App and run no scan worker.
 #
 # The host runs as root, to supervise only: it runs the plane, the server and
 # the worker as three system users of their own (nv-plane 10001, nv-server

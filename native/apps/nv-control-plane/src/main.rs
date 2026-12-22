@@ -13,9 +13,15 @@
 //! loopback address or a local socket may go without, for local work.
 //!
 //! `NV_NATIVE_ASSETS_DATABASE_URL`, when set, turns on the connected-asset
-//! routes (NX-4, ADR-112), and then every one of these is required, or the
-//! service refuses to start: the authority's database above; a role that holds
-//! exactly the asset store's grants; `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
+//! routes (NX-4, ADR-112): it needs the authority's database above, and a role
+//! that holds exactly the asset store's grants. `NV_NATIVE_ASSETS_SERVES` names
+//! which of them this deployment serves: `sites` (domains and sites, which need
+//! no provider), `repositories`, or `repositories,sites`, the default. Any
+//! other value, or one without that database, is refused at start; and a
+//! missing GitHub App never turns repositories off by itself.
+//!
+//! Where repositories are served, every one of these is required, or the
+//! service refuses to start: `NV_GITHUB_APP_ID`, `NV_GITHUB_APP_SLUG`,
 //! `NV_GITHUB_CLIENT_ID`; the files `NV_GITHUB_CLIENT_SECRET_FILE`,
 //! `NV_GITHUB_PRIVATE_KEY_FILE` and `NV_GITHUB_WEBHOOK_SECRET_FILE` (secrets
 //! are read from files the operator's secret store mounts, never from the
@@ -54,8 +60,9 @@ use std::time::Duration;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
-use nv_control_plane::assets::Assets;
+use nv_control_plane::assets::{Assets, Core, Serves};
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
+use nv_control_plane::sites::SitePlane;
 use nv_github::{AppConfig, Base, Github};
 use tracing_subscriber::EnvFilter;
 
@@ -98,7 +105,7 @@ fn variable(name: &str) -> Result<Option<String>, String> {
 fn required(name: &str) -> Result<String, String> {
     variable(name)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{name} is required with NV_NATIVE_ASSETS_DATABASE_URL"))
+        .ok_or_else(|| format!("{name} is required where repositories are served"))
 }
 
 /// A secret, from the file a variable names; its content is never logged.
@@ -164,8 +171,9 @@ fn sites() -> Result<nv_control_plane::sites::Sites, String> {
     )
 }
 
-/// The connected-asset routes, when the deployment configured them all.
-async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, String> {
+/// What every connected-asset route needs, when the deployment names an asset
+/// database; its role and schema verified before it serves.
+async fn core(sessions: Option<&AuthorityStore>) -> Result<Option<Core>, String> {
     let Some(address) = variable("NV_NATIVE_ASSETS_DATABASE_URL")? else {
         return Ok(None);
     };
@@ -178,6 +186,21 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         .await
         .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
     store.verify_schema().await.map_err(|e| unfit(&e))?;
+    let cookie = if production() {
+        ACCOUNT_COOKIE_SECURE
+    } else {
+        ACCOUNT_COOKIE
+    };
+    Ok(Some(Core {
+        sessions: sessions.clone(),
+        cookie,
+        store,
+    }))
+}
+
+/// The repository half over `core`: it needs the GitHub App and the public
+/// origin, and the service refuses to start without either.
+async fn repositories(core: Core) -> Result<Assets, String> {
     let loopback = variable("NV_GITHUB_ALLOW_LOOPBACK_HTTP")?.as_deref() == Some("1");
     if loopback && production() {
         return Err("NV_GITHUB_ALLOW_LOOPBACK_HTTP is refused in production".to_owned());
@@ -207,18 +230,13 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
     {
         return Err("NV_PUBLIC_ORIGIN must be an origin: https://host[:port], or http to loopback outside production".to_owned());
     }
-    store
+    core.store
         .register_issuer(app_id, &config.app_slug)
         .await
         .map_err(|error| format!("the app could not be registered as an issuer: {error:?}"))?;
     let github = Github::new(config, Duration::from_secs(10))
         .map_err(|error| format!("the GitHub adapter could not start: {error:?}"))?;
-    let cookie = if production() {
-        ACCOUNT_COOKIE_SECURE
-    } else {
-        ACCOUNT_COOKIE
-    };
-    let assets = Assets::new(sessions.clone(), cookie, store, github, origin);
+    let assets = Assets::new(core, github, origin);
     // Dependency lookups only where the deployment allows them; the loopback base never in production (ADR-114).
     let assets = match nv_control_plane::lookups::configured(
         variable("NV_DEPENDENCY_LOOKUPS")?.as_deref(),
@@ -228,7 +246,41 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         Some(lookups) => assets.with_lookups(lookups),
         None => assets,
     };
-    broker(assets.with_sites(sites()?)).map(Some)
+    broker(assets)
+}
+
+/// What the deployment configured, each part verified: the sessions' store,
+/// the asset routes' core, and the halves it names of them.
+struct Configured {
+    sessions: Option<AuthorityStore>,
+    core: Option<Core>,
+    repositories: Option<Assets>,
+    sites: Option<SitePlane>,
+}
+
+async fn configured() -> Result<Configured, String> {
+    let sessions = authority().await?;
+    let core = core(sessions.as_ref()).await?;
+    let serves = Serves::configured(
+        core.is_some(),
+        variable("NV_NATIVE_ASSETS_SERVES")?.as_deref(),
+    )?;
+    // Read whichever half is served, so production refuses a lab's probe settings either way.
+    let probe = sites()?;
+    let sites = core
+        .clone()
+        .filter(|_| serves.sites)
+        .map(|core| SitePlane::new(core, probe));
+    let repositories = match core.clone().filter(|_| serves.repositories) {
+        Some(core) => Some(repositories(core).await?),
+        None => None,
+    };
+    Ok(Configured {
+        sessions,
+        core,
+        repositories,
+        sites,
+    })
 }
 
 /// The scan broker's worker routes, which exist only when a worker secret is
@@ -300,12 +352,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let configured = async {
-        let sessions = authority().await?;
-        let assets = assets(sessions.as_ref()).await?;
-        Ok::<_, String>((sessions, assets))
-    };
-    let (sessions, assets) = match configured.await {
+    let Configured {
+        sessions,
+        core,
+        repositories,
+        sites,
+    } = match configured().await {
         Ok(configured) => configured,
         Err(problem) => {
             tracing::error!(%problem, "refusing to start");
@@ -313,13 +365,13 @@ async fn main() -> ExitCode {
         }
     };
     let reads_database = sessions.is_some();
-    let connects_assets = assets.is_some();
+    let (serves_repositories, serves_sites) = (repositories.is_some(), sites.is_some());
     // Which of the two stopped the service is the exit code's to say.
     let moved = Arc::new(AtomicBool::new(false));
     let stop = {
         let found = nv_control_plane::schema_moved(
             sessions.clone(),
-            assets.as_ref().map(Assets::schema_moved),
+            core.as_ref().map(Core::schema_moved),
             SCHEMA_CHECK,
         );
         let moved = Arc::clone(&moved);
@@ -338,10 +390,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(%address, reads_database, connects_assets, "nv-control-plane listening");
+    tracing::info!(%address, reads_database, serves_repositories, serves_sites, "nv-control-plane listening");
     Box::pin(nv_control_plane::serve(
         listener,
-        nv_control_plane::router_for(authority, assets),
+        nv_control_plane::router_for(authority, repositories, sites),
         &nv_control_plane::Limits::DEFAULT,
         stop,
     ))

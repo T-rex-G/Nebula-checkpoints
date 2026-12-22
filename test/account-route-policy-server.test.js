@@ -196,7 +196,7 @@ async function main() {
     const decidedRoutes = new Set(ACCOUNT_ROUTE_TABLE.map(rule => `${rule.method} ${rule.path}`));
     const bridged = Object.entries(INTENDED_CHANGES.addedRoutes).filter(([route, added]) => route.includes(' /api/') && added.heldBy === 'test/native-assets-bridge.test.js')
       .map(([route]) => route);
-    assert.equal(bridged.length, 32, 'the bridged /api routes are the thirty-two the native plane serves');
+    assert.equal(bridged.length, 33, 'the bridged /api routes are the thirty-three the native plane serves');
     assert.deepEqual([...decidedRoutes].filter(route => !pinned.has(route)).sort(), ['DELETE /api/account/session', 'POST /api/account/session', ...bridged].sort(),
       'the matrix pins every decided route but the sign-in and sign-out, which the sections below hold, and the bridged routes');
     assert.deepEqual([...pinned].filter(route => !decidedRoutes.has(route)), [], 'and nothing the table does not decide');
@@ -280,7 +280,7 @@ async function main() {
       const contract = await ask('/api/workspaces/current/contract', { cookie: A });
       assert.equal(contract.status, 200);
       assert.equal(contract.headers.get('cache-control'), 'no-store');
-      assert.deepEqual([contract.body.version, contract.body.workspace.id, contract.body.workspace.recognised], [1, OWN, true]);
+      assert.deepEqual([contract.body.version, contract.body.workspace.id, contract.body.workspace.recognised], [2, OWN, true]);
       assert.deepEqual(contract.body.capabilities.filter(capability => capability.state === 'available').map(capability => capability.id),
         ['workspace.overview', 'account.session'], 'this deployment serves nothing more');
       assert(contract.body.capabilities.filter(capability => capability.state !== 'available')

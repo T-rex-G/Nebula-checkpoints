@@ -82,12 +82,69 @@ impl ScanSecretKey {
     }
 }
 
-/// What the asset routes need.
+/// The halves of the connected-asset routes a deployment serves: neither where
+/// no asset database is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Serves {
+    pub repositories: bool,
+    pub sites: bool,
+}
+
+impl Serves {
+    /// What `NV_NATIVE_ASSETS_SERVES` names, in one of its three spellings; both
+    /// halves where an asset database is `connected` and nothing is named. An
+    /// absent GitHub App never turns repositories off: only this setting does.
+    ///
+    /// # Errors
+    ///
+    /// Any other value, or one where no asset database is connected.
+    pub fn configured(connected: bool, named: Option<&str>) -> Result<Self, String> {
+        let (repositories, sites) = match (connected, named) {
+            (false, None) => (false, false),
+            (true, None | Some("repositories,sites")) => (true, true),
+            (true, Some("repositories")) => (true, false),
+            (true, Some("sites")) => (false, true),
+            (false, Some(_)) => {
+                return Err(
+                    "NV_NATIVE_ASSETS_SERVES needs NV_NATIVE_ASSETS_DATABASE_URL".to_owned(),
+                );
+            }
+            (true, Some(_)) => {
+                return Err(
+                    "NV_NATIVE_ASSETS_SERVES must be sites, repositories or repositories,sites"
+                        .to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            repositories,
+            sites,
+        })
+    }
+}
+
+/// What every asset route needs, whichever half it is of: who is asking, and
+/// the store that decides. It names no provider.
 #[derive(Debug, Clone)]
-pub struct Assets {
+pub struct Core {
     pub sessions: AuthorityStore,
     pub cookie: &'static str,
     pub store: AssetStore,
+}
+
+impl Core {
+    /// Whether a write found the schema moved from this build's: the plane
+    /// serving these routes is to stop, and not start again on it.
+    #[must_use]
+    pub fn schema_moved(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.store.schema_moved()
+    }
+}
+
+/// What the repository half's routes need.
+#[derive(Debug, Clone)]
+pub struct Assets {
+    pub core: Core,
     pub github: Github,
     /// The origin GitHub sends the browser back to, as the app is registered.
     pub public_origin: String,
@@ -104,24 +161,22 @@ pub struct Assets {
     pub(crate) ruleset_pin: Option<Arc<str>>,
     /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
     pub(crate) lookups: Option<crate::lookups::Lookups>,
-    /// The sites' verification capability and accepted names (mission §6): none read unless the deployment names one.
-    pub(crate) sites: crate::sites::Sites,
+}
+
+impl std::ops::Deref for Assets {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
+    }
 }
 
 impl Assets {
     #[must_use]
-    pub fn new(
-        sessions: AuthorityStore,
-        cookie: &'static str,
-        store: AssetStore,
-        github: Github,
-        public_origin: String,
-    ) -> Self {
+    pub fn new(core: Core, github: Github, public_origin: String) -> Self {
         let issuer = github.issuer().into();
         Self {
-            sessions,
-            cookie,
-            store,
+            core,
             github,
             public_origin,
             issuer,
@@ -130,28 +185,13 @@ impl Assets {
             scan_secrets: None,
             ruleset_pin: None,
             lookups: None,
-            sites: crate::sites::Sites::default(),
         }
-    }
-
-    /// Whether a write found the schema moved from this build's: the plane
-    /// serving these routes is to stop, and not start again on it.
-    #[must_use]
-    pub fn schema_moved(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.store.schema_moved()
     }
 
     /// Lets the plane ask the dependency sources the owner consents to (ADR-114).
     #[must_use]
     pub fn with_lookups(mut self, lookups: crate::lookups::Lookups) -> Self {
         self.lookups = Some(lookups);
-        self
-    }
-
-    /// Reads sites through `sites`' probe, and accepts the names its policy does (mission §6).
-    #[must_use]
-    pub fn with_sites(mut self, sites: crate::sites::Sites) -> Self {
-        self.sites = sites;
         self
     }
 
@@ -415,14 +455,14 @@ pub(crate) struct Caller {
 }
 
 pub(crate) async fn caller(
-    assets: &Assets,
+    core: &Core,
     headers: &HeaderMap,
     correlation: &str,
 ) -> Result<Caller, Response> {
-    let value = read_cookie(headers, assets.cookie)
+    let value = read_cookie(headers, core.cookie)
         .filter(|value| !value.is_empty())
         .and_then(|bytes| String::from_utf8(bytes).ok());
-    let decision = assets.sessions.decide(value.as_deref()).await;
+    let decision = core.sessions.decide(value.as_deref()).await;
     let signed_out = || {
         refuse(
             StatusCode::UNAUTHORIZED,
@@ -620,12 +660,12 @@ fn activity_page(raw: Option<&str>) -> Option<nv_authority_pg::activity::Page> {
 /// its owner: no principal, correlation, authority or connection id leaves
 /// the plane.
 async fn activity(
-    State(assets): State<Assets>,
+    State(core): State<Core>,
     headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let correlation = mint_correlation_id();
-    let who = match caller(&assets, &headers, &correlation).await {
+    let who = match caller(&core, &headers, &correlation).await {
         Ok(who) => who,
         Err(response) => return response,
     };
@@ -637,7 +677,7 @@ async fn activity(
             &correlation,
         );
     };
-    match assets
+    match core
         .store
         .activity_page(&who.principal, &who.workspace, page)
         .await
@@ -1314,10 +1354,17 @@ async fn reverify(assets: &Assets, workspace: &str, connection_id: &str, correla
     }
 }
 
+/// The route both halves share: what the workspace decided, whichever half of
+/// its assets it was about.
+pub fn shared_routes(core: Core) -> Router {
+    Router::new()
+        .route(&format!("{PREFIX}/activity"), get(activity))
+        .with_state(core)
+}
+
 pub fn routes(assets: Assets) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/overview"), get(overview))
-        .route(&format!("{PREFIX}/activity"), get(activity))
         .route(&format!("{PREFIX}/connections/github/start"), post(start))
         .route(&format!("{PREFIX}/connections/github/setup"), get(setup))
         .route(

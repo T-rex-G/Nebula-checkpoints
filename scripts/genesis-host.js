@@ -29,11 +29,15 @@
  * user. The three still share one kernel and one network: the worker's egress
  * is not yet confined by the operating system.
  *
- * Connected assets need the GitHub App: the plane refuses to start with the
- * asset store's role and no App. Until the deployment names that role
+ * Until the deployment names the asset store's role
  * (NV_NATIVE_ASSETS_DATABASE_URL), the host runs accounts only: the plane
  * serves its authority role alone, the server is given no plane address (so
  * it offers no asset page and registers no asset route), and no worker runs.
+ * With that role, NV_NATIVE_ASSETS_SERVES names the halves it serves
+ * (packages/contracts/src/asset-halves.ts), both by default. Repositories need
+ * the GitHub App, without which the plane refuses to start, and the scan
+ * worker. Sites need neither: where they are served alone no worker runs, and
+ * the App's files, if any are mounted, are neither read nor given to anyone.
  *
  * Start-up is in order (plane, server, worker), each waiting for the one
  * before to listen. If the plane or the server exits, the others are stopped
@@ -55,6 +59,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { assetHalves, BOTH_HALVES } = require('../packages/contracts/src/asset-halves.ts');
 
 const ROOT = path.resolve(__dirname, '..');
 const GRACE_MS = 10_000;
@@ -86,14 +91,18 @@ function pick(env, keep) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => COMMON.test(name) || keep(name)));
 }
 
-/* What the plane is given from the host's environment: its own variables and NODE_ENV, which decides its production posture (secure cookie, https origin, no loopback GitHub). */
-function planeEnvironment(env) {
-  return pick(env, name => PLANE_ONLY.test(name) || name === 'NODE_ENV');
+/* The halves of the connected assets the deployment serves: neither until it names the asset store's role. */
+function serves(env) {
+  return assetHalves(Boolean(env.NV_NATIVE_ASSETS_DATABASE_URL), env.NV_NATIVE_ASSETS_SERVES);
 }
 
-/* Whether the deployment connects assets: it names the asset store's role, which the plane accepts only with the GitHub App. */
-function connectsAssets(env) {
-  return Boolean(env.NV_NATIVE_ASSETS_DATABASE_URL);
+/*
+ * What the plane is given from the host's environment: its own variables and NODE_ENV, which decides its production
+ * posture (secure cookie, https origin, no loopback GitHub). The GitHub App's only where repositories are served.
+ */
+function planeEnvironment(env) {
+  const { repositories } = serves(env);
+  return pick(env, name => (PLANE_ONLY.test(name) && (repositories || !name.startsWith('NV_GITHUB_'))) || name === 'NODE_ENV');
 }
 
 /* What the worker is given: its name and NODE_ENV from the host's environment, the broker's loopback address and its secret's file. */
@@ -153,10 +162,11 @@ function workerArguments(root = ROOT) {
   return [`--max-old-space-size=${WORKER_HEAP_MB}`, path.join(root, 'apps', 'api', 'src', 'modules', 'uranus', 'application', 'scan-worker.ts')];
 }
 
-/* What the server is given: everything but the plane's and the host's own, and the plane's address only where assets are connected. */
+/* What the server is given: everything but the plane's and the host's own, and, only where assets are connected, the plane's address and the halves it serves. */
 function serverEnvironment(env, plane) {
   const given = Object.fromEntries(Object.entries(env).filter(([name]) => !PLANE_ONLY.test(name) && !/^NV_(SCAN_|HOST_)/.test(name)));
-  return connectsAssets(env) ? { ...given, NV_NATIVE_ASSETS_URL: plane } : given;
+  const { repositories, sites } = serves(env);
+  return repositories || sites ? { ...given, NV_NATIVE_ASSETS_URL: plane, NV_NATIVE_ASSETS_SERVES: env.NV_NATIVE_ASSETS_SERVES ?? BOTH_HALVES } : given;
 }
 
 async function freePort() {
@@ -244,10 +254,11 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   if (!env.NV_NATIVE_AUTHORITY_DATABASE_URL) {
     throw new Error('NV_NATIVE_AUTHORITY_DATABASE_URL names the plane\'s authority role');
   }
-  const assets = connectsAssets(env);
+  const { repositories, sites } = serves(env);
   log('host-isolation', { users: root });
-  if (!root && assets && env.NODE_ENV === 'production') {
-    throw new Error('connected assets in production need a root host, to run the worker as a user of its own');
+  /* The worker reads untrusted code; and, with or without one, the server faces the public while the plane holds the asset store's address. */
+  if (!root && (repositories || sites) && env.NODE_ENV === 'production') {
+    throw new Error('connected assets in production need a root host, to run the server, the plane and the worker each as a user of its own');
   }
   const as = name => (root ? { uid: USERS[name], gid: USERS[name] } : {});
   const planeBinary = env.NV_HOST_PLANE_BINARY || path.join(ROOT, 'bin', 'nv-control-plane');
@@ -258,31 +269,29 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
    * alone, its paths rewritten to the copies; the worker's secret, the operator's or one made here, copied once for
    * the plane and once for the worker. The originals stay where the platform put them, so a root host checks that
    * neither others, nor a group other than root's, nor one of the three may read them: the copies protect nothing if
-   * the worker may open one.
+   * the worker may open one. All of them are the repositories': where those are not served, none is looked at.
    */
-  const github = Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]);
+  const github = repositories ? Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]) : [];
   /* The scans' credential key is the plane's alone, and never made here: another key at each start would make every credential another finding (ADR-120). */
-  const scanning = assets ? ['NV_SCAN_WORKER_SECRET_FILE', 'NV_SCAN_SECRET_KEY_FILE'].filter(name => env[name]) : [];
+  const scanning = repositories ? ['NV_SCAN_WORKER_SECRET_FILE', 'NV_SCAN_SECRET_KEY_FILE'].filter(name => env[name]) : [];
   const originals = [...github, ...scanning];
   for (const name of root ? originals.filter(name => exposed(env[name])) : []) {
     log('host-secret-exposed', { name });
-    if (assets && env.NODE_ENV === 'production') throw new Error(`${name} may be read by others, by a group other than root's, or by one of the host's own processes: make it root's, 0400 or 0600`);
+    if (env.NODE_ENV === 'production') throw new Error(`${name} may be read by others, by a group other than root's, or by one of the host's own processes: make it root's, 0400 or 0600`);
   }
   const planeFiles = {};
   let workerSecret = null;
-  if (assets || github.length) {
+  if (repositories) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-'));
     /* On stop, on a refusal, on any exit. */
     process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
     fs.chmodSync(dir, 0o711);
     const keep = (owner, name, text) => custody(dir, owner, name, text, root ? chown : null);
     for (const name of github) planeFiles[name] = keep('plane', name, fs.readFileSync(env[name]));
-    if (assets) {
-      const secret = env.NV_SCAN_WORKER_SECRET_FILE ? fs.readFileSync(env.NV_SCAN_WORKER_SECRET_FILE) : crypto.randomBytes(SECRET_BYTES).toString('hex');
-      planeFiles.NV_SCAN_WORKER_SECRET_FILE = keep('plane', 'worker-secret', secret);
-      workerSecret = keep('worker', 'worker-secret', secret);
-      if (env.NV_SCAN_SECRET_KEY_FILE) planeFiles.NV_SCAN_SECRET_KEY_FILE = keep('plane', 'scan-secret-key', fs.readFileSync(env.NV_SCAN_SECRET_KEY_FILE));
-    }
+    const secret = env.NV_SCAN_WORKER_SECRET_FILE ? fs.readFileSync(env.NV_SCAN_WORKER_SECRET_FILE) : crypto.randomBytes(SECRET_BYTES).toString('hex');
+    planeFiles.NV_SCAN_WORKER_SECRET_FILE = keep('plane', 'worker-secret', secret);
+    workerSecret = keep('worker', 'worker-secret', secret);
+    if (env.NV_SCAN_SECRET_KEY_FILE) planeFiles.NV_SCAN_SECRET_KEY_FILE = keep('plane', 'scan-secret-key', fs.readFileSync(env.NV_SCAN_SECRET_KEY_FILE));
   }
 
   const children = [];
@@ -339,8 +348,8 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
       setTimeout(() => { if (!stopping) work(Math.min(next * 2, WORKER_RESTART_MAX_MS)); }, next);
     });
   };
-  if (assets) work(restartMs);
-  log('host-ready', { port: Number(port), plane: planePort, assets });
+  if (repositories) work(restartMs);
+  log('host-ready', { port: Number(port), plane: planePort, repositories, sites });
 
   const every = Number(env.NV_HOST_MEASURE_MS);
   if (every > 0) {

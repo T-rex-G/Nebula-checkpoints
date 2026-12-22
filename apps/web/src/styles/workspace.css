@@ -511,6 +511,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (min-width:1180px){.ws-overview-mid:not([data-single]){grid-template-columns:minmax(17rem,1fr) minmax(0,2fr)}}
 .ws-overview-pair{display:grid;gap:var(--space-5);align-items:start}
 @media (min-width:900px){.ws-overview-pair{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ws-overview-pair>:only-child{grid-column:1/-1}
 .ws-overview-pair:empty{display:none}
 .ws-coverage-band{--ws-stat-min:7.5rem}
 /* The next steps: a mark for each, joined by a line; done filled in ink, the current one ringed, one needing attention in the serious tone. */

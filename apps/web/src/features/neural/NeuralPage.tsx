@@ -695,9 +695,13 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
 const EXPERIENCES = Object.freeze([['code', 'Code Security'], ['assessments', 'Security Assessments']] as const);
 type Experience = (typeof EXPERIENCES)[number][0];
 
-export function NeuralPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
-  const [experience, setExperience] = useState<Experience>('code');
+/* Each experience stands on its own half of the workspace's assets: only what is served is offered, and nothing is asked of the other. */
+export function NeuralPage({ deps, link, repositories, sites }: {
+  readonly deps: PageDeps; readonly link: PageLinkOf; readonly repositories: boolean; readonly sites: boolean;
+}): ReactElement {
+  const [experience, setExperience] = useState<Experience>(repositories ? 'code' : 'assessments');
   const label = useId();
+  if (!repositories || !sites) return experience === 'code' ? <CodeSecurityNeural deps={deps} link={link} /> : <AssessmentNeural deps={deps} link={link} />;
   return (
     <>
       <div className="ws-field">

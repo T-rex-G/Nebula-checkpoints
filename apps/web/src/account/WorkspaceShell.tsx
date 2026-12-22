@@ -204,6 +204,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   const capability = capabilityOf(contract, target.capability);
   if (!capability || explanation(target, capability)) return <ClosedPage target={target} contract={contract} onGo={onGo} />;
   const link = (to: string, text: string, name?: string): ReactElement => <PageLink to={to} onGo={onGo} className="ws-link" name={name}>{text}</PageLink>;
+  const available = (id: string): boolean => capabilityOf(contract, id)?.state === 'available';
   const pages: Readonly<Record<string, () => ReactElement>> = {
     '/workspace': () => <WorkspaceOverview contract={contract} deps={deps} link={link} />,
     '/workspace/assets': () => <AssetsPage deps={deps} link={link} />,
@@ -211,7 +212,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
     '/workspace/findings': () => <FindingsPage deps={deps} link={link} />,
     '/workspace/activity': () => <ActivityPage deps={deps} link={link} />,
     '/workspace/reports': () => <ReportsPage deps={deps} link={link} workspaceId={contract.workspace.id} />,
-    '/workspace/neural': () => <NeuralPage deps={deps} link={link} />,
+    '/workspace/neural': () => <NeuralPage deps={deps} link={link} repositories={available('workspace.assets')} sites={available('workspace.sites')} />,
     '/workspace/security/code': () => <CodeSecurityPage deps={deps} link={link} />,
     '/workspace/security/code/exposure': () => <FindingsPage deps={deps} link={link} scope={SECRETS} />,
     '/workspace/security/code/dependencies': () => <DependenciesPage deps={deps} link={link} scope={DEPENDENCIES} />,

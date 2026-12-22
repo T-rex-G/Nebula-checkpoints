@@ -255,7 +255,7 @@ async function shoot(page, name) {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert(overflow <= 0, `${name}: at ${width} px the page is ${overflow} px wider than the screen`);
       await laidOut(width);
-      if (SHOTS && width === 390 && wide?.width !== 390) await whole(`slice-${name}-narrow.png`);
+      if (SHOTS && wide?.width !== width) await whole(`slice-${name}-${width === 390 ? 'narrow' : width}.png`);
     }
   } finally {
     if (wide) await page.setViewportSize(wide);
@@ -270,6 +270,12 @@ async function main() {
   assert(shell, 'No built WorkspaceShell chunk in dist/web/build: run node scripts/build-web.js');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-'));
   const secret = (name, value) => { const file = path.join(work, name); fs.writeFileSync(file, value, { mode: 0o600 }); return file; };
+  /* What each site publishes, read by the plane at each probe in place of any host (NV_SITE_PROBE=fixture, refused in production): in a directory its own user may read. */
+  const lab = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-slice-sites-'));
+  fs.chmodSync(lab, 0o755);
+  const published = path.join(lab, 'sites.json');
+  const publish = sites => fs.writeFileSync(published, JSON.stringify(sites), { mode: 0o644 });
+  publish({});
   let browser = null;
   try {
     const passwords = await provision();
@@ -301,7 +307,7 @@ async function main() {
       NODE_ENV: 'test', PORT: String(serverPort), SESSION_SECRET: crypto.randomBytes(40).toString('hex'), NV_DB_INSECURE: '1',
       NV_ALPHA_ACCESS_MODE: 'off', NV_DATABASE_MIGRATION_MODE: 'verify', NV_DEPLOYMENT_PROFILE: 'local', NV_GOVERNANCE_RUNTIME_FAILURE_MODE: 'warn',
       DATABASE_URL: urlAs(ROLES.runtime, passwords.runtime), NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: ISSUER, NV_CLERK_AUTHORIZED_PARTIES: ORIGIN,
-      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE
+      NV_CLERK_JWKS: jwks, NV_CLERK_PUBLISHABLE_KEY: PUBLISHABLE, NV_SITE_PROBE: 'fixture', NV_SITE_PROBE_FIXTURES: published
     });
     await listening(planePort, host, 'the control plane');
     await listening(serverPort, host, 'the server');
@@ -491,7 +497,7 @@ async function main() {
     assert.equal(posture.hidden, 'true', 'the bar is hidden from a screen reader: its legend says the same');
     assert(posture.legend.length === 3 && posture.legend.every(line => line.endsWith(`of ${posture.open} open`)), `the legend says every severity out of what is open: ${JSON.stringify(posture)}`);
     /* A first scan is compared with nothing, so the tile for what is new gives no figure rather than a 0 that claims a comparison. */
-    assert(posture.fresh.includes('First scan, nothing to compare') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
+    assert(posture.fresh.includes('No scan before could have seen them') && !/\d/.test(posture.fresh), `what is new is not counted on a first scan: ${JSON.stringify(posture.fresh)}`);
     const uneven = posture.rows.filter(([top, figure]) => posture.rows.some(([other, theirs]) => other === top && theirs !== figure));
     assert.deepEqual(uneven, [], `the figures of tiles in one row stand level: ${JSON.stringify(posture.rows)}`);
     assert(listed.includes('src/run.js') && !listed.includes('exec(req.query.cmd'), 'the finding is listed, and no source text');
@@ -631,6 +637,88 @@ async function main() {
     await accessible(first.page, 'Activity, read again');
     await shoot(first.page, 'activity');
 
+    /*
+     * Neural over what was really scanned: every record drawn is one the service holds, the finding is joined to its scan
+     * by the record that holds it, and the two accounts' graphs are apart.
+     */
+    const graphPath = `/api/code-security/v1/assets/${alpha[1]}/relationships`;
+    const related = await ask(graphPath, { cookie: owner.cookie });
+    assert.equal(related.status, 200, JSON.stringify(related.body));
+    assert.equal((await ask(graphPath, { cookie: other.cookie })).status, 404, 'another workspace reads none of its relations');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=map`);
+    await first.page.locator(`.ws-neural-node[data-node^="finding:${alpha[1]}/"]`).first().waitFor();
+    const drawn = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => one.getAttribute('data-node')));
+    const hub = (await ask('/api/assets/v1/overview', { cookie: owner.cookie })).body;
+    const kept = new Set([...related.body.nodes.map(one => one.id), ...hub.connections.map(one => `connection:${one.connectionId}`), ...hub.repositories.map(one => `repository:${one.assetId}`)]);
+    assert(drawn.length > 5 && drawn.every(id => kept.has(id)), `the map draws only records the service returned: ${JSON.stringify(drawn.filter(id => !kept.has(id)))}`);
+    await accessible(first.page, 'Neural, map');
+    await shoot(first.page, 'neural-map');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list&node=finding:${alpha[1]}/${target.findingId}`);
+    const inNeural = first.page.getByRole('complementary');
+    await inNeural.getByRole('listitem').filter({ hasText: 'Found by:' }).filter({ hasText: 'Held by the scan\'s findings' }).waitFor();
+    await inNeural.getByRole('listitem').filter({ hasText: 'Decided as:' }).first().waitFor();
+    await accessible(first.page, 'Neural, a finding');
+    await shoot(first.page, 'neural-finding');
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=timeline`);
+    await first.page.getByRole('region', { name: /^Today, \d+ records?$/ }).waitFor();
+    await shoot(first.page, 'neural-timeline');
+
+    /*
+     * A site, from a name to what it shows and back to nothing read. What it publishes is written to the lab's file; no
+     * host is asked. A record not there yet proves nothing; the value is published as it was issued; no check is chosen
+     * for the owner; one that cannot be read says so and never reads as clean; and a policy revoked ends what may be read.
+     */
+    const SITE = 'example-fixture.com';
+    const day = days => new Date(Date.now() + days * 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    await first.page.goto('/workspace/assets/sites');
+    await first.page.getByRole('textbox', { name: 'Name' }).fill(SITE);
+    await first.page.getByRole('button', { name: 'Register', exact: true }).click();
+    const site = first.page.getByRole('region', { name: SITE, exact: true });
+    await site.getByRole('button', { name: 'Issue a challenge' }).click();
+    await site.getByRole('heading', { name: 'Publish this DNS TXT record' }).waitFor();
+    const [record, , value] = await site.locator('.ws-facts .ws-id-full').allInnerTexts();
+    assert(record.endsWith(`.${SITE}`) && value.length > 20, `the challenge names where and what to publish: ${record}`);
+    await site.getByRole('button', { name: 'Verify' }).click();
+    await site.getByRole('alert').getByText('Nothing was found where the challenge asks', { exact: false }).waitFor();
+    const shows = { txt: { [record]: [value], [`_dmarc.${SITE}`]: ['v=DMARC1; p=none'] }, certificate: { subject: `CN=${SITE}`, issuer: 'CN=Fixture CA', notBefore: day(-60), notAfter: day(7), names: [SITE] } };
+    publish({ [SITE]: shows });
+    await site.getByRole('button', { name: 'Verify' }).click();
+    await site.getByText('Proof stands until').waitFor();
+    const checks = site.getByRole('group', { name: 'Checks it allows' }).getByRole('checkbox');
+    assert.deepEqual(await checks.evaluateAll(boxes => boxes.map(box => box.checked)), [false, false, false], 'no check is chosen for the owner');
+    for (const check of await checks.all()) await check.check();
+    await accessible(first.page, 'Domains & sites, proven');
+    await shoot(first.page, 'site-proven');
+    await site.getByRole('button', { name: 'Approve policy' }).click();
+    await site.getByRole('button', { name: 'Revoke policy' }).waitFor();
+    await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
+    await site.getByText('The certificate last read ends within 14 days').first().waitFor();
+    await site.getByRole('button', { name: 'Observe now: DNS email policy' }).click();
+    await site.getByText('No SPF record is published').first().waitFor();
+    publish({ [SITE]: { ...shows, unavailable: true } });
+    await site.getByRole('button', { name: 'Observe now: Security headers' }).click();
+    await site.getByText('Could not be read this time', { exact: false }).first().waitFor();
+    await accessible(first.page, 'Domains & sites, observed');
+    await shoot(first.page, 'site-observed');
+    const kin = (await ask('/api/assets/v1/sites', { cookie: owner.cookie })).body.sites;
+    assert.deepEqual(kin.map(one => [one.target, one.state, one.policy.classes.length, one.observations.length]), [[SITE, 'verified', 3, 2]], JSON.stringify(kin));
+    assert.deepEqual((await ask('/api/assets/v1/sites', { cookie: other.cookie })).body.sites, [], 'another workspace sees none of its sites');
+    await first.page.goto('/workspace/neural?experience=assessments&view=map');
+    await first.page.locator('.ws-neural-node[data-node^="proof:"]').waitFor();
+    const assessed = await first.page.locator('.ws-neural-node').evaluateAll(nodes => nodes.map(one => [one.getAttribute('data-node').split(':')[0], one.querySelector('title').textContent]));
+    assert.deepEqual(['site', 'proof', 'policy', 'check'].map(kind => assessed.filter(([one]) => one === kind).length), [1, 1, 1, 3], JSON.stringify(assessed));
+    assert.equal(assessed.filter(([one]) => one === 'finding').length, kin[0].findings.length, 'each finding once');
+    const unread = assessed.find(([, said]) => said.startsWith('Security headers'))[1];
+    assert(unread.includes('not read successfully') && !unread.includes('nothing found'), `a check that could not be read is not clean: ${unread}`);
+    await accessible(first.page, 'Neural, assessments');
+    await shoot(first.page, 'neural-assessments');
+    await first.page.goto(`/workspace/assets/sites?site=${kin[0].assetId}`);
+    await site.getByRole('button', { name: 'Revoke policy' }).click();
+    await site.getByText('No policy is approved, so nothing about this site is read.').waitFor();
+    const late = await ask(`/api/assets/v1/sites/${kin[0].assetId}/observe`, { method: 'POST', cookie: owner.cookie, body: { class: 'tls_certificate' } });
+    assert.deepEqual([late.status, late.body.code], [409, 'SITE_OBSERVATION_NO_POLICY'], 'revoked, nothing more is read');
+    await shoot(first.page, 'site-revoked');
+
     /* 5. Neither the signed-out nor the other account reads it. */
     assert.equal((await ask('/api/assets/v1/overview')).status, 401);
     assert.notEqual((await ask(`/api/code-security/v1/scans/${scanId}`, { cookie: other.cookie })).status, 200, 'another workspace\'s scan is not found');
@@ -664,10 +752,16 @@ async function main() {
     assert.equal(fenced.status, 409, JSON.stringify(fenced.body));
     assert(['SCAN_NOT_SELECTED', 'SCAN_REFUSED'].includes(fenced.body.code), JSON.stringify(fenced.body));
     await shoot(first.page, 'disconnected');
+    /* Its records are kept, and Neural says they are history: what it holds today is not known. */
+    await first.page.goto(`/workspace/neural?open=${alpha[1]}&view=list`);
+    await first.page.locator('.ws-neural-part summary').click();
+    await first.page.getByText('No verified access covers this repository now', { exact: false }).waitFor();
+    await accessible(first.page, 'Neural, disconnected');
+    await shoot(first.page, 'neural-disconnected');
 
     await browser.close();
     browser = null;
-    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, webhook, disconnect');
+    console.log('native vertical slice passed: connect (cross-site, resumed), claim refused, select, scan, findings, coverage, relations, a site proven, observed and revoked, webhook, disconnect');
   } catch (error) {
     for (const page of pages) {
       const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '(unreadable)');
@@ -687,6 +781,7 @@ async function main() {
     if (measured.length) console.log(`slice memory: ${measured.at(-1).replace(/^\[host\] /, '')}`);
     await deprovision().catch(error => console.error(`The slice's database was not removed: ${error.message}`));
     fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(lab, { recursive: true, force: true });
   }
 }
 

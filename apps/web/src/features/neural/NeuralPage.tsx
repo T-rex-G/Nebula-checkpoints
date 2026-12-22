@@ -323,7 +323,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
       </div>
       <Freshness held={{ ...overview, busy: overview.busy || busy }} again={readAgain} what="the repositories and those opened" />
       <ReadNotes notes={graph.notes} />
-      <NeuralFilters searchId={ids.search} query={query} placeholder="A repository, finding, rule, file, package or commit" onQuery={setQuery} set={set} view={view} onView={setChosenView}
+      <NeuralFilters searchId={ids.search} query={query} placeholder="A name, rule, path or commit" onQuery={setQuery} set={set} view={view} onView={setChosenView}
         onClear={() => { setQuery(''); narrow(NO_GRAPH_FILTERS); }}>
         <Choice label="Severity" value={filters.severity} onChange={severity => narrow({ severity })}
           options={[{ value: ALL, label: 'Any' }, ...SEVERITIES.map(one => ({ value: one, label: `${severityLabel(one)} (${findings.filter(found => found.severity === one).length})` }))]} />
@@ -433,8 +433,8 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
         <h2 className="ws-card-title" id={ids.title}>How this workspace&apos;s sites are assessed</h2>
         <p className="ws-text ws-muted">
           {plural(of('site').length, 'site')} ({of('site').filter(one => one.pending).length} not proven), {plural(of('check').length, 'check')} ({reading('current')} current
-          {reading('unread') ? `, ${reading('unread')} not read yet` : ''}) and {plural(of('finding').length, 'finding')}. A site not proven is joined to nothing, because no check
-          is read for it.
+          {reading('unread') ? `, ${reading('unread')} not read yet` : ''}) and {plural(of('finding').length, 'finding')}.
+          {of('site').some(one => one.pending) ? ' A site not proven is joined to nothing, because no check is read for it.' : null}
         </p>
       </div>
       {off ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}

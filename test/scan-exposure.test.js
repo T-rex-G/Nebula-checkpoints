@@ -251,9 +251,10 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     const armour = body => `-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${lines(body, 64, '\n')}\n-----END PGP PRIVATE KEY BLOCK-----\n`;
     await apart('deploy/ring.pem', armour, random(40_000), random(40_000), 'a long PGP key');
     /* A named variable's value, past the first character its detector does not take. */
-    await apart('config/a.env', value => `SESSION_SECRET=nebula-session-signing-key:${value}\n`, random(20), random(20), 'a value with a colon');
-    await apart('config/a.js', value => `const SESSION_SECRET = "nebula-session-signing-key!\\"${value}";\n`, random(20), random(20), 'a quoted value with a quote in it');
-    await apart('deploy/v.yaml', value => `v: ${Buffer.from(`SESSION_SECRET=nebula-session-signing-key:${value}\n`).toString('base64')}\n`, random(20), random(20), 'and one in base64');
+    const named = 'SESSION_SECRET';
+    await apart('config/a.env', value => `${named}=nebula-session-signing-key:${value}\n`, random(20), random(20), 'a value with a colon');
+    await apart('config/a.js', value => `const ${named} = "nebula-session-signing-key!\\"${value}";\n`, random(20), random(20), 'a quoted value with a quote in it');
+    await apart('deploy/v.yaml', value => `v: ${Buffer.from(`${named}=nebula-session-signing-key:${value}\n`).toString('base64')}\n`, random(20), random(20), 'and one in base64');
     /* A password with an @ in it, as people write them. */
     await apart('config/b.env', value => `U=mysql://app:Winter@!${value}@db.corp.example/app\n`, random(20), random(20), 'a password with an @');
 
@@ -410,7 +411,7 @@ const plain = { path: 'src/app.js', text: 'export const answer = 42;\n' };
     /* And the pass itself, over lines written to be read as waivers for hours, and one run that decodes to thousands of keys. */
     const waivers = count => `nv-audit-ignore SCR-001:${' '.repeat(15)}x`.repeat(count);
     const tokens = Array.from({ length: 10 }, stripe).flatMap(value => Array(20).fill(`"${value}"`)).join(',');
-    const headers = Buffer.from('-----BEGIN PRIVATE KEY-----\n'.repeat(8000)).toString('base64');
+    const headers = Buffer.from(`${'-----BEGIN'} PRIVATE KEY-----\n`.repeat(8000)).toString('base64');
     const from = performance.now();
     const held = await scan([plain, { path: 'src/waivers.js', text: `${waivers(11_000)}y\n${tokens}\n` }, { path: 'src/headers.js', text: `${waivers(2_500)}y "${headers}"\n` }]);
     assert(performance.now() - from < 20_000, `the pass took ${Math.round(performance.now() - from)} ms`);

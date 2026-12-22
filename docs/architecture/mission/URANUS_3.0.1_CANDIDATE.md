@@ -6,7 +6,7 @@ Status: **candidate only, not applied.** The release runs Uranus 3.0.0, ruleset
 | | |
 | --- | --- |
 | Version | 3.0.1 |
-| Ruleset | `22b44aec253ba0f036e9397c16c06e2658a953f68b9811fdc002d91627c97ee0` |
+| Ruleset | `4e2f5c37cc71ea3598835c417b4f35b12483b23eb121ef3ba0a3da2eda39c983` |
 | Patch | `docs/architecture/mission/uranus-3.0.1.patch` |
 | Record | `docs/qualification/uranus-3.0.1-candidate.json`: the patch's SHA-256, its base commit, both digests |
 | Results | `docs/qualification/uranus-3.0.1-candidate-results.json` |

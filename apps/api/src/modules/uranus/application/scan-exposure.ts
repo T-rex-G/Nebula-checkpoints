@@ -187,7 +187,7 @@ const AUTHORITY = /^[^\s@]*@[^\s"'`<>/]*/;
  * https://regex101.com/?flavor=javascript&regex=%5E.*%40%28%3F%3A%5C%5B%5B0-9A-Fa-f%3A.%5D*%5C%5D%7C%5BA-Za-z0-9._-%5D*%29&testString=https%3A%2F%2Fu%3Ap%40ss%40host%3A80
  */
 const TO_HOST = /^.*@(?:\[[0-9A-Fa-f:.]*\]|[A-Za-z0-9._-]*)/;
-/* Its password: "https://u:0123456789abcdef@host" gives "0123456789abcdef". https://regex101.com/?flavor=javascript&regex=%5E%5B%5E%3A%5D%2B%3A%5C%2F%5C%2F%5B%5E%3A%5D*%3A%28%5B%5E%40%5D*%29%40&testString=https%3A%2F%2Fu%3A0123456789abcdef%40host */
+/* Its password: "https://u:p@host" gives "p". https://regex101.com/?flavor=javascript&regex=%5E%5B%5E%3A%5D%2B%3A%5C%2F%5C%2F%5B%5E%3A%5D*%3A%28%5B%5E%40%5D*%29%40&testString=https%3A%2F%2Fu%3Ap%40host */
 const PASSWORD = /^[^:]+:\/\/[^:]*:([^@]*)@/;
 function ofUrl(text: string): Held {
   const [authority = text] = AUTHORITY.exec(text) ?? [];

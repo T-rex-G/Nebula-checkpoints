@@ -1,14 +1,14 @@
 {
   "engines": {
     "pinned": {
-      "commit": "1cdddc939747d559f079c218dabef9bea24b4181",
+      "commit": "075126891b4f13870de1d0b4ea41cc3647ee755f",
       "version": "3.0.0",
       "ruleset": "5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a"
     },
     "candidate": {
       "version": "3.0.1",
-      "ruleset": "22b44aec253ba0f036e9397c16c06e2658a953f68b9811fdc002d91627c97ee0",
-      "patchSha256": "df380ac5a3ca85bcf13b34b6fbe673c7d59d92beed44e58b5b165e4400732401"
+      "ruleset": "4e2f5c37cc71ea3598835c417b4f35b12483b23eb121ef3ba0a3da2eda39c983",
+      "patchSha256": "25e6e251eb6108db5959951e02cf8864638be390f1696a4bcc2bc77f4b801e00"
     }
   },
   "node": "v26.15.0",
@@ -2734,8 +2734,8 @@
       }
     },
     "this repository": {
-      "revision": "1cdddc939747d559f079c218dabef9bea24b4181",
-      "tree": "a4a447172b63d0c76aea914c4ad3ecb6325d8073",
+      "revision": "075126891b4f13870de1d0b4ea41cc3647ee755f",
+      "tree": "d69c10df13f6a6c4dd712f5fe26ff132ce2bf669",
       "pinned": {
         "findings": 26,
         "byVerdict": {
@@ -2748,10 +2748,10 @@
           "warning": 3
         },
         "coverage": {
-          "filesInTree": 2329,
-          "eligible": 2187,
-          "read": 2187,
-          "rulesOnly": 1587,
+          "filesInTree": 2335,
+          "eligible": 2192,
+          "read": 2192,
+          "rulesOnly": 1592,
           "skipped": {
             "excluded": 0,
             "oversize": 0,
@@ -2772,10 +2772,10 @@
           "warning": 3
         },
         "coverage": {
-          "filesInTree": 2329,
-          "eligible": 2187,
-          "read": 2187,
-          "rulesOnly": 1587,
+          "filesInTree": 2335,
+          "eligible": 2192,
+          "read": 2192,
+          "rulesOnly": 1592,
           "skipped": {
             "excluded": 0,
             "oversize": 0,

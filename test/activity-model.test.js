@@ -76,7 +76,7 @@ assert.equal(stageLabel('admission'), 'Scan requested');
 assert.equal(stageLabel('some_new_stage'), 'some new stage', 'an unknown stage is spelt out, not hidden');
 assert.equal(stageLabel('constructor'), 'constructor', 'a name Object.prototype holds is not a label');
 assert.equal(reasonLabel('not_owner'), 'not the workspace owner');
-assert.equal(reasonLabel('proof_stale'), 'proof stale');
+assert.equal(reasonLabel('some_new_reason'), 'some new reason', 'a reason without words is shown as recorded');
 assert.deepEqual(['allow', 'deny', 'record'].map(decisionLabel), ['Allowed', 'Refused', 'Recorded']);
 assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another member', 'The service']);
 
@@ -138,6 +138,31 @@ assert.deepEqual(['you', 'member', 'service'].map(actorLabel), ['You', 'Another 
   assert.deepEqual(eventLink(seen), { to: `/workspace/assets/sites?site=${ASSET}`, text: 'Open the site' });
   assert.equal(eventLink({ ...seen, fullName: null }), null, 'a site whose history was deleted is nowhere to open');
   assert.ok(readActivity({ events: [event({ stage: 'site', fullName: 'a'.repeat(253) })], truncated: false }), 'the longest name DNS allows');
+}
+
+/* Every reason a connection, a repository or a lookup can be recorded with has words here, read from where the plane names them. */
+{
+  const crates = path.join(__dirname, '..', 'native', 'crates');
+  const source = (...file) => fs.readFileSync(path.join(crates, ...file), 'utf8');
+  const connection = source('nv-authority', 'src', 'connection.rs');
+  const store = source('nv-authority-pg', 'src', 'assets.rs');
+  const codes = text => [...text.matchAll(/"([a-z]+(?:_[a-z]+)*)"/g)].map(([, code]) => code);
+  /* The body of the function or impl that starts at `head`, up to the brace that closes it at its own indentation. */
+  const body = (text, head, close) => {
+    const from = text.indexOf(head);
+    assert.ok(from >= 0, head);
+    return text.slice(from, text.indexOf(close, from));
+  };
+  const recorded = new Set([
+    ...codes(body(connection, 'impl Refusal {', '\n}\n')),
+    ...codes(body(connection, 'impl ProviderFailure {', '\n}\n')),
+    ...codes(body(connection, 'pub fn effect(', '\n}\n')),
+    ...codes(body(store, 'impl Refused {', '\n}\n')),
+    ...[...source('nv-authority-pg', 'src', 'lookups.rs').matchAll(/["'](lookup_(?!id\b)[a-z_]+)["']/g)].map(([, code]) => code),
+    'recorded', 'reverify', 'provider_removed', 'worker_failed', 'token_scope_mismatch'
+  ]);
+  assert.ok(recorded.size > 35, [...recorded].join(', '));
+  for (const reason of recorded) assert.notEqual(reasonLabel(reason), reason.replaceAll('_', ' '), `${reason} has words`);
 }
 
 /* Every reason the site store can audit has words here: its own literals, and what the domain's rules answer. */

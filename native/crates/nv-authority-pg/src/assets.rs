@@ -865,7 +865,7 @@ impl AssetStore {
                         Err(error) => return Err(error),
                     }
                 };
-                observe(c, &w, &connection, &i, &seen).await?;
+                observe(c, &w, &connection, &i, &seen, &k).await?;
                 let decision = if seen.state == ConnectionState::Verified { "allow" } else { "deny" };
                 audit(c, Some(&w), "connect", decision, seen.reason, &k, Some(&p), Some(&connection), None).await?;
                 Ok(Ok(Ok(connection)))
@@ -997,7 +997,7 @@ impl AssetStore {
                     .await?;
                     return Ok(Ok(Err(Refused::Changed)));
                 }
-                observe(c, &workspace, &id, &i, &seen).await?;
+                observe(c, &workspace, &id, &i, &seen, &k).await?;
                 let decision = if seen.state == ConnectionState::Verified {
                     "allow"
                 } else {
@@ -1419,7 +1419,7 @@ impl AssetStore {
                         .execute(&mut *c)
                         .await?;
                 }
-                revoke(c, &connection, &effect.revoke, "provider_removed").await?;
+                revoke_for_provider(c, &workspace, &connection, &effect.revoke, "webhook", &correlation_id).await?;
                 let reason = effect.state.map_or(if effect.reverify { "reverify" } else { "recorded" }, |(_, reason)| reason);
                 audit(c, Some(&workspace), "webhook", "record", reason, &correlation_id, None, Some(&connection), None).await?;
                 Ok(Ok(EventOutcome::Applied { connection_id: connection, workspace_id: workspace, reverify: effect.reverify }))
@@ -1553,6 +1553,7 @@ async fn observe(
     connection: &str,
     issuer: &str,
     seen: &Observation,
+    correlation: &str,
 ) -> Result<(), sqlx::Error> {
     let verified = seen.state == ConnectionState::Verified;
     let row = sqlx::query(
@@ -1638,11 +1639,13 @@ async fn observe(
             .filter_map(|id| u64::try_from(id).ok())
             .collect();
         if !gone.is_empty() {
-            revoke(
+            revoke_for_provider(
                 c,
+                workspace,
                 connection,
                 &Revoke::Repositories(gone),
-                "provider_removed",
+                "verify",
+                correlation,
             )
             .await?;
         }
@@ -1661,15 +1664,16 @@ async fn observe(
     Ok(())
 }
 
-/// Ends the live authorities `which` names under a connection.
+/// Ends the live authorities `which` names under a connection, and says whose:
+/// the repositories that had one.
 async fn revoke(
     c: &mut sqlx::PgConnection,
     connection: &str,
     which: &Revoke,
     reason: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     let ids: Option<Vec<i64>> = match which {
-        Revoke::Nothing => return Ok(()),
+        Revoke::Nothing => return Ok(Vec::new()),
         Revoke::Every => None,
         Revoke::Repositories(ids) => {
             Some(ids.iter().map(|id| as_i64(*id)).collect::<Result<_, _>>()?)
@@ -1685,17 +1689,46 @@ async fn revoke(
         .execute(&mut *c)
         .await?;
     }
-    sqlx::query(
+    sqlx::query_scalar(
         "UPDATE nv_asset_grants g SET state = 'revoked', revoked_at = now(), revoked_reason = $3
            FROM nv_asset_repositories r
           WHERE g.asset_id = r.asset_id AND r.connection_id = $1::uuid AND g.state = 'verified'
-            AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))",
+            AND ($2::int8[] IS NULL OR r.provider_repository_id = ANY($2))
+      RETURNING g.asset_id::text",
     )
     .bind(connection)
     .bind(ids)
     .bind(reason)
-    .execute(&mut *c)
-    .await?;
+    .fetch_all(&mut *c)
+    .await
+}
+
+/// Ends what GitHub took away, as [`revoke`] does, with a decision for each
+/// repository that could be scanned until then: the connection's own record
+/// names none of them.
+async fn revoke_for_provider(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    connection: &str,
+    which: &Revoke,
+    stage: &str,
+    correlation: &str,
+) -> Result<(), sqlx::Error> {
+    const REASON: &str = "provider_removed";
+    for asset in revoke(c, connection, which, REASON).await? {
+        audit(
+            c,
+            Some(workspace),
+            stage,
+            "record",
+            REASON,
+            correlation,
+            None,
+            Some(connection),
+            Some(&asset),
+        )
+        .await?;
+    }
     Ok(())
 }
 

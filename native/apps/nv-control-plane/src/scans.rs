@@ -150,6 +150,80 @@ async fn admission_unavailable(
     provider_failure(error, correlation)
 }
 
+/// How often one request asks GitHub again for a connection an event moved
+/// while it was being asked.
+const VERIFICATIONS: usize = 3;
+
+/// Verifies the repository's connection for a request that met a stale proof.
+/// An event applied while GitHub is asked moves the connection's revision, and
+/// what GitHub answered before it is then not recorded: GitHub is asked again
+/// for the connection as it now stands. A connection that keeps moving is
+/// refused as changed, which the request's key may ask again.
+async fn verify_anew(
+    assets: &Assets,
+    who: &crate::assets::Caller,
+    asset: &str,
+    correlation: &str,
+) -> Result<(), Response> {
+    for _ in 0..VERIFICATIONS {
+        let connection = match assets
+            .store
+            .connection_for_asset(&who.principal, &who.workspace, asset)
+            .await
+        {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(refusal)) => return Err(refused(refusal, correlation)),
+            Err(_) => return Err(unavailable(correlation)),
+        };
+        let seen = match look(
+            assets,
+            connection.installation_id,
+            Some(connection.account_id),
+            None,
+            "admission",
+        )
+        .await
+        {
+            Ok(seen) => seen,
+            Err(error) => {
+                return Err(admission_unavailable(assets, who, asset, error, correlation).await);
+            }
+        };
+        match assets
+            .store
+            .record_verification(
+                Some((&who.principal, &who.workspace)),
+                &connection.connection_id,
+                connection.revision,
+                &assets.issuer,
+                seen,
+                correlation,
+            )
+            .await
+        {
+            Ok(Ok(())) => return Ok(()),
+            // Audited where it was refused.
+            Ok(Err(Refused::Changed)) => {}
+            Ok(Err(refusal)) => return Err(refused(refusal, correlation)),
+            Err(_) => return Err(unavailable(correlation)),
+        }
+    }
+    let _ = assets
+        .store
+        .record(
+            Some(&who.workspace),
+            "admission",
+            "deny",
+            Refused::Changed.reason(),
+            correlation,
+            Some(&who.principal),
+            None,
+            Some(asset),
+        )
+        .await;
+    Err(refused(Refused::Changed, correlation))
+}
+
 /// An owner's request for a scan: admitted by `judge_scan` at admission (a
 /// stale proof is verified again first), the default branch's commit resolved
 /// with a token for that repository alone, and the scan recorded once.
@@ -248,43 +322,8 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
             ScanVerdict::Go => break found,
             ScanVerdict::Fenced("proof_stale") if !reverified => {
                 reverified = true;
-                let facts = assets
-                    .store
-                    .connection_for_asset(&who.principal, &who.workspace, &asset)
-                    .await;
-                let Ok(Ok(connection)) = facts else {
-                    return unavailable(&correlation);
-                };
-                match look(
-                    &assets,
-                    connection.installation_id,
-                    Some(connection.account_id),
-                    None,
-                    "admission",
-                )
-                .await
-                {
-                    Ok(seen) => {
-                        if assets
-                            .store
-                            .record_verification(
-                                Some((&who.principal, &who.workspace)),
-                                &connection.connection_id,
-                                connection.revision,
-                                &assets.issuer,
-                                seen,
-                                &correlation,
-                            )
-                            .await
-                            .is_err()
-                        {
-                            return unavailable(&correlation);
-                        }
-                    }
-                    Err(error) => {
-                        return admission_unavailable(&assets, &who, &asset, error, &correlation)
-                            .await;
-                    }
+                if let Err(response) = verify_anew(&assets, &who, &asset, &correlation).await {
+                    return response;
                 }
             }
             other => {

@@ -143,8 +143,12 @@ const REASONS: Readonly<Record<string, string>> = Object.freeze({
   not_users_installation: 'The GitHub user who connected it cannot reach this installation.',
   app_mismatch: 'The installation belongs to a different GitHub app.',
   installation_mismatch: 'GitHub answered for a different installation than the one asked for.',
-  account_changed: 'The installation now belongs to a different GitHub account.'
+  account_changed: 'The installation now belongs to a different GitHub account.',
+  token_scope_mismatch: 'GitHub issued a token that reads more than was asked for, so it was not used.'
 });
+
+/* Whose repositories can be connected, said before anyone sets out to: the plane can prove a person administers their own account, not an organization. */
+export const ACCOUNT_LIMIT = 'Only repositories owned by your own GitHub account can be connected today. An organization\'s repositories cannot be, even when you administer it.';
 
 /* Why a connection is where it is, in words; a reason with no words here is shown as recorded. Null when there is none. */
 export function reasonText(reason: string): string | null {
@@ -210,7 +214,8 @@ export const OUTCOMES = Object.freeze({
   connected: 'GitHub is connected. The installation was verified.',
   held: 'GitHub granted more than read access to contents and metadata, or every repository; the connection is held until that is narrowed and verified again.',
   refused: 'The connection was refused, so nothing was connected. The installation may belong to another workspace or to an account you cannot reach.',
-  requested: 'The installation was requested. An organization owner must approve it in GitHub before it can be connected.',
+  account: `That installation belongs to an organization or to someone else's account, so nothing was connected. ${ACCOUNT_LIMIT}`,
+  requested: `GitHub asked the organization's owners to approve the installation. Their approval does not make it connectable here. ${ACCOUNT_LIMIT}`,
   unavailable: 'The connection could not be finished just now, so nothing was connected. Try again.'
 } as const);
 export type Outcome = keyof typeof OUTCOMES;

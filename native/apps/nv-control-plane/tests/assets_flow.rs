@@ -735,7 +735,7 @@ async fn an_owner_connects_selects_and_disconnects_and_every_tamper_is_refused()
         gate.plane("GET", &callback, Some(&alice_cookie))
             .await?
             .location,
-        landing("refused"),
+        landing("account"),
         "an account the user does not administer"
     );
     let mut owner = gate.scratch.owner().await?;
@@ -3071,6 +3071,206 @@ async fn another_tenant_and_a_lapsed_session_change_nothing_and_a_deselect_stops
         Some(0),
         "nothing published after the deselection"
     );
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
+/// GitHub's events land whenever they like. One that lands while GitHub is
+/// asked about a connection costs a request another question, not a refusal
+/// blamed on the proof; one that takes a repository away is recorded with the
+/// repository it took; a check it asked for that GitHub did not answer is said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_is_read_with_what_it_did_and_never_costs_a_request_its_answer() -> Outcome {
+    const INSTALLATION: &str = "/app/installations/7";
+    let (gate, _alice, cookie, _bob, _bob_cookie) = start().await?;
+    let setup = gate.to_setup(&cookie).await?;
+    let callback = gate.to_callback(&setup, &cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&cookie)).await?.location,
+        landing("connected")
+    );
+    let overview = gate.overview(&cookie).await?;
+    let repositories = at(&overview, &["repositories"]).as_array().cloned();
+    let mut chosen = Vec::new();
+    for name in ["octo-owner/alpha", "octo-owner/beta"] {
+        let asset = repositories
+            .iter()
+            .flatten()
+            .find(|one| at(one, &["fullName"]) == &json!(name))
+            .and_then(|one| at(one, &["assetId"]).as_str())
+            .ok_or("a repository")?
+            .to_owned();
+        let select = format!("/api/assets/v1/repositories/{asset}/select");
+        assert_eq!(
+            gate.plane("POST", &select, Some(&cookie)).await?.status,
+            200
+        );
+        chosen.push(asset);
+    }
+    let [alpha, beta] = <[String; 2]>::try_from(chosen).map_err(|_| "two repositories")?;
+    let age_the_proof = || async {
+        let mut owner = gate.scratch.owner().await?;
+        for stale in [
+            "UPDATE nv_asset_connections SET verified_at = now() - interval '2 days'",
+            "UPDATE nv_asset_grants SET proof_verified_at = now() - interval '2 days'",
+        ] {
+            sqlx::query(stale).execute(&mut owner).await?;
+        }
+        owner.close().await?;
+        Ok::<_, Failure>(())
+    };
+    let ask = json!({ "assetId": alpha }).to_string();
+    let request = |key: &'static str| {
+        let (gate, cookie, ask) = (&gate, &cookie, &ask);
+        async move {
+            let headers = [
+                ("Content-Type", "application/json"),
+                ("Idempotency-Key", key),
+            ];
+            let scans = "/api/code-security/v1/scans";
+            http(gate.plane, "POST", scans, Some(cookie), &headers, ask).await
+        }
+    };
+    // How often GitHub was asked about the installation itself, answered or still being answered.
+    let asked = || {
+        gate.sim
+            .requests()
+            .iter()
+            .filter(|one| one.method == "GET" && one.path == INSTALLATION)
+            .count()
+    };
+    // An event that changes nothing here but the connection's revision, sent while GitHub is asked for the `n`th time.
+    let noted = json!({ "action": "noted", "installation": { "id": 7 } });
+    let event_while_asked = |n: usize, delivery: String| {
+        let (gate, noted, asked) = (&gate, &noted, &asked);
+        async move {
+            while asked() < n {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            gate.webhook("installation", &delivery, noted, true).await
+        }
+    };
+    // The records of one stage, newest first: decision, reason, repository.
+    let records = |stage: &'static str| {
+        let (gate, cookie) = (&gate, &cookie);
+        async move {
+            let answer = gate
+                .plane(
+                    "GET",
+                    &format!("/api/assets/v1/activity?stage={stage}"),
+                    Some(cookie),
+                )
+                .await?;
+            let rows = at(&answer.body, &["events"])
+                .as_array()
+                .ok_or("the activity")?
+                .iter()
+                .map(|one| {
+                    json!([
+                        at(one, &["decision"]),
+                        at(one, &["reason"]),
+                        at(one, &["fullName"])
+                    ])
+                })
+                .collect::<Vec<_>>();
+            Ok::<_, Failure>(rows)
+        }
+    };
+
+    // One event while the stale proof is verified again: GitHub is asked again, and the scan is admitted.
+    age_the_proof().await?;
+    let before = asked();
+    gate.sim.set_fault(
+        INSTALLATION,
+        Fault::Delay(Duration::from_millis(400)),
+        2, // the installation, then its token
+    );
+    let (admitted, event) = tokio::join!(
+        request("request-one-event"),
+        event_while_asked(before.saturating_add(1), "delivery-noted".to_owned())
+    );
+    let admitted = admitted?;
+    assert_eq!(event?.status, 202);
+    assert_eq!(admitted.status, 202, "{:?}", admitted.body);
+    assert_eq!(asked(), before.saturating_add(2), "asked once more");
+
+    // An event at every question: refused for what happened, never as a stale proof, and the same request may be asked again.
+    age_the_proof().await?;
+    let before = asked();
+    gate.sim
+        .set_fault(INSTALLATION, Fault::Delay(Duration::from_millis(400)), 6);
+    let (refused, events) = tokio::join!(request("request-moving"), async {
+        for n in 1..=3 {
+            let event =
+                event_while_asked(before.saturating_add(n), format!("delivery-moving-{n}")).await?;
+            assert_eq!(event.status, 202);
+        }
+        Ok::<_, Failure>(())
+    });
+    events?;
+    let refused = refused?;
+    assert_eq!(
+        (refused.status, at(&refused.body, &["code"])),
+        (409, &json!("ASSET_CHANGED"))
+    );
+    assert_eq!(
+        records("admission").await?.first(),
+        Some(&json!(["deny", "connection_changed", "octo-owner/alpha"]))
+    );
+    let again = request("request-moving").await?;
+    assert_eq!(again.status, 202, "{:?}", again.body);
+
+    // GitHub no longer grants beta, and says only that something was added: the check that follows ends beta, by name.
+    gate.sim
+        .update_installation(7, &json!({ "repositories": [101] }))?;
+    let added = json!({ "action": "added", "installation": { "id": 7 }, "repositories_added": [{ "id": 999 }] });
+    let event = "installation_repositories";
+    assert_eq!(
+        gate.webhook(event, "delivery-added", &added, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        records("verify").await?.get(..2),
+        Some(
+            [
+                json!(["allow", "verified", null]),
+                json!(["record", "provider_removed", "octo-owner/beta"])
+            ]
+            .as_slice()
+        )
+    );
+    // A removal names what it took; delivered again it is not applied, and replayed under another id it finds nothing left to take.
+    let removed = json!({ "action": "removed", "installation": { "id": 7 }, "repositories_removed": [{ "id": 101 }] });
+    for delivery in ["delivery-removed", "delivery-removed", "delivery-replayed"] {
+        assert_eq!(
+            gate.webhook(event, delivery, &removed, true).await?.status,
+            202
+        );
+    }
+    let taken = records("webhook").await?;
+    let named = taken
+        .iter()
+        .filter(|one| at(one, &["1"]).is_null() && one.get(2).is_some_and(Value::is_string))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [&json!(["record", "provider_removed", "octo-owner/alpha"])]
+    );
+    // A check GitHub did not answer is on the record: the event is not sent again.
+    gate.sim.set_fault(INSTALLATION, Fault::Status(503), 1);
+    assert_eq!(
+        gate.webhook(event, "delivery-unanswered", &added, true)
+            .await?
+            .status,
+        202
+    );
+    assert_eq!(
+        records("verify").await?.first(),
+        Some(&json!(["deny", "provider_unavailable", null]))
+    );
+    drop(beta);
     only_reads_and_token_exchanges(&gate.sim);
     gate.scratch.drop().await
 }

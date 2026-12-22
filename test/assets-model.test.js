@@ -15,6 +15,8 @@
  *     repository are explained, and GitHub not answering is said as that.
  */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const model = require('../apps/web/src/features/assets/assets-model.ts');
 
 const {
@@ -90,7 +92,16 @@ assert.deepEqual(outcomeOf('/workspace/management/integrations', '?connection=he
   said: 'GitHub granted more than read access to contents and metadata, or every repository; the connection is held until that is narrowed and verified again.',
   address: '/workspace/management/integrations'
 });
-assert.match(outcomeOf('/w', '?connection=requested').said, /organization owner must approve/);
+/* An organization's approval, or administering one, connects nothing: neither outcome promises that it will. */
+for (const outcome of ['requested', 'account']) {
+  assert.match(outcomeOf('/w', `?connection=${outcome}`).said, /Only repositories owned by your own GitHub account can be connected today/, outcome);
+}
+/* Every outcome the plane lands a person on has its own words here. */
+{
+  const plane = fs.readFileSync(path.join(__dirname, '..', 'native', 'apps', 'nv-control-plane', 'src', 'assets.rs'), 'utf8');
+  const landed = [...new Set([...plane.matchAll(/land\("([a-z]+)"/g)].map(([, outcome]) => outcome)), 'account'];
+  assert.deepEqual(landed.toSorted(), Object.keys(OUTCOMES).toSorted());
+}
 for (const outcome of Object.keys(OUTCOMES)) assert.equal(outcomeOf('/w', `?connection=${outcome}`).said, OUTCOMES[outcome]);
 assert.deepEqual(outcomeOf('/w', '?a=1&connection=connected&b=2', '#top'), { said: OUTCOMES.connected, address: '/w?a=1&b=2#top' });
 assert.match(outcomeOf('/w', '?connection=%3Cscript%3E').said, /without an outcome this page recognises/, 'an outcome without words is said as unknown');

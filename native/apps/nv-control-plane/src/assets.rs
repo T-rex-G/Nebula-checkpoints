@@ -816,7 +816,13 @@ async fn callback(
                     None,
                 )
                 .await;
-            land("refused", &correlation)
+            // An account that is not the user's own is the one refusal trying again cannot change.
+            let outcome = if reason == ProviderRefusal::AccountNotAdministered.reason() {
+                "account"
+            } else {
+                "refused"
+            };
+            land(outcome, &correlation)
         }
     };
     let (installation_id, verifier) = match assets
@@ -1091,7 +1097,6 @@ async fn deselect(
     }
 }
 
-/// The event a delivery is, from its header and payload.
 /// Whether a delivery's body has the shape its event header names. The
 /// signature covers the body, not the headers: a signed body sent again under
 /// another event name must not take that event's effect.
@@ -1106,6 +1111,7 @@ fn shaped(event: &str, payload: &Value) -> bool {
     }
 }
 
+/// The event a delivery is, from its header and payload.
 pub(crate) fn event_of(event: &str, payload: &Value) -> ProviderEvent {
     if !shaped(event, payload) {
         return ProviderEvent::Other;
@@ -1193,10 +1199,10 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     match applied {
         Ok(nv_authority_pg::assets::EventOutcome::Applied {
             connection_id,
+            workspace_id,
             reverify: true,
-            ..
         }) => {
-            reverify(&assets, &connection_id, &correlation).await;
+            reverify(&assets, &workspace_id, &connection_id, &correlation).await;
             finish(StatusCode::ACCEPTED.into_response(), &correlation)
         }
         Ok(_) => finish(StatusCode::ACCEPTED.into_response(), &correlation),
@@ -1212,22 +1218,43 @@ async fn webhook(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) 
     }
 }
 
-/// A system verification after an event that asks for one. A failure leaves
-/// the connection as the event left it: a proof older than a day refuses work.
-async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
-    let Ok(Ok(facts)) = assets.store.connection_by_system(connection_id).await else {
-        return;
-    };
-    if let Ok(seen) = look(
-        assets,
-        facts.installation_id,
-        Some(facts.account_id),
-        None,
-        "verify",
-    )
-    .await
-    {
-        let _ = assets
+/// A system verification after an event that asks for one, asked once more
+/// when another event moved the connection meanwhile. A failure leaves the
+/// connection as the event left it (a proof older than a day refuses work) and
+/// is recorded: GitHub does not send the event again.
+async fn reverify(assets: &Assets, workspace: &str, connection_id: &str, correlation: &str) {
+    for _ in 0..2 {
+        let Ok(Ok(facts)) = assets.store.connection_by_system(connection_id).await else {
+            return;
+        };
+        let seen = match look(
+            assets,
+            facts.installation_id,
+            Some(facts.account_id),
+            None,
+            "verify",
+        )
+        .await
+        {
+            Ok(seen) => seen,
+            Err(error) => {
+                let _ = assets
+                    .store
+                    .record(
+                        Some(workspace),
+                        "verify",
+                        "deny",
+                        error.code(),
+                        correlation,
+                        None,
+                        Some(connection_id),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+        };
+        let recorded = assets
             .store
             .record_verification(
                 None,
@@ -1238,6 +1265,9 @@ async fn reverify(assets: &Assets, connection_id: &str, correlation: &str) {
                 correlation,
             )
             .await;
+        if !matches!(recorded, Ok(Err(Refused::Changed))) {
+            return;
+        }
     }
 }
 

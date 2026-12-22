@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import {
-  INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionLook, connectionPath, failureText,
+  ACCOUNT_LIMIT, INTEGRATIONS_PAGE, NO_ANSWER, OVERVIEW_PATH, SIGNED_OUT, START_PATH, accountKindLabel, canAct, connectionLook, connectionPath, failureText,
   groupByConnection, noToggleText, outcomeOf, presenceLabel, proofText, readOverview, readStart, readVerified, reasonText, selectionLabel, stateLabel,
   stateSentence, toggleOf, togglePath
 } from './assets-model.ts';
@@ -356,6 +356,7 @@ export function IntegrationsPage({ deps }: { readonly deps: PageDeps }): ReactEl
               <Fact label="Access">Contents and metadata, read only</Fact>
               <Fact label="Repositories">Only those chosen for the installation</Fact>
             </dl>
+            <p className="ws-text">{ACCOUNT_LIMIT}</p>
             <p className="ws-text ws-muted">An installation granted more than that, or every repository of the account, is held until it is narrowed in GitHub and verified again.</p>
             <div className="ws-actions">
               <button type="button" className="ws-btn ws-btn-primary" onClick={() => { void connect(); }} disabled={starting}>

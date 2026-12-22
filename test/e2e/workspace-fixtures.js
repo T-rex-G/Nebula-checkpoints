@@ -136,7 +136,8 @@ const FINDINGS = [
     findingId: 'f-install-script', ruleId: 'uranus.supply-chain.remote-install', category: 'supply-chain', severity: 'serious', verdict: 'needs-validation',
     title: 'Install step runs a script fetched over the network', why: 'The CI pipeline pipes a downloaded script into a shell without checking what it is.',
     fix: 'Pin the script by its digest, or vendor it and review changes to it.', path: '.github/workflows/release.yml', line: 31,
-    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 2, firstSeen: '2026-12-18T16:06:02Z',
+    /* Seen by a scan before the earliest one listed here, so that its two days are over at this workspace's own moment, and not at a later clock's. */
+    assetId: id(1), fullName: `${OWNER}/payments-api`, scanId: scan(11), commit: COMMIT.payments, trend: 'persisting', occurrences: 3, firstSeen: '2026-12-18T09:06:02Z',
     evidence: { v: 1, kind: 'pattern', trace: [], check: 'Confirm the URL is not one the project controls and versions.', standards: { cwe: 'CWE-494', cweName: 'Download of Code Without Integrity Check', owasp: 'A08:2021', owaspName: 'Software and Data Integrity Failures', top25: null } },
     disposition: null
   },

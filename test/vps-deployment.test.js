@@ -231,7 +231,38 @@ assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh
   }
 }
 
-/* The worker's rules hold the host's uid and port, and end by refusing whatever the one accept did not let through. */
+/*
+ * The backup (nv-backup.sh), with a docker and an age of this test's own on PATH: a dump and an encryption that both end
+ * well leave one file, its owner's alone, under its own name; either one failing leaves nothing under any name, and says so.
+ */
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-backup-'));
+  const program = (name, text) => fs.writeFileSync(path.join(home, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const kept = path.join(home, 'kept');
+  fs.mkdirSync(kept);
+  const back = (docker, age) => {
+    program('docker', docker);
+    program('age', age);
+    return spawnSync('bash', [path.join(DIR, 'nv-backup.sh'), home, kept, path.join(home, 'recipients')], { encoding: 'utf8', env: { PATH: `${home}:${process.env.PATH}` } });
+  };
+  try {
+    for (const [docker, age] of [['printf half; exit 1', 'cat'], ['printf dump', 'cat > /dev/null; exit 1'], ['printf half; kill -9 $$', 'cat']]) {
+      assert.notEqual(back(docker, age).status, 0);
+      assert.deepEqual(fs.readdirSync(kept), [], 'a run that failed leaves no backup');
+    }
+    const whole = back('[ "$1 $2 $3 $4" = "compose exec -T postgres" ] && printf dump', '[ "$1" = -R ] && printf "sealed " && cat');
+    assert.equal(whole.status, 0, whole.stderr);
+    const [name] = fs.readdirSync(kept);
+    assert.match(name, /^nv-\d{8}T\d{6}Z\.dump\.age$/);
+    assert.deepEqual([fs.readdirSync(kept).length, fs.readFileSync(path.join(kept, name), 'utf8'), fs.statSync(path.join(kept, name)).mode & 0o777], [1, 'sealed dump', 0o600]);
+    assert.match(whole.stdout, new RegExp(`${name} 11 bytes sha256 [0-9a-f]{64}\\n$`));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/* The worker's rules hold the host's uid and port, and end by refusing whatever the one accept did not let through; and the host starts no worker without them. */
+assert.equal(environment.NV_HOST_REQUIRE_WORKER_EGRESS, '1');
 const rules = read('worker-egress.nft');
 const uids = [...rules.matchAll(/meta skuid (\d+)/g)].map(match => Number(match[1]));
 assert(uids.length === 2 && uids.every(uid => uid === USERS.worker), `the rules name the worker as ${uids}, the host as ${USERS.worker}`);

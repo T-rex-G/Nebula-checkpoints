@@ -426,10 +426,18 @@ export const SMALL_HOST_BYTES = 640 * 1024 * 1024;
 export function traceHeapShareFor(memoryBytes: number | null): number {
   return memoryBytes !== null && memoryBytes <= SMALL_HOST_BYTES ? SMALL_HOST_TRACE_HEAP_SHARE : SCAN_TRACE_HEAP_SHARE;
 }
+/*
+ * A host known to have a gigabyte or more gives the analysis twice the heap. The interactive audit's cap is sized for a
+ * 512 MB instance, and under it d7191f85 stood at the trace's ceiling: at 1 GiB, 2 CPUs and 4 GiB alike, one run was
+ * complete and the next was stopped for memory in its last pass. A host whose memory is not known keeps the base's.
+ */
+export const ROOMY_HOST_BYTES = 1024 * 1024 * 1024;
+const ROOMY_HEAP_FACTOR = 2;
 export function scanBudget(leftMs: number, base: WorkerBudget = BUDGET, memoryBytes: number | null = null): WorkerBudget {
   const afterTrace = base.hardMs - base.traceMs;
   const traceMs = Math.max(0, Math.floor(leftMs) - afterTrace - base.fallbackMs - PUBLISH_MS);
-  return Object.freeze({ ...base, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, traceHeapShareFor(memoryBytes)) });
+  const heapMb = base.heapMb * (memoryBytes !== null && memoryBytes >= ROOMY_HOST_BYTES ? ROOMY_HEAP_FACTOR : 1);
+  return Object.freeze({ ...base, heapMb, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, traceHeapShareFor(memoryBytes)) });
 }
 /* The host's memory, from the variable the host sets, or null. */
 export function memoryOf(env: NodeJS.ProcessEnv): number | null {

@@ -3,12 +3,22 @@
 Status: a plan for a VPS the owner may buy later. Nothing has been bought and nothing
 here has run live. The profile is in [`deploy/vps/`](../../deploy/vps/compose.yaml):
 `compose.yaml`, the worker's egress rules `worker-egress.nft`, `pg_hba.conf`, the
-`Caddyfile`, the app's entrypoint and `app.env.example`. It has been validated only by
-`docker compose -f deploy/vps/compose.yaml config`, which needs no daemon (the machine it
-was written on had the Docker client and no daemon, so no container has been started
-from it), and by `test/vps-deployment.test.js`. That test checks the file's grants, ports,
-networks, limits and secrets. As root, it also loads the egress rules into a network
-namespace of its own and shows the worker reach the plane's port and nothing else.
+`Caddyfile`, the app's entrypoint, the backup script and `app.env.example`.
+
+It has been brought up on a local Docker daemon, with synthetic secrets, by
+`npm run test:vps-compose` (as root, on a machine with a daemon, `pg_dump` 17, `openssl`
+and `age`). That run follows this guide's own order and shows:
+
+- the first install, from the empty database's backup to the runtime role's check;
+- TLS 1.3 to the database, with a plain connection and another CA refused;
+- three users with no capability, no write to the code, and no way to each other's secrets;
+- the worker's egress, and no worker at all without the rules;
+- the kernel's limits, each container killed, and the daemon restarted;
+- the encrypted backup restored on another server.
+
+It does not show a real reboot, the provider's firewall, SSH, a public certificate, copies
+kept off the host, or how the machine that is bought performs. Check those there.
+`test/vps-deployment.test.js` holds the files themselves, in every run of the unit gate.
 
 ## What runs
 
@@ -67,8 +77,11 @@ restore, measured in hours. If either must be smaller, this profile does not mee
 7. Start the database alone (`docker compose up -d postgres`) and create the roles and
    the database (§8, "First install"). Then migrate with the gate and grant (§8), and
    start everything: `docker compose up -d --build`.
-8. Check: `https://<domain>/healthz` answers 200, and `/readyz` names the latest
-   migration. `docker compose ps` shows every service healthy.
+8. Check: `https://<domain>/healthz` answers 200. While `NV_STAGING_ACCESS` keeps the site
+   closed, every other path answers 401 without an operator's credential, `/readyz` too.
+   Issue one and set its entry as [DEPLOY_RENDER_NEON.md](DEPLOY_RENDER_NEON.md) says
+   ("Staging access boundary"), then read `/readyz` with the `x-nv-staging-token` header:
+   it names the latest migration. `docker compose ps` shows every service healthy.
    `docker compose exec app-net nft list table inet nv_worker_egress` shows the rules.
    `ss -tlnp` on the VPS shows only 22, 80 and 443 listening beyond loopback.
 
@@ -218,15 +231,18 @@ Every day, a root systemd timer runs the dump inside the database container, thr
 socket with peer authentication. It encrypts the dump to a public key on its way to disk:
 the VPS can write backups but cannot read them. The private key is kept offline.
 
+The script is [`deploy/vps/nv-backup.sh`](../../deploy/vps/nv-backup.sh). Install it as
+root's, with the public key it encrypts to:
+
 ```bash
-#!/bin/bash
-# /usr/local/sbin/nv-backup
-set -euo pipefail
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-cd /srv/nebulavisory/deploy/vps
-docker compose exec -T postgres pg_dump -U postgres --format=custom --no-owner --no-privileges nebulavisory \
-  | age -R /etc/nebulavisory/backup-recipients.txt > "/var/backups/nebulavisory/nv-$stamp.dump.age"
+install -d -m 0700 -o root -g root /var/backups/nebulavisory /etc/nebulavisory
+install -m 0750 -o root -g root deploy/vps/nv-backup.sh /usr/local/sbin/nv-backup
+install -m 0644 -o root -g root backup-recipients.txt /etc/nebulavisory/backup-recipients.txt
 ```
+
+It prints the file, its size and its digest. It gives the file its name only once the
+dump and the encryption have both ended well, so a run cut short leaves no backup rather
+than half of one, and exits non-zero: have the timer's failure reach you.
 
 Copy each file off the host the same day, to storage in another provider or region that
 keeps versions and refuses deletion for the retention period (an append-only credential
@@ -306,14 +322,16 @@ the worker in turn.
 - **With a migration**, use §8. An application cannot be rolled back across a migration
   ([runbook 06](runbooks/06-failed-deploy-rollback.md)). The way back is the backup taken
   in §8.
-- **If `app-net` restarts**, the app should keep the namespace it joined, and the rules
-  with it, but lose its network until it is recreated. That failure would be closed, not
-  open. This has not been tried, because no Docker daemon was available. Run
-  `docker compose up -d --force-recreate app-net app`.
+- **If `app-net` ends**, Docker starts it again, but the app keeps the namespace that is
+  gone, so the site answers 502 until you run
+  `docker compose up -d --force-recreate app-net app`. The failure is closed: the worker
+  still reaches the plane alone. Nothing recovers this by itself, so the alert on `/healthz` (§6) is
+  what finds it. Any other container that ends comes back by itself.
 - **After a reboot**, Docker restarts the containers by itself, without compose's order.
-  The worker starts only after the plane and the server are listening, and the rules load
-  in well under a second. That is an order of events, not a guarantee. After every reboot,
-  check that the table is present (§6) before you trust the worker's confinement.
+  The app does not trust that order. `NV_HOST_REQUIRE_WORKER_EGRESS` makes the host ask,
+  as the worker's user, whether it can reach more than the plane. It waits up to ten
+  seconds for the rules, and then stops rather than start a worker without them. That is
+  how things stand at start. After it, the rules' own counter shows them at work (§6).
 
 ## 8. Migration and grant procedure
 
@@ -364,7 +382,7 @@ the service runs as").
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.
 7. **Start.** `docker compose up -d app`. `/healthz` answers 200, `/readyz` names the new
-   migration, and the plane's log shows that it verified its roles: it refuses a role that
+   migration (with the operator's credential while the site is closed), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
 

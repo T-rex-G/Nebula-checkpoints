@@ -527,6 +527,9 @@ assert(/node-version:\s*['"]?26\.15\.0['"]?/m.test(workflow), 'exact Node 26.15.
 assert(!/group:[^\n]*github\.run_id/.test(workflow), 'live runs must not use a run-unique concurrency group');
 assert(workflow.includes('live-shared-targets'), 'all live dispatches must share one concurrency group');
 assert(/^  cancel-in-progress: false$/m.test(workflow), 'a running destructive qualification must not be cancelled');
+/* Its longest job is bounded above what a slow runner needs (121 minutes, by 1.4) and below GitHub's 360. */
+const automatedMinutes = Number((/^  automated:\n(?:    .*\n)*?    timeout-minutes: (\d+)$/m.exec(workflow) || [])[1]);
+assert(automatedMinutes >= 170 && automatedMinutes <= 240, `automated is bounded: ${automatedMinutes} minutes`);
 /*
  * The claim is "every job", so count every job rather than a number that has
  * to be edited each time one is added -- a hardcoded 6 fails on a new job that

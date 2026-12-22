@@ -30,6 +30,10 @@ concurrency:
 jobs:
   automated:
     runs-on: ubuntu-24.04
+    # The longest run on record took 121 minutes, and a runner has been measured
+    # 40% slower than an ordinary one: 170 minutes. A run past 180 hangs, and it
+    # ends as a failure rather than hold a runner for GitHub's 360.
+    timeout-minutes: 180
     # The runtime matrix runs every test program it discovers, and one of them
     # applies the migrations to a real server. ci.yml gives that program a
     # database; this job did not, so the matrix reported it as a failure and

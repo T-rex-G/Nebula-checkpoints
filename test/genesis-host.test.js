@@ -330,6 +330,45 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       }
 
       /*
+       * Where the deployment requires the worker's egress to be confined, a process of the worker's own user looks, with
+       * nothing in its environment, before any worker is started. Rules that load late are waited for; rules that never
+       * come stop the host, with no worker started. Where it is not required, nothing looks.
+       */
+      for (const [answers, comes] of [[[0], true], [[1, 1, 0], true], [[], false]]) {
+        const starts = [];
+        const looks = [];
+        const running = fake(starts);
+        const lines = [];
+        const { write } = process.stdout;
+        const { exit } = process;
+        process.stdout.write = chunk => { lines.push(String(chunk)); return true; };
+        const exits = [];
+        process.exit = code => { exits.push(code); };
+        try {
+          const given = await env();
+          await main({ ...given, NV_HOST_REQUIRE_WORKER_EGRESS: '1' }, { root: true, chown: () => {}, lookMs: 1, run: (command, args, options) => {
+            if (args[0] !== '-e') {
+              const child = running(command, args, options);
+              child.kill = () => { setImmediate(() => { child.exitCode = 0; child.emit('exit', 0, null); }); };
+              return child;
+            }
+            looks.push([command, args.length, args.at(-1), options]);
+            const child = new EventEmitter();
+            const code = answers[looks.length - 1] ?? 1;
+            setImmediate(() => child.emit('exit', code));
+            return child;
+          } });
+          assert.deepEqual(looks[0], [process.execPath, 4, given.PORT, { env: {}, stdio: 'ignore', uid: USERS.worker, gid: USERS.worker }]);
+          assert.equal(looks.length, comes ? answers.length : 20);
+          assert.deepEqual(starts.map(options => options.uid), comes ? [USERS.plane, USERS.server, USERS.worker] : [USERS.plane, USERS.server]);
+          assert.deepEqual([exits, lines.some(line => line.includes('host-worker-not-confined'))], comes ? [[], false] : [[1], true]);
+        } finally {
+          process.stdout.write = write;
+          process.exit = exit;
+        }
+      }
+
+      /*
        * Sites alone: the plane and the server, and no worker, whose secret is not made. The App's files are mounted all
        * the same (deploy/vps names them always), missing or open to all, and nothing looks at them or is told of them.
        */

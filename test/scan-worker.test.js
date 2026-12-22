@@ -15,7 +15,7 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   advisoryClaims, MAX_ADVISORIES, boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, ROOMY_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
@@ -667,6 +667,8 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(traceHeapShareFor(SMALL_HOST_BYTES + 1), SCAN_TRACE_HEAP_SHARE);
     assert.equal(traceHeapShareFor(null), SCAN_TRACE_HEAP_SHARE);
     assert.equal(scanBudget(570_000, BUDGET, 512 * 1024 * 1024).traceHeapShare, Math.min(BUDGET.traceHeapShare, SMALL_HOST_TRACE_HEAP_SHARE));
+    /* The heap follows a host known to have a gigabyte or more, and nothing else: a smaller one, or one not known, keeps the cap sized for 512 MB. */
+    assert.deepEqual([null, 512 * 1024 * 1024, ROOMY_HOST_BYTES - 1, ROOMY_HOST_BYTES, 4 * ROOMY_HOST_BYTES].map(memory => scanBudget(570_000, BUDGET, memory).heapMb / BUDGET.heapMb), [1, 1, 1, 2, 2]);
     assert.deepEqual([memoryOf({ NV_SCAN_MEMORY_BYTES: '536870912' }), memoryOf({}), memoryOf({ NV_SCAN_MEMORY_BYTES: 'lots' }), memoryOf({ NV_SCAN_MEMORY_BYTES: '-1' })],
       [536870912, null, null, null]);
     assert.equal(scanBudget(-5).hardMs, afterTrace);

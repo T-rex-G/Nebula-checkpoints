@@ -7,6 +7,16 @@ on:
 permissions:
   contents: read
 
+# A commit pushed over leaves nothing to learn from the run of the one before:
+# the newest run of a branch or a pull request ends the older ones. The event
+# is in the key, so a push's run and its pull request's never end each other.
+# Every run on main finishes. The run's own id is in main's key because a
+# group keeps only one run waiting: sharing one, a third push to main would
+# drop the second's run even with nothing cancelled in progress.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04

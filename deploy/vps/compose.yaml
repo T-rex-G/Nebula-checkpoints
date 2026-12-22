@@ -135,6 +135,9 @@ services:
       NODE_ENV: production
       PORT: "10000"
       NV_HOST_PLANE_PORT: "7810"
+      # No worker without the rules app-net loads: the host asks as the worker's
+      # user, and stops when it reaches more than the plane (after a reboot too).
+      NV_HOST_REQUIRE_WORKER_EGRESS: "1"
       NV_DATABASE_MIGRATION_MODE: verify
       # The server stages an upload in /tmp (the tmpfs below) and wants 32 MB
       # spare beyond it, so the largest upload fits the tmpfs: 200 + 32 <= 256.

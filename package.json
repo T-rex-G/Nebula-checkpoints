@@ -52,6 +52,7 @@
     "test:database-resilience": "node test/integration/database-resilience.js && node test/database-upkeep-postgres.test.js && node test/event-feed-postgres.test.js",
     "test:integration": "playwright test --config=playwright.integration.config.js",
     "check:deployment": "node scripts/check-deployment-readiness.js",
+    "test:vps-compose": "node test/integration/vps-compose.js",
     "test:restore-integration": "node test/integration/database-restore.js && node test/integration/recovery-rehearsal.js"
   },
   "dependencies": {

@@ -75,6 +75,9 @@ const WORKER_RESTART_MAX_MS = 60_000;
 const WORKER_STEADY_MS = 600_000;
 const READY_MS = 60_000;
 const POLL_MS = 200;
+/* How often, and how many times, the worker's confinement is looked for before the host gives up: ten seconds. */
+const EGRESS_LOOK_MS = 500;
+const EGRESS_LOOKS = 20;
 const SECRET_BYTES = 48;
 /* Each process's user and group when the host is root: deploy/genesis/Dockerfile makes them. */
 const USERS = { plane: 10001, server: 10002, worker: 10003, prober: 10004 };
@@ -277,7 +280,27 @@ function memoryOf(pid) {
   }
 }
 
-async function main(env = process.env, { root = process.getuid() === 0, run = spawn, chown = fs.chownSync, restartMs = WORKER_RESTART_MS } = {}) {
+/*
+ * Whether the worker's user is confined: a process of that user reaches the plane's port and is refused the server's.
+ * The rules are the deployment's, loaded by another container (deploy/vps/worker-egress.nft), so they are looked for
+ * and not assumed, and for a few seconds, because they may still be loading. This says how things are at start; after
+ * it, the rules' own counter does.
+ */
+const EGRESS_LOOK = `const { connect } = require('node:net');
+const reaches = port => new Promise(say => { const to = connect({ host: '127.0.0.1', port, timeout: 2000 }, () => { to.destroy(); say(true); });
+  to.on('timeout', () => { to.destroy(); say(false); }).on('error', () => say(false)); });
+Promise.all(process.argv.slice(1).map(Number).map(reaches)).then(([plane, server]) => { process.exitCode = plane && !server ? 0 : 1; });`;
+async function workerConfined(planePort, serverPort, as, run, lookMs) {
+  for (let look = 0; look < EGRESS_LOOKS; look += 1) {
+    const asked = run(process.execPath, ['-e', EGRESS_LOOK, String(planePort), String(serverPort)], { env: {}, stdio: 'ignore', ...as });
+    const code = await new Promise(resolve => { asked.once('exit', resolve); asked.once('error', () => resolve(null)); });
+    if (code === 0) return true;
+    await new Promise(resolve => setTimeout(resolve, lookMs));
+  }
+  return false;
+}
+
+async function main(env = process.env, { root = process.getuid() === 0, run = spawn, chown = fs.chownSync, restartMs = WORKER_RESTART_MS, lookMs = EGRESS_LOOK_MS } = {}) {
   const port = env.PORT;
   /* A TCP port as decimal digits, 1 to 65535: "10000" is one, "0", "65536" and "ten" are not. */
   if (!/^\d{1,5}$/.test(String(port ?? '')) || Number(port) < 1 || Number(port) > 65535) {
@@ -405,6 +428,11 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
+  if (repositories && env.NV_HOST_REQUIRE_WORKER_EGRESS === '1' && !await workerConfined(planePort, Number(port), as('worker'), run, lookMs)) {
+    log('host-worker-not-confined', { reason: 'the scan worker\'s user reaches more than the control plane, or not the control plane: load the egress rules (deploy/vps/worker-egress.nft)' });
+    await stop(1);
+    return;
+  }
   if (repositories) {
     sustain('worker', () => start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()), run, as('worker')));
   }

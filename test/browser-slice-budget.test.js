@@ -45,8 +45,36 @@ function slicesOf(source, name, divisor) {
   return count;
 }
 
+/* Every test of a listing by name: its project, its file and Playwright's own id for it. */
+function identities(report) {
+  const names = [];
+  (function walk(suites) {
+    for (const suite of suites || []) {
+      for (const spec of suite.specs || []) for (const test of spec.tests) names.push(`${test.projectName} ${spec.file} ${spec.id}`);
+      walk(suite.suites);
+    }
+  })(report.suites);
+  return names;
+}
+
 /*
- * The tests Playwright lists for `shard` ('i/n'), or for the whole suite.
+ * What the slices together leave out, and what they hold twice, by name: a count that adds up can hide one test lost
+ * and another run twice.
+ */
+function misplaced(whole, shares) {
+  const held = shares.flat();
+  const once = new Set(held);
+  return { missing: whole.filter(name => !once.has(name)), unknown: held.filter(name => !whole.includes(name)), twice: held.filter((name, at) => held.indexOf(name) !== at) };
+}
+{
+  const nothing = { missing: [], unknown: [], twice: [] };
+  assert.deepStrictEqual(misplaced(['a', 'b', 'c', 'd'], [['a', 'b'], ['c', 'd']]), nothing);
+  assert.deepStrictEqual(misplaced(['a', 'b', 'c', 'd'], [['a', 'b'], ['b', 'd']]), { ...nothing, missing: ['c'], twice: ['b'] }, 'four tests in all, and not the suite\'s four');
+  assert.deepStrictEqual(misplaced(['a', 'b'], [['a'], ['e']]), { missing: ['b'], unknown: ['e'], twice: [] });
+}
+
+/*
+ * The tests Playwright lists for `shard` ('i/n'), or for the whole suite, by name.
  *
  * Every listing compiles the spec files through one transform cache, which
  * Playwright writes in place: a listing that reads an entry while another
@@ -67,7 +95,11 @@ function listed(scratch, shard) {
     child.on('error', reject);
     child.on('close', code => {
       if (code !== 0 || !fs.existsSync(file)) { reject(new Error(`listing ${shard || 'the suite'} failed (${code}): ${errors.slice(0, 400)}`)); return; }
-      resolve(listedBrowserTests(fs.readFileSync(file, 'utf8')));
+      const report = fs.readFileSync(file, 'utf8');
+      const names = identities(JSON.parse(report));
+      /* The qualifier's own reading of the same listing refuses one with errors or none: the two agree on how many. */
+      if (listedBrowserTests(report) !== names.length) { reject(new Error(`${shard || 'the suite'} lists ${names.length} tests by name and another number by count`)); return; }
+      resolve(names);
     });
   });
 }
@@ -85,18 +117,18 @@ process.exitCode = 1;
     const totals = [...new Set(Object.values(sliced))];
     const tests = await listed(scratch, null);
     const shares = await Promise.all(totals.map(total => Promise.all(Array.from({ length: total }, (_, i) => listed(scratch, `${i + 1}/${total}`)))));
-    assert(tests > 0, 'the browser suite lists no tests');
+    assert(tests.length > 0, 'the browser suite lists no tests');
+    assert.strictEqual(new Set(tests).size, tests.length, 'every test has a name of its own');
     const largest = {};
     totals.forEach((total, at) => {
-      const counts = shares[at];
-      assert.strictEqual(counts.reduce((sum, n) => sum + n, 0), tests, `the ${total} slices together hold every test once`);
-      largest[total] = Math.max(...counts);
+      assert.deepStrictEqual(misplaced(tests, shares[at]), { missing: [], unknown: [], twice: [] }, `the ${total} slices together hold every test once`);
+      largest[total] = Math.max(...shares[at].map(share => share.length));
     });
     for (const [where, slices] of Object.entries(sliced)) {
       assert(largest[slices] <= SLICE_BUDGET,
-        `${where}: its largest of ${slices} slices holds ${largest[slices]} of the suite's ${tests} tests, over the ${SLICE_BUDGET} that fit its 18 minutes on a slow runner; give it more slices`);
+        `${where}: its largest of ${slices} slices holds ${largest[slices]} of the suite's ${tests.length} tests, over the ${SLICE_BUDGET} that fit its 18 minutes on a slow runner; give it more slices`);
     }
-    console.log(`browser slice budget: ${tests} tests, the largest slice ${Math.max(...Object.values(largest))} of ${SLICE_BUDGET}`);
+    console.log(`browser slice budget: ${tests.length} tests, each in one slice by name, the largest slice ${Math.max(...Object.values(largest))} of ${SLICE_BUDGET}`);
     process.exitCode = 0;
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

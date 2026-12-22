@@ -6,7 +6,7 @@ const path = require('path');
 const { MigrationMismatchError, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const projectMigrations = loadMigrations(path.join(__dirname, '..', 'db', 'migrations'));
-assert.strictEqual(projectMigrations.at(-1).id, '052_scan_claims');
+assert.strictEqual(projectMigrations.at(-1).id, '054_scan_read_policy');
 assert.strictEqual(new Set(projectMigrations.map(item => item.id)).size, projectMigrations.length);
 
 

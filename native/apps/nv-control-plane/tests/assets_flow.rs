@@ -3275,6 +3275,110 @@ async fn an_event_is_read_with_what_it_did_and_never_costs_a_request_its_answer(
     gate.scratch.drop().await
 }
 
+/// Whether the branch moved is asked by the owner, answered once a minute and
+/// kept with its time; it queues nothing, and only a selected repository of
+/// the caller's own workspace is asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_that_moved_is_told_when_its_owner_asks() -> Outcome {
+    let (gate, _alice, cookie, _bob, bob_cookie) = start().await?;
+    let setup = gate.to_setup(&cookie).await?;
+    let callback = gate.to_callback(&setup, &cookie).await?;
+    assert_eq!(
+        gate.plane("GET", &callback, Some(&cookie)).await?.location,
+        landing("connected")
+    );
+    let overview = gate.overview(&cookie).await?;
+    let asset = at(&overview, &["repositories"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|one| at(one, &["fullName"]) == "octo-owner/alpha")
+        .and_then(|one| at(one, &["assetId"]).as_str())
+        .ok_or("alpha")?
+        .to_owned();
+    let path = format!("/api/code-security/v1/assets/{asset}/head");
+    let commits = || {
+        gate.sim
+            .requests()
+            .iter()
+            .filter(|one| one.path.contains("/commits/"))
+            .count()
+    };
+    let unselected = gate.plane("POST", &path, Some(&cookie)).await?;
+    assert_eq!(
+        (unselected.status, at(&unselected.body, &["code"])),
+        (409, &json!("SCAN_NOT_SELECTED"))
+    );
+    let select = format!("/api/assets/v1/repositories/{asset}/select");
+    assert_eq!(
+        gate.plane("POST", &select, Some(&cookie)).await?.status,
+        200
+    );
+    let stranger = gate.plane("POST", &path, Some(&bob_cookie)).await?;
+    assert_eq!(
+        (stranger.status, at(&stranger.body, &["code"])),
+        (409, &json!("SCAN_NOT_SELECTED")),
+        "another workspace's repository is one this caller has not selected"
+    );
+    assert_eq!(
+        gate.plane("POST", &path, None).await?.status,
+        401,
+        "no session"
+    );
+    assert_eq!(commits(), 0, "nothing was asked of GitHub yet");
+
+    let asked = gate.plane("POST", &path, Some(&cookie)).await?;
+    assert_eq!(asked.status, 200);
+    let before = at(&asked.body, &["head", "sha"]).clone();
+    assert_eq!(at(&asked.body, &["head", "branch"]), &json!("main"));
+    gate.sim.update_repository(
+        101,
+        &json!({ "files": [{ "path": "moved.js", "content": "1\n" }] }),
+    )?;
+    let again = gate.plane("POST", &path, Some(&cookie)).await?;
+    assert_eq!(
+        (at(&again.body, &["head", "sha"]), commits()),
+        (&before, 1),
+        "an answer under a minute old is given again"
+    );
+    let mut owner = gate.scratch.owner().await?;
+    sqlx::query("UPDATE nv_asset_repositories SET head_checked_at = head_checked_at - interval '2 minutes' WHERE head_sha IS NOT NULL")
+        .execute(&mut owner)
+        .await?;
+    let moved = gate.plane("POST", &path, Some(&cookie)).await?;
+    assert_ne!(at(&moved.body, &["head", "sha"]), &before);
+    assert_eq!(commits(), 2);
+    // Every page reads the answer kept, with the time it was asked.
+    let findings = gate
+        .plane("GET", "/api/code-security/v1/findings", Some(&cookie))
+        .await?;
+    let kept = at(&findings.body, &["assets"])
+        .as_array()
+        .and_then(|all| all.first())
+        .map(|one| at(one, &["head"]).clone());
+    assert_eq!(kept.as_ref(), Some(at(&moved.body, &["head"])));
+    // GitHub not answering leaves what was kept, and says so.
+    sqlx::query("UPDATE nv_asset_repositories SET head_checked_at = head_checked_at - interval '2 minutes' WHERE head_sha IS NOT NULL")
+        .execute(&mut owner)
+        .await?;
+    gate.sim
+        .set_fault("/repos/octo-owner/alpha/commits/", Fault::Status(503), 5);
+    assert_eq!(gate.plane("POST", &path, Some(&cookie)).await?.status, 502);
+    let still: Option<String> =
+        sqlx::query_scalar("SELECT head_sha FROM nv_asset_repositories WHERE asset_id = $1::uuid")
+            .bind(&asset)
+            .fetch_one(&mut owner)
+            .await?;
+    assert_eq!(still.as_deref(), at(&moved.body, &["head", "sha"]).as_str());
+    let scans: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_code_scans")
+        .fetch_one(&mut owner)
+        .await?;
+    assert_eq!(scans, 0, "nothing is scanned because of it");
+    owner.close().await?;
+    only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overreaching_token_serves_nothing() -> Outcome {
     let (gate, _alice, alice_cookie, _bob, _bob_cookie) = start_with(true).await?;

@@ -4,10 +4,12 @@
 //! A finding is known by Uranus's fingerprint, which does not move with the
 //! commit: the same weakness at a later commit is the same finding. The
 //! latest succeeded scan of each asset is what is found now; the one before
-//! it says whether a finding is new or persisting, and what it held that the
-//! latest does not is resolved, unless the latest's coverage was incomplete,
-//! in which case it was only not seen. Every succeeded scan that found it is
-//! an occurrence, and the first says since when.
+//! it says whether a finding is new or persisting. A finding is called new,
+//! and one an earlier scan held is called no longer found, only when the
+//! scans that say so read the whole commit under the same rules; otherwise
+//! it was first reported, or not seen, or not reported by the rules now.
+//! Every succeeded scan that found it is an occurrence, and the first says
+//! since when.
 //!
 //! A decision is the owner's: accepted as a risk until a day, a false
 //! positive, or open again. Decisions are only added. The latest is the
@@ -21,6 +23,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::assets::{AssetStore, Outcome, Refused, Scope};
+use crate::head::{HEAD_COLUMNS, Head, head_of};
 use crate::scans::{ADVISORY_COLUMNS, Finding, RETRY_BACKOFF_SECONDS, finding_of, standing};
 
 /// The most findings one read returns, across the workspace's assets.
@@ -58,12 +61,20 @@ pub struct Tracked {
     pub first_seen: String,
     /// How many succeeded scans of the asset found it.
     pub occurrences: i64,
-    /// `new` (not in the scan before), `persisting`, or `first_scan` (no scan before).
+    /// `persisting` (the scan before found it too), `first_scan` (no scan
+    /// before), `returned` (an earlier scan found it, and the one before did
+    /// not), `new` (never found, and the scan before read the whole commit
+    /// under the same rules), or `first_reported` (never found, and the scan
+    /// before read less or under other rules, so since when is not known).
     pub trend: String,
     pub disposition: Option<Disposition>,
 }
 
-/// A finding the scan before the latest held and the latest does not.
+/// How many succeeded scans before an asset's latest one read looks through
+/// for findings the latest does not hold.
+pub const HISTORY: i64 = 20;
+
+/// A finding one of the asset's last [`HISTORY`] scans held and the latest does not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Resolved {
@@ -74,11 +85,18 @@ pub struct Resolved {
     pub path: Option<String>,
     pub asset_id: String,
     pub full_name: String,
+    /// When the first succeeded scan that found it finished.
+    pub first_seen: String,
     /// When the last scan that found it finished.
     pub last_seen: String,
-    /// Whether the latest scan read the whole commit. If not, the finding was
-    /// not seen, which is not the same as fixed.
-    pub latest_complete: bool,
+    /// `no_longer_found`: a scan since then read the whole commit under the
+    /// rules that last found it, and did not find it. Without one:
+    /// `rules_changed` when the latest scan read the whole commit, under
+    /// other rules, and `not_seen` when the latest did not read it all,
+    /// which is not the same as fixed.
+    pub state: String,
+    /// For one no longer found: when the first such scan finished.
+    pub not_found_at: Option<String>,
 }
 
 /// The most assets one read assesses.
@@ -184,6 +202,8 @@ pub struct Assessed {
     /// asset without one (its installation suspended, its proof lapsed) is
     /// scanned no more, and what is shown of it is not current.
     pub authority_current: bool,
+    /// Where its branch was when GitHub was last asked, if it was.
+    pub head: Option<Head>,
     pub latest_scan: Option<ScanRecord>,
     pub latest_succeeded: Option<Succeeded>,
 }
@@ -205,6 +225,45 @@ pub struct Standing {
     pub assets: Vec<Assessed>,
     /// More such assets exist than the first [`MAX_ASSETS`] returned here.
     pub assets_truncated: bool,
+}
+
+/// How long a value is as JSON, and past any limit if it cannot be written.
+fn size<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// Cuts rows to the first that fit in `limit` bytes as a JSON array, and
+/// says whether any were cut.
+fn fit<T: Serialize>(rows: &mut Vec<T>, limit: usize) -> bool {
+    let mut held = 2_usize;
+    let keep = rows
+        .iter()
+        .take_while(|row| {
+            held = held.saturating_add(size(row)).saturating_add(1);
+            held <= limit
+        })
+        .count();
+    let cut = keep < rows.len();
+    rows.truncate(keep);
+    cut
+}
+
+impl Standing {
+    /// The standing cut to an answer of about `limit` bytes, as the caps cut
+    /// it: the most severe findings are kept, the flags say what was cut, and
+    /// every asset stays, with its scan's own count of findings, so a reader
+    /// can tell which asset's are not all here and ask for that asset alone.
+    /// What is no longer found is kept an eighth of the room, or what the
+    /// findings leave.
+    #[must_use]
+    pub fn within(mut self, limit: usize) -> Self {
+        let room = limit.saturating_sub(size(&self.assets));
+        let kept = size(&self.resolved).min(room / 8);
+        self.tracked_truncated |= fit(&mut self.tracked, room.saturating_sub(kept));
+        let left = room.saturating_sub(size(&self.tracked));
+        self.resolved_truncated |= fit(&mut self.resolved, left);
+        self
+    }
 }
 
 /// A scan's columns under a prefix (`l_` the latest, `s_` the latest that
@@ -295,6 +354,7 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
         presence: row.try_get("presence")?,
         selected: row.try_get("selected")?,
         authority_current: row.try_get("authority_current")?,
+        head: head_of(row)?,
         latest_scan: scan_record(row, "l_")?,
         latest_succeeded,
     })
@@ -333,13 +393,14 @@ const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 /// The latest and the previous succeeded scan of each asset (of one asset
 /// when `$2` names it), and each finding's latest decision.
 const SCOPES: &str = "WITH latest AS (
-        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at,
+        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), previous AS (
-        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at
+        SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
+               COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
@@ -410,8 +471,10 @@ fn resolved_of(row: &PgRow) -> Result<Resolved, sqlx::Error> {
         path: row.try_get("path")?,
         asset_id: row.try_get("asset_id")?,
         full_name: row.try_get("full_name")?,
+        first_seen: row.try_get("first_seen")?,
         last_seen: row.try_get("last_seen")?,
-        latest_complete: row.try_get("complete")?,
+        state: row.try_get("state")?,
+        not_found_at: row.try_get("not_found_at")?,
     })
 }
 
@@ -509,6 +572,7 @@ async fn assessed(
                           JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
                          WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()
                            AND c.state = 'verified') AS authority_current,
+                {HEAD_COLUMNS},
                 {latest}, {succeeded},
                 COALESCE((ss.coverage ->> 'complete')::boolean, false) AS complete,
                 ARRAY(SELECT jsonb_array_elements_text(COALESCE(ss.coverage -> 'limits', '[]'::jsonb))) AS limits,
@@ -546,10 +610,132 @@ async fn assessed(
     .collect()
 }
 
+/// The findings of each asset's latest succeeded scan, most severe first, one
+/// row past the cap: the rows are chosen by their keys alone, then read whole,
+/// and each asset's history is counted once for all of them.
+// shortcut: every read counts the workspace's whole scan history (half a
+// second at 600,000 findings); past a few million, keep the count per finding.
+async fn tracked(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+) -> Result<Vec<Tracked>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SCOPES}, listed AS MATERIALIZED (
+            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, r.full_name,
+                   row_number() OVER (ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
+                                               f.path NULLS LAST, f.line NULLS LAST, f.finding_id) AS place
+              FROM latest l
+              JOIN nv_code_scan_findings f ON f.scan_id = l.scan_id
+              JOIN nv_asset_repositories r ON r.asset_id = l.asset_id AND r.workspace_id = $1::uuid
+             ORDER BY place
+             LIMIT {over}
+         ), seen AS (
+            SELECT s.asset_id, h.finding_id, min(s.finished_at) AS first, count(*) AS scans
+              FROM nv_code_scans s JOIN nv_code_scan_findings h ON h.scan_id = s.scan_id
+             WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
+             GROUP BY s.asset_id, h.finding_id
+         )
+         SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
+                f.evidence::text AS evidence, {ADVISORY_COLUMNS}, f.engine_version, f.ruleset, g.asset_id::text AS asset_id, g.full_name,
+                g.scan_id::text AS scan_id, g.commit_sha,
+                to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
+                CASE WHEN p.scan_id IS NULL THEN 'first_scan'
+                     WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
+                     WHEN seen.scans > 1 THEN 'returned'
+                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest THEN 'new'
+                     ELSE 'first_reported' END AS trend,
+                d.disposition, d.reason AS decided_reason,
+                to_char(d.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
+                to_char(d.decided_at AT TIME ZONE 'UTC', {TIME}) AS decided_text,
+                COALESCE(d.expires_at <= now(), false) AS lapsed
+           FROM listed g
+           JOIN nv_code_scan_findings f ON f.scan_id = g.scan_id AND f.finding_id = g.finding_id
+           JOIN seen ON seen.asset_id = g.asset_id AND seen.finding_id = g.finding_id
+           LEFT JOIN previous p ON p.asset_id = g.asset_id
+           LEFT JOIN decided d ON d.asset_id = g.asset_id AND d.finding_id = g.finding_id
+          ORDER BY g.place",
+        over = MAX_TRACKED.saturating_add(1)
+    )))
+    .bind(workspace)
+    .bind(asset)
+    .fetch_all(&mut *c)
+    .await?
+    .iter()
+    .map(tracked_of)
+    .collect()
+}
+
+/// What an asset's last [`HISTORY`] scans before its latest held that the
+/// latest does not, most severe first, one row past the cap: the last scan
+/// that held each, the first, and the first since then that read the whole
+/// commit under the same rules without it.
+async fn gone(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: Option<&str>,
+) -> Result<Vec<Resolved>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{SCOPES}, recent AS (
+            SELECT l.asset_id, l.complete AS latest_complete, b.*
+              FROM latest l
+             CROSS JOIN LATERAL (
+               SELECT s.scan_id, s.finished_at, s.ruleset_digest, COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
+                      row_number() OVER (ORDER BY s.finished_at DESC, s.scan_id) AS place
+                 FROM nv_code_scans s
+                WHERE s.workspace_id = $1::uuid AND s.asset_id = l.asset_id AND s.state = 'succeeded'
+                ORDER BY s.finished_at DESC, s.scan_id LIMIT {HISTORY} + 1) b
+         ), gone AS MATERIALIZED (
+            SELECT b.asset_id, pf.finding_id, min(b.place) AS place
+              FROM recent b JOIN nv_code_scan_findings pf ON pf.scan_id = b.scan_id
+             GROUP BY b.asset_id, pf.finding_id
+            HAVING min(b.place) > 1
+         ), listed AS MATERIALIZED (
+            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.latest_complete, b.place, r.full_name,
+                   f.finding_id, f.rule_id, f.severity, f.title, f.path,
+                   CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END AS rank
+              FROM gone g
+              JOIN recent b ON b.asset_id = g.asset_id AND b.place = g.place
+              JOIN nv_code_scan_findings f ON f.scan_id = b.scan_id AND f.finding_id = g.finding_id
+              JOIN nv_asset_repositories r ON r.asset_id = g.asset_id AND r.workspace_id = $1::uuid
+             ORDER BY rank, r.full_name, f.path NULLS LAST, f.finding_id
+             LIMIT {over}
+         )
+         SELECT g.finding_id, g.rule_id, g.severity, g.title, g.path, g.asset_id::text AS asset_id, g.full_name,
+                CASE WHEN ended.at IS NOT NULL THEN 'no_longer_found'
+                     WHEN g.latest_complete THEN 'rules_changed'
+                     ELSE 'not_seen' END AS state,
+                to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen,
+                to_char(g.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen,
+                to_char(ended.at AT TIME ZONE 'UTC', {TIME}) AS not_found_at
+           FROM listed g
+          CROSS JOIN LATERAL (
+            SELECT min(s2.finished_at) AS first
+              FROM nv_code_scans s2
+              JOIN nv_code_scan_findings f2 ON f2.scan_id = s2.scan_id AND f2.finding_id = g.finding_id
+             WHERE s2.workspace_id = $1::uuid AND s2.asset_id = g.asset_id AND s2.state = 'succeeded'
+          ) seen
+          CROSS JOIN LATERAL (
+            SELECT min(n.finished_at) AS at
+              FROM recent n
+             WHERE n.asset_id = g.asset_id AND n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest
+          ) ended
+          ORDER BY g.rank, g.full_name, g.path NULLS LAST, g.finding_id",
+        over = MAX_RESOLVED.saturating_add(1)
+    )))
+    .bind(workspace)
+    .bind(asset)
+    .fetch_all(&mut *c)
+    .await?
+    .iter()
+    .map(resolved_of)
+    .collect()
+}
+
 impl AssetStore {
     /// The workspace's findings as they stand: those of each asset's latest
     /// succeeded scan (of one asset when `asset_id` names it), with their
-    /// history and disposition, and what the scan before held that the
+    /// history and disposition, and what the scans before it held that the
     /// latest does not.
     ///
     /// # Errors
@@ -565,61 +751,9 @@ impl AssetStore {
         // One snapshot: a scan that succeeds meanwhile is in every part or none.
         self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
-                let (over_tracked, over_resolved) = (MAX_TRACKED.saturating_add(1), MAX_RESOLVED.saturating_add(1));
-                let mut tracked = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "{SCOPES}
-                     SELECT f.finding_id, f.rule_id, f.category, f.severity, f.verdict, f.title, f.why, f.fix, f.path, f.line,
-                            f.evidence::text AS evidence, {ADVISORY_COLUMNS}, f.engine_version, f.ruleset, l.asset_id::text AS asset_id, r.full_name, l.scan_id::text AS scan_id, l.commit_sha,
-                            to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
-                            CASE WHEN p.scan_id IS NULL THEN 'first_scan'
-                                 WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
-                                 ELSE 'new' END AS trend,
-                            d.disposition, d.reason AS decided_reason,
-                            to_char(d.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
-                            to_char(d.decided_at AT TIME ZONE 'UTC', {TIME}) AS decided_text,
-                            COALESCE(d.expires_at <= now(), false) AS lapsed
-                       FROM latest l
-                       JOIN nv_code_scan_findings f ON f.scan_id = l.scan_id
-                       JOIN nv_asset_repositories r ON r.asset_id = l.asset_id AND r.workspace_id = $1::uuid
-                       LEFT JOIN previous p ON p.asset_id = l.asset_id
-                       LEFT JOIN decided d ON d.asset_id = l.asset_id AND d.finding_id = f.finding_id
-                       CROSS JOIN LATERAL (
-                         SELECT min(s2.finished_at) AS first, count(*) AS scans
-                           FROM nv_code_scans s2
-                           JOIN nv_code_scan_findings f2 ON f2.scan_id = s2.scan_id AND f2.finding_id = f.finding_id
-                          WHERE s2.workspace_id = $1::uuid AND s2.asset_id = l.asset_id AND s2.state = 'succeeded'
-                       ) seen
-                      ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
-                               f.path NULLS LAST, f.line NULLS LAST, f.finding_id
-                      LIMIT {over_tracked}"
-                )))
-                .bind(&w)
-                .bind(&a)
-                .fetch_all(&mut *c)
-                .await?
-                .iter()
-                .map(tracked_of)
-                .collect::<Result<Vec<_>, _>>()?;
+                let mut tracked = tracked(c, &w, a.as_deref()).await?;
                 let tracked_truncated = past(&mut tracked, MAX_TRACKED);
-                let mut resolved = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "{SCOPES}
-                     SELECT pf.finding_id, pf.rule_id, pf.severity, pf.title, pf.path, l.asset_id::text AS asset_id, r.full_name,
-                            to_char(p.finished_at AT TIME ZONE 'UTC', {TIME}) AS last_seen, l.complete
-                       FROM latest l
-                       JOIN previous p ON p.asset_id = l.asset_id
-                       JOIN nv_code_scan_findings pf ON pf.scan_id = p.scan_id
-                       JOIN nv_asset_repositories r ON r.asset_id = l.asset_id AND r.workspace_id = $1::uuid
-                      WHERE NOT EXISTS (SELECT 1 FROM nv_code_scan_findings lf WHERE lf.scan_id = l.scan_id AND lf.finding_id = pf.finding_id)
-                      ORDER BY r.full_name, pf.path NULLS LAST, pf.finding_id
-                      LIMIT {over_resolved}"
-                )))
-                .bind(&w)
-                .bind(&a)
-                .fetch_all(&mut *c)
-                .await?
-                .iter()
-                .map(resolved_of)
-                .collect::<Result<Vec<_>, _>>()?;
+                let mut resolved = gone(c, &w, a.as_deref()).await?;
                 let resolved_truncated = past(&mut resolved, MAX_RESOLVED);
                 let assets_scanned: i64 = sqlx::query_scalar(
                     "SELECT count(DISTINCT asset_id) FROM nv_code_scans

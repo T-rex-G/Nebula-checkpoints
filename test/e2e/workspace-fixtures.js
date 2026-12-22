@@ -204,12 +204,14 @@ const brief = (c, assetId) => ({
   complete: c.complete, limits: c.limits, eligible: c.eligible, read: c.read, unsupported: c.ineligible ? c.ineligible.unsupported : null, oversize: c.skipped.oversize ?? 0,
   unreadable: c.unreadable, sla: SLA[assetId] ?? null
 });
+/* Where each default branch was when it was last checked: payments-api's at the commit of its result, the rest not checked. */
+const HEADS = { [id(1)]: { branch: 'main', sha: COMMIT.payments, checkedAt: '2026-12-20T10:15:00Z' } };
 function assessed(repo) {
   const scans = SCANS[repo.assetId] ?? [];
   const succeeded = scans.find(one => one.state === 'succeeded');
   return {
     assetId: repo.assetId, fullName: repo.fullName, defaultBranch: repo.defaultBranch, presence: repo.presence, selected: repo.selected, authorityCurrent: repo.selected,
-    latestScan: scans[0] ? record(scans[0]) : null,
+    head: HEADS[repo.assetId] ?? null, latestScan: scans[0] ? record(scans[0]) : null,
     latestSucceeded: succeeded ? { ...record(succeeded), coverage: brief(DETAILS[succeeded.scanId].coverage, repo.assetId) } : null
   };
 }
@@ -218,9 +220,11 @@ const STANDING = {
   tracked: FINDINGS,
   resolved: [
     { findingId: 'f-cors', ruleId: 'uranus.access.cors-any', severity: 'serious', title: 'Any origin may read responses', path: 'src/app.ts',
-      assetId: id(1), fullName: `${OWNER}/payments-api`, lastSeen: '2026-12-18T16:06:02Z', latestComplete: true },
+      assetId: id(1), fullName: `${OWNER}/payments-api`, firstSeen: '2026-12-11T09:00:00Z', lastSeen: '2026-12-18T16:06:02Z',
+      state: 'no_longer_found', notFoundAt: '2026-12-20T09:41:12Z' },
     { findingId: 'f-token-site', ruleId: 'uranus.secrets.api-token', severity: 'serious', title: 'API token in a config file', path: 'config/site.json',
-      assetId: id(2), fullName: `${OWNER}/website`, lastSeen: '2026-12-17T10:00:00Z', latestComplete: false }
+      assetId: id(2), fullName: `${OWNER}/website`, firstSeen: '2026-12-15T10:00:00Z', lastSeen: '2026-12-17T10:00:00Z',
+      state: 'not_seen', notFoundAt: null }
   ],
   assetsScanned: 2, trackedTruncated: false, resolvedTruncated: false,
   assets: REPOSITORIES.filter(repo => repo.selected || SCANS[repo.assetId]).map(assessed), assetsTruncated: false

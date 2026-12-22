@@ -26,6 +26,7 @@ pub mod authority;
 pub mod changes;
 pub mod codeowners;
 pub mod dependencies;
+pub mod head;
 pub mod lookups;
 pub mod probe;
 pub mod provider;
@@ -332,6 +333,7 @@ pub fn router_for(
             .merge(scans::routes(assets.clone()))
             .merge(dependencies::routes(assets.clone()))
             .merge(changes::routes(assets.clone()))
+            .merge(head::routes(assets.clone()))
             .merge(relationships::routes(assets.clone()))
             .merge(sites::routes(assets.clone()))
             .merge(assets::routes(assets));

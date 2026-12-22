@@ -29,7 +29,7 @@ const record = (over = {}) => ({
 });
 const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, ...over });
 const asset = (n, over = {}) => ({
-  assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, latestScan: null, latestSucceeded: null, ...over
+  assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, head: null, latestScan: null, latestSucceeded: null, ...over
 });
 /* An asset whose latest scan succeeded, with that result's coverage. */
 const done = (n, scan, findingCount, coverage = {}) => {
@@ -192,7 +192,12 @@ function exportsOf(body, workspace = uuid(999)) {
     assert.equal(result.scanId, one.scanId, 'each in the run of the scan that found it');
     assert.equal(Boolean(result.suppressions), one.status !== 'open', 'suppressed exactly when decided');
   });
-  const notFixed = json.notSeenInLatestScan.filter(one => one.status === 'not_seen_not_fixed');
+  const notFixed = json.notSeenInLatestScan.filter(one => one.status !== 'no_longer_found');
+  /* Each finding's day, whose days and advisory check are the same words in JSON and in SARIF. */
+  failures.forEach(result => {
+    const one = json.findings.find(row => key(row) === `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`);
+    for (const fact of ['dueAt', 'dueState', 'daysToAct', 'daysSource', 'advisoryCheck']) assert.equal(result.properties[fact], one[fact], `${fact} agrees`);
+  });
   assert.deepEqual(results.filter(result => result.kind === 'open').map(result => `${result.assetId}/${result.partialFingerprints['nebulavisory/findingId']}`).sort(),
     notFixed.map(key).sort(), 'a finding not seen over incomplete coverage is an open result, not dropped');
   json.assets.forEach((one, at) => {
@@ -202,7 +207,12 @@ function exportsOf(body, workspace = uuid(999)) {
     assert.deepEqual([csv[at].open_critical, csv[at].open_serious, csv[at].open_warning].map(Number), [open('critical'), open('serious'), open('warning')]);
     assert.equal(Number(csv[at].accepted_risk), mine.filter(row => row.status === 'accepted_risk').length);
     assert.equal(Number(csv[at].false_positive), mine.filter(row => row.status === 'false_positive').length);
-    assert.equal(Number(csv[at].not_seen), notFixed.filter(row => row.assetId === one.assetId).length);
+    const gone = status => json.notSeenInLatestScan.filter(row => row.assetId === one.assetId && row.status === status).length;
+    assert.deepEqual([csv[at].not_seen, csv[at].rules_changed, csv[at].no_longer_found].map(Number), [gone('not_seen_not_fixed'), gone('rules_changed_not_fixed'), gone('no_longer_found')]);
+    const due = state => mine.filter(row => row.status === 'open' && row.dueState === state).length;
+    assert.deepEqual([csv[at].overdue, csv[at].due_soon, csv[at].due_unknown].map(Number), [due('overdue'), due('due_soon'), due('none')], 'a day not known is counted as not known');
+    assert.equal(Number(csv[at].advisories_not_checked), mine.filter(row => row.advisoryCheck === 'not_checked').length);
+    assert.deepEqual([csv[at].head_commit, csv[at].head_state], [one.head?.sha ?? '', one.headState]);
   });
   assert(!JSON.stringify({ json, sarif }).includes('exec('), 'no source text');
   return { scope, json, csv, sarif };
@@ -319,19 +329,24 @@ function exportsOf(body, workspace = uuid(999)) {
       finding(2, 2, 'f-c', { severity: 'serious', ruleId: 'SEC-022', title: 'Path from request' })
     ],
     resolved: [
-      { findingId: 'f-gone', ruleId: 'SEC-001', severity: 'serious', title: 'Token in config', path: 'config.json', assetId: uuid(102), fullName: 'acme/repo-2', lastSeen: '2026-12-10T00:00:00Z', latestComplete: false },
-      { findingId: 'f-fixed', ruleId: 'SEC-002', severity: 'warning', title: 'Old issue', path: null, assetId: uuid(101), fullName: 'acme/repo-1', lastSeen: '2026-12-09T00:00:00Z', latestComplete: true }
+      { findingId: 'f-gone', ruleId: 'SEC-001', severity: 'serious', title: 'Token in config', path: 'config.json', assetId: uuid(102), fullName: 'acme/repo-2', firstSeen: '2026-12-01T00:00:00Z', lastSeen: '2026-12-10T00:00:00Z', state: 'not_seen', notFoundAt: null },
+      { findingId: 'f-fixed', ruleId: 'SEC-002', severity: 'warning', title: 'Old issue', path: null, assetId: uuid(101), fullName: 'acme/repo-1', firstSeen: '2026-12-01T00:00:00Z', lastSeen: '2026-12-09T00:00:00Z', state: 'no_longer_found', notFoundAt: '2026-12-20T10:01:00Z' },
+      { findingId: 'f-rules', ruleId: 'SEC-003', severity: 'warning', title: 'Old rule', path: 'a.js', assetId: uuid(101), fullName: 'acme/repo-1', firstSeen: '2026-12-01T00:00:00Z', lastSeen: '2026-12-09T00:00:00Z', state: 'rules_changed', notFoundAt: null }
     ]
   });
   const { json, csv, sarif } = exportsOf(body);
   assert.deepEqual(json.assets.map(one => one.status), ['findings', 'partial', 'not_scanned', 'zero_findings']);
   assert.deepEqual(csv.map(row => row.asset), ['acme/repo-1', 'acme/repo-2', 'acme/repo-3', 'acme/repo-4']);
   assert.equal(sarif.runs.length, 3, 'three repositories ran; the one never scanned has no run');
-  assert.deepEqual(json.notSeenInLatestScan.map(one => [one.findingId, one.status]), [['f-gone', 'not_seen_not_fixed'], ['f-fixed', 'no_longer_found']]);
+  assert.deepEqual(json.notSeenInLatestScan.map(one => [one.findingId, one.status]), [['f-gone', 'not_seen_not_fixed'], ['f-fixed', 'no_longer_found'], ['f-rules', 'rules_changed_not_fixed']]);
   const open = sarif.runs[1].results.find(result => result.kind === 'open');
-  assert.match(open.message.text, /so it is not fixed/);
-  assert.deepEqual(json.assets[1].findings, { open: { critical: 0, serious: 1, warning: 0 }, acceptedRisk: 0, falsePositive: 0, notSeen: 1, noLongerFound: 0 });
-  assert.equal(json.assets[0].findings.noLongerFound, 1);
+  assert.match(open.message.text, /not said to be fixed/);
+  assert.match(sarif.runs[0].results.find(result => result.kind === 'open').message.text, /does not say it was fixed/, 'nor is one the rules now do not report');
+  assert.deepEqual(json.assets[1].findings, {
+    open: { critical: 0, serious: 1, warning: 0 }, acceptedRisk: 0, falsePositive: 0, overdue: 0, dueSoon: 0, dueUnknown: 1, advisoriesNotChecked: 0, notSeen: 1, rulesChanged: 0, noLongerFound: 0
+  });
+  assert.deepEqual([json.assets[0].findings.noLongerFound, json.assets[0].findings.rulesChanged], [1, 1]);
+  assert.deepEqual([csv[0].no_longer_found, csv[0].rules_changed, csv[1].not_seen], ['1', '1', '1']);
   assert.equal(sarif.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri, 'src/a%20b%23c%25.js');
   assert.equal(sarif.runs[0].results[0].codeFlows[0].threadFlows[0].locations.length, 2, 'the trace is a code flow');
   assert.deepEqual(sarif.runs[2].results, [], 'a complete repository with no finding: results []');
@@ -391,6 +406,31 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(capped.json.truncated.findings, true, 'cut by the export, and said');
 }
 
+/*
+ * Days, advisory checks and the branch: one repository with days and a branch that moved, one that names no days. An
+ * advisory not asked about is "not checked" in every format, never clear.
+ */
+{
+  const sla = { critical: 7, serious: 30, warning: 90, source: 'default' };
+  const dep = (id, over) => finding(1, 1, id, { ruleId: 'DEP-003', category: 'dependencies', severity: 'warning', evidence: { v: 1, kind: 'fact', trace: [], subject: { package: 'lodash', version: '4.17.20', ecosystem: 'npm' } }, ...over });
+  const { json, csv, sarif } = exportsOf(answer({
+    assets: [{ ...done(1, 1, 4, { sla }), head: { branch: 'main', sha: 'd'.repeat(40), checkedAt: '2026-12-20T11:00:00Z' } }, done(2, 2, 1)],
+    tracked: [
+      finding(1, 1, 'f-late'), finding(1, 1, 'f-near', { severity: 'serious', firstSeen: '2026-11-25T00:00:00Z' }),
+      dep('f-unasked', { advisoryBinding: 'unasked' }), dep('f-verified', { advisoryBinding: 'verified', advisories: [{ id: 'GHSA-35jh-r3h4-6jhm', cve: 'CVE-2021-23337' }] }),
+      finding(2, 2, 'f-nodays')
+    ]
+  }));
+  assert.deepEqual(json.findings.map(one => [one.findingId, one.dueState, one.advisoryCheck]), [
+    ['f-late', 'overdue', 'not_recorded'], ['f-near', 'due_soon', 'not_recorded'], ['f-unasked', 'on_track', 'not_checked'], ['f-verified', 'on_track', 'checked'], ['f-nodays', 'none', 'not_recorded']
+  ]);
+  assert.deepEqual([csv[0].overdue, csv[0].due_soon, csv[0].due_unknown, csv[0].advisories_not_checked, csv[1].due_unknown], ['1', '1', '0', '1', '1']);
+  assert.deepEqual([csv[0].head_commit, csv[0].head_checked_at, csv[0].head_state, csv[0].stale_reasons], ['d'.repeat(40), '2026-12-20T11:00:00Z', 'moved', 'head_moved']);
+  assert.deepEqual([csv[1].head_commit, csv[1].head_checked_at, csv[1].head_state], ['', '', 'unknown'], 'a branch not checked is not known, not current');
+  assert.deepEqual([sarif.runs[0].properties.headState, sarif.runs[0].properties.head.sha], ['moved', 'd'.repeat(40)]);
+  assert.deepEqual(json.findings.find(one => one.findingId === 'f-verified').advisoryIds, ['GHSA-35jh-r3h4-6jhm']);
+}
+
 /* The CSV neutralises a formula wherever it comes from; a file's name is fixed words and the day. */
 {
   const { csv } = exportsOf(answer({ assets: [{ ...done(1, 1, 0), fullName: '=HYPERLINK("http://x")' }] }));
@@ -413,7 +453,7 @@ function exportsOf(body, workspace = uuid(999)) {
   /* Narrowed is read from the filters, not from which array was passed: the page opens on open findings, which narrows. */
   const every = { ...standingModel.NO_FILTERS, status: 'all' };
   assert.deepEqual([standingModel.narrows(standingModel.NO_FILTERS), standingModel.narrows(every), standingModel.narrows({ ...every, query: ' sql ' }), standingModel.narrows({ ...every, query: '  ' })], [true, false, true, false]);
-  assert.equal(standingModel.toCsv([], 'all').trim().split('\r\n').length, 1, 'the findings CSV of no finding is its header, machine-readable');
+  assert.equal(standingModel.toCsv(standing, [], 'all', NOW).trim().split('\r\n').length, 1, 'the findings CSV of no finding is its header, machine-readable');
 }
 
 console.log('assessment export tests passed');

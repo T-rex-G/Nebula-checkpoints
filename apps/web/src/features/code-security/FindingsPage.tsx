@@ -24,12 +24,13 @@ import type { Severity } from './scan-model.ts';
 import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
-  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS
+  toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
+  DUE_STATES, RESOLVED_STATES, dueLabel, resolvedLabel, resolvedSentence, shortAssets, stoodDays, withAnswers
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
-import type { Assessment, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, Standing, Summary, Tracked } from './standing-model.ts';
+import type { Assessment, Clock, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, ResolvedState, Standing, Summary, Tracked, Trend } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
@@ -84,31 +85,55 @@ const stamp = (): string => dayAfter(new Date(), 0);
 const JSON_INDENT = 2;
 const asJson = (value: unknown): string => `${JSON.stringify(value, null, JSON_INDENT)}\n`;
 
-/* One download offered: its button's words, and what it holds when pressed (built then, from what is shown). */
-interface Offer { readonly label: string; readonly name: string; readonly type: string; readonly text: () => string }
+/* One download offered: its button's words, and what it holds when pressed (built then, from the standing given it). */
+interface Offer { readonly label: string; readonly name: string; readonly type: string; readonly text: (standing: Standing) => string }
 
-/* Downloads, each named with the day it was taken. */
-function Exports({ offers, label }: { readonly offers: readonly Offer[]; readonly label: string }): ReactElement {
+/* The most repositories an export asks for alone; past them it says that it is cut short. */
+const REST_MOST = 25;
+/*
+ * The standing an export is made from. When the service's answer was cut short, the repositories it cut are asked for
+ * one at a time, up to REST_MOST; one that does not answer stays as it was, and the export says what is missing.
+ */
+async function whole(send: Send, standing: Standing): Promise<Standing> {
+  const none: Promise<ReadonlyMap<string, Standing>> = Promise.resolve(new Map());
+  const answers = await shortAssets(standing).slice(0, REST_MOST).reduce(async (before, assetId) => {
+    const held = await before;
+    const answer = await send('GET', findingsPath(assetId));
+    const read = answer && succeeded(answer) ? readCurrentStanding(answer.body) : null;
+    return read ? new Map([...held, [assetId, read]]) : held;
+  }, none);
+  return withAnswers(standing, answers);
+}
+
+/* Downloads, each named with the day it was taken; `send` is given when they hold everything, so that all of it is read first. */
+function Exports({ offers, label, standing, send = null }: {
+  readonly offers: readonly Offer[]; readonly label: string; readonly standing: Standing; readonly send?: Send | null;
+}): ReactElement {
+  const [preparing, setPreparing] = useState<string | null>(null);
+  const take = async (offer: Offer): Promise<void> => {
+    if (!send || !standing.trackedTruncated) { download(offer.name, offer.type, offer.text(standing)); return; }
+    setPreparing(offer.name);
+    const all = await whole(send, standing);
+    setPreparing(null);
+    download(offer.name, offer.type, offer.text(all));
+  };
   return (
     <div className="ws-actions" role="group" aria-label={label}>
       {offers.map(offer => (
-        <button key={offer.name} type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => download(offer.name, offer.type, offer.text())}>
-          {offer.label}
+        <button key={offer.name} type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={preparing !== null} onClick={() => { void take(offer); }}>
+          {preparing === offer.name ? 'Reading the rest…' : offer.label}
         </button>
       ))}
     </div>
   );
 }
 
-/* The findings alone, CSV and JSON: of the findings shown when the filters narrow them, and saying so in the JSON's scope. */
-function findingsOffers(standing: Standing, findings: readonly Tracked[], narrowed: boolean): readonly Offer[] {
-  const scope: FindingsExportScope = narrowed ? 'shown' : 'all';
+/* The findings alone, CSV and JSON: of the findings shown (`shown`) when the filters or the page narrow them, and saying so; else all of them. */
+function findingsOffers(shown: readonly Tracked[] | null): readonly Offer[] {
+  const scope: FindingsExportScope = shown ? 'shown' : 'all';
   return [
-    { label: 'Findings CSV', name: exportName(`findings-${scope}`, stamp(), 'csv'), type: 'text/csv', text: () => toCsv(findings, scope) },
-    {
-      label: 'Findings JSON', name: exportName(`findings-${scope}`, stamp(), 'json'), type: 'application/json',
-      text: () => asJson(toEvidenceJson(standing, new Date(), narrowed ? findings : null))
-    }
+    { label: 'Findings CSV', name: exportName(`findings-${scope}`, stamp(), 'csv'), type: 'text/csv', text: standing => toCsv(standing, shown ?? standing.tracked, scope, new Date()) },
+    { label: 'Findings JSON', name: exportName(`findings-${scope}`, stamp(), 'json'), type: 'application/json', text: standing => asJson(toEvidenceJson(standing, new Date(), shown)) }
   ];
 }
 
@@ -141,35 +166,54 @@ function SeveritySplit({ summary, assessment }: { readonly summary: Summary; rea
   );
 }
 
+/* A count of a list the service cut short is only what it holds at least. */
+const least = (count: number, cut: boolean): string => `${cut ? 'At least ' : ''}${count.toLocaleString('en')}`;
+
 /*
- * New since the scan before, out of the open findings a scan before could have seen. When every open finding is a
- * first sighting nothing was compared, so no figure is given: a 0 there would read as a comparison that found nothing.
+ * New since the scan before, out of the open findings a scan before could have seen. When no scan before could have
+ * seen any, nothing was compared, so no figure is given: a 0 there would read as a comparison that found nothing.
  */
-function NewSince({ summary, comparable }: { readonly summary: Summary; readonly comparable: number }): ReactElement {
+function NewSince({ summary, comparable, cut }: { readonly summary: Summary; readonly comparable: number; readonly cut: boolean }): ReactElement {
   if (summary.open > 0 && comparable === 0) {
     return (
-      <Stat label="New since the scan before" detail="First scan, nothing to compare">
+      <Stat label="New since the scan before" detail="No scan before could have seen them">
         <span aria-hidden="true">—</span><span className="ws-sr">Not compared</span>
       </Stat>
     );
   }
-  return <Stat label="New since the scan before" detail={summary.open ? `of ${comparable} open with a scan before` : 'Nothing is open'}>{summary.newOpen}</Stat>;
+  return <Stat label="New since the scan before" detail={summary.open ? `of ${comparable} open that a scan before could have seen` : 'Nothing is open'}>{least(summary.newOpen, cut)}</Stat>;
 }
 
-/* Open findings past their day, out of those whose day is known and on whose days; never a 0 for days not known. */
-function PastDue({ standing, open }: { readonly standing: Standing; readonly open: number }): ReactElement | null {
+/* How a page shows the findings a due count is of: the Findings page filters its own list, another links to it. */
+type SeeDue = (state: 'overdue' | 'due_soon', text: string) => ReactElement;
+const seeDueThrough = (link: PageLinkOf): SeeDue => (state, text) => link(`/workspace/findings${filtersSearch({ ...NO_FILTERS, due: state }, null)}`, text);
+
+/* Open findings past their day and near it, out of those whose day is known and on whose days; never a 0 for days not known. */
+function PastDue({ standing, open, see }: { readonly standing: Standing; readonly open: number; readonly see: SeeDue }): ReactElement | null {
   if (!open) return null;
   const due = overdueOf(standing, new Date());
   if (due.unknown === open) return <Stat label="Past due" detail="The days to act are not known">Not known</Stat>;
   const unknown = due.unknown ? `; ${due.unknown} more with no day known` : '';
-  return <Stat label="Past due" detail={`of ${open - due.unknown} open, ${clocksText(due.sources)}${unknown}`}>{due.overdue}</Stat>;
+  return (
+    <Stat label="Past due" detail={(
+      <>
+        of {open - due.unknown} open, {clocksText(due.sources)}{unknown}
+        {due.overdue || due.soon ? (
+          <span className="ws-stat-see">
+            {due.overdue ? see('overdue', `See ${due.overdue} past due`) : null}
+            {due.soon ? see('due_soon', `See ${due.soon} due soon`) : null}
+          </span>
+        ) : null}
+      </>
+    )}>{least(due.overdue, standing.trackedTruncated)}</Stat>
+  );
 }
 
 /*
  * The numbers a reader starts from, each a tile with what it is out of, and what is open split by severity; with no
  * repository scanned, no numbers at all, since a row of noughts would read as a clean result.
  */
-export function Posture({ standing }: { readonly standing: Standing }): ReactElement {
+export function Posture({ standing, link, see = seeDueThrough(link) }: { readonly standing: Standing; readonly link: PageLinkOf; readonly see?: SeeDue }): ReactElement {
   const assessment = assess(standing, new Date());
   if (standing.assetsScanned === 0) return <p className="ws-text">{noResultText(assessment)}</p>;
   const summary = summarise(standing);
@@ -178,16 +222,19 @@ export function Posture({ standing }: { readonly standing: Standing }): ReactEle
   /* Out of the findings the service returned: the callout under the tiles says when that is not all of them, on every page that shows them. */
   const tracked = `of ${standing.tracked.length} tracked`;
   const lapsed = summary.lapsed ? `; ${summary.lapsed} lapsed, counted open` : '';
-  const notSeen = summary.notSeen ? `${summary.notSeen} more not seen by an incomplete scan` : null;
+  const notFixed = [
+    summary.notSeen ? `${summary.notSeen} more not seen by an incomplete scan` : null, summary.rulesChanged ? `${summary.rulesChanged} more not reported by the rules now` : null
+  ].filter(Boolean).join('; ');
+  const cut = standing.trackedTruncated;
   return (
     <>
       <dl className="ws-stats ws-tiles">
-        <Stat label="Open findings" detail={`in ${assets} scanned`}>{summary.open}</Stat>
-        <NewSince summary={summary} comparable={comparableOpen(standing)} />
-        <PastDue standing={standing} open={summary.open} />
-        <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{summary.accepted}</Stat>
-        <Stat label="False positive" detail={tracked}>{summary.falsePositive}</Stat>
-        <Stat label="No longer found" detail={notSeen}>{summary.resolved}</Stat>
+        <Stat label="Open findings" detail={`in ${assets} scanned`}>{least(summary.open, cut)}</Stat>
+        <NewSince summary={summary} comparable={comparableOpen(standing)} cut={cut} />
+        <PastDue standing={standing} open={summary.open} see={see} />
+        <Stat label="Accepted risk" detail={`${tracked}${lapsed}`}>{least(summary.accepted, cut)}</Stat>
+        <Stat label="False positive" detail={tracked}>{least(summary.falsePositive, cut)}</Stat>
+        <Stat label="No longer found" detail={notFixed || null}>{least(summary.resolved, standing.resolvedTruncated)}</Stat>
       </dl>
       <SeveritySplit summary={summary} assessment={assessment} />
       <ConfidenceLine standing={standing} />
@@ -199,10 +246,10 @@ export function Posture({ standing }: { readonly standing: Standing }): ReactEle
       ) : null}
       {standing.trackedTruncated || standing.resolvedTruncated ? (
         <Callout tone="serious">
-          More findings stand than the service returns at once. The counts and exports here cover {[
-            standing.trackedTruncated ? 'the first 5,000 findings, most severe first' : null,
-            standing.resolvedTruncated ? 'the first 1,000 findings no longer seen' : null
-          ].filter(Boolean).join(' and ')}.
+          More findings stand than the service returns at once. The counts here are of {[
+            standing.trackedTruncated ? `the first ${standing.tracked.length.toLocaleString('en')} findings, most severe first` : null,
+            standing.resolvedTruncated ? `the first ${standing.resolved.length.toLocaleString('en')} findings no longer seen` : null
+          ].filter(Boolean).join(' and ')}. An export of everything reads the rest of the findings, repository by repository, and says so if any is still missing.
         </Callout>
       ) : null}
     </>
@@ -256,7 +303,7 @@ function FilterBar({ filters, setFilters, standing }: {
   const [open, setOpen] = useState(false);
   const set = <K extends keyof Filters>(key: K) => (value: Filters[K]): void => setFilters({ ...filters, [key]: value });
   /* How many filters differ from the default view, said on the narrow screen's button that shows them. */
-  const changed = (['status', 'severity', 'verdict', 'trend', 'assetId', 'category'] as const).filter(key => filters[key] !== NO_FILTERS[key]).length;
+  const changed = (['status', 'severity', 'verdict', 'trend', 'due', 'assetId', 'category'] as const).filter(key => filters[key] !== NO_FILTERS[key]).length;
   return (
     <div className="ws-filters" role="search" aria-label="Filter findings">
       <div className="ws-field ws-field-grow">
@@ -276,6 +323,8 @@ function FilterBar({ filters, setFilters, standing }: {
         options={[{ value: 'all', label: 'Any' }, ...VERDICTS.map(verdict => ({ value: verdict, label: verdictLabel(verdict) }))]} />
       <Select label="Since" value={filters.trend} onChange={set('trend')}
         options={[{ value: 'all', label: 'Any' }, ...TRENDS.map(trend => ({ value: trend, label: trendLabel(trend) }))]} />
+      <Select label="Due" value={filters.due} onChange={set('due')}
+        options={[{ value: 'all', label: 'Any' }, ...DUE_STATES.map(state => ({ value: state, label: dueLabel(state) }))]} />
       <Select label="Repository" value={filters.assetId} onChange={set('assetId')}
         options={[{ value: 'all', label: 'All repositories' }, ...assetChoices(standing.tracked).map(one => ({ value: one.assetId, label: one.fullName }))]} />
       <Select label="Category" value={filters.category} onChange={set('category')}
@@ -501,6 +550,13 @@ function Decide({ finding, send, onDecided }: { readonly finding: Tracked; reado
 /* An acceptance past its last day: the finding is counted open again, and needs a decision. */
 const LAPSED_LOOK: Look = Object.freeze({ tone: 'serious', glyph: 'alert' });
 
+/* Whose days a finding's due date is on, or why it has none. */
+function dueDetail(clock: Clock | null, due: Due | null): string {
+  if (!clock) return 'Its repository has no result here';
+  if (!clock.sla) return UNNAMED_DAYS;
+  return `${due ? `${due.days} days from first seen, on ` : 'On '}${clockText(clock.sla)}`;
+}
+
 /* A finding opened. Its heading takes focus when it opens, so it is said; the fix and the identifiers are set apart. */
 function Detail({ finding, standing, send, onDecided, onBack }: {
   readonly finding: Tracked; readonly standing: Standing; readonly send: Send; readonly onDecided: () => void; readonly onBack: () => void;
@@ -532,7 +588,7 @@ function Detail({ finding, standing, send, onDecided, onBack }: {
         <Stat label="Category">{categoryLabel(finding.category)}</Stat>
         <Stat label="First seen"><When at={finding.firstSeen} /></Stat>
         {status === 'open' ? (
-          <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={!clock ? 'Its repository has no result here' : !clock.sla ? UNNAMED_DAYS : `${due ? `${due.days} days from first seen, on ` : 'On '}${clockText(clock.sla)}`}>
+          <Stat label={due?.overdue ? 'Overdue since' : 'Due'} detail={dueDetail(clock, due)}>
             {due ? <When at={due.dueAt} /> : 'Not known'}
           </Stat>
         ) : null}
@@ -559,8 +615,9 @@ function Detail({ finding, standing, send, onDecided, onBack }: {
   );
 }
 
-/* New since the scan before: a fact about when it was first seen, not a verdict, so in ink. */
+/* New since the scan before, or back after one without it: a fact about when it was seen, not a verdict, so in ink. */
 const NEW_LOOK: Look = Object.freeze({ tone: 'neutral', glyph: 'dot' });
+const MARKED: ReadonlySet<Trend> = new Set(['new', 'returned']);
 
 /* A finding in the list: its severity edge, mark and title, a chip when it is new, then where it is and since when. */
 const OVERDUE_LOOK: Look = Object.freeze({ tone: 'critical', glyph: 'alert' });
@@ -575,12 +632,12 @@ function FindingRow({ finding, due, selected, onSelect }: {
         <span className="ws-finding-line">
           <SeverityMark severity={finding.severity} />
           <span className="ws-row-title">{finding.title}</span>
-          {finding.trend === 'new' ? <StatusChip look={NEW_LOOK}>{trendLabel(finding.trend)}</StatusChip> : null}
+          {MARKED.has(finding.trend) ? <StatusChip look={NEW_LOOK}>{trendLabel(finding.trend)}</StatusChip> : null}
         </span>
         <span className="ws-row-meta">
           <span className="ws-mono">{finding.fullName}</span><span aria-hidden="true"> · </span>
           <span className="ws-mono">{locationOf(finding) ?? 'No file named'}</span>
-          {finding.trend === 'new' ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
+          {MARKED.has(finding.trend) ? null : <><span aria-hidden="true"> · </span>{trendLabel(finding.trend)}</>}
           {status !== 'open' ? <><span aria-hidden="true"> · </span>{statusLabel(status)}</> : null}
           {due ? <><span aria-hidden="true"> · </span>{due.overdue ? <StatusMark look={OVERDUE_LOOK}>Overdue since <When at={due.dueAt} /></StatusMark> : <>Due <When at={due.dueAt} /></>}</> : null}
           <span aria-hidden="true"> · </span><StatusMark look={verdictLook(finding.verdict)}>{verdictLabel(finding.verdict)}</StatusMark>
@@ -603,20 +660,76 @@ export interface FindingsScope {
 }
 
 /* What a part of Code Security holds: its open findings by severity, and what was decided, each out of what it holds. */
-function ScopeSummary({ standing, scope }: { readonly standing: Standing; readonly scope: FindingsScope }): ReactElement {
+function ScopeSummary({ standing, scope, see }: { readonly standing: Standing; readonly scope: FindingsScope; readonly see: SeeDue }): ReactElement {
   const summary = summarise(standing);
+  const cut = standing.trackedTruncated;
   const held = `of ${standing.tracked.length} in this area`;
   return (
     <>
       <div className="ws-scope-lead">{scope.lead}</div>
       <dl className="ws-stats ws-tiles">
-        <Stat label="Open" detail={`in ${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'} scanned`}>{summary.open}</Stat>
-        <PastDue standing={standing} open={summary.open} />
-        <Stat label="Accepted risk" detail={held}>{summary.accepted}</Stat>
-        <Stat label="False positive" detail={held}>{summary.falsePositive}</Stat>
+        <Stat label="Open" detail={`in ${summary.assetsScanned} ${summary.assetsScanned === 1 ? 'repository' : 'repositories'} scanned`}>{least(summary.open, cut)}</Stat>
+        <PastDue standing={standing} open={summary.open} see={see} />
+        <Stat label="Accepted risk" detail={held}>{least(summary.accepted, cut)}</Stat>
+        <Stat label="False positive" detail={held}>{least(summary.falsePositive, cut)}</Stat>
       </dl>
       <SeveritySplit summary={summary} assessment={assess(standing, new Date())} />
     </>
+  );
+}
+
+/* How each way of being gone looks: only the first is said to be good. */
+const GONE_LOOKS: Readonly<Record<ResolvedState, Look>> = Object.freeze({
+  no_longer_found: { tone: 'good', glyph: 'check' }, rules_changed: { tone: 'neutral', glyph: 'dash' }, not_seen: { tone: 'pending', glyph: 'ring' }
+});
+const GONE_FIRST = 25;
+function daysWords(days: number): string {
+  if (days < 1) return 'less than a day';
+  return days === 1 ? '1 day' : `${days} days`;
+}
+/*
+ * What an earlier scan found and the latest result does not hold, in its three meanings, each said in a sentence: only
+ * a scan that read everything under the same rules is a reason to call one gone, and none is called fixed.
+ */
+function NoLongerListed({ standing }: { readonly standing: Standing }): ReactElement | null {
+  const [all, setAll] = useState(false);
+  const { resolved } = standing;
+  if (!resolved.length) return null;
+  const groups = RESOLVED_STATES.map(state => ({ state, rows: resolved.filter(one => one.state === state) })).filter(group => group.rows.length);
+  return (
+    <section className="ws-card" aria-labelledby="wsGoneTitle">
+      <div className="ws-card-head">
+        <h2 className="ws-card-title" id="wsGoneTitle">No longer in the latest results</h2>
+        <p className="ws-row-meta">Among each repository&apos;s last 20 results before its latest{standing.resolvedTruncated ? `; the first ${resolved.length.toLocaleString('en')} are listed` : ''}</p>
+      </div>
+      {groups.map(({ state, rows }) => (
+        <div className="ws-gone" key={state}>
+          <h3 className="ws-subtitle">{resolvedLabel(state)} <span className="ws-muted">({rows.length.toLocaleString('en')})</span></h3>
+          <p className="ws-text ws-muted">{resolvedSentence(state)}</p>
+          <ul className="ws-rows">
+            {(all ? rows : rows.slice(0, GONE_FIRST)).map(one => {
+              const stood = stoodDays(one);
+              return (
+                <li key={`${one.assetId}/${one.findingId}`} className="ws-gone-row">
+                  <span className="ws-finding-line"><SeverityMark severity={one.severity} /><span className="ws-row-title">{one.title}</span></span>
+                  <span className="ws-row-meta">
+                    <StatusMark look={GONE_LOOKS[state]}>{resolvedLabel(state)}</StatusMark><span aria-hidden="true"> · </span>
+                    <span className="ws-mono">{one.fullName}</span><span aria-hidden="true"> · </span>
+                    <span className="ws-mono">{one.path ?? 'No file named'}</span><span aria-hidden="true"> · </span>
+                    First seen <When at={one.firstSeen} />, last seen <When at={one.lastSeen} />
+                    {one.notFoundAt ? <>, not found since <When at={one.notFoundAt} /></> : null}
+                    {stood === null ? null : ` (stood ${daysWords(stood)})`}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+      {!all && groups.some(group => group.rows.length > GONE_FIRST) ? (
+        <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setAll(true)}>Show all {resolved.length.toLocaleString('en')}</button></div>
+      ) : null}
+    </section>
   );
 }
 
@@ -675,27 +788,30 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
       </section>
     );
   }
-  const shown = filterFindings(value.tracked, filters);
   const now = new Date();
+  const shown = filterFindings(value, filters, now);
+  const narrowed = scope !== undefined || narrows(filters);
+  const refilter = (next: Filters): void => { setFilters(next); setSelected(null); };
+  const seeDue: SeeDue = (state, text) => <button type="button" className="ws-link-button" onClick={() => refilter({ ...NO_FILTERS, due: state })}>{text}</button>;
   /* The finding opened stays open after a decision moves it out of the filters, so its outcome and focus are kept. */
   const current = value.tracked.find(one => keyOf(one) === selected) ?? null;
   return (
     <div className="ws-findings" data-open={current ? 'true' : 'false'}>
       <section className="ws-card" aria-labelledby="wsPostureTitle">
         <h2 className="ws-card-title" id="wsPostureTitle">Where things stand</h2>
-        {scope ? <ScopeSummary standing={value} scope={scope} /> : <Posture standing={value} />}
+        {scope ? <ScopeSummary standing={value} scope={scope} see={seeDue} /> : <Posture standing={value} link={link} see={seeDue} />}
       </section>
       {scope ? null : <AssetCoverage standing={value} link={link} headingId="wsFindingsCoverageTitle" />}
       <div className="ws-investigate" data-open={current ? 'true' : 'false'}>
         <section className="ws-block ws-investigate-list" aria-labelledby="wsFindingsListTitle">
           <div className="ws-block-head">
             <h2 className="ws-section-title" id="wsFindingsListTitle">Findings</h2>
-            <Exports offers={findingsOffers(value, shown, narrows(filters))} label="Export the findings shown, findings only" />
+            <Exports offers={findingsOffers(narrowed ? shown : null)} standing={value} send={narrowed ? null : send} label="Export the findings shown, findings only" />
             {scope ? null : <p className="ws-row-meta">Findings only. What was assessed, with SARIF, is on {link('/workspace/reports', 'Reports')}.</p>}
             <p className="ws-row-meta" role="status">Showing {shown.length} of {value.tracked.length}{value.trackedTruncated ? ', the first the service returned' : ''}</p>
           </div>
           {selected && !current ? <Callout tone="info"><p className="ws-text">{unlistedText(value, selected)}</p></Callout> : null}
-          <FilterBar filters={filters} setFilters={next => { setFilters(next); setSelected(null); }} standing={value} />
+          <FilterBar filters={filters} setFilters={refilter} standing={value} />
           {shown.length ? (
             <ul className="ws-rows ws-finding-list">
               {shown.map(one => (
@@ -708,6 +824,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
         {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
         {current ? <Detail key={keyOf(current)} finding={current} standing={value} send={send} onDecided={reload} onBack={back} /> : null}
       </div>
+      {scope ? null : <NoLongerListed standing={value} />}
     </div>
   );
 }
@@ -731,21 +848,21 @@ function ReportScope({ scope }: { readonly scope: AssessmentScope }): ReactEleme
       ) : null}
       {scope.truncated.assets || scope.truncated.findings || scope.truncated.notSeen ? (
         <Callout tone="serious">The service returned only part of the workspace ({[
-          scope.truncated.assets ? 'its first 1,000 repositories' : null, scope.truncated.findings ? 'its first 5,000 findings' : null,
-          scope.truncated.notSeen ? 'its first 1,000 findings no longer seen' : null
-        ].filter(Boolean).join(', ')}); the exports say so and hold that part.</Callout>
+          scope.truncated.assets ? 'its first 1,000 repositories' : null, scope.truncated.findings ? `its first ${scope.findings.length.toLocaleString('en')} findings` : null,
+          scope.truncated.notSeen ? `its first ${scope.resolved.length.toLocaleString('en')} findings no longer seen` : null
+        ].filter(Boolean).join(', ')}). An export reads the rest of the findings, repository by repository, and says so if any is still missing.</Callout>
       ) : null}
     </div>
   );
 }
 
 /* The assessment, as JSON, the summary CSV and SARIF, built from one scope when pressed. */
-function assessmentOffers(standing: Standing, workspaceId: string | null): readonly Offer[] {
-  const scope = (): AssessmentScope => assessmentScope(standing, new Date(), workspaceId);
+function assessmentOffers(workspaceId: string | null): readonly Offer[] {
+  const scope = (standing: Standing): AssessmentScope => assessmentScope(standing, new Date(), workspaceId);
   return [
-    { label: 'Assessment JSON', name: exportName('assessment', stamp(), 'json'), type: 'application/json', text: () => asJson(toAssessmentJson(scope())) },
-    { label: 'Summary CSV', name: exportName('assessment', stamp(), 'csv'), type: 'text/csv', text: () => toAssessmentCsv(scope()) },
-    { label: 'SARIF 2.1.0', name: exportName('assessment', stamp(), 'sarif'), type: 'application/sarif+json', text: () => asJson(toAssessmentSarif(scope())) }
+    { label: 'Assessment JSON', name: exportName('assessment', stamp(), 'json'), type: 'application/json', text: standing => asJson(toAssessmentJson(scope(standing))) },
+    { label: 'Summary CSV', name: exportName('assessment', stamp(), 'csv'), type: 'text/csv', text: standing => toAssessmentCsv(scope(standing)) },
+    { label: 'SARIF 2.1.0', name: exportName('assessment', stamp(), 'sarif'), type: 'application/sarif+json', text: standing => asJson(toAssessmentSarif(scope(standing))) }
   ];
 }
 
@@ -761,7 +878,7 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
     <>
       <section className="ws-card" aria-labelledby="wsReportTitle">
         <h2 className="ws-card-title" id="wsReportTitle">Assessment report</h2>
-        <Posture standing={value} />
+        <Posture standing={value} link={link} />
         <ReportScope scope={scope} />
         <h3 className="ws-subtitle">The assessment</h3>
         <p className="ws-text">
@@ -769,12 +886,12 @@ export function ReportsPage({ deps, link, workspaceId = null }: { readonly deps:
           and the findings with their evidence. JSON is the whole record; the summary CSV is one row per repository; SARIF has one run per scan for code-scanning tools,
           saying whether the scan ran and, for one that did not, why.
         </p>
-        <Exports offers={assessmentOffers(value, workspaceId)} label="Export the assessment" />
+        <Exports offers={assessmentOffers(workspaceId)} standing={value} send={send} label="Export the assessment" />
         <h3 className="ws-subtitle">Findings only</h3>
         <p className="ws-text">
           The findings alone, with their evidence, history and decision: a repository with no finding, or none read, is not in these. Use the assessment for what was covered.
         </p>
-        <Exports offers={findingsOffers(value, value.tracked, false)} label="Export every finding, findings only" />
+        <Exports offers={findingsOffers(null)} standing={value} send={send} label="Export every finding, findings only" />
         <p className="ws-text ws-muted">No source code is in any export: the service keeps none.</p>
       </section>
       <AssetCoverage standing={value} link={link} title="What the report covers" headingId="wsReportCoverageTitle" />

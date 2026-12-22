@@ -8,11 +8,11 @@
  * default is not written, so the plain address is the default view.
  */
 import { SEVERITIES } from './scan-model.ts';
-import { DISPOSITIONS, NO_FILTERS, TRENDS, VERDICTS } from './standing-model.ts';
+import { DISPOSITIONS, DUE_STATES, NO_FILTERS, TRENDS, VERDICTS } from './standing-model.ts';
 import type { Filters } from './standing-model.ts';
 
 /* The parameters, by filter. */
-const NAMES = Object.freeze({ query: 'q', severity: 'severity', verdict: 'verdict', status: 'status', trend: 'since', assetId: 'repo', category: 'category' } as const);
+const NAMES = Object.freeze({ query: 'q', severity: 'severity', verdict: 'verdict', status: 'status', trend: 'since', due: 'due', assetId: 'repo', category: 'category' } as const);
 const FINDING = 'finding';
 export const QUERY_MAX = 200;
 /* An id as the plane mints a finding's or an asset's: "5a1b2c3d-0000-4000-8000-000000000001", "f-sql-orders" and an engine's
@@ -47,6 +47,7 @@ export function addressFilters(search: string, base: Filters = NO_FILTERS): Find
     verdict: anyOr(VERDICTS, params.get(NAMES.verdict), base.verdict),
     status: anyOr(DISPOSITIONS, params.get(NAMES.status), base.status),
     trend: anyOr(TRENDS, params.get(NAMES.trend), base.trend),
+    due: anyOr(DUE_STATES, params.get(NAMES.due), base.due),
     assetId: params.get(NAMES.assetId) === 'all' ? 'all' : idOr(params.get(NAMES.assetId), base.assetId),
     category: category === 'all' || (category !== null && CATEGORY.test(category)) ? category : base.category
   };

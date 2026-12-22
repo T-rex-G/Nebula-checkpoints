@@ -25,7 +25,8 @@ import {
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
-import { assetCoverageWord, assetStatusLook, findingsPath, readStanding, staleLine } from './standing-model.ts';
+import { assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, readChecked, readStanding, staleLine } from './standing-model.ts';
+import type { AssetAssessment } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
@@ -297,6 +298,34 @@ function RepositorySummary({ rows, chosen, onChoose }: { readonly rows: readonly
   );
 }
 
+/*
+ * Where the default branch was when GitHub was last asked, against the result shown, and the button that asks again.
+ * It asks only when pressed: nothing here watches the branch, and the words say when it was checked.
+ */
+function BranchHead({ asset, send, onChecked }: { readonly asset: AssetAssessment; readonly send: Send; readonly onChecked: (said: string) => void }): ReactElement {
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const check = async (): Promise<void> => {
+    setChecking(true);
+    setError(null);
+    const answer = await send('POST', headPath(asset.assetId));
+    setChecking(false);
+    const head = answer && succeeded(answer) ? readChecked(answer.body) : null;
+    if (head) { onChecked(`${asset.fullName}: ${headText({ ...asset, head }, formatInstant)}`); return; }
+    if (!answer) { setError(NO_ANSWER); return; }
+    setError(succeeded(answer) ? 'The service did not say which commit the branch is at.' : failureText(answer));
+  };
+  return (
+    <div className="ws-head-check">
+      <p className="ws-text ws-muted">{headText(asset, formatInstant)}</p>
+      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" disabled={checking || !asset.authorityCurrent} onClick={() => { void check(); }}>
+        {checking ? 'Checking…' : 'Check for newer commits'}
+      </button>
+      {error ? <Callout tone="critical" alert>{error}</Callout> : null}
+    </div>
+  );
+}
+
 /* A value read from one path, asked again when `again` moves; what was shown stays while the same thing is asked again. */
 function useLoaded<T>(send: Send, path: string | null, again: number, read: (body: unknown) => T | null, unreadable: string) {
   const [standing, setStanding] = useState<{ readonly path: string | null; readonly loaded: Loaded<T> }>({ path: null, loaded: { kind: 'loading' } });
@@ -357,6 +386,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
   /* The per-asset assessment, for the summary of every repository; read again when a scan ends. The rest of the page works without it. */
   const assessment = useLoaded(send, findingsPath(), scansAgain, readStanding, 'The summary of every repository could not be read, so it is not shown.');
   const summaryRows = assessment.loaded.kind === 'ready' ? repositoryRows(assessment.loaded.value, new Date()) : null;
+  const chosenAsset = assessment.loaded.kind === 'ready' ? assessment.loaded.value.assets.find(one => one.assetId === chosen) ?? null : null;
   const shown = detail.loaded.kind === 'ready' ? detail.loaded.value : null;
 
   /* The repository chosen stays chosen while it is selected; otherwise the first selected one is. */
@@ -461,6 +491,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
           </button>
         </div>
         <p className="ws-text ws-muted">A scan reads the repository at one commit, through the service, and changes nothing in it.</p>
+        {chosenAsset ? <BranchHead key={chosenAsset.assetId} asset={chosenAsset} send={send} onChecked={text => { say(text); setScansAgain(n => n + 1); }} /> : null}
         {startError ? <Callout tone="critical" alert>{startError}</Callout> : null}
       </section>
       <section className="ws-block" aria-labelledby="wsScansTitle">

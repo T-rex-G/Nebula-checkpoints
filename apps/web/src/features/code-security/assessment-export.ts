@@ -11,7 +11,9 @@
  *     partial, zero findings, findings), why its result may not be current, its latest scan whatever its end, its
  *     latest result with that result's coverage and limits, and why its latest scan did not finish when it did not;
  *   - findings are each in-scope repository's latest result's, with the commit, engine, ruleset and trace they were
- *     published under; a finding the latest result did not see over incomplete coverage is "not seen, not fixed".
+ *     published under, and the day each is due and whether its advisories were checked (findingFacts, which every
+ *     format reads); a finding the latest result did not see over incomplete coverage is "not seen, not fixed", and one
+ *     its rules no longer report is "rules changed", which is not fixed either.
  *
  * SARIF 2.1.0 has one run per scan invocation that ended: each repository's latest result, and its latest scan as
  * well when that ended newer without a result. A run says whether the tool ran (invocations[0].executionSuccessful),
@@ -26,20 +28,26 @@
 import { SEVERITIES, limitShort, scanReasonText, stateSentence } from './scan-model.ts';
 import type { Severity } from './scan-model.ts';
 import {
-  assetStanding, coverageComplete, csvCell, roleLabel, statusLabel, statusOf
+  assetStanding, coverageComplete, csvCell, findingFacts, headState, resolvedSentence, roleLabel, statusLabel, statusOf
 } from './standing-model.ts';
-import type { AssetStanding, Resolved, ScanRecord, Standing, Tracked } from './standing-model.ts';
+import type { AssetStanding, FindingFacts, Resolved, ResolvedState, ScanRecord, Standing, Tracked } from './standing-model.ts';
 
 export const ASSESSMENT_SCHEMA = 'nebulavisory.assessment/1';
-/* The most an export holds of each list, the service's own caps (findings.rs): an export is bounded whatever it is given. */
+/*
+ * The most an export holds of each list: the repositories the service lists at most, and the findings of an answer cut
+ * short with the rest asked for by repository (FindingsPage.tsx). An export is bounded whatever it is given.
+ */
 const ASSETS_MAX = 1_000;
-const FINDINGS_MAX = 5_000;
-const NOT_SEEN_MAX = 1_000;
+const FINDINGS_MAX = 20_000;
+const NOT_SEEN_MAX = 5_000;
 export const EXPORT_MAX = Object.freeze({ assets: ASSETS_MAX, findings: FINDINGS_MAX, notSeen: NOT_SEEN_MAX });
+
+/* A finding with the facts every format gives beside it. */
+export interface Exported { readonly finding: Tracked; readonly facts: FindingFacts }
 
 /* An in-scope repository, with its findings and what its latest result did not see. */
 export interface AssessedAsset extends AssetStanding {
-  readonly findings: readonly Tracked[];
+  readonly findings: readonly Exported[];
   readonly resolved: readonly Resolved[];
 }
 
@@ -49,14 +57,17 @@ export interface AssessmentScope {
   readonly assets: readonly AssessedAsset[];
   /* Selected before or scanned, and no longer selected or listed: named, not assessed. */
   readonly excluded: readonly AssetStanding[];
-  readonly findings: readonly Tracked[];
+  readonly findings: readonly Exported[];
   readonly resolved: readonly Resolved[];
   readonly truncated: { readonly assets: boolean; readonly findings: boolean; readonly notSeen: boolean };
 }
 
-const byAsset = <T extends { readonly assetId: string }>(rows: readonly T[]): Map<string, T[]> => {
+const byAsset = <T>(rows: readonly T[], assetOf: (row: T) => string): Map<string, T[]> => {
   const out = new Map<string, T[]>();
-  rows.forEach(one => out.set(one.assetId, [...(out.get(one.assetId) ?? []), one]));
+  rows.forEach(one => {
+    const held = out.get(assetOf(one));
+    if (held) held.push(one); else out.set(assetOf(one), [one]);
+  });
   return out;
 };
 
@@ -68,10 +79,10 @@ export function assessmentScope(standing: Standing, generatedAt: Date, workspace
   const ids = new Set(kept.map(one => one.asset.assetId));
   const findings = standing.tracked.filter(one => ids.has(one.assetId));
   const resolved = standing.resolved.filter(one => ids.has(one.assetId));
-  const heldFindings = findings.slice(0, EXPORT_MAX.findings);
+  const heldFindings = findings.slice(0, EXPORT_MAX.findings).map(finding => ({ finding, facts: findingFacts(standing, finding, generatedAt) }));
   const heldResolved = resolved.slice(0, EXPORT_MAX.notSeen);
-  const found = byAsset(heldFindings);
-  const missed = byAsset(heldResolved);
+  const found = byAsset(heldFindings, one => one.finding.assetId);
+  const missed = byAsset(heldResolved, one => one.assetId);
   return {
     generatedAt, workspaceId,
     assets: kept.map(one => ({ ...one, findings: found.get(one.asset.assetId) ?? [], resolved: missed.get(one.asset.assetId) ?? [] })),
@@ -103,19 +114,31 @@ export interface FindingCounts {
   readonly open: Readonly<Record<Severity, number>>;
   readonly acceptedRisk: number;
   readonly falsePositive: number;
+  /* Open past its day, near it, and open with no day known, which is never on time. */
+  readonly overdue: number;
+  readonly dueSoon: number;
+  readonly dueUnknown: number;
+  /* Open or decided, with advisories the scan's own lookups did not check. */
+  readonly advisoriesNotChecked: number;
   /* Seen before, not seen by a latest result that did not read the repository in full: not fixed. */
   readonly notSeen: number;
-  /* Not found by a latest result that read the repository in full. */
+  /* Seen before, and not reported by the rules of a latest result that did read it in full: not fixed. */
+  readonly rulesChanged: number;
+  /* Not found by a result since that read the repository in full under the same rules. */
   readonly noLongerFound: number;
 }
 export function findingCounts(asset: AssessedAsset): FindingCounts {
-  const open = asset.findings.filter(one => statusOf(one) === 'open');
+  const open = asset.findings.filter(({ finding }) => statusOf(finding) === 'open');
+  const gone = (state: ResolvedState): number => asset.resolved.filter(one => one.state === state).length;
   return {
-    open: Object.fromEntries(SEVERITIES.map(severity => [severity, open.filter(one => one.severity === severity).length])) as Record<Severity, number>,
-    acceptedRisk: asset.findings.filter(one => statusOf(one) === 'accepted_risk').length,
-    falsePositive: asset.findings.filter(one => statusOf(one) === 'false_positive').length,
-    notSeen: asset.resolved.filter(one => !one.latestComplete).length,
-    noLongerFound: asset.resolved.filter(one => one.latestComplete).length
+    open: Object.fromEntries(SEVERITIES.map(severity => [severity, open.filter(({ finding }) => finding.severity === severity).length])) as Record<Severity, number>,
+    acceptedRisk: asset.findings.filter(({ finding }) => statusOf(finding) === 'accepted_risk').length,
+    falsePositive: asset.findings.filter(({ finding }) => statusOf(finding) === 'false_positive').length,
+    overdue: open.filter(({ facts }) => facts.dueState === 'overdue').length,
+    dueSoon: open.filter(({ facts }) => facts.dueState === 'due_soon').length,
+    dueUnknown: open.filter(({ facts }) => facts.dueState === 'none').length,
+    advisoriesNotChecked: asset.findings.filter(({ facts }) => facts.advisoryCheck === 'not_checked').length,
+    notSeen: gone('not_seen'), rulesChanged: gone('rules_changed'), noLongerFound: gone('no_longer_found')
   };
 }
 
@@ -164,7 +187,11 @@ function engineOf(scope: AssessmentScope): { readonly name: string | null; reado
   };
 }
 
-const notSeenStatus = (one: Resolved): string => (one.latestComplete ? 'no_longer_found' : 'not_seen_not_fixed');
+/* Each says that it is not a fix, unless a whole scan under the same rules did not find it. */
+const NOT_SEEN_STATUS: Readonly<Record<ResolvedState, string>> = Object.freeze({
+  no_longer_found: 'no_longer_found', rules_changed: 'rules_changed_not_fixed', not_seen: 'not_seen_not_fixed'
+});
+const notSeenStatus = (one: Resolved): string => NOT_SEEN_STATUS[one.state];
 
 /* ---- JSON ------------------------------------------------------------------------------------ */
 
@@ -191,14 +218,15 @@ export function toAssessmentJson(scope: AssessmentScope): Record<string, unknown
       const result = one.asset.latestSucceeded;
       return {
         assetId: one.asset.assetId, fullName: one.asset.fullName, defaultBranch: one.asset.defaultBranch, presence: one.asset.presence,
-        selected: one.asset.selected, authorityCurrent: one.asset.authorityCurrent, status: one.status, stale: one.stale, staleReasons: one.staleReasons, latestScan: one.asset.latestScan,
+        selected: one.asset.selected, authorityCurrent: one.asset.authorityCurrent, status: one.status, stale: one.stale, staleReasons: one.staleReasons,
+        head: one.asset.head, headState: headState(one.asset), latestScan: one.asset.latestScan,
         latestSucceeded: result ? { ...result, coverage: { ...result.coverage, readInFull: coverageComplete(result.coverage) } } : null,
         failure: failureOf(one), findings: findingCounts(one)
       };
     }),
-    findings: scope.findings.map(one => {
-      const result = engines.get(one.assetId);
-      return { ...one, status: statusOf(one), engine: result && result.scanId === one.scanId ? result.engine : null };
+    findings: scope.findings.map(({ finding, facts }) => {
+      const result = engines.get(finding.assetId);
+      return { ...finding, ...facts, status: statusOf(finding), engine: result && result.scanId === finding.scanId ? result.engine : null };
     }),
     notSeenInLatestScan: scope.resolved.map(one => ({ ...one, status: notSeenStatus(one) }))
   };
@@ -211,7 +239,8 @@ export const ASSESSMENT_CSV_COLUMNS = Object.freeze([
   'failed_stage', 'failure', 'latest_requested_at', 'latest_started_at', 'latest_finished_at', 'result_scan_id', 'result_commit',
   'result_finished_at', 'engine', 'engine_version', 'ruleset_digest', 'read_in_full', 'eligible', 'read', 'unreadable', 'oversize',
   'unsupported', 'limits', 'open_critical', 'open_serious', 'open_warning', 'accepted_risk', 'false_positive', 'not_seen',
-  'truncated_assets', 'truncated_findings', 'truncated_not_seen'
+  'truncated_assets', 'truncated_findings', 'truncated_not_seen',
+  'overdue', 'due_soon', 'due_unknown', 'advisories_not_checked', 'rules_changed', 'no_longer_found', 'head_commit', 'head_checked_at', 'head_state'
 ]);
 
 const yesNo = (value: boolean): string => (value ? 'yes' : 'no');
@@ -228,7 +257,9 @@ export function toAssessmentCsv(scope: AssessmentScope): string {
       result ? yesNo(coverageComplete(result.coverage)) : '', result?.coverage.eligible, result?.coverage.read, result?.coverage.unreadable,
       result?.coverage.oversize, result?.coverage.unsupported, result?.coverage.limits.join(' '), counts.open.critical, counts.open.serious,
       counts.open.warning, counts.acceptedRisk, counts.falsePositive, counts.notSeen,
-      yesNo(scope.truncated.assets), yesNo(scope.truncated.findings), yesNo(scope.truncated.notSeen)
+      yesNo(scope.truncated.assets), yesNo(scope.truncated.findings), yesNo(scope.truncated.notSeen),
+      counts.overdue, counts.dueSoon, counts.dueUnknown, counts.advisoriesNotChecked, counts.rulesChanged, counts.noLongerFound,
+      one.asset.head?.sha, one.asset.head?.checkedAt, headState(one.asset)
     ].map(csvCell).join(',');
   });
   return `${[ASSESSMENT_CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
@@ -244,7 +275,7 @@ const location = (path: string, line: number | null): Record<string, unknown> =>
   physicalLocation: { artifactLocation: { uri: uriOf(path), uriBaseId: SARIF_BASE }, ...(line ? { region: { startLine: line } } : {}) }
 });
 
-function result(one: Tracked): Record<string, unknown> {
+function result({ finding: one, facts }: Exported): Record<string, unknown> {
   const status = statusOf(one);
   return {
     ruleId: one.ruleId,
@@ -264,25 +295,25 @@ function result(one: Tracked): Record<string, unknown> {
     } : {}),
     properties: {
       severity: one.severity, verdict: one.verdict, status, asset: one.fullName, scanId: one.scanId, commit: one.commit, trend: one.trend,
-      firstSeen: one.firstSeen, occurrences: one.occurrences, evidence: one.evidence?.kind ?? null
+      firstSeen: one.firstSeen, occurrences: one.occurrences, evidence: one.evidence?.kind ?? null, advisoryBinding: one.advisoryBinding, ...facts
     }
   };
 }
 
-/* Seen before and not by this result, which did not read the repository in full: undetermined here, not fixed (SARIF kind "open"). */
+/* Seen before, not by this result, and not said to be fixed by it: undetermined here (SARIF kind "open"). */
 const notSeenResult = (one: Resolved): Record<string, unknown> => ({
   ruleId: one.ruleId,
   kind: 'open',
   level: 'none',
-  message: { text: `${one.title}. Not seen by this scan, which did not read the repository in full, so it is not fixed. Last seen ${one.lastSeen}.` },
+  message: { text: `${one.title}. ${resolvedSentence(one.state)} Last seen ${one.lastSeen}.` },
   ...(one.path ? { locations: [location(one.path, null)] } : {}),
   partialFingerprints: { 'nebulavisory/findingId': one.findingId },
-  properties: { severity: one.severity, status: notSeenStatus(one), asset: one.fullName, lastSeen: one.lastSeen }
+  properties: { severity: one.severity, status: notSeenStatus(one), asset: one.fullName, firstSeen: one.firstSeen, lastSeen: one.lastSeen }
 });
 
-function rules(findings: readonly Tracked[], notSeen: readonly Resolved[]): Record<string, unknown>[] {
+function rules(findings: readonly Exported[], notSeen: readonly Resolved[]): Record<string, unknown>[] {
   const out = new Map<string, Record<string, unknown>>();
-  findings.forEach(one => {
+  findings.forEach(({ finding: one }) => {
     if (!out.has(one.ruleId)) {
       out.set(one.ruleId, {
         id: one.ruleId, shortDescription: { text: one.title }, fullDescription: { text: one.why || one.title }, help: { text: one.fix || one.why || one.title },
@@ -329,7 +360,7 @@ function cutShort(truncated: AssessmentScope['truncated']): Record<string, unkno
 function run(one: AssessedAsset, scan: ScanRecord, truncated: AssessmentScope['truncated']): Record<string, unknown> {
   const { fullName } = one.asset;
   const succeeded = scan.state === 'succeeded';
-  const notSeen = one.resolved.filter(row => !row.latestComplete);
+  const notSeen = one.resolved.filter(row => row.state !== 'no_longer_found');
   return {
     tool: { driver: { name: scan.engine, version: scan.engineVersion, rules: succeeded ? rules(one.findings, notSeen) : [], properties: { ruleset: scan.ruleset, rulesetDigest: scan.rulesetDigest } } },
     automationDetails: { id: `nebulavisory/${fullName}/`, guid: scan.scanId },
@@ -346,6 +377,7 @@ function run(one: AssessedAsset, scan: ScanRecord, truncated: AssessmentScope['t
     properties: {
       assetId: one.asset.assetId, asset: fullName, scanId: scan.scanId, state: scan.state, reason: scan.reason, attempts: scan.attempts,
       maxAttempts: scan.maxAttempts, assessment: one.status, stale: one.stale, staleReasons: one.staleReasons, truncated,
+      head: one.asset.head, headState: headState(one.asset),
       ...(succeeded && one.asset.latestSucceeded ? { coverage: one.asset.latestSucceeded.coverage } : {})
     }
   };

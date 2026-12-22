@@ -127,7 +127,7 @@ fn provider_failure(error: ProviderFailure, correlation: &str) -> Response {
 /// An admission GitHub could not answer: refused as [`provider_failure`],
 /// and recorded against the asset first, so the request is not lost from
 /// the workspace's activity. The error's words stay here.
-async fn admission_unavailable(
+pub(crate) async fn admission_unavailable(
     assets: &Assets,
     who: &crate::assets::Caller,
     asset: &str,
@@ -224,6 +224,107 @@ async fn verify_anew(
     Err(refused(Refused::Changed, correlation))
 }
 
+/// The authority an owner's request to read a repository stands on: judged as
+/// a scan's admission is, a stale proof verified again first, and what is
+/// refused recorded against the asset.
+pub(crate) async fn admitted(
+    assets: &Assets,
+    who: &crate::assets::Caller,
+    asset: &str,
+    correlation: &str,
+) -> Result<Authorised, Response> {
+    let mut reverified = false;
+    loop {
+        let found = match assets
+            .store
+            .authority(
+                Some((&who.principal, &who.workspace)),
+                &who.workspace,
+                asset,
+            )
+            .await
+        {
+            Ok(Ok(Some(found))) => found,
+            Ok(Ok(None)) => {
+                return Err(refuse(
+                    StatusCode::CONFLICT,
+                    "SCAN_NOT_SELECTED",
+                    "Select the repository before scanning it.",
+                    correlation,
+                ));
+            }
+            Ok(Err(refusal)) => return Err(refused(refusal, correlation)),
+            Err(_) => return Err(unavailable(correlation)),
+        };
+        let facts = ScanFacts {
+            stage: Stage::Admission,
+            action: Action::RunAnalysis,
+            workspace_id: &who.workspace,
+            asset_id: asset,
+            requester: &who.principal,
+            role: Some("owner"),
+            authority: Some(&found.grant),
+            current_epoch: found.current_epoch,
+            admitted_authority: &found.grant.authority_id,
+            admitted_epoch: found.grant.epoch,
+            cancel_requested: false,
+            out_of_time: false,
+            issuer: &assets.issuer,
+            now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
+        };
+        let reason = match judge_scan(&facts) {
+            ScanVerdict::Go => return Ok(found),
+            ScanVerdict::Fenced("proof_stale") if !reverified => {
+                reverified = true;
+                verify_anew(assets, who, asset, correlation).await?;
+                continue;
+            }
+            ScanVerdict::Fenced(reason) => reason,
+            ScanVerdict::Cancelled | ScanVerdict::OutOfTime => "refused",
+        };
+        let _ = assets
+            .store
+            .record(
+                Some(&who.workspace),
+                "admission",
+                "deny",
+                reason,
+                correlation,
+                Some(&who.principal),
+                None,
+                Some(asset),
+            )
+            .await;
+        return Err(finish(
+            (StatusCode::CONFLICT, Json(json!({ "code": "SCAN_REFUSED", "reason": reason, "error": "The repository's authority does not allow a scan now." })))
+                .into_response(),
+            correlation,
+        ));
+    }
+}
+
+/// The commit the repository's default branch is at, read with a token for
+/// that repository alone.
+pub(crate) async fn pin_head(
+    assets: &Assets,
+    workspace: &str,
+    found: &Authorised,
+) -> Result<PinnedRevision, ProviderFailure> {
+    let identity = assets.identity(found.installation_id, found.provider_repository_id)?;
+    let token = assets
+        .repository_token(workspace, &identity, found.current_epoch)
+        .await?;
+    assets
+        .github
+        .pin(&token, &identity, &found.full_name, &found.default_branch)
+        .await
+}
+
+/// The most bytes of findings one answer carries, under the 4 MiB the
+/// server's bridge relays (`apps/api/src/http/routes/native-assets.ts`),
+/// which refuses an answer over it whole.
+const STANDING_BYTES: usize = 3 * 1024 * 1024 + 512 * 1024;
+
 /// An owner's request for a scan: admitted by `judge_scan` at admission (a
 /// stale proof is verified again first), the default branch's commit resolved
 /// with a token for that repository alone, and the scan recorded once.
@@ -279,91 +380,12 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
     let Some(key) = key else {
         return unavailable(&correlation);
     };
-    let mut reverified = false;
-    let found = loop {
-        let found = match assets
-            .store
-            .authority(
-                Some((&who.principal, &who.workspace)),
-                &who.workspace,
-                &asset,
-            )
-            .await
-        {
-            Ok(Ok(Some(found))) => found,
-            Ok(Ok(None)) => {
-                return refuse(
-                    StatusCode::CONFLICT,
-                    "SCAN_NOT_SELECTED",
-                    "Select the repository before scanning it.",
-                    &correlation,
-                );
-            }
-            Ok(Err(refusal)) => return refused(refusal, &correlation),
-            Err(_) => return unavailable(&correlation),
-        };
-        let facts = ScanFacts {
-            stage: Stage::Admission,
-            action: Action::RunAnalysis,
-            workspace_id: &who.workspace,
-            asset_id: &asset,
-            requester: &who.principal,
-            role: Some("owner"),
-            authority: Some(&found.grant),
-            current_epoch: found.current_epoch,
-            admitted_authority: &found.grant.authority_id,
-            admitted_epoch: found.grant.epoch,
-            cancel_requested: false,
-            out_of_time: false,
-            issuer: &assets.issuer,
-            now: nv_authority::session::Instant::from_micros(crate::assets::now_micros()),
-        };
-        match judge_scan(&facts) {
-            ScanVerdict::Go => break found,
-            ScanVerdict::Fenced("proof_stale") if !reverified => {
-                reverified = true;
-                if let Err(response) = verify_anew(&assets, &who, &asset, &correlation).await {
-                    return response;
-                }
-            }
-            other => {
-                let reason = match other {
-                    ScanVerdict::Fenced(reason) => reason,
-                    _ => "refused",
-                };
-                let _ = assets
-                    .store
-                    .record(
-                        Some(&who.workspace),
-                        "admission",
-                        "deny",
-                        reason,
-                        &correlation,
-                        Some(&who.principal),
-                        None,
-                        Some(&asset),
-                    )
-                    .await;
-                return finish(
-                    (StatusCode::CONFLICT, Json(json!({ "code": "SCAN_REFUSED", "reason": reason, "error": "The repository's authority does not allow a scan now." })))
-                        .into_response(),
-                    &correlation,
-                );
-            }
-        }
+    let found = match admitted(&assets, &who, &asset, &correlation).await {
+        Ok(found) => found,
+        Err(response) => return response,
     };
     // The default branch's commit is pinned here: every read of the scan is of it.
-    let pinned = async {
-        let identity = assets.identity(found.installation_id, found.provider_repository_id)?;
-        let token = assets
-            .repository_token(&who.workspace, &identity, found.current_epoch)
-            .await?;
-        assets
-            .github
-            .pin(&token, &identity, &found.full_name, &found.default_branch)
-            .await
-    };
-    let pin = match pinned.await {
+    let pin = match pin_head(&assets, &who.workspace, &found).await {
         Ok(pin) => pin,
         Err(error) => {
             return admission_unavailable(&assets, &who, &asset, error, &correlation).await;
@@ -537,7 +559,10 @@ async fn list_findings(
         .findings(&who.principal, &who.workspace, asset.as_deref())
         .await
     {
-        Ok(Ok(standing)) => finish(Json(standing).into_response(), &correlation),
+        Ok(Ok(standing)) => finish(
+            Json(standing.within(STANDING_BYTES)).into_response(),
+            &correlation,
+        ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
         Err(_) => unavailable(&correlation),
     }

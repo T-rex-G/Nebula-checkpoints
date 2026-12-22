@@ -1746,16 +1746,27 @@ async fn scans_are_held_to_their_tree_their_budget_and_their_key() -> Outcome {
             .map(|one| (one.trend.clone(), one.occurrences))
     };
     assert_eq!(trend("trend-kept"), Some(("persisting".to_owned(), 2)));
-    assert_eq!(trend("trend-new"), Some(("new".to_owned(), 1)));
+    assert_eq!(
+        trend("trend-new"),
+        Some(("first_reported".to_owned(), 1)),
+        "the scan before did not read everything, so new is not known"
+    );
     assert_eq!(trend("trend-gone"), None, "not found now");
-    let gone: Vec<(&str, bool)> = standing
+    let gone: Vec<(&str, &str, Option<&str>)> = standing
         .resolved
         .iter()
-        .map(|one| (one.finding_id.as_str(), one.latest_complete))
+        .filter(|one| one.finding_id.starts_with("trend-"))
+        .map(|one| {
+            (
+                one.finding_id.as_str(),
+                one.state.as_str(),
+                one.not_found_at.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         gone,
-        vec![("trend-gone", false)],
+        vec![("trend-gone", "not_seen", None)],
         "not seen, over incomplete coverage: not fixed"
     );
     assert_eq!(standing.assets_scanned, 1);

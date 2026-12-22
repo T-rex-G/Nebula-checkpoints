@@ -76,7 +76,8 @@ assert.deepEqual(ACCOUNT_ROUTE_TABLE.map(key), inventory.map(key), 'the table fo
     'POST /api/assets/v1/repositories/:assetId/select', 'POST /api/assets/v1/sites', 'POST /api/assets/v1/sites/:assetId/challenge',
     'POST /api/assets/v1/sites/:assetId/observe', 'POST /api/assets/v1/sites/:assetId/policy', 'POST /api/assets/v1/sites/:assetId/verify',
     'POST /api/code-security/v1/assets/:assetId/dependencies/consent',
-    'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/scans',
+    'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/head',
+    'POST /api/code-security/v1/scans',
     'POST /api/code-security/v1/scans/:scanId/cancel'
   ]);
   const guarded = new Map(inventory.map(route => [key(route), route.guards]));

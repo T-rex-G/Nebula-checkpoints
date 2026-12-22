@@ -659,6 +659,20 @@ test('findings and reports name every repository\'s coverage, and nothing unread
   await expect(standing).toContainText('Past due');
   await expect(standing).toContainText("on the repositories' audit policy files");
   await expect(standing).toContainText('more with no day known');
+  /* What an earlier scan found and the latest result does not hold: gone only after a whole scan, and never called fixed. */
+  const gone = page.getByRole('region', { name: 'No longer in the latest results' });
+  await expect(gone.getByRole('listitem').filter({ hasText: 'Any origin may read responses' })).toContainText('stood 9 days');
+  await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).toContainText('Not seen by a partial scan');
+  await expect(gone.getByRole('listitem').filter({ hasText: 'API token in a config file' })).not.toContainText('stood');
+  await expect(gone).toContainText('so it is not said to be fixed');
+  /* From the figure to the findings it counts, kept in the address. */
+  await standing.getByRole('button', { name: /^See \d+ past due$/ }).click();
+  await expect(page).toHaveURL(/[?&]due=overdue/);
+  await expect(page.locator('[data-finding$="/f-install-script"]')).toBeVisible();
+  await expect(page.locator('[data-finding$="/f-key-website"]')).toHaveCount(0);
+  await page.goto('/workspace');
+  await expect(page.getByRole('link', { name: /^See \d+ past due$/ }).first()).toHaveAttribute('href', '/workspace/findings?due=overdue');
+  await page.goto('/workspace/findings');
   await expect(page.locator('[data-finding$="/f-sql-orders"] time[datetime="2026-12-23T09:41:12.000Z"]')).toHaveCount(1);
   await expect(page.locator('[data-finding$="/f-key-website"] time')).toHaveCount(0);
   await expect(page.locator('[data-finding$="/f-install-script"]')).toContainText('Overdue since');
@@ -1075,6 +1089,65 @@ test('activity reads day by day, narrows with figures, reads older records and o
   await expect(toFinding).toHaveAttribute('href', /\/workspace\/findings\?status=all&repo=5a1b2c3d-0000-4000-8000-000000000001&finding=5a1b2c3d-0000-4000-8000-000000000001%2Ff-md5-token$/);
   await toFinding.click();
   await expect(page.getByRole('heading', { name: 'Weak hash used for a token' })).toBeVisible();
+});
+
+test('the branch is checked when asked, and what it says is of that moment', async ({ page }, info) => {
+  const sent = [];
+  const assetId = fixtures.REPOSITORIES[0].assetId;
+  const moved = { branch: 'main', sha: 'e'.repeat(40), checkedAt: '2026-12-20T11:30:00Z' };
+  await openPopulated(page, '/workspace/security/code');
+  let answer = { status: 503, body: { code: 'ASSETS_UNAVAILABLE', error: 'GitHub did not answer in time.' } };
+  await page.route(url => url.pathname === `/api/code-security/v1/assets/${assetId}/head`, route => {
+    sent.push(route.request().method());
+    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await page.route(url => url.pathname === '/api/code-security/v1/findings', route => {
+    const body = structuredClone(fixtures.STANDING);
+    if (answer.status === 200) body.assets.find(one => one.assetId === assetId).head = moved;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  const start = page.getByRole('region', { name: 'Start a scan' });
+  await expect(start).toContainText(/main was at 3f9a1c2\w* when checked .+: the commit of the result shown\./);
+  expect(sent, 'nothing is asked of GitHub until the button is pressed').toEqual([]);
+  const check = start.getByRole('button', { name: 'Check for newer commits' });
+  await check.click();
+  await expect(start.getByRole('alert')).toContainText('GitHub did not answer in time.');
+  await expect(start).toContainText('the commit of the result shown');
+  answer = { status: 200, body: { assetId, head: moved } };
+  await check.click();
+  await expect(start.getByRole('alert')).toHaveCount(0);
+  await expect(start).toContainText(/main was at eeeeeee\w* when checked .+start a scan to read it\./);
+  await expect(page.getByRole('region', { name: 'Repositories' })).toContainText('newer commit when last checked');
+  expect(sent).toEqual(['POST', 'POST']);
+  /* One never checked is not known, and says so. */
+  await page.getByLabel('Selected repository').selectOption({ label: `${fixtures.OWNER}/website` });
+  await expect(start).toContainText('Whether main has newer commits than the result shown is not known: it has not been checked.');
+  await noGraveViolation(page);
+  await shoot(page, info, 'code-branch');
+});
+
+test('an export of everything reads what the answer was cut short of, and says so when it cannot', async ({ page }) => {
+  await openPopulated(page, '/workspace/reports');
+  const assetId = fixtures.REPOSITORIES[0].assetId;
+  let whole = true;
+  await page.route(url => url.pathname === '/api/code-security/v1/findings', route => {
+    const only = new URL(route.request().url()).searchParams.get('assetId');
+    const body = structuredClone(fixtures.STANDING);
+    if (only && !whole) return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+    if (only) { body.tracked = body.tracked.filter(one => one.assetId === only); body.assets = body.assets.filter(one => one.assetId === only); }
+    else { body.tracked = body.tracked.filter(one => one.assetId !== assetId || one.severity === 'critical'); body.trackedTruncated = true; }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.goto('/workspace/reports');
+  await expect(page.getByRole('region', { name: 'Assessment report' })).toContainText('At least');
+  const assessment = page.getByRole('group', { name: 'Export the assessment' });
+  const all = JSON.parse((await downloaded(page, assessment.getByRole('button', { name: 'Assessment JSON' }))).text);
+  expect(all.findings.map(one => one.findingId).sort()).toEqual(fixtures.STANDING.tracked.map(one => one.findingId).sort());
+  expect(all.truncated.findings).toBe(false);
+  whole = false;
+  const cut = JSON.parse((await downloaded(page, assessment.getByRole('button', { name: 'Assessment JSON' }))).text);
+  expect(cut.findings.length).toBeLessThan(all.findings.length);
+  expect(cut.truncated.findings).toBe(true);
 });
 
 test('code review says when its summary of every repository could not be read, and asks again', async ({ page }) => {

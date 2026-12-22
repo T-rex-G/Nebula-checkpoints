@@ -86,6 +86,7 @@ const DECISIONS: readonly (readonly [AccountRouteMethod, string, AccountRouteDec
   ['GET', '/api/code-security/v1/assets/:assetId/dependencies/sbom', 'allow'],
   ['POST', '/api/code-security/v1/assets/:assetId/dependencies/consent', 'allow'],
   ['DELETE', '/api/code-security/v1/assets/:assetId/dependencies/consent', 'allow'],
+  ['POST', '/api/code-security/v1/assets/:assetId/head', 'allow'],
   ['GET', '/api/code-security/v1/assets/:assetId/changes', 'allow'],
   ['GET', '/api/code-security/v1/assets/:assetId/relationships', 'allow'],
   ['GET', '/api/config', 'allow'],

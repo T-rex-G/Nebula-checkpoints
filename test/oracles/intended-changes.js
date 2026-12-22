@@ -94,7 +94,7 @@ const INTENDED_CHANGES = Object.freeze({
       'GET /api/code-security/v1/assets/:assetId/findings/:findingId/decisions', 'POST /api/code-security/v1/assets/:assetId/findings/:findingId/decisions',
       'GET /api/code-security/v1/assets/:assetId/dependencies', 'GET /api/code-security/v1/assets/:assetId/dependencies/sbom',
       'POST /api/code-security/v1/assets/:assetId/dependencies/consent', 'DELETE /api/code-security/v1/assets/:assetId/dependencies/consent',
-      'GET /api/code-security/v1/assets/:assetId/changes',
+      'POST /api/code-security/v1/assets/:assetId/head', 'GET /api/code-security/v1/assets/:assetId/changes',
       'GET /api/code-security/v1/assets/:assetId/relationships',
       'GET /api/assets/v1/sites', 'POST /api/assets/v1/sites', 'GET /api/assets/v1/sites/:assetId', 'DELETE /api/assets/v1/sites/:assetId',
       'POST /api/assets/v1/sites/:assetId/challenge', 'POST /api/assets/v1/sites/:assetId/verify',

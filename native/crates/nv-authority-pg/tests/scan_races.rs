@@ -3939,6 +3939,181 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
     scratch.drop().await
 }
 
+/// What an asset's earlier scans say of a finding (NX-6, B1): new and no
+/// longer found only by scans that read the whole commit under the same
+/// rules, so a partial scan, or one under other rules, never makes a
+/// finding fixed or new. An answer cut to its room keeps the most severe
+/// findings and every asset, and says it was cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_seen_it() -> Outcome {
+    const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2710).await?;
+    let mut owner = scratch.owner().await?;
+    // The template: a succeeded scan of long ago, which itself found nothing.
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = '2026-01-01T00:00:00Z', finding_count = 0,
+                stage = 'finished', lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, ruleset_digest = $2,
+                coverage = '{\"complete\": true, \"limits\": []}'::jsonb
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .bind(RULESET)
+    .execute(&mut owner)
+    .await?;
+    // The scan `n` hours later, whole or not, under these rules, holding these findings.
+    let mut succeed = async |n: u32, complete: bool, rules: &str, ids: &[&str]| {
+        let scan = format!("00000000-0000-4000-8000-0000000002{n:02}");
+        sqlx::query(
+            "INSERT INTO nv_code_scans
+             SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                       'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
+                       'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb),
+                       'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
+               FROM nv_code_scans s WHERE scan_id = $1::uuid",
+        )
+        .bind(&first.scan)
+        .bind(&scan)
+        .bind(rules)
+        .bind(complete)
+        .bind(ids)
+        .bind(i32::try_from(n)?)
+        .execute(&mut owner)
+        .await?;
+        sqlx::query(
+            "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                               rule_id, category, severity, verdict, title, why, fix, path, line)
+             SELECT s.scan_id, s.workspace_id, f.id, s.asset_id, s.commit_sha, s.engine_version, s.ruleset, 'SEC-011', 'injection',
+                    CASE WHEN f.id = 'a' THEN 'critical' ELSE 'warning' END, 'confirmed', 't', '', '', 'a.js', 1
+               FROM nv_code_scans s, unnest($2::text[]) AS f(id) WHERE s.scan_id = $1::uuid",
+        )
+        .bind(&scan)
+        .bind(ids)
+        .execute(&mut owner)
+        .await?;
+        Ok::<_, Failure>(())
+    };
+    let read = || {
+        let (store, one) = (store.clone(), &first);
+        async move {
+            store
+                .findings(&one.owner.principal, &one.owner.workspace, Some(&one.asset))
+                .await
+                .map_err(fail)?
+                .map_err(fail)
+        }
+    };
+    let trends = |standing: &nv_authority_pg::findings::Standing| -> Vec<(String, String)> {
+        standing
+            .tracked
+            .iter()
+            .map(|one| (one.finding.finding_id.clone(), one.trend.clone()))
+            .collect()
+    };
+    let gone = |standing: &nv_authority_pg::findings::Standing| -> Vec<String> {
+        standing
+            .resolved
+            .iter()
+            .map(|one| {
+                let hour = |at: &str| at.get(11..13).unwrap_or("?").to_owned();
+                format!(
+                    "{} {} {}-{} {}",
+                    one.finding_id,
+                    one.state,
+                    hour(&one.first_seen),
+                    hour(&one.last_seen),
+                    one.not_found_at.as_deref().map_or("never".to_owned(), hour)
+                )
+            })
+            .collect()
+    };
+    let said = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(id, trend)| ((*id).to_owned(), (*trend).to_owned()))
+            .collect()
+    };
+    succeed(1, true, RULESET, &["a", "b", "c", "d", "e"]).await?;
+    succeed(2, false, RULESET, &["a", "c", "d"]).await?;
+    let partial = read().await?;
+    assert_eq!(
+        gone(&partial),
+        ["b not_seen 01-01 never", "e not_seen 01-01 never"]
+    );
+    succeed(3, true, RULESET, &["a", "c", "d"]).await?;
+    succeed(4, true, RULESET, &["a", "c", "e", "n"]).await?;
+    let whole = read().await?;
+    assert_eq!(
+        trends(&whole),
+        said(&[
+            ("a", "persisting"),
+            ("c", "persisting"),
+            ("e", "returned"),
+            ("n", "new")
+        ])
+    );
+    assert_eq!(
+        gone(&whole),
+        ["b no_longer_found 01-01 03", "d no_longer_found 01-03 04"],
+        "gone since the first scan that read everything without it, not since the partial one"
+    );
+    // Other rules: what they do not report is not said to be gone, and what they first report is not said to be new.
+    succeed(5, true, OTHER, &["a", "o"]).await?;
+    let other = read().await?;
+    assert_eq!(
+        trends(&other),
+        said(&[("a", "persisting"), ("o", "first_reported")])
+    );
+    assert_eq!(
+        gone(&other),
+        [
+            "b no_longer_found 01-01 03",
+            "c rules_changed 01-04 never",
+            "d no_longer_found 01-03 04",
+            "e rules_changed 01-04 never",
+            "n rules_changed 04-04 never"
+        ]
+    );
+    succeed(6, false, RULESET, &["a", "p"]).await?;
+    let last = read().await?;
+    assert_eq!(
+        trends(&last),
+        said(&[("a", "persisting"), ("p", "first_reported")])
+    );
+    assert!(
+        gone(&last).contains(&"o not_seen 05-05 never".to_owned())
+            && gone(&last).contains(&"b no_longer_found 01-01 03".to_owned()),
+        "{:?}",
+        gone(&last)
+    );
+    // Cut to its room.
+    let ample = 1024 * 1024;
+    assert_eq!(last.clone().within(ample), last);
+    let whole_size = serde_json::to_vec(&last)?.len();
+    let cut = last.clone().within(whole_size.saturating_sub(600));
+    assert!(serde_json::to_vec(&cut)?.len() < whole_size);
+    assert!(cut.tracked_truncated || cut.resolved_truncated);
+    assert_eq!(
+        trends(&cut).first(),
+        Some(&("a".to_owned(), "persisting".to_owned())),
+        "the most severe is kept"
+    );
+    let none = last.clone().within(0);
+    assert_eq!(
+        (
+            none.tracked.len(),
+            none.resolved.len(),
+            none.tracked_truncated,
+            none.resolved_truncated
+        ),
+        (0, 0, true, true)
+    );
+    assert_eq!(none.assets, last.assets, "every asset stays");
+    owner.close().await?;
+    scratch.drop().await
+}
+
 /// One finding at `a.js:1`, named `id`.
 fn finding(id: &str) -> Finding {
     Finding {

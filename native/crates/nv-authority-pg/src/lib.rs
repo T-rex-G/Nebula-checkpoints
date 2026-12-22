@@ -46,6 +46,7 @@ pub mod assets;
 pub mod changes;
 pub mod dependencies;
 pub mod findings;
+pub mod head;
 pub mod inventory;
 pub mod lookups;
 pub mod relationships;
@@ -284,6 +285,8 @@ pub(crate) fn pool(
         ("statement_timeout", bound.clone()),
         ("lock_timeout", bound.clone()),
         ("idle_in_transaction_session_timeout", bound),
+        // Compiling a statement can take longer than its whole bound, and a long queue's plan costs enough to ask for it.
+        ("jit", "off".to_owned()),
     ];
     if read_only {
         settings.push(("default_transaction_read_only", "on".to_owned()));

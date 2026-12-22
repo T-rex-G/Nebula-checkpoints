@@ -17,7 +17,7 @@
  */
 import type { Look } from '../assets/assets-model.ts';
 import type { Finding, ScanStage, ScanState, Severity } from './scan-model.ts';
-import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel } from './scan-model.ts';
+import { SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, locationOf, severityLabel, shortCommit } from './scan-model.ts';
 
 export const FINDINGS_PATH = '/api/code-security/v1/findings';
 export const findingsPath = (assetId?: string): string => (assetId ? `${FINDINGS_PATH}?assetId=${encodeURIComponent(assetId)}` : FINDINGS_PATH);
@@ -70,8 +70,19 @@ export interface BoundAdvisory {
 
 export const DISPOSITIONS = Object.freeze(['open', 'accepted_risk', 'false_positive'] as const);
 export type DispositionState = (typeof DISPOSITIONS)[number];
-export const TRENDS = Object.freeze(['new', 'persisting', 'first_scan'] as const);
+/*
+ * Since when, by the scan before: new (that scan read everything under the same rules and did not find it), first
+ * reported (it read less, or under other rules, so since when is not known), returned (an earlier scan found it, that
+ * one did not), persisting, or no scan before to compare with.
+ */
+export const TRENDS = Object.freeze(['new', 'first_reported', 'returned', 'persisting', 'first_scan'] as const);
 export type Trend = (typeof TRENDS)[number];
+/*
+ * A finding an earlier scan held and the latest does not: no longer found (a scan since read everything under the same
+ * rules without it), reported by other rules than the latest scan's, or not seen by a latest scan that read less.
+ */
+export const RESOLVED_STATES = Object.freeze(['no_longer_found', 'rules_changed', 'not_seen'] as const);
+export type ResolvedState = (typeof RESOLVED_STATES)[number];
 
 export interface Disposition {
   readonly state: DispositionState; readonly reason: string; readonly expiresAt: string | null; readonly decidedAt: string; readonly lapsed: boolean;
@@ -97,7 +108,9 @@ export interface Tracked extends Finding {
 
 export interface Resolved {
   readonly findingId: string; readonly ruleId: string; readonly severity: Severity; readonly title: string; readonly path: string | null;
-  readonly assetId: string; readonly fullName: string; readonly lastSeen: string; readonly latestComplete: boolean;
+  readonly assetId: string; readonly fullName: string; readonly firstSeen: string; readonly lastSeen: string; readonly state: ResolvedState;
+  /* For one no longer found: when the first scan that read everything under the same rules without it finished. Else null. */
+  readonly notFoundAt: string | null;
 }
 
 /* One scan of an asset, as the assessment names it (findings.rs ScanRecord). */
@@ -125,11 +138,15 @@ export interface CoverageSummary {
   readonly unsupported: number | null; readonly oversize: number; readonly unreadable: number; readonly sla: Sla | null;
 }
 export interface SucceededScan extends ScanRecord { readonly coverage: CoverageSummary }
+/* The commit the default branch was at when GitHub was last asked, by its owner: an answer at a time, not the branch now. */
+export interface Head { readonly branch: string; readonly sha: string; readonly checkedAt: string }
 /* An asset in scope: selected now or scanned before, with its latest scan whatever its end, and its latest that succeeded. */
 export interface AssetAssessment {
   readonly assetId: string; readonly fullName: string; readonly defaultBranch: string; readonly presence: string; readonly selected: boolean;
   /* An authority covers it now. A selected asset without one (its installation suspended, its proof lapsed) is scanned no more. */
   readonly authorityCurrent: boolean;
+  /* Null when nobody asked yet. */
+  readonly head: Head | null;
   readonly latestScan: ScanRecord | null; readonly latestSucceeded: SucceededScan | null;
 }
 
@@ -221,10 +238,12 @@ function readTracked(one: unknown): Tracked | null {
 
 function readResolved(one: unknown): Resolved | null {
   if (!isRecord(one)) return null;
-  const { findingId, ruleId, severity, title, path, assetId, fullName, lastSeen, latestComplete } = one;
+  const { findingId, ruleId, severity, title, path, assetId, fullName, firstSeen, lastSeen, state, notFoundAt } = one;
   if (!isText(findingId) || !isText(ruleId) || !oneOf(SEVERITIES, severity) || !isText(title) || !(path === null || isText(path))) return null;
-  if (!isText(assetId) || !isText(fullName) || !isText(lastSeen) || typeof latestComplete !== 'boolean') return null;
-  return { findingId, ruleId, severity, title, path, assetId, fullName, lastSeen, latestComplete };
+  if (!isText(assetId) || !isText(fullName) || !isText(firstSeen) || !isText(lastSeen) || !oneOf(RESOLVED_STATES, state) || !textOrNullOk(notFoundAt)) return null;
+  /* Only a finding a whole scan did not find has a time it was not found at, and always one. */
+  if ((state === 'no_longer_found') !== (notFoundAt !== null)) return null;
+  return { findingId, ruleId, severity, title, path, assetId, fullName, firstSeen, lastSeen, state, notFoundAt };
 }
 
 const textOrNullOk = (value: unknown): value is string | null => value === null || isText(value);
@@ -265,6 +284,13 @@ function readCoverageSummary(one: unknown): CoverageSummary | null {
   return { complete: one.complete, limits: [...one.limits], eligible, read, unsupported, oversize, unreadable, sla };
 }
 
+/* The branch's commit as last asked, null when it was not, or undefined when it is not what the plane writes, which refuses the answer. */
+export function readHead(one: unknown): Head | null | undefined {
+  if (one === null) return null;
+  if (!isRecord(one) || !isText(one.branch) || !isText(one.sha) || typeof one.checkedAt !== 'string' || !INSTANT.test(one.checkedAt)) return undefined;
+  return { branch: one.branch, sha: one.sha, checkedAt: one.checkedAt };
+}
+
 function readAssessment(one: unknown): AssetAssessment | null {
   if (!isRecord(one) || !isText(one.assetId) || !isText(one.fullName) || typeof one.defaultBranch !== 'string' || !isText(one.presence)) return null;
   if (typeof one.selected !== 'boolean' || typeof one.authorityCurrent !== 'boolean') return null;
@@ -273,9 +299,11 @@ function readAssessment(one: unknown): AssetAssessment | null {
   const succeeded = one.latestSucceeded === null ? null : readScanRecord(one.latestSucceeded);
   const coverage = isRecord(one.latestSucceeded) ? readCoverageSummary(one.latestSucceeded.coverage) : null;
   if (one.latestSucceeded !== null && (succeeded === null || coverage === null)) return null;
+  const head = readHead(one.head);
+  if (head === undefined) return null;
   return {
     assetId: one.assetId, fullName: one.fullName, defaultBranch: one.defaultBranch, presence: one.presence, selected: one.selected,
-    authorityCurrent: one.authorityCurrent,
+    authorityCurrent: one.authorityCurrent, head,
     latestScan, latestSucceeded: succeeded && coverage ? { ...succeeded, coverage } : null
   };
 }
@@ -308,10 +336,10 @@ export type AssetStatus = (typeof ASSET_STATUSES)[number];
 /*
  * Why what is shown for an asset may not be current: it is no longer selected or listed, no authority covers it now though
  * it is selected (its installation is suspended or could not be proven again, so no scan may read it), a newer scan did not
- * succeed or is still going (what is shown is from an older one), or its result is older than STALE_AFTER_DAYS. The
- * branch's head commit is not stored, so a newer commit is not something this can tell.
+ * succeed or is still going (what is shown is from an older one), the default branch was at another commit when it was
+ * last asked about, or its result is older than STALE_AFTER_DAYS.
  */
-export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'authority_lapsed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'aged'] as const);
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'authority_lapsed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'head_moved', 'aged'] as const);
 export type StaleReason = (typeof STALE_REASONS)[number];
 export const STALE_AFTER_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -331,6 +359,33 @@ export const isCounted = (asset: AssetAssessment): boolean => asset.selected && 
 export const coverageComplete = (coverage: CoverageSummary): boolean =>
   coverage.complete && coverage.read >= coverage.eligible && coverage.unreadable === 0;
 const UNSUCCESSFUL: ReadonlySet<ScanState> = new Set(['failed', 'cancelled', 'fenced']);
+
+/*
+ * What the last check of the default branch says of the result shown: moved (the branch was at another commit), current
+ * (at the commit scanned), or unknown, when nobody asked since that result's scan was requested, or asked about a
+ * branch that is no longer the default.
+ */
+export type HeadState = 'moved' | 'current' | 'unknown';
+export function headState(asset: AssetAssessment): HeadState {
+  const { head, latestSucceeded: result } = asset;
+  if (!head || !result || head.branch !== asset.defaultBranch) return 'unknown';
+  if (head.sha === result.commit) return 'current';
+  return Date.parse(head.checkedAt) > Date.parse(result.requestedAt) ? 'moved' : 'unknown';
+}
+
+/* Asks GitHub for the default branch's commit now, through the service; a minute-old answer is given again. */
+export const headPath = (assetId: string): string => `/api/code-security/v1/assets/${encodeURIComponent(assetId)}/head`;
+export const readChecked = (body: unknown): Head | null => (isRecord(body) ? readHead(body.head) ?? null : null);
+/* What the last check of the branch says, in a sentence, with its time: never that the branch has not moved since. */
+export function headText(asset: AssetAssessment, when: (at: string) => string): string {
+  const { head, latestSucceeded: result, defaultBranch } = asset;
+  if (!head || head.branch !== defaultBranch) return `Whether ${defaultBranch} has newer commits than the result shown is not known: it has not been checked.`;
+  const at = `${head.branch} was at ${shortCommit(head.sha)} when checked ${when(head.checkedAt)}`;
+  const state = headState(asset);
+  if (state === 'current') return `${at}: the commit of the result shown.`;
+  if (state === 'moved') return `${at}. The result shown is of ${shortCommit(result?.commit ?? '')}, so what changed since is not in it: start a scan to read it.`;
+  return result ? `${at}, before the scan of the result shown was asked for. Check again to compare them.` : `${at}. There is no result to compare it with yet.`;
+}
 
 function statusOfAsset(asset: AssetAssessment): AssetStatus {
   const latest = asset.latestScan;
@@ -354,6 +409,7 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
     [Boolean(result && latest && UNSUCCESSFUL.has(latest.state)), 'newer_scan_unsuccessful'],
     [Boolean(result && latest?.state === 'queued'), 'scan_queued'],
     [Boolean(result && latest?.state === 'running'), 'scan_in_progress'],
+    [headState(asset) === 'moved', 'head_moved'],
     [Number.isFinite(finished) && now.getTime() - finished > STALE_AFTER_DAYS * DAY_MS, 'aged']
   ];
   const staleReasons = reasons.filter(([applies]) => applies).map(([, reason]) => reason);
@@ -383,7 +439,8 @@ export const assetStatusLook = (status: AssetStatus): Look => ASSET_LOOKS[status
 const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
   not_selected: 'no longer selected', removed: 'no longer listed by its installation',
   authority_lapsed: 'its GitHub connection is suspended or not proven now, so no scan can read it', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
-  scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
+  scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress',
+  head_moved: 'its default branch was at a newer commit when last checked', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];
 /* A counted result is 'from an earlier scan' only when a later scan has not given one; otherwise it is the latest, just not current. */
@@ -438,7 +495,34 @@ export const readCurrentStanding = (body: unknown): Standing | null => {
   return read ? currentStanding(read) : null;
 };
 
-const repositories = (count: number): string => `${count} ${count === 1 ? 'repository' : 'repositories'}`;
+/*
+ * The assets whose latest result holds more findings than the answer lists, when the answer was cut short: each can be
+ * asked for alone. The scan's own count says so, so an asset that is all there is not asked for again.
+ */
+export function shortAssets(standing: Standing): readonly string[] {
+  if (!standing.trackedTruncated) return [];
+  const held = new Map<string, number>();
+  standing.tracked.forEach(one => held.set(one.assetId, (held.get(one.assetId) ?? 0) + 1));
+  return standing.assets.filter(isCounted).map(one => ({ id: one.assetId, count: one.latestSucceeded?.findingCount ?? 0 }))
+    .filter(one => one.count > (held.get(one.id) ?? 0)).map(one => one.id);
+}
+/*
+ * The standing with these assets' own answers in place of what it held of them. It is whole only when every asset cut
+ * short was asked for and none of those answers was cut itself.
+ */
+export function withAnswers(standing: Standing, answers: ReadonlyMap<string, Standing>): Standing {
+  const own = <T extends { readonly assetId: string }>(rows: readonly T[], of: (part: Standing) => readonly T[]): readonly T[] =>
+    [...rows.filter(one => !answers.has(one.assetId)), ...[...answers.values()].flatMap(of)];
+  const missing = shortAssets(standing).some(id => !answers.has(id));
+  const parts = [...answers.values()];
+  return {
+    ...standing, tracked: own(standing.tracked, part => part.tracked), resolved: own(standing.resolved, part => part.resolved),
+    assets: standing.assets.map(one => answers.get(one.assetId)?.assets.find(asset => asset.assetId === one.assetId) ?? one),
+    trackedTruncated: standing.trackedTruncated && (missing || parts.some(part => part.trackedTruncated))
+  };
+}
+
+const repositories = (count: number): string =>`${count} ${count === 1 ? 'repository' : 'repositories'}`;
 
 /*
  * What to say when nothing is open: "nothing is open" only when every counted repository's latest result read it in
@@ -473,16 +557,32 @@ export function noResultText(assessment: Assessment): string {
   return `No scan has finished with a result yet: ${tried.join(', ')}. That is not a clean result.`;
 }
 
+/* What each way of being gone does and does not say. */
+const RESOLVED_SENTENCES: Readonly<Record<ResolvedState, string>> = Object.freeze({
+  no_longer_found: 'A scan since then read the repository in full, under the same rules, and did not find it.',
+  rules_changed: 'The latest scan read the repository in full under other rules, which do not report it: that does not say it was fixed.',
+  not_seen: 'The latest scan did not read the repository in full, so it is not said to be fixed.'
+});
+export const resolvedSentence = (state: ResolvedState): string => RESOLVED_SENTENCES[state];
+const RESOLVED_LABELS: Readonly<Record<ResolvedState, string>> = Object.freeze({
+  no_longer_found: 'No longer found', rules_changed: 'Not reported by the rules now', not_seen: 'Not seen by a partial scan'
+});
+export const resolvedLabel = (state: ResolvedState): string => RESOLVED_LABELS[state];
+/* The whole days a finding stood, from its first sighting to the scan that no longer found it; null when none has said so. */
+export function stoodDays(one: Resolved): number | null {
+  const days = one.notFoundAt === null ? Number.NaN : (Date.parse(one.notFoundAt) - Date.parse(one.firstSeen)) / DAY_MS;
+  return Number.isFinite(days) && days >= 0 ? Math.floor(days) : null;
+}
+
 /*
  * Said when the address names a finding ("assetId/findingId") that is not listed, so a link that opens nothing says
- * so: not seen by its repository's latest scan when the plane lists it so, else not among those listed, which may be
- * past the first 5,000 the service returned. No other reason is given, as none is known.
+ * so: no longer in its repository's latest result when the plane lists it so, else not among those listed, which may be
+ * past the first the service returned. No other reason is given, as none is known.
  */
 export function unlistedText(standing: Standing, key: string): string {
-  if (standing.resolved.some(one => `${one.assetId}/${one.findingId}` === key)) {
-    return 'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.';
-  }
-  const cut = standing.trackedTruncated ? ' The service returned only its first 5,000 findings, most severe first, so it may be past them.' : '';
+  const gone = standing.resolved.find(one => `${one.assetId}/${one.findingId}` === key);
+  if (gone) return `The finding this address names is not in its repository's latest result, so it is not opened here. ${RESOLVED_SENTENCES[gone.state]}`;
+  const cut = standing.trackedTruncated ? ' The service returned only its first findings, most severe first, so it may be past them.' : '';
   return `The finding this address names is not among the findings listed here, so nothing is opened.${cut}`;
 }
 
@@ -516,7 +616,9 @@ export function statusOf(finding: Tracked): Status {
 
 const STATUS_LABELS: Readonly<Record<Status, string>> = Object.freeze({ open: 'Open', accepted_risk: 'Accepted risk', false_positive: 'False positive' });
 export const statusLabel = (status: Status): string => STATUS_LABELS[status];
-const TREND_LABELS: Readonly<Record<Trend, string>> = Object.freeze({ new: 'New', persisting: 'Persisting', first_scan: 'First scan' });
+const TREND_LABELS: Readonly<Record<Trend, string>> = Object.freeze({
+  new: 'New', first_reported: 'First reported', returned: 'Back again', persisting: 'Persisting', first_scan: 'First scan'
+});
 export const trendLabel = (trend: Trend): string => TREND_LABELS[trend];
 
 /* How a finding was reached, in a sentence a reader can weigh. */
@@ -573,6 +675,14 @@ export function advisoryBindingView(finding: Pick<Tracked, 'advisoryBinding' | '
   if (binding === null) return null;
   return { ...BINDING_WORDS[binding], advisories: binding === 'checked' || binding === 'verified' ? finding.advisories : [] };
 }
+/*
+ * A binding in the words an export uses: the advisories were checked, were not, or there was nothing to check. Not
+ * recorded is a finding published before bindings were kept: it is never written as checked, nor as clear.
+ */
+export type AdvisoryCheck = 'checked' | 'not_checked' | 'nothing_to_check' | 'not_recorded';
+const CHECKS: Readonly<Record<AdvisoryBinding, AdvisoryCheck>> = Object.freeze({
+  not_applicable: 'nothing_to_check', unasked: 'not_checked', stale: 'not_checked', unavailable: 'not_checked', checked: 'checked', verified: 'checked'
+});
 /* An advisory as listed: its id, and its CVE when the scan's own record of it named one. */
 export const advisoryText = (advisory: BoundAdvisory): string => (advisory.cve ? `${advisory.id} (${advisory.cve})` : advisory.id);
 
@@ -597,23 +707,25 @@ export interface Filters {
   readonly verdict: Verdict | 'all';
   readonly status: Status | 'all';
   readonly trend: Trend | 'all';
+  readonly due: DueState | 'all';
   readonly assetId: string | 'all';
   readonly category: string | 'all';
 }
-export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', verdict: 'all', status: 'open', trend: 'all', assetId: 'all', category: 'all' });
+export const NO_FILTERS: Filters = Object.freeze({ query: '', severity: 'all', verdict: 'all', status: 'open', trend: 'all', due: 'all', assetId: 'all', category: 'all' });
 /* Whether the filters let fewer than every finding through: any word, or any choice but 'all' (the page opens on open ones). */
 export const narrows = (filters: Filters): boolean => filters.query.trim() !== ''
-  || [filters.severity, filters.verdict, filters.status, filters.trend, filters.assetId, filters.category].some(one => one !== 'all');
+  || [filters.severity, filters.verdict, filters.status, filters.trend, filters.due, filters.assetId, filters.category].some(one => one !== 'all');
 
-/* The findings the filters let through, in the service's order (most severe first). */
-export function filterFindings(findings: readonly Tracked[], filters: Filters): readonly Tracked[] {
+/* The findings the filters let through, in the service's order (most severe first); what is due is told at `now`. */
+export function filterFindings(standing: Standing, filters: Filters, now: Date): readonly Tracked[] {
   /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return findings.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
+  return standing.tracked.filter(one => (filters.severity === 'all' || one.severity === filters.severity)
     && (filters.verdict === 'all' || one.verdict === filters.verdict)
     && (filters.status === 'all' || statusOf(one) === filters.status)
     && (filters.trend === 'all' || one.trend === filters.trend)
+    && (filters.due === 'all' || dueStateOf(standing, one, now) === filters.due)
     && (filters.assetId === 'all' || one.assetId === filters.assetId)
     && (filters.category === 'all' || one.category === filters.category)
     && words.every(word => [one.title, one.ruleId, one.path ?? '', one.fullName, one.evidence?.standards?.cwe ?? '', one.evidence?.standards?.owasp ?? '']
@@ -640,6 +752,7 @@ export interface Summary {
   readonly falsePositive: number;
   readonly lapsed: number;
   readonly notSeen: number;
+  readonly rulesChanged: number;
   readonly resolved: number;
 }
 
@@ -655,17 +768,20 @@ export function summarise(standing: Standing): Summary {
     accepted: standing.tracked.filter(one => statusOf(one) === 'accepted_risk').length,
     falsePositive: standing.tracked.filter(one => statusOf(one) === 'false_positive').length,
     lapsed: standing.tracked.filter(one => one.disposition?.lapsed === true).length,
-    notSeen: standing.resolved.filter(one => !one.latestComplete).length,
-    resolved: standing.resolved.filter(one => one.latestComplete).length
+    notSeen: standing.resolved.filter(one => one.state === 'not_seen').length,
+    rulesChanged: standing.resolved.filter(one => one.state === 'rules_changed').length,
+    resolved: standing.resolved.filter(one => one.state === 'no_longer_found').length
   };
 }
 
 /*
  * Open findings that a scan before could have seen, so whether each is new can be said of it. A first scan's findings
- * are first sightings, compared with nothing: counted as not new, they would claim a comparison that was never made.
+ * are first sightings, and one first reported after a partial scan or one under other rules may have been there: counted
+ * as not new, they would claim a comparison that was never made.
  */
+const NOT_COMPARED: ReadonlySet<Trend> = new Set(['first_scan', 'first_reported']);
 export const comparableOpen = (standing: Standing): number =>
-  standing.tracked.filter(one => statusOf(one) === 'open' && one.trend !== 'first_scan').length;
+  standing.tracked.filter(one => statusOf(one) === 'open' && !NOT_COMPARED.has(one.trend)).length;
 
 export interface SplitPart { readonly severity: Severity; readonly count: number }
 
@@ -685,7 +801,10 @@ export function severitySplit(summary: Summary): readonly SplitPart[] | null {
  * Kepler's days (DEFAULT_SLA, apps/api/src/modules/kepler/domain/code-audit-policy.ts), which apply to a repository whose
  * result names none. The page may not import the server, so test/standing-model.test.js pins the two equal.
  */
-export const DEFAULT_SLA: Readonly<Record<Severity, number>> = Object.freeze({ critical: 7, serious: 30, warning: 90 });
+const CRITICAL_DAYS = 7;
+const SERIOUS_DAYS = 30;
+const WARNING_DAYS = 90;
+export const DEFAULT_SLA: Readonly<Record<Severity, number>> = Object.freeze({ critical: CRITICAL_DAYS, serious: SERIOUS_DAYS, warning: WARNING_DAYS });
 /*
  * The days a repository's open findings run on, from its latest result, and whose; null where the result names none --
  * it was published before days were kept, or did not read the repository's audit policy file -- so its days are not
@@ -697,7 +816,22 @@ export function clockOf(standing: Standing, assetId: string): Clock | null {
   return sla === undefined ? null : { sla };
 }
 
-export interface Due { readonly dueAt: string; readonly overdue: boolean; readonly days: number; readonly source: ClockSource }
+/*
+ * Where an open finding stands against its day: past it, near it, or neither; none when it is decided, or its days are
+ * not known. Near is Kepler's own (clockOf, the same file): the last quarter of the window, at most a week and at least
+ * a day; test/standing-model.test.js pins it equal too.
+ */
+export const DUE_STATES = Object.freeze(['overdue', 'due_soon', 'on_track', 'none'] as const);
+export type DueState = (typeof DUE_STATES)[number];
+const DUE_LABELS: Readonly<Record<DueState, string>> = Object.freeze({ overdue: 'Past due', due_soon: 'Due soon', on_track: 'On track', none: 'No day known or needed' });
+export const dueLabel = (state: DueState): string => DUE_LABELS[state];
+const SOON_SHARE = 4;
+const SOON_MOST_DAYS = 7;
+const soonDays = (days: number): number => Math.min(SOON_MOST_DAYS, Math.max(1, Math.ceil(days / SOON_SHARE)));
+
+export interface Due {
+  readonly dueAt: string; readonly overdue: boolean; readonly state: Exclude<DueState, 'none'>; readonly days: number; readonly source: ClockSource;
+}
 /* When an open finding is due: when it was first seen, plus its severity's days. Null when it is not open, or its days or first sighting are not known. */
 export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | null {
   const sla = statusOf(finding) === 'open' ? clockOf(standing, finding.assetId)?.sla : null;
@@ -705,16 +839,19 @@ export function dueOf(standing: Standing, finding: Tracked, now: Date): Due | nu
   if (!sla || !Number.isFinite(seen)) return null;
   const days = sla[finding.severity];
   const due = seen + days * DAY_MS;
-  return { dueAt: new Date(due).toISOString(), overdue: now.getTime() > due, days, source: sla.source };
+  const left = due - now.getTime();
+  const near = left <= soonDays(days) * DAY_MS ? 'due_soon' : 'on_track';
+  return { dueAt: new Date(due).toISOString(), overdue: left < 0, state: left < 0 ? 'overdue' : near, days, source: sla.source };
 }
+export const dueStateOf = (standing: Standing, finding: Tracked, now: Date): DueState => dueOf(standing, finding, now)?.state ?? 'none';
 
-/* Open findings past their day, those whose day is not known (never counted as on time), and whose days they ran on. */
-export interface Overdue { readonly overdue: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
+/* Open findings past their day and near it, those whose day is not known (never counted as on time), and whose days they ran on. */
+export interface Overdue { readonly overdue: number; readonly soon: number; readonly unknown: number; readonly sources: readonly ClockSource[] }
 export function overdueOf(standing: Standing, now: Date): Overdue {
   const dues = standing.tracked.filter(one => statusOf(one) === 'open').map(one => dueOf(standing, one, now));
   const known = dues.filter((one): one is Due => one !== null);
   const sources = CLOCK_SOURCES.filter(source => known.some(one => one.source === source));
-  return { overdue: known.filter(one => one.overdue).length, unknown: dues.length - known.length, sources };
+  return { overdue: known.filter(one => one.overdue).length, soon: known.filter(one => one.state === 'due_soon').length, unknown: dues.length - known.length, sources };
 }
 
 const daysText = (sla: Readonly<Record<Severity, number>>): string => SEVERITIES.map(severity => `${severityLabel(severity).toLowerCase()} ${sla[severity]}`).join(', ');
@@ -792,9 +929,28 @@ export function csvCell(value: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+/*
+ * What every export says of a finding beside the finding itself, from one place, so JSON, CSV and SARIF give the same
+ * day, the same days and the same word for whether its advisories were checked.
+ */
+export interface FindingFacts {
+  readonly dueAt: string | null; readonly dueState: DueState; readonly daysToAct: number | null; readonly daysSource: ClockSource | null;
+  readonly advisoryCheck: AdvisoryCheck; readonly advisoryIds: readonly string[];
+}
+export function findingFacts(standing: Standing, finding: Tracked, now: Date): FindingFacts {
+  const due = dueOf(standing, finding, now);
+  return {
+    dueAt: due?.dueAt ?? null, dueState: due?.state ?? 'none', daysToAct: due?.days ?? null, daysSource: due?.source ?? null,
+    advisoryCheck: finding.advisoryBinding === null ? 'not_recorded' : CHECKS[finding.advisoryBinding],
+    advisoryIds: (advisoryBindingView(finding)?.advisories ?? []).map(one => one.id)
+  };
+}
+
+/* New columns go after the last, so a reader that counts columns keeps its place. */
 export const CSV_COLUMNS = Object.freeze([
   'severity', 'status', 'title', 'rule', 'category', 'cwe', 'owasp', 'asset', 'location', 'commit', 'trend', 'first_seen',
-  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until', 'scope'
+  'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until', 'scope',
+  'scan_id', 'due_at', 'due_state', 'days_to_act', 'days_source', 'advisory_check', 'advisory_binding', 'advisories'
 ]);
 
 /* What a findings export holds: those shown under the page's filters, or every finding the service returned. */
@@ -802,13 +958,17 @@ export type FindingsExportScope = 'shown' | 'all';
 const FINDINGS_SCOPES: Readonly<Record<FindingsExportScope, string>> = Object.freeze({
   shown: 'findings only: those shown under the page\'s filters', all: 'findings only: every finding the service returned'
 });
+/* What an export holds, and that it is not all of it when the service's list was cut short. */
+const scopeWords = (scope: FindingsExportScope, standing: Standing): string =>
+  `${FINDINGS_SCOPES[scope]}${standing.trackedTruncated ? ' (its list was cut short, most severe first, so some are missing)' : ''}`;
 
-export function toCsv(findings: readonly Tracked[], scope: FindingsExportScope): string {
-  const rows = findings.map(one => [
+export function toCsv(standing: Standing, findings: readonly Tracked[], scope: FindingsExportScope, now: Date): string {
+  const rows = findings.map(one => ({ one, facts: findingFacts(standing, one, now) })).map(({ one, facts }) => [
     severityLabel(one.severity), statusLabel(statusOf(one)), one.title, one.ruleId, categoryLabel(one.category), one.evidence?.standards?.cwe ?? '',
     one.evidence?.standards?.owasp ?? '', one.fullName, locationOf(one) ?? '', one.commit, trendLabel(one.trend), one.firstSeen, one.occurrences,
     one.verdict, one.evidence?.kind ?? '', `Uranus ${one.engineVersion}`, one.findingId, one.disposition?.reason ?? '',
-    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : '', FINDINGS_SCOPES[scope]
+    one.disposition?.state === 'accepted_risk' ? one.disposition.expiresAt ?? '' : '', scopeWords(scope, standing),
+    one.scanId, facts.dueAt, facts.dueState, facts.daysToAct, facts.daysSource, facts.advisoryCheck, one.advisoryBinding, facts.advisoryIds.join(' ')
   ].map(csvCell).join(','));
   return `${[CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n')}\r\n`;
 }
@@ -816,9 +976,9 @@ export function toCsv(findings: readonly Tracked[], scope: FindingsExportScope):
 /*
  * The findings as JSON (findings only): the standing as read, with what it is and when it was taken. Given the findings shown
  * under filters, it holds those alone, summarised alone, and leaves out what the latest scans did not see: its summary
- * has no notSeen or resolved count, as none was counted, rather than a nought.
+ * has no count of them, as none was counted, rather than a nought.
  */
-const UNSEEN_COUNTS: ReadonlySet<string> = new Set(['notSeen', 'resolved']);
+const UNSEEN_COUNTS: ReadonlySet<string> = new Set(['notSeen', 'rulesChanged', 'resolved']);
 export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: readonly Tracked[] | null = null): Record<string, unknown> {
   const held = shown ? { ...standing, tracked: shown, resolved: [] } : standing;
   const summary = summarise(held);
@@ -826,12 +986,12 @@ export function toEvidenceJson(standing: Standing, generatedAt: Date, shown: rea
     schema: 'nebulavisory.findings/1',
     generatedAt: generatedAt.toISOString(),
     scope: shown
-      ? FINDINGS_SCOPES.shown
-      : `${FINDINGS_SCOPES.all}. What was assessed, finding or not, is the nebulavisory.assessment/1 export.`,
+      ? scopeWords('shown', standing)
+      : `${scopeWords('all', standing)}. What was assessed, finding or not, is the nebulavisory.assessment/1 export.`,
     assetsScanned: standing.assetsScanned,
     truncated: { findings: standing.trackedTruncated, notSeenInLatestScan: standing.resolvedTruncated },
     summary: shown ? Object.fromEntries(Object.entries(summary).filter(([key]) => !UNSEEN_COUNTS.has(key))) : summary,
-    findings: held.tracked,
+    findings: held.tracked.map(one => ({ ...one, ...findingFacts(standing, one, generatedAt) })),
     ...(shown ? {} : { notSeenInLatestScan: standing.resolved })
   };
 }

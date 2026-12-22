@@ -64,20 +64,34 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     finding({ findingId: 'c', severity: 'warning', disposition: decided('accepted_risk', true), category: 'secrets', title: 'Token in config' }),
     finding({ findingId: 'd', severity: 'warning', disposition: decided('false_positive'), assetId: '33333333-3333-4333-8333-333333333333', fullName: 'octo/beta' })
   ], [
-    { findingId: 'gone', ruleId: 'X', severity: 'serious', title: 'Gone', path: 'a.js', assetId: 'x', fullName: 'octo/alpha', lastSeen: '2026-12-01T00:00:00Z', latestComplete: true },
-    { findingId: 'unseen', ruleId: 'Y', severity: 'serious', title: 'Unseen', path: 'b.js', assetId: 'x', fullName: 'octo/alpha', lastSeen: '2026-12-01T00:00:00Z', latestComplete: false }
+    { findingId: 'gone', ruleId: 'X', severity: 'serious', title: 'Gone', path: 'a.js', assetId: 'x', fullName: 'octo/alpha', firstSeen: '2026-11-20T00:00:00Z', lastSeen: '2026-12-01T00:00:00Z', state: 'no_longer_found', notFoundAt: '2026-12-02T12:00:00Z' },
+    { findingId: 'unseen', ruleId: 'Y', severity: 'serious', title: 'Unseen', path: 'b.js', assetId: 'x', fullName: 'octo/alpha', firstSeen: '2026-12-01T00:00:00Z', lastSeen: '2026-12-01T00:00:00Z', state: 'not_seen', notFoundAt: null },
+    { findingId: 'ruled', ruleId: 'Z', severity: 'warning', title: 'Ruled', path: null, assetId: 'x', fullName: 'octo/alpha', firstSeen: '2026-12-01T00:00:00Z', lastSeen: '2026-12-01T00:00:00Z', state: 'rules_changed', notFoundAt: null }
   ], 2));
+  assert.ok(standing, 'each way a finding can be gone is read');
+  /* How long one stood is said only when a whole scan under the same rules ended it. */
+  assert.deepEqual(standing.resolved.map(one => model.stoodDays(one)), [12, null, null]);
+  for (const bad of [{ state: 'fixed' }, { state: undefined }, { notFoundAt: null }, { firstSeen: undefined }, { state: 'not_seen' }]) {
+    assert.equal(model.readStanding(answer([], [{ ...standing.resolved[0], ...bad }])), null, `not what the plane writes: ${JSON.stringify(bad)}`);
+  }
+  for (const state of model.RESOLVED_STATES) assert.ok(model.resolvedLabel(state) && /\.$/.test(model.resolvedSentence(state)));
+  assert.match(model.resolvedSentence('not_seen'), /not said to be fixed/);
+  assert.match(model.resolvedSentence('rules_changed'), /does not say it was fixed/);
   const status = id => model.statusOf(standing.tracked.find(one => one.findingId === id));
   assert.deepEqual(['a', 'b', 'c', 'd'].map(status), ['open', 'accepted_risk', 'open', 'false_positive'], 'a lapsed acceptance is open again');
   const summary = model.summarise(standing);
   assert.deepEqual({ ...summary, openBySeverity: { ...summary.openBySeverity } }, {
-    assetsScanned: 2, open: 2, openBySeverity: { critical: 1, serious: 0, warning: 1 }, newOpen: 1, accepted: 1, falsePositive: 1, lapsed: 1, notSeen: 1, resolved: 1
+    assetsScanned: 2, open: 2, openBySeverity: { critical: 1, serious: 0, warning: 1 }, newOpen: 1, accepted: 1, falsePositive: 1, lapsed: 1, notSeen: 1, rulesChanged: 1, resolved: 1
   });
   /* New is said only of what a scan before could have seen: a first sighting is compared with nothing, and a decided finding is not open. */
   assert.equal(model.comparableOpen(standing), 2, 'both open findings have a scan before');
   const firsts = model.readStanding(answer([finding({ findingId: 'f1', trend: 'first_scan' }), finding({ findingId: 'f2', trend: 'first_scan' }),
     finding({ findingId: 'p', trend: 'persisting' }), finding({ findingId: 'x', trend: 'new', disposition: decided('false_positive') })]));
   assert.equal(model.comparableOpen(firsts), 1, 'first sightings and decided findings are not compared');
+  /* Nor is one first reported after a scan that read less or ran other rules; one back again was compared, and is not new. */
+  const mixed = model.readStanding(answer([finding({ findingId: 'r', trend: 'first_reported' }), finding({ findingId: 'b', trend: 'returned' })]));
+  assert.deepEqual([model.comparableOpen(mixed), model.summarise(mixed).newOpen], [1, 0]);
+  for (const trend of model.TRENDS) assert.ok(model.trendLabel(trend));
   assert.equal(model.summarise(firsts).open, 3);
   /* The split of what is open: most severe first, no part for a severity with none, and the parts make up the whole. */
   const split = model.severitySplit(summary);
@@ -91,7 +105,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     .map((severity, at) => finding({ findingId: `m-${at}`, severity })))));
   assert.deepEqual(model.severitySplit(many).map(part => [part.severity, part.count]), [['critical', 1], ['serious', 2], ['warning', 3]]);
   assert.equal(model.severitySplit(many).reduce((sum, part) => sum + part.count, 0), many.open);
-  const ids = filters => model.filterFindings(standing.tracked, { ...model.NO_FILTERS, ...filters }).map(one => one.findingId);
+  const ids = filters => model.filterFindings(standing, { ...model.NO_FILTERS, ...filters }, new Date('2026-12-20T12:00:00Z')).map(one => one.findingId);
   assert.deepEqual(ids({}), ['a', 'c'], 'open by default');
   assert.deepEqual(ids({ status: 'all' }), ['a', 'b', 'c', 'd']);
   assert.deepEqual(ids({ status: 'all', severity: 'warning' }), ['c', 'd']);
@@ -136,14 +150,21 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     finding(),
     finding({ findingId: 'fp', title: '=HYPERLINK("x")', disposition: { state: 'false_positive', reason: 'Fixture "only"', expiresAt: null, decidedAt: '2026-12-02T00:00:00Z', lapsed: false } })
   ]));
-  const csv = model.toCsv(standing.tracked, 'shown');
+  const TAKEN = new Date('2026-12-17T00:00:00Z');
+  const csv = model.toCsv(standing, standing.tracked, 'shown', TAKEN);
   const lines = csv.trim().split('\r\n');
   assert.equal(lines.length, 3);
   assert(lines[0].startsWith('"severity","status","title"'));
   assert(lines[2].includes('"\'=HYPERLINK(""x"")"'), `a formula is neutralised and quotes doubled: ${lines[2]}`);
   assert(lines[1].includes('"Uranus 3.0.0"'));
-  assert(lines[0].endsWith('"scope"') && lines.slice(1).every(line => line.endsWith('"findings only: those shown under the page\'s filters"')), 'each row says what the file holds');
-  assert(model.toCsv(standing.tracked, 'all').trim().split('\r\n')[1].endsWith('"findings only: every finding the service returned"'));
+  assert(lines.slice(1).every(line => line.includes('"findings only: those shown under the page\'s filters"')), 'each row says what the file holds');
+  assert(model.toCsv(standing, standing.tracked, 'all', TAKEN).trim().split('\r\n')[1].includes('"findings only: every finding the service returned"'));
+  assert.match(model.toCsv({ ...standing, trackedTruncated: true }, standing.tracked, 'all', TAKEN), /its list was cut short, most severe first, so some are missing/);
+  /* The columns a reader may count on by place stay where they were; what is new goes after them. */
+  assert.deepEqual(model.CSV_COLUMNS.slice(0, 20), ['severity', 'status', 'title', 'rule', 'category', 'cwe', 'owasp', 'asset', 'location', 'commit', 'trend', 'first_seen',
+    'occurrences', 'verdict', 'evidence', 'engine', 'finding_id', 'decision_reason', 'accepted_until', 'scope']);
+  assert.deepEqual(model.CSV_COLUMNS.slice(20), ['scan_id', 'due_at', 'due_state', 'days_to_act', 'days_source', 'advisory_check', 'advisory_binding', 'advisories']);
+  assert(lines[1].endsWith(`"${finding().scanId}","","none","","","not_recorded","",""`), `no day and no binding are said as such: ${lines[1]}`);
   const json = model.toEvidenceJson(standing, new Date('2026-12-17T00:00:00Z'));
   assert.equal(json.schema, 'nebulavisory.findings/1');
   assert.equal(json.summary.open, 1);
@@ -177,7 +198,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
   const asset = (name, over = {}) => ({
-    assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, latestScan: null, latestSucceeded: null, ...over
+    assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, head: null, latestScan: null, latestSucceeded: null, ...over
   });
   const done = (findingCount, coverage = {}) => ({ latestScan: record({ findingCount }), latestSucceeded: succeeded({ findingCount }, coverage) });
   const assets = [
@@ -218,6 +239,43 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.deepEqual([suspended.counted, suspended.stale, suspended.staleReasons], [true, true, ['authority_lapsed']]);
   assert.match(model.staleLine(suspended.staleReasons, 'Counted from an earlier scan'), /^Not current: its GitHub connection is suspended/);
   assert.deepEqual(model.assetStanding(asset('left', { ...done(0), selected: false, authorityCurrent: false }), NOW).staleReasons, ['not_selected'], 'one deselected has no authority to lapse');
+
+  /*
+   * The default branch as last asked about: moved only when it was asked after the result's scan was requested, of the
+   * branch that is still the default, and was at another commit. Anything else is not known, and never said as current.
+   */
+  const at = (over, more = {}) => asset('head', { ...done(0), head: { branch: 'main', sha: 'd'.repeat(40), checkedAt: '2026-12-20T11:00:00Z', ...over }, ...more });
+  const said = one => model.headText(one, time => time);
+  assert.equal(model.headState(at({})), 'moved');
+  assert.deepEqual(model.assetStanding(at({}), NOW).staleReasons, ['head_moved']);
+  assert.match(said(at({})), /^main was at ddddddd\S* when checked 2026-12-20T11:00:00Z\. The result shown is of ccccccc.*start a scan to read it\.$/);
+  assert.equal(model.headState(at({ sha: 'c'.repeat(40) })), 'current');
+  assert.match(said(at({ sha: 'c'.repeat(40) })), /when checked 2026-12-20T11:00:00Z: the commit of the result shown\.$/, 'current when checked, not now');
+  assert.deepEqual(model.assetStanding(at({ sha: 'c'.repeat(40) }), NOW).staleReasons, []);
+  assert.equal(model.headState(at({ checkedAt: '2026-12-20T09:59:59Z' })), 'unknown', 'asked before the scan was: that scan read a later commit');
+  assert.match(said(at({ checkedAt: '2026-12-20T09:59:59Z' })), /Check again to compare them\.$/);
+  assert.equal(model.headState(at({}, { defaultBranch: 'trunk' })), 'unknown', 'another branch is the default now');
+  assert.match(said(at({}, { defaultBranch: 'trunk' })), /^Whether trunk has newer commits .* is not known: it has not been checked\.$/);
+  assert.equal(model.headState(asset('never')), 'unknown');
+  assert.match(said(at({}, { latestScan: null, latestSucceeded: null })), /There is no result to compare it with yet\.$/);
+  assert.match(model.staleLine(['head_moved'], 'Counted from an earlier scan'), /^Not current: its default branch was at a newer commit when last checked$/);
+  assert.equal(model.headPath('a b'), '/api/code-security/v1/assets/a%20b/head');
+  assert.equal(model.readChecked({ assetId: 'x', head: { branch: 'main', sha: 'd'.repeat(40), checkedAt: '2026-12-20T11:00:00Z' } }).branch, 'main');
+  for (const bad of [undefined, 'main', { branch: 'main', sha: 'd'.repeat(40) }, { branch: '', sha: 'd'.repeat(40), checkedAt: '2026-12-20T11:00:00Z' }, { branch: 'main', sha: 'd'.repeat(40), checkedAt: 'today' }]) {
+    assert.equal(model.readStanding(answer([], [], 1, false, [asset('x', { head: bad })])), null, `a head the plane does not write is refused: ${JSON.stringify(bad)}`);
+    assert.equal(model.readChecked({ head: bad }), null);
+  }
+
+  /* An answer cut short: the repositories whose own count says more, each asked for alone, and whole only when all of it came. */
+  const of = (name, count) => Array.from({ length: count }, (_, n) => finding({ findingId: `${name}-${n}`, assetId: `asset-${name}`, fullName: `acme/${name}` }));
+  const short = model.readStanding(answer([...of('one', 1), ...of('two', 2)], [], 2, true, [asset('one', done(3)), asset('two', done(2)), asset('three', { ...done(9), selected: false })]));
+  assert.deepEqual(model.shortAssets(short), ['asset-one'], 'one that is all there, or not counted, is not asked for');
+  assert.deepEqual(model.shortAssets({ ...short, trackedTruncated: false }), []);
+  const part = model.readStanding(answer(of('one', 3), [], 1, false, [asset('one', done(3))]));
+  const filled = model.withAnswers(short, new Map([['asset-one', part]]));
+  assert.deepEqual([filled.tracked.length, filled.trackedTruncated], [5, false]);
+  assert.equal(model.withAnswers(short, new Map()).trackedTruncated, true, 'nothing came: still cut short');
+  assert.equal(model.withAnswers(short, new Map([['asset-one', { ...part, trackedTruncated: true }]])).trackedTruncated, true, 'what came was cut itself');
 
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
@@ -315,19 +373,41 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
       disposition: { state: 'accepted_risk', reason: 'Tracked elsewhere.', expiresAt: null, decidedAt: seen, lapsed: false } })
   ], [], 3, false, [asset('own', done(5, { sla: own })), asset('default', done(1)), asset('defaults', done(1, { sla: defaults }))]));
   assert.ok(slaStanding, 'an answer with a repository\'s days and one with none is read');
-  const at = id => slaStanding.tracked.find(one => one.findingId === id);
+  const byId = id => slaStanding.tracked.find(one => one.findingId === id);
   assert.deepEqual(model.clockOf(slaStanding, 'asset-own'), { sla: own });
   assert.deepEqual(model.clockOf(slaStanding, 'asset-default'), { sla: null }, 'no days named: which apply is not known');
   assert.equal(model.clockOf(slaStanding, 'asset-elsewhere'), null, 'no result of the repository here: its days are not known');
-  assert.deepEqual(model.dueOf(slaStanding, at('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, days: 2, source: 'repository' });
-  assert.deepEqual(model.dueOf(slaStanding, at('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, days: 40, source: 'repository' });
-  assert.deepEqual(model.dueOf(slaStanding, at('f-defaults'), NOW), { dueAt: '2026-12-17T00:00:00.000Z', overdue: true, days: 7, source: 'default' },
+  assert.deepEqual(model.dueOf(slaStanding, byId('f-own'), NOW), { dueAt: '2026-12-12T00:00:00.000Z', overdue: true, state: 'overdue', days: 2, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, byId('f-own-late'), NOW), { dueAt: '2027-01-19T00:00:00.000Z', overdue: false, state: 'on_track', days: 40, source: 'repository' });
+  assert.deepEqual(model.dueOf(slaStanding, byId('f-defaults'), NOW), { dueAt: '2026-12-17T00:00:00.000Z', overdue: true, state: 'overdue', days: 7, source: 'default' },
     'a result that names the defaults is due on them');
-  assert.equal(model.dueOf(slaStanding, at('f-default'), NOW), null, 'no days named: not due on the defaults, which may not be its days');
-  assert.equal(model.dueOf(slaStanding, at('f-unknown'), NOW), null, 'a day not known is not made up');
-  assert.equal(model.dueOf(slaStanding, at('f-accepted'), NOW), null, 'only an open finding is due');
-  assert.equal(model.dueOf(slaStanding, at('f-own-late'), new Date('2027-01-19T00:00:00Z')).overdue, false, 'due on the day is not yet overdue');
-  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 2, unknown: 2, sources: ['repository', 'default'] }, 'a day not known is not counted on time');
+  assert.equal(model.dueOf(slaStanding, byId('f-default'), NOW), null, 'no days named: not due on the defaults, which may not be its days');
+  assert.equal(model.dueOf(slaStanding, byId('f-unknown'), NOW), null, 'a day not known is not made up');
+  assert.equal(model.dueOf(slaStanding, byId('f-accepted'), NOW), null, 'only an open finding is due');
+  assert.equal(model.dueOf(slaStanding, byId('f-own-late'), new Date('2027-01-19T00:00:00Z')).overdue, false, 'due on the day is not yet overdue');
+  assert.deepEqual(model.overdueOf(slaStanding, NOW), { overdue: 2, soon: 0, unknown: 2, sources: ['repository', 'default'] }, 'a day not known is not counted on time');
+  assert.deepEqual(model.overdueOf(slaStanding, new Date('2027-01-12T00:00:00Z')), { overdue: 2, soon: 1, unknown: 2, sources: ['repository', 'default'] }, 'a week before its day, one is due soon');
+  const dueIds = due => model.filterFindings(slaStanding, { ...model.NO_FILTERS, status: 'all', due }, NOW).map(one => one.findingId);
+  assert.deepEqual(model.DUE_STATES.map(dueIds), [['f-own', 'f-defaults'], [], ['f-own-late'], ['f-default', 'f-unknown', 'f-accepted']], 'each finding is in one due state');
+  for (const state of model.DUE_STATES) assert.ok(model.dueLabel(state));
+  /* When one is due soon is Kepler's own rule, for every length of window a policy may set, on both sides of each edge. */
+  const HOUR = 60 * 60 * 1000;
+  const windowOf = days => model.readStanding(answer([finding({ findingId: 'w', assetId: 'asset-w', severity: 'serious', firstSeen: seen })], [], 1, false,
+    [asset('w', done(1, { sla: { critical: 1, serious: days, warning: 365, source: 'repository' } }))]));
+  for (const days of [1, 2, 3, 4, 5, 8, 9, 27, 28, 29, 30, 365]) {
+    const one = windowOf(days);
+    const soon = Math.min(7, Math.max(1, Math.ceil(days / 4)));
+    for (const hours of [-1, 0, 1, soon * 24 - 1, soon * 24, soon * 24 + 1]) {
+      const now = new Date(Date.parse(seen) + days * 24 * HOUR - hours * HOUR);
+      const theirs = kepler.clockOf({ severity: 'serious' }, { firstSeenAt: seen, sla: { critical: 1, serious: days, warning: 365 }, now: now.getTime() }).state;
+      assert.equal(model.dueOf(one, one.tracked[0], now).state, theirs.replace('-', '_'), `${days} days, ${hours} hours left`);
+    }
+  }
+  /* What every export says beside a finding: its day and whose, and whether its advisories were checked, never a missing check as clear. */
+  assert.deepEqual(model.findingFacts(slaStanding, byId('f-defaults'), NOW),
+    { dueAt: '2026-12-17T00:00:00.000Z', dueState: 'overdue', daysToAct: 7, daysSource: 'default', advisoryCheck: 'not_recorded', advisoryIds: [] });
+  assert.deepEqual(model.findingFacts(slaStanding, byId('f-unknown'), NOW),
+    { dueAt: null, dueState: 'none', daysToAct: null, daysSource: null, advisoryCheck: 'not_recorded', advisoryIds: [] });
   assert.equal(model.clockText(own), "the repository's audit policy file: critical 2, serious 10, warning 40 days");
   assert.equal(model.clockText(defaults), 'the default days: critical 7, serious 30, warning 90');
   assert.equal(model.clockText({ ...defaults, source: 'invalid' }), 'the default days, as its audit policy file could not be read: critical 7, serious 30, warning 90');
@@ -344,7 +424,8 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
 {
   const lead = finding({ findingId: 'lead', verdict: 'needs-validation' });
   const proved = finding({ findingId: 'proved', verdict: 'confirmed' });
-  const only = verdict => model.filterFindings([lead, proved], { ...model.NO_FILTERS, verdict }).map(one => one.findingId);
+  const both = model.readStanding(answer([lead, proved]));
+  const only = verdict => model.filterFindings(both, { ...model.NO_FILTERS, verdict }, new Date('2026-12-20T12:00:00Z')).map(one => one.findingId);
   assert.deepEqual([only('all'), only('confirmed'), only('needs-validation')], [['lead', 'proved'], ['proved'], ['lead']]);
   assert.deepEqual(model.VERDICTS, ['confirmed', 'needs-validation']);
   const guard = 'A test on the value runs first (src/files/download.ts:21); whether it rejects every unsafe value decides this.';
@@ -366,9 +447,9 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
 /* ---- A finding the address names that is not listed: said, with only a reason the plane gave ---- */
 {
   const ASSET = '11111111-1111-4111-8111-111111111111';
-  const gone = { findingId: 'f-gone', assetId: ASSET };
+  const gone = { findingId: 'f-gone', assetId: ASSET, state: 'not_seen' };
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: true }, `${ASSET}/f-gone`),
-    'The finding this address names was not seen by its repository\'s latest scan, so it is not listed or opened here.');
+    'The finding this address names is not in its repository\'s latest result, so it is not opened here. The latest scan did not read the repository in full, so it is not said to be fixed.');
   assert.equal(model.unlistedText({ resolved: [gone], trackedTruncated: false }, `${ASSET}/f-other`),
     'The finding this address names is not among the findings listed here, so nothing is opened.', 'no reason the plane did not give');
   assert.match(model.unlistedText({ resolved: [], trackedTruncated: true }, `${ASSET}/f-other`), /may be past them\.$/, 'past the first 5,000: may be, not is');

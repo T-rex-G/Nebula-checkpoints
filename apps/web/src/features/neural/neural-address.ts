@@ -1,0 +1,120 @@
+/*
+ * What Neural shows, kept in the address: which experience, how it is drawn, its search and filters, the repositories
+ * opened, and the record in focus. So a reload, Back or a bookmark opens the same view, and a finding, a scan, a
+ * repository or a site can link to where it stands. No DOM here.
+ *
+ * The address is untrusted: each value is read only as what it may be and anything else is dropped. An id in it opens
+ * nothing by itself: the plane answers each read for the reader's own workspace, and a record that is not in what was
+ * read is said to be missing, never drawn.
+ */
+import { SCAN_STATES, SEVERITIES } from '../code-security/scan-model.ts';
+import { DISPOSITIONS } from '../code-security/standing-model.ts';
+import { CLASSES, SITE_SEVERITIES } from '../sites/sites-model.ts';
+import { NO_ASSESSMENT_FILTERS, READINGS } from './assessment-graph.ts';
+import type { AssessmentFilters } from './assessment-graph.ts';
+import { NODE_KINDS, NO_GRAPH_FILTERS } from './workspace-graph.ts';
+import type { GraphFilters } from './workspace-graph.ts';
+
+export const NEURAL_PAGE = '/workspace/neural';
+export type Experience = 'code' | 'assessments';
+export const VIEWS = Object.freeze(['map', 'list', 'timeline'] as const);
+export type View = (typeof VIEWS)[number];
+
+const QUERY_MAX = 200;
+/* The most repositories an address opens: each is a read of its own. */
+export const OPENED_MAX = 5;
+const ALL = 'all';
+/* An asset's id as the plane mints one: "5a1b2c3d-0000-4000-8000-000000000001" matches; "a b", "../x" and "" do not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5BA-Za-z0-9%5D%5BA-Za-z0-9_-%5D%7B0%2C127%7D%24&testString=5a1b2c3d-0000-4000-8000-000000000001%0Aa%20b%0A..%2Fx */
+const ASSET = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+/* A record's id, its kind and its own key: "finding:5a1b/f-sql-1" and "file:5a1b/2222/src/a b.js" match; "finding:" and one with a line break do not.
+   https://regex101.com/?flavor=javascript&flags=u&regex=%5E%5Ba-z%5D%7B1%2C20%7D%3A%5CP%7BCc%7D%7B1%2C1024%7D%24&testString=finding%3A5a1b%2Ff-sql-1%0Afinding%3A */
+const RECORD = /^[a-z]{1,20}:\P{Cc}{1,1024}$/u;
+/* A finding's category as the engine names one: "supply-chain" matches; "Supply Chain" does not.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z%5D%5Ba-z0-9-%5D%7B0%2C31%7D%24&testString=supply-chain%0ASupply%20Chain */
+const CATEGORY = /^[a-z][a-z0-9-]{0,31}$/;
+
+/* The states a record is narrowed by, as the plane writes them: "scan:failed", "finding:open". */
+const STATES: readonly string[] = Object.freeze([...SCAN_STATES.map(state => `scan:${state}`), ...DISPOSITIONS.map(state => `finding:${state}`)]);
+
+const oneOf = <T extends string>(values: readonly T[], value: string | null): value is T => values.some(one => one === value);
+const known = <T extends string>(values: readonly T[], value: string | null): T | 'all' => (oneOf(values, value) ? value : ALL);
+const shaped = (value: string | null, shape: RegExp): string | null => (value !== null && shape.test(value) ? value : null);
+const listed = (value: string | null): readonly string[] => (value ? value.split(',') : []);
+
+export interface NeuralAddress {
+  readonly experience: Experience;
+  /* Null when the address names none: the page then chooses by the screen it is on. */
+  readonly view: View | null;
+  readonly query: string;
+  readonly filters: GraphFilters;
+  readonly sites: AssessmentFilters;
+  /* The repositories opened. */
+  readonly opened: readonly string[];
+  /* The record in focus, and the one a path is asked to. */
+  readonly node: string | null;
+  readonly toward: string | null;
+}
+
+/* What an address names, every value checked. */
+export function neuralAddress(search: string): NeuralAddress {
+  const params = new URLSearchParams(search);
+  const view = params.get('view');
+  const hidden = new Set(listed(params.get('hide')));
+  const node = shaped(params.get('node'), RECORD);
+  return {
+    experience: params.get('experience') === 'assessments' ? 'assessments' : 'code',
+    view: oneOf(VIEWS, view) ? view : null,
+    query: (params.get('q') ?? '').slice(0, QUERY_MAX),
+    filters: {
+      kinds: new Set(NODE_KINDS.filter(kind => !hidden.has(kind))), severity: known(SEVERITIES, params.get('severity')), assetId: shaped(params.get('repo'), ASSET) ?? ALL,
+      state: known(STATES, params.get('state')), category: shaped(params.get('category'), CATEGORY) ?? ALL, inferred: params.get('links') !== 'recorded'
+    },
+    sites: { severity: known(SITE_SEVERITIES, params.get('severity')), check: known(CLASSES, params.get('check')), reading: known(READINGS, params.get('reading')) },
+    opened: [...new Set(listed(params.get('open')).filter(one => ASSET.test(one)))].slice(0, OPENED_MAX),
+    node, toward: node ? shaped(params.get('to'), RECORD) : null
+  };
+}
+
+const said = (params: URLSearchParams): string => { const text = params.toString(); return text ? `?${text}` : ''; };
+const put = (params: URLSearchParams, name: string, value: string | null, usual: string | null = null): void => { if (value && value !== usual) params.set(name, value); };
+type Shown = Pick<NeuralAddress, 'view' | 'query' | 'node'>;
+
+/* The address of a view of Code Security: only what differs from the plain page, in a fixed order. */
+export function codeSearch(shown: Shown & Pick<NeuralAddress, 'filters' | 'opened' | 'toward'>): string {
+  const { filters } = shown;
+  const params = new URLSearchParams();
+  put(params, 'view', shown.view);
+  put(params, 'q', shown.query.trim().slice(0, QUERY_MAX));
+  put(params, 'severity', filters.severity, ALL);
+  put(params, 'repo', filters.assetId, ALL);
+  put(params, 'state', filters.state, ALL);
+  put(params, 'category', filters.category, ALL);
+  put(params, 'links', filters.inferred ? null : 'recorded');
+  put(params, 'hide', NODE_KINDS.filter(kind => !filters.kinds.has(kind)).join(','));
+  /* The newest opened are kept: the record in focus is of one of them. */
+  put(params, 'open', shown.opened.slice(-OPENED_MAX).join(','));
+  put(params, 'node', shown.node);
+  if (shown.node) put(params, 'to', shown.toward);
+  return said(params);
+}
+
+/* The address of a view of Security Assessments. */
+export function assessmentsSearch(shown: Shown & Pick<NeuralAddress, 'sites'>): string {
+  const params = new URLSearchParams({ experience: 'assessments' });
+  put(params, 'view', shown.view);
+  put(params, 'q', shown.query.trim().slice(0, QUERY_MAX));
+  put(params, 'severity', shown.sites.severity, ALL);
+  put(params, 'check', shown.sites.check, ALL);
+  put(params, 'reading', shown.sites.reading, ALL);
+  put(params, 'node', shown.node);
+  return said(params);
+}
+
+/* ---- The way in from elsewhere ---- */
+
+const inCode = (assetId: string, node: string): string => `${NEURAL_PAGE}${codeSearch({ view: null, query: '', filters: NO_GRAPH_FILTERS, opened: [assetId], node, toward: null })}`;
+export const repositoryInNeural = (assetId: string): string => inCode(assetId, `repository:${assetId}`);
+export const scanInNeural = (assetId: string, scanId: string): string => inCode(assetId, `scan:${scanId}`);
+export const findingInNeural = (assetId: string, findingId: string): string => inCode(assetId, `finding:${assetId}/${findingId}`);
+export const siteInNeural = (assetId: string): string => `${NEURAL_PAGE}${assessmentsSearch({ view: null, query: '', sites: NO_ASSESSMENT_FILTERS, node: `site:${assetId}` })}`;

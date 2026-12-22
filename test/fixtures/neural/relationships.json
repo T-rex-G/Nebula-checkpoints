@@ -635,6 +635,10 @@
  "unknown": [
   {
    "part": "findings",
+   "reason": "newer_scan_unsuccessful"
+  },
+  {
+   "part": "findings",
    "reason": "coverage_incomplete"
   },
   {

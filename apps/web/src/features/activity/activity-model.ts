@@ -355,7 +355,7 @@ export const localDay = (at: string): string => {
 };
 export interface Day<T> { readonly day: string; readonly events: readonly T[] }
 /* The events, newest first, in a run of days; each day once, in the order its first event was read. */
-export function byDay<T extends ActivityEvent>(events: readonly T[], dayOf: (at: string) => string = localDay): readonly Day<T>[] {
+export function byDay<T extends { readonly at: string }>(events: readonly T[], dayOf: (at: string) => string = localDay): readonly Day<T>[] {
   const days = new Map<string, T[]>();
   events.forEach(event => {
     const day = dayOf(event.at);

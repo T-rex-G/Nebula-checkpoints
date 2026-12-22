@@ -48,7 +48,14 @@ const node = id => graph.nodes.find(one => one.id === id);
   const access = graph.edges.filter(edge => edge.source.startsWith('connection:') && edge.target === paymentsId);
   assert.deepEqual(access.map(edge => [edge.basis, edge.relation]), [['verified', 'lists']], 'the plane\'s verified access replaces the observed edge, once');
   const inferred = graph.edges.filter(edge => edge.basis === 'inferred');
-  assert(inferred.length > 0 && inferred.every(edge => edge.relation === 'has the same rule as' && edge.rule), 'the only inference is the same rule, said');
+  assert(inferred.length > 0 && inferred.every(edge => edge.relation === 'same_rule' && edge.rule), 'the only inference is the same rule, said');
+  assert(graph.edges.every(edge => edge.evidence.record && edge.evidence.key && edge.evidence.path.startsWith('/api/')), 'every edge names the record that holds it');
+  assert(graph.edges.some(edge => edge.at !== null), 'and when that came to be, where it says');
+  /* A fact is said in words: no stored code, and an instant is marked as one, so the page draws it as the reader's time. */
+  for (const one of graph.nodes) for (const [label, value, as] of one.facts) {
+    assert.equal(/^\d{4}-\d{2}-\d{2}T/.test(value), as === 'time', `${one.kind} ${label}: ${value}`);
+    if (as !== 'code') assert.doesNotMatch(value, /^[a-z]+(?:[_-][a-z]+)+$/, `${one.kind} ${label} is a stored code: ${value}`);
+  }
   assert(graph.edges.filter(edge => edge.basis !== 'inferred').every(edge => edge.rule === null || edge.rule === undefined), 'an observed edge carries no rule');
   assert(!graph.edges.some(edge => edge.relation === 'records'), 'nothing is joined by time');
   assert(graph.nodes.every(one => !UUID.test(one.label) && !UUID.test(one.detail ?? '')), 'no label or detail shows an internal id');
@@ -69,6 +76,10 @@ const node = id => graph.nodes.find(one => one.id === id);
   const lodash = [...graphModel.searchNodes(graph.nodes, 'lodash')];
   assert.equal(lodash.length, 1, 'the package is found by its name');
   assert.equal(node(lodash[0]).kind, 'package');
+  /* What a record says and its identifiers are searched too: a full commit, a package's URL, a rule. */
+  for (const [query, kind] of [['1111111111111111111111111111111111111111', 'revision'], ['pkg:npm/lodash@4.17.20', 'package'], ['js/sql', 'finding']]) {
+    assert([...graphModel.searchNodes(graph.nodes, query)].some(id => node(id).kind === kind), `${query} finds its ${kind}`);
+  }
 
   const finding = graph.nodes.find(one => one.kind === 'finding' && one.assetId === paymentsRepo.assetId);
   const focus = graphModel.focusOf(graph.nodes, graph.edges, finding.id);
@@ -81,6 +92,13 @@ const node = id => graph.nodes.find(one => one.id === id);
   assert.ok(route, 'a finding and a package of the same repository are joined');
   assert.equal(route.edges.length, route.nodeIds.length - 1);
   assert.equal(graphModel.pathBetween(graph.nodes, graph.edges, finding.id, 'package:nowhere/0'), null);
+  /* A longer way by records is taken before a shorter one by a rule; joined by a rule alone, two are not joined until that is asked for. */
+  const ends = ['a', 'b', 'c'].map(id => ({ id }));
+  const edge = (source, target, basis) => ({ id: `${source}>${target}`, source, target, basis });
+  const mixed = [edge('a', 'c', 'inferred'), edge('a', 'b', 'observed'), edge('b', 'c', 'observed')];
+  assert.deepEqual(graphModel.pathBetween(ends, mixed, 'a', 'c').nodeIds, ['a', 'b', 'c']);
+  assert.equal(graphModel.pathBetween(ends, mixed.slice(0, 1), 'a', 'c'), null);
+  assert.deepEqual(graphModel.pathBetween(ends, mixed.slice(0, 1), 'a', 'c', true).nodeIds, ['a', 'c']);
 
   const critical = graphModel.visibleGraph(graph, { ...graphModel.NO_GRAPH_FILTERS, severity: 'critical' });
   assert(critical.nodes.filter(one => one.kind === 'finding').every(one => one.severity === 'critical'), 'a severity keeps only its findings');
@@ -88,9 +106,73 @@ const node = id => graph.nodes.find(one => one.id === id);
   assert(!noScans.nodes.some(one => one.kind === 'scan'));
   assert(noScans.edges.every(edge => noScans.nodes.some(one => one.id === edge.source) && noScans.nodes.some(one => one.id === edge.target)), 'no edge is left without its ends');
 
+  const category = graph.nodes.find(one => one.category).category;
+  const oneCategory = graphModel.visibleGraph(graph, { ...graphModel.NO_GRAPH_FILTERS, category });
+  assert(oneCategory.nodes.some(one => one.kind === 'finding') && oneCategory.nodes.every(one => one.kind !== 'finding' || one.category === category));
+  assert(!graphModel.visibleGraph(graph, { ...graphModel.NO_GRAPH_FILTERS, category: 'none-such' }).nodes.some(one => ['finding', 'scan', 'decision', 'file'].includes(one.kind)), 'what hangs from a finding hidden goes with it');
+  const recorded = graphModel.visibleGraph(graph, { ...graphModel.NO_GRAPH_FILTERS, inferred: false });
+  assert(recorded.nodes.length === graph.nodes.length && recorded.edges.length < graph.edges.length && recorded.edges.every(one => one.basis !== 'inferred'), 'recorded only hides no record');
+  assert.equal(graphModel.filtersSet(graphModel.NO_GRAPH_FILTERS), 0);
+  assert.equal(graphModel.filtersSet({ ...graphModel.NO_GRAPH_FILTERS, category, inferred: false, kinds: new Set(['scan']) }), 3);
+
   const layout = graphModel.layoutColumns(graph.nodes);
   const placed = layout.placed.map(one => one.node.id);
   assert.equal(new Set(placed).size, placed.length, 'each node is placed once');
+}
+
+/* ---- A column that is full, and all of it framed ---------------------------------------------------------------- */
+{
+  const many = Array.from({ length: graphModel.MAP_ROWS + 5 }, (_, at) => ({ id: `finding:a/${at}`, kind: 'finding', label: `f${String(at).padStart(2, '0')}`, assetId: 'a', at: null, severity: 'warning' }));
+  const last = many.at(-1).id;
+  assert(!graphModel.layoutColumns(many).placed.some(one => one.node.id === last), 'the last is past the rows a column draws');
+  const { placed, hidden, box } = graphModel.layoutColumns(many, undefined, new Set([last]));
+  assert.equal(placed[0].node.id, last, 'what a search matched is drawn first');
+  assert.equal(hidden.finding, 5);
+  const size = { width: 340, height: 420 };
+  const { zoom, panX, panY } = graphModel.frameMap(size, box, true);
+  const [left, right] = [box.minX, box.maxX].map(x => x * zoom + panX + size.width / 2);
+  const [top, bottom] = [box.minY, box.maxY].map(y => y * zoom + panY + size.height / 2);
+  assert(left >= 0 && right <= size.width && top >= 0 && bottom <= size.height, `all of a full column is inside a phone's stage: ${[left, right, top, bottom]}`);
+  assert(graphModel.frameMap(size, box, false).zoom > zoom, 'and unasked it is never drawn too small to read');
+}
+
+/* ---- A line is drawn beside every node it does not join ---------------------------------------------------------- */
+{
+  const { COLUMN_W, ROW_H, NODE_W, NODE_H, edgeLine } = graphModel;
+  const at = (column, row) => ({ x: column * COLUMN_W, y: row * ROW_H });
+  /* The points of a line, each bend walked in steps: M x y, then C with three points or L with one. */
+  const walk = line => {
+    const numbers = [...line.matchAll(/([MCL])([^MCL]*)/g)].map(([, verb, rest]) => [verb, rest.trim().split(/\s+/).map(Number)]);
+    let last = null;
+    return numbers.flatMap(([verb, n]) => {
+      const from = last;
+      last = n.slice(-2);
+      if (verb === 'M') return [last];
+      const [c1, c2] = verb === 'C' ? [n.slice(0, 2), n.slice(2, 4)] : [from, last];
+      return Array.from({ length: 40 }, (_, i) => (i + 1) / 40).map(t => [0, 1].map(axis =>
+        (1 - t) ** 3 * from[axis] + 3 * (1 - t) ** 2 * t * c1[axis] + 3 * (1 - t) * t ** 2 * c2[axis] + t ** 3 * last[axis]));
+    });
+  };
+  const every = [0, 1, 2, 3, 4].flatMap(column => [0, 1, 2, 3].map(row => at(column, row)));
+  for (const source of every) for (const target of every) {
+    if (source === target) continue;
+    const points = walk(edgeLine(source, target));
+    assert.deepEqual([points[0][1], points.at(-1)[1]], [source.y + NODE_H / 2, target.y + NODE_H / 2], 'from the middle of one side to the middle of another');
+    const crossed = every.filter(one => one !== source && one !== target && points.some(([x, y]) => x > one.x && x < one.x + NODE_W && y > one.y && y < one.y + NODE_H));
+    assert.deepEqual(crossed, [], `${JSON.stringify(source)} to ${JSON.stringify(target)}: ${edgeLine(source, target)}`);
+  }
+}
+
+/* ---- When each came to be ---------------------------------------------------------------------------------------- */
+{
+  const { days, undated } = graphModel.timelineOf(graph.nodes, at => at.slice(0, 10));
+  const dated = days.flatMap(one => one.events);
+  assert.equal(dated.length + undated.length, graph.nodes.length, 'none is lost or told twice');
+  assert(undated.length > 0 && undated.every(one => one.at === null), 'one whose record gives no time is not dated by another');
+  assert.deepEqual(dated.map(one => one.at), [...dated.map(one => one.at)].sort().reverse(), 'newest first');
+  assert.deepEqual(days.map(one => one.day), [...new Set(days.map(one => one.day))], 'each day once');
+  const same = ['b', 'a'].map(label => ({ id: label, label, at: '2026-12-20T09:00:00Z' }));
+  assert.deepEqual(graphModel.timelineOf(same, at => at).days[0].events.map(one => one.label), ['a', 'b'], 'equal times keep one order');
 }
 
 console.log(`workspace graph tests passed (${graph.nodes.length} nodes, ${graph.edges.length} edges from the hub and two documents)`);

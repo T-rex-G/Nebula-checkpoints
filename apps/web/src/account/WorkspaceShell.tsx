@@ -208,7 +208,7 @@ function PageBody({ target, standing, state, deps, onGo, retry, preferences, cha
   const pages: Readonly<Record<string, () => ReactElement>> = {
     '/workspace': () => <WorkspaceOverview contract={contract} deps={deps} link={link} />,
     '/workspace/assets': () => <AssetsPage deps={deps} link={link} />,
-    '/workspace/assets/sites': () => <SitesPage deps={deps} />,
+    '/workspace/assets/sites': () => <SitesPage deps={deps} link={link} />,
     '/workspace/findings': () => <FindingsPage deps={deps} link={link} />,
     '/workspace/activity': () => <ActivityPage deps={deps} link={link} />,
     '/workspace/reports': () => <ReportsPage deps={deps} link={link} workspaceId={contract.workspace.id} />,

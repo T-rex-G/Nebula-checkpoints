@@ -488,6 +488,11 @@ fn scan(g: &mut Graph, repository: &str, asset: &str, one: &ScanRow) {
     }
 }
 
+/// Whether a scan is over and published nothing.
+fn ended_without_result(one: &ScanRow) -> bool {
+    matches!(one.state.as_str(), "failed" | "cancelled" | "fenced")
+}
+
 /// The findings of the latest succeeded scan, their decisions and files,
 /// and the inferred same-rule chain between them.
 fn findings(g: &mut Graph, asset: &str, latest: &ScanRow, rows: &[FindingRow]) {
@@ -750,6 +755,11 @@ pub fn assemble(mut read: Read) -> Relationships {
         Some(latest) => {
             // Older than the newest read: kept, so its findings hang from it.
             scan(&mut g, &repository, &asset, &latest);
+            // Times as text sort as they happened: every one is written alike, in UTC.
+            let newer = |one: &&ScanRow| one.requested_at > latest.requested_at;
+            if read.scans.iter().filter(newer).any(ended_without_result) {
+                g.unknown("findings", "newer_scan_unsuccessful");
+            }
             if latest.complete != Some(true) {
                 g.unknown("findings", "coverage_incomplete");
             }

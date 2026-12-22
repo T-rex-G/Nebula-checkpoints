@@ -65,6 +65,60 @@ export function loaded<T>(answer: Answer | null, read: (body: unknown) => T | nu
   return value === null ? { kind: 'failed', said: unreadable } : { kind: 'ready', value };
 }
 
+/* A page seen again this long after its read is read again on its own; until then, only when asked. */
+const REVISIT_MS = 300_000;
+/* A read kept with when it was made. One made again that fails takes nothing from what is shown: it is said beside it. */
+export interface Held<T> {
+  readonly read: Loaded<T>;
+  /* When the value shown was read; null until one was. */
+  readonly at: string | null;
+  /* Why the last read again failed, while an earlier value is still shown. */
+  readonly failed: string | null;
+  readonly busy: boolean;
+}
+const UNREAD: Held<never> = Object.freeze({ read: Object.freeze({ kind: 'loading' as const }), at: null, failed: null, busy: true });
+/* What a read's answer makes of what is held. */
+export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.kind === 'failed' && now.read.kind === 'ready'
+  ? { ...now, failed: next.said, busy: false } : { read: next, at: next.kind === 'ready' ? new Date().toISOString() : null, failed: null, busy: false });
+/* What is held while it is read again: what is shown stays, if anything is. */
+export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now?.read.kind === 'ready' ? { ...now, busy: true } : UNREAD);
+
+/* One address read when the page opens, when asked again, and when the reader comes back to the page long after. `take` is constant. */
+export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
+  const [held, setHeld] = useState<Held<T>>(UNREAD);
+  const [asked, setAsked] = useState(0);
+  const again = useCallback(() => { setHeld(heldBusy); setAsked(n => n + 1); }, []);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const next = take(await send('GET', path));
+      if (live) setHeld(now => heldNext(now, next));
+    })();
+    return () => { live = false; };
+  }, [send, path, take, asked]);
+  const { at, busy } = held;
+  useEffect(() => {
+    const seen = (): void => { if (document.visibilityState === 'visible' && !busy && at && Date.now() - Date.parse(at) > REVISIT_MS) again(); };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  }, [at, busy, again]);
+  return { ...held, again };
+}
+
+/* When what is shown was read, the way to read it again, and why a read again failed: the button keeps focus throughout. */
+export function Freshness({ held, again, what }: { readonly held: Pick<Held<unknown>, 'at' | 'failed' | 'busy'>; readonly again: () => void; readonly what: string }): ReactElement {
+  return (
+    <>
+      <div className="ws-fresh">
+        <p className="ws-row-meta" role="status">{held.busy ? 'Reading again…' : <>{held.failed ? 'Shown as read' : 'Read'} {held.at ? <When at={held.at} /> : null}</>}</p>
+        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label={`Read ${what} again`} aria-disabled={held.busy || undefined}
+          onClick={() => { if (!held.busy) again(); }}>Read again</button>
+      </div>
+      {held.failed ? <Callout tone="serious" alert><p className="ws-text">{held.failed} What is shown is from the read before, and may no longer be so.</p></Callout> : null}
+    </>
+  );
+}
+
 /* The overview, read when the page opens and again on reload; what is shown stays until the next answer replaces it. */
 export function useOverview(send: Send): { readonly standing: Loaded<Overview>; readonly reload: () => void } {
   const [standing, setStanding] = useState<Loaded<Overview>>({ kind: 'loading' });

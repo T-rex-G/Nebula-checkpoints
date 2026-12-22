@@ -668,12 +668,24 @@ fn what_is_not_recorded_is_unknown_never_empty() {
     assert_eq!(
         unknown(&doc),
         BTreeSet::from([
+            ("findings", "newer_scan_unsuccessful"),
             ("findings", "coverage_incomplete"),
             ("advisories", "lookup_incomplete"),
             ("finding_packages", "not_recorded"),
         ]),
-        "left-pad was not asked about, and the scan read part of the tree"
+        "a newer scan failed, left-pad was not asked about, and the scan read part of the tree"
     );
+    for (state, at) in [
+        ("running", "2026-12-20T10:00:00Z"),
+        ("failed", "2026-12-20T08:00:00Z"),
+    ] {
+        let mut other = read();
+        other.scans = vec![scan(FAILED, &sha('2'), state, None, at)];
+        assert!(
+            !unknown(&assemble(other)).contains(&("findings", "newer_scan_unsuccessful")),
+            "one still {state} or older says nothing of the result"
+        );
+    }
 
     let mut never = read();
     never.latest = None;
@@ -737,6 +749,7 @@ fn what_is_not_recorded_is_unknown_never_empty() {
         kept: 2,
         published_at: "2026-12-20T09:00:00Z".to_owned(),
     });
+    asked.scans.retain(|one| one.scan_id != FAILED);
     for latest in asked.latest.iter_mut().chain(asked.scans.iter_mut()) {
         latest.complete = Some(true);
     }

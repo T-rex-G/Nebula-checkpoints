@@ -54,6 +54,28 @@ const STEP_GLYPHS: Readonly<Record<StepState, string>> = Object.freeze({
   done: 'M3 8.5 6.5 12 13 4.5', attention: 'M8 3.5v5M8 11.5h.01', current: '', upcoming: '', unavailable: 'M4 8h8', unknown: ''
 });
 
+/* Steps in order, each with its state in a shape and in words, and what is done there if anything is. */
+export function StepList<S extends Pick<NextStep, 'title' | 'detail' | 'state'> & { readonly id: string }>({ steps, label, action }: {
+  readonly steps: readonly S[]; readonly label?: string; readonly action?: (step: S) => ReactElement | null;
+}): ReactElement {
+  return (
+    <ol className="ws-stepper" aria-label={label}>
+      {steps.map((one, at) => (
+        <li key={one.id} className="ws-stepper-step" data-state={one.state} aria-current={one.state === 'current' ? 'step' : undefined}>
+          <span className="ws-stepper-mark" aria-hidden="true">
+            {STEP_GLYPHS[one.state] ? <svg viewBox="0 0 16 16" focusable="false"><path d={STEP_GLYPHS[one.state]} /></svg> : at + 1}
+          </span>
+          <div className="ws-stepper-body">
+            <p className="ws-stepper-title">{one.title}<span className="ws-sr">{`, ${STEP_WORDS[one.state]}`}</span></p>
+            <p className="ws-stepper-detail">{one.detail}</p>
+            {action?.(one) ?? null}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Steps({ steps, link }: { readonly steps: readonly NextStep[]; readonly link: PageLinkOf }): ReactElement {
   return (
     <section className="ws-card ws-next" aria-labelledby="wsNextTitle">
@@ -61,20 +83,7 @@ function Steps({ steps, link }: { readonly steps: readonly NextStep[]; readonly 
         <h2 className="ws-card-title" id="wsNextTitle">Next steps</h2>
         <p className="ws-card-meta">{stepsDone(steps)}</p>
       </div>
-      <ol className="ws-stepper">
-        {steps.map((one, at) => (
-          <li key={one.id} className="ws-stepper-step" data-state={one.state} aria-current={one.state === 'current' ? 'step' : undefined}>
-            <span className="ws-stepper-mark" aria-hidden="true">
-              {STEP_GLYPHS[one.state] ? <svg viewBox="0 0 16 16" focusable="false"><path d={STEP_GLYPHS[one.state]} /></svg> : at + 1}
-            </span>
-            <div className="ws-stepper-body">
-              <p className="ws-stepper-title">{one.title}<span className="ws-sr">{`, ${STEP_WORDS[one.state]}`}</span></p>
-              <p className="ws-stepper-detail">{one.detail}</p>
-              {one.to && one.state !== 'upcoming' ? <div className="ws-stepper-action">{link(one.to, one.action)}</div> : null}
-            </div>
-          </li>
-        ))}
-      </ol>
+      <StepList steps={steps} action={one => (one.to && one.state !== 'upcoming' ? <div className="ws-stepper-action">{link(one.to, one.action)}</div> : null)} />
     </section>
   );
 }

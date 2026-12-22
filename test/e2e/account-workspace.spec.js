@@ -1230,6 +1230,18 @@ test('neural says which reads failed, asks them again, and never calls a workspa
   await expect(alert).toHaveCount(0);
 });
 
+/* Out of the record in focus: on a wide screen from the line above the views, on a narrow one from the detail that took their place. */
+const leaveFocus = async card => {
+  const everything = card.getByRole('button', { name: 'Show everything' });
+  await ((await everything.isVisible()) ? everything : card.getByRole('button', { name: 'Back to the records' })).click();
+};
+/* On a narrow screen the filters wait behind a button. */
+const openFilters = async card => {
+  await expect(card.getByRole('searchbox', { name: 'Search' })).toBeVisible();
+  const toggle = card.getByRole('button', { name: /^Filters/ });
+  if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
+};
+
 test('neural opens on the hub, reads a repository only when it is opened, and is a way through by keyboard alone', async ({ page }, info) => {
   const asked = [];
   page.on('request', request => {
@@ -1240,8 +1252,8 @@ test('neural opens on the hub, reads a repository only when it is opened, and is
   const readsOf = assetId => asked.filter(where => where === `/api/code-security/v1/assets/${assetId}/relationships`).length;
   await openPopulated(page, '/workspace/neural');
   const card = page.getByRole('region', { name: 'How this workspace connects' });
-  await expect(card).toContainText('A solid line is recorded in the data, a thick one verified, a dashed one inferred by a rule it states.');
-  await expect(card).toContainText('6 records and 5 relations');
+  await expect(card).toContainText('Inferred: joined by the rule shown with it, not by a record.');
+  await expect(card).toContainText('6 records and 5 relations, with no repository opened.');
   /* The hub is the overview alone: no repository's findings, scans, events or relationships are asked for yet. */
   expect(asked.filter(where => /\/(findings|activity|scans|relationships)(\/|$)/.test(where))).toEqual([]);
   await shoot(page, info, 'neural-hub');
@@ -1252,17 +1264,28 @@ test('neural opens on the hub, reads a repository only when it is opened, and is
   await page.keyboard.press('Enter');
   await expect(view.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
   const list = card.locator('.ws-neural-list');
-  /* Chosen in the list, the row keeps focus and the choice is said; the detail stands beside it. */
+  /* Chosen in the list, the choice is said. Beside the list, the row keeps focus; on a phone the detail takes its place, and Back returns to the row. */
   const row = list.getByRole('button', { name: /octo-owner\/payments-api/ }).first();
   await row.focus();
   await page.keyboard.press('Enter');
-  await expect(row).toHaveAttribute('aria-pressed', 'true');
-  await expect(row).toBeFocused();
-  await expect(card.getByRole('status').filter({ hasText: 'Focused on repository octo-owner/payments-api.' })).toHaveCount(1);
   const repository = page.getByRole('complementary', { name: 'octo-owner/payments-api' });
   await expect(repository).toContainText('How its records relate is shown');
+  await expect(card.getByRole('status').filter({ hasText: 'Focused on repository octo-owner/payments-api.' })).toHaveCount(1);
+  if (isPhone(info)) {
+    await expect(list).toBeHidden();
+    await expect(repository.getByRole('heading', { name: 'octo-owner/payments-api' })).toBeInViewport();
+  } else {
+    await expect(row).toHaveAttribute('aria-pressed', 'true');
+    await expect(row).toBeFocused();
+  }
   expect(readsOf(payments)).toBe(1);
-  await expect(repository.getByRole('listitem').filter({ hasText: 'Verified' }).first()).toBeVisible();
+  /* A relation says what it is, how it is known and what holds it. */
+  await expect(repository.getByRole('listitem').filter({ hasText: 'Verified' }).first()).toContainText(/^Listed by: .*Held by the access verified with GitHub, /);
+  await shoot(page, info, 'neural-repository');
+  if (isPhone(info)) {
+    await repository.getByRole('button', { name: 'Back to the records' }).click();
+    await expect(row).toBeFocused();
+  }
 
   await list.getByRole('button', { name: /^Title f-sql-1/ }).first().focus();
   await page.keyboard.press('Enter');
@@ -1270,7 +1293,9 @@ test('neural opens on the hub, reads a repository only when it is opened, and is
   await expect(first).toContainText('Rule');
   await expect(first.getByRole('listitem').filter({ hasText: 'Observed' }).first()).toBeVisible();
   const inferred = first.getByRole('listitem').filter({ hasText: 'Inferred' });
-  await expect(inferred).toContainText('Findings of the same rule in this repository');
+  await expect(inferred).toContainText(/^Same rule as: .*By a rule, not a record: Findings of the same rule in this repository/);
+  await expect(first.getByRole('listitem').filter({ hasText: 'Found by:' })).toContainText('Held by the scan\'s findings');
+  await expect(page).toHaveURL(/open=.*&node=finding/);
   /* A relation followed from the detail moves focus to what it leads to. */
   await inferred.getByRole('button', { name: /Title f-sql-2/ }).focus();
   await page.keyboard.press('Enter');
@@ -1280,20 +1305,32 @@ test('neural opens on the hub, reads a repository only when it is opened, and is
   const toward = finding.getByRole('combobox', { name: 'How it is joined to' });
   const lodash = (await toward.locator('option').filter({ hasText: 'lodash' }).first().textContent()) ?? '';
   await toward.selectOption({ label: lodash.trim() });
-  await expect(finding.getByRole('list', { name: /^Path in \d+ steps?$/ })).toBeVisible();
+  const route = finding.getByRole('list', { name: /^Path in \d+ steps?$/ });
+  await expect(route.getByRole('listitem').nth(1)).toContainText('Scan found the finding (observed)');
+  await expect(route).toContainText('Scan listed the package (observed)');
+  await expect(route).not.toContainText('inferred');
+  await shoot(page, info, 'neural-path');
 
-  /* Opened again, the repository is not read again. */
-  await card.getByRole('button', { name: 'Show everything' }).click();
+  /* Opened again, the repository is not read again, until that is asked for: then a read that fails takes nothing from what is shown. */
+  await leaveFocus(card);
   await list.getByRole('button', { name: /octo-owner\/payments-api/ }).first().click();
   await expect(repository).toContainText('How its records relate is shown');
   expect(readsOf(payments)).toBe(1);
+  await page.route(url => url.pathname === `/api/code-security/v1/assets/${payments}/relationships`, route_ => route_.fulfill({ status: 500, contentType: 'application/json', body: '{}' }), { times: 1 });
+  const again = repository.getByRole('button', { name: 'Read again' });
+  await again.click();
+  await expect(repository.getByRole('alert')).toContainText('What is shown is from the read before, and may no longer be so.');
+  await expect(again).toBeFocused();
+  await expect(repository).toContainText('How its records relate is shown');
+  await again.click();
+  await expect(repository.getByRole('alert')).toHaveCount(0);
   /* No identifier is printed but in its copy affordance. */
   await expect(list).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
   await noGraveViolation(page);
   await shoot(page, info, 'neural-list');
   if (!isPhone(info)) {
     /* The map draws what was read: the grant's listing verified, the same-rule chain inferred. */
-    await card.getByRole('button', { name: 'Show everything' }).click();
+    await leaveFocus(card);
     await view.getByRole('button', { name: 'Map' }).click();
     await expect(card.locator('.ws-neural-edge[data-basis="inferred"]')).toHaveCount(1);
     expect(await card.locator('.ws-neural-edge[data-basis="verified"]').count()).toBeGreaterThanOrEqual(1);
@@ -1302,14 +1339,95 @@ test('neural opens on the hub, reads a repository only when it is opened, and is
   }
 });
 
+test('neural narrows, searches and dates what was read, and says what a search does not reach', async ({ page }, info) => {
+  const payments = fixtures.REPOSITORIES[0].assetId;
+  await openPopulated(page, `/workspace/neural?open=${payments}&view=list`);
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  const list = card.locator('.ws-neural-list');
+  await expect(card.getByRole('region', { name: 'Findings, 3' })).toBeVisible();
+  /* A full commit, a package's URL and a rule find their records, though no row prints them. */
+  const search = card.getByRole('searchbox', { name: 'Search' });
+  await search.fill('pkg:npm/lodash@4.17.20');
+  await expect(list.getByRole('button')).toHaveCount(1);
+  await expect(card.getByRole('status').filter({ hasText: 'matches the search' })).toContainText('1 record matches the search. 4 repositories are not opened, so their records are not searched.');
+  await search.fill('nothing-of-this-name');
+  await expect(card.getByRole('status').filter({ hasText: 'No record shown matches the search.' })).toHaveCount(1);
+  await search.fill('');
+  /* A kind hidden keeps its count, so it is not read as none. */
+  await openFilters(card);
+  const kinds = card.getByRole('group', { name: 'Show' });
+  await kinds.getByRole('button', { name: 'Findings 3' }).click();
+  await expect(kinds.getByRole('button', { name: 'Findings 3' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(card.getByRole('region', { name: /^Findings/ })).toHaveCount(0);
+  await card.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(search).toBeFocused();
+  await expect(card.getByRole('region', { name: 'Findings, 3' })).toBeVisible();
+  /* A filter keeps the record in focus while it shows it, and says so when it does not. */
+  await page.goto(`/workspace/neural?open=${payments}&view=list&severity=critical`);
+  await expect(card.getByRole('region', { name: 'Finding, 1' })).toContainText('Title f-sql-1');
+  await expect(page).toHaveURL(/severity=critical/);
+  await list.getByRole('button', { name: /^Title f-sql-1/ }).click();
+  const finding = page.getByRole('complementary', { name: 'Title f-sql-1' });
+  await expect(finding).toBeVisible();
+  if (!isPhone(info)) {
+    await openFilters(card);
+    await card.getByRole('combobox', { name: 'Relations' }).selectOption('recorded');
+    await expect(finding.getByRole('listitem').filter({ hasText: 'Inferred' })).toHaveCount(0);
+    await card.getByRole('combobox', { name: 'Severity' }).selectOption('warning');
+    await expect(finding).toHaveCount(0);
+    await expect(card.getByRole('status').filter({ hasText: 'Title f-sql-1 is not in what these filters show, so it is no longer in focus.' })).toHaveCount(1);
+  }
+  /* By day, newest first; what gives no time stands apart and is not dated by another. */
+  await page.goto(`/workspace/neural?open=${payments}&view=timeline`);
+  const undated = card.getByRole('region', { name: /^No time recorded/ });
+  await expect(undated).toContainText('src/db.js');
+  await expect(card.getByRole('region', { name: /2026, \d+ records?$/ }).first()).toBeVisible();
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-timeline');
+});
+
+test('neural opens the record an address names, keeps it through a reload, and never draws one it did not read', async ({ page }, info) => {
+  const asked = [];
+  page.on('request', request => { const { pathname } = new URL(request.url()); if (pathname.endsWith('/relationships')) asked.push(pathname); });
+  const [payments] = fixtures.REPOSITORIES;
+  const read = `/api/code-security/v1/assets/${payments.assetId}/relationships`;
+  await openPopulated(page, `/workspace/neural?open=${payments.assetId}&node=finding:${payments.assetId}/f-sql-1`);
+  const finding = page.getByRole('complementary', { name: 'Title f-sql-1' });
+  await expect(finding).toContainText('src/db.js');
+  expect(asked).toEqual([read]);
+  await page.reload();
+  await expect(finding).toContainText('src/db.js');
+  await finding.getByRole('link', { name: /^Open the finding/ }).click();
+  await page.goBack();
+  await expect(finding).toBeVisible();
+
+  /* An id of nothing here opens nothing, is asked of nobody, and is said to be missing rather than empty. */
+  asked.length = 0;
+  await page.goto(`/workspace/neural?open=${payments.assetId},ffffffff-0000-4000-8000-00000000000f&node=finding:${payments.assetId}/gone`);
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  await expect(card).toContainText('The record this address names is not in what was read.');
+  await expect(page.getByRole('complementary')).toHaveCount(0);
+  expect(asked).toEqual([read]);
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-missing');
+  await card.getByRole('button', { name: 'Show everything' }).click();
+  await expect(card).not.toContainText('is not in what was read');
+
+  /* A finding, a scan and a repository each lead here. */
+  await page.goto('/workspace/findings?status=all');
+  await page.locator('[data-finding$="/f-sql-orders"]').click();
+  await expect(page.getByRole('link', { name: /^See how it relates/ })).toHaveAttribute('href', `/workspace/neural?open=${payments.assetId}&node=finding%3A${payments.assetId}%2Ff-sql-orders`);
+  await page.goto('/workspace/security/code');
+  await expect(page.getByRole('link', { name: `See how it relates: ${payments.fullName}` })).toHaveAttribute('href', `/workspace/neural?open=${payments.assetId}&node=repository%3A${payments.assetId}`);
+});
+
 test('neural says what a read left out, and asks again for a read that failed', async ({ page }, info) => {
   await openPopulated(page, '/workspace/neural');
   const card = page.getByRole('region', { name: 'How this workspace connects' });
   await card.getByRole('group', { name: 'View' }).getByRole('button', { name: 'List' }).click();
   const list = card.locator('.ws-neural-list');
   const choose = async name => {
-    const everything = card.getByRole('button', { name: 'Show everything' });
-    if (await everything.count()) await everything.click();
+    if (await page.getByRole('complementary').count()) await leaveFocus(card);
     await list.getByRole('button', { name: new RegExp(`octo-owner/${name}`) }).first().click();
   };
   await choose('website');
@@ -1354,12 +1472,14 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   });
   await openPopulated(page, '/workspace/assets/sites');
   await expect(heading(page)).toHaveText('Domains & sites');
-  await expect(page.getByText('No scan of arbitrary addresses is offered', { exact: false })).toBeVisible();
   const list = page.getByRole('region', { name: 'Your sites' });
   await expect(list).toContainText('example-fixture.com');
   await expect(list).toContainText('2 medium, 4 low');
   await expect(list).toContainText('Not yet proven');
   await shoot(page, info, 'sites');
+  /* The workspace's own sites come first; registering another waits behind its name, with what is and is not read. */
+  await page.getByText('Register another site').click();
+  await expect(page.getByText('No scan of arbitrary addresses is offered', { exact: false })).toBeVisible();
 
   /* A name that is an address is refused in the page's words, beside its field. */
   const name = page.getByRole('textbox', { name: 'Name' });
@@ -1391,6 +1511,17 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   await expect(site).toContainText('Proof stands until');
   await expect(page.getByText('Prove you control it next.')).toHaveCount(0);
 
+  /* No check is chosen for the owner: none is approved that was not. */
+  const steps = site.getByRole('list', { name: 'Where www.new-fixture.com stands' });
+  await expect(steps.getByRole('listitem').nth(1)).toContainText('Control proven, done');
+  await expect(steps.locator('[aria-current="step"]')).toContainText('Policy approved');
+  const checks = site.getByRole('group', { name: 'Checks it allows' }).getByRole('checkbox');
+  await expect(checks).toHaveCount(3);
+  for (const check of await checks.all()) await expect(check).not.toBeChecked();
+  await site.getByRole('button', { name: 'Approve policy' }).click();
+  await expect(site).toContainText('Choose at least one check.');
+  await expect(checks.first()).toBeFocused();
+  for (const check of await checks.all()) await check.check();
   /* A policy outside the plane's bounds never leaves the page; one within them is approved and said. */
   await site.getByRole('spinbutton', { name: /^Hours between reads/ }).fill('0');
   await site.getByRole('spinbutton', { name: /^Observations in any 24 hours/ }).fill('25');
@@ -1403,6 +1534,8 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   await site.getByRole('spinbutton', { name: /^Observations in any 24 hours/ }).fill('3');
   await site.getByRole('button', { name: 'Approve policy' }).click();
   await expect(site.getByRole('button', { name: 'Revoke policy' })).toBeVisible();
+  await expect(site.getByRole('heading', { name: 'www.new-fixture.com', level: 2 })).toBeFocused();
+  await expect(steps.locator('[aria-current="step"]')).toContainText('3 checks without a current reading. Choose Observe now.');
 
   /* Observed: what was read is shown and judged; what could not be read says so, and concludes nothing. */
   await site.getByRole('button', { name: 'Observe now: TLS certificate' }).click();
@@ -1460,7 +1593,14 @@ test('domains & sites: a name is registered, proven, monitored, observed and rem
   /* Left and opened again: the challenge is still open, its value is not shown twice, and the page says both. */
   await shop.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
-  await expect(shop).toContainText('A challenge to prove it by File served over HTTPS is open until');
+  await expect(shop).toContainText('A challenge (File served over HTTPS) is open until');
+  /* On a phone the site is a page of its own: the system's Back returns to the list, not out of the page. */
+  if (isPhone(info)) {
+    await expect(list).toBeHidden();
+    await page.goBack();
+    await expect(list).toBeVisible();
+    await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
+  }
   await expect(shop).toContainText('Its value cannot be shown again');
   await expect(shop.getByText(siteFixtures.TOKEN, { exact: false })).toHaveCount(0);
 });
@@ -1481,10 +1621,11 @@ test('domains & sites: an ended proof keeps what was last read, and what could n
       checks: one.checks.map(check => ({ ...check, current: false, reason: 'proof_ended', due: false }))
     } : one)
   }));
-  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
-  const list = page.getByRole('region', { name: 'Your sites' });
-  await expect(list).toContainText('Proof expired. Last read: 1 medium, 1 low; 1 check not judged in full');
+  await page.goto('/workspace/assets/sites');
+  await expect(page.getByRole('region', { name: 'Your sites' })).toContainText('Proof expired. Last read: 1 medium, 1 low; 1 check not judged in full');
+  await page.getByRole('button', { name: 'Open example-fixture.com' }).click();
   const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site.getByRole('list', { name: 'Where example-fixture.com stands' })).toContainText('The proof has ended, so nothing is read. Prove control again.');
   await expect(site).toContainText('Proof ended');
   await expect(site).toContainText('Anything shown below was last read while the proof stood.');
   await expect(site).toContainText('Security headers: Its headers were not judged');
@@ -1542,6 +1683,7 @@ test('domains & sites: reading on its own is the owner\'s to choose, and a suspe
   await page.reload();
   await expect(site).toContainText('This deployment does not read this site');
   for (const name of [/^Issue a/, /^Verify/, /^Observe now/]) await expect(site.getByRole('button', { name })).toHaveCount(0);
+  await site.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('button', { name: 'Open shop.example-fixture.com' }).click();
   await expect(page.getByRole('region', { name: 'shop.example-fixture.com' }).getByRole('button', { name: 'Issue a challenge' })).toBeVisible();
 });
@@ -1586,6 +1728,7 @@ test('domains & sites: where the deployment reads no site, it says so and asks n
   await page.goto('/workspace/assets/sites');
   const off = 'Site checks are off in this deployment.';
   await expect(page.getByText(off, { exact: false }).first()).toBeVisible();
+  await page.getByText('Register another site').click();
   await page.getByRole('combobox', { name: 'Kind' }).selectOption('host');
   await page.getByRole('textbox', { name: 'Name' }).fill('www.new-fixture.com');
   await page.getByRole('button', { name: 'Register', exact: true }).click();
@@ -1609,6 +1752,14 @@ test('domains & sites: an outage, a lapsed session and an unknown site are each 
   failing = false;
   await alert.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('region', { name: 'Your sites' })).toContainText('example-fixture.com');
+  /* Read again and not answered, the list stays, and is said to be of the read before. */
+  failing = true;
+  await page.getByRole('button', { name: 'Read this workspace\'s sites again' }).click();
+  await expect(page.getByRole('alert')).toContainText('What is shown is from the read before');
+  await expect(page.getByRole('region', { name: 'Your sites' })).toContainText('example-fixture.com');
+  failing = false;
+  await page.getByRole('button', { name: 'Read this workspace\'s sites again' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 
   await page.route(url => url.pathname.endsWith('/challenge'), route => route.fulfill({
     status: 401, contentType: 'application/json', body: JSON.stringify(siteFixtures.refuse(401, 'ACCOUNT_SIGNED_OUT').body)
@@ -1629,6 +1780,7 @@ test('neural says when the repository chosen in its filter is being read or coul
   let asked = 0;
   await page.route(url => url.pathname === `/api/code-security/v1/assets/${mobileApp.assetId}/relationships`, route => { asked += 1; return route.fallback(); });
   const card = page.getByRole('region', { name: 'How this workspace connects' });
+  await openFilters(card);
   const repository = card.getByRole('combobox', { name: 'Repository' });
   await repository.selectOption(mobileApp.assetId);
   await expect(card.getByRole('alert')).toContainText('Connected assets are unavailable right now.');
@@ -1648,9 +1800,10 @@ test('neural switches to security assessments, where only proven sites are linke
   const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
   await expect(card).toContainText('2 sites (1 not proven), 3 checks (3 current) and 6 findings.');
   if (!isPhone(info)) {
-    await expect(card.locator('.ws-neural-node')).toHaveCount(11);
-    await expect(card.locator('.ws-neural-edge')).toHaveCount(9);
-    await expect(card.locator('.ws-neural-edge[data-basis="observed"]')).toHaveCount(9);
+    await expect(card.locator('.ws-neural-node')).toHaveCount(13);
+    await expect(card.locator('.ws-neural-edge')).toHaveCount(14);
+    await expect(card.locator('.ws-neural-edge[data-basis="verified"]')).toHaveCount(1);
+    await expect(card.locator('.ws-neural-edge[data-basis="observed"]')).toHaveCount(13);
     await shoot(page, info, 'neural-assessments-map');
   }
   /* By keyboard: the list, a finding, and the check that found it. */
@@ -1662,6 +1815,8 @@ test('neural switches to security assessments, where only proven sites are linke
   await page.keyboard.press('Enter');
   const finding = page.getByRole('complementary', { name: 'No SPF record is published' });
   await expect(finding).toContainText('spf_missing');
+  await expect(finding).toContainText('Why it matters');
+  await expect(finding.getByRole('listitem').filter({ hasText: 'Found by:' })).toContainText('Held by the observation');
   await finding.getByRole('button', { name: /DNS email policy/ }).focus();
   await page.keyboard.press('Enter');
   const check = page.getByRole('complementary', { name: 'DNS email policy' });
@@ -1670,9 +1825,54 @@ test('neural switches to security assessments, where only proven sites are linke
   await expect(list).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-/);
   await noGraveViolation(page);
   await shoot(page, info, 'neural-assessments-list');
-  /* Code Security is as it was left. */
+  /* What proves the site and under what terms it is read are part of what is related. */
+  await check.getByRole('button', { name: 'Monitoring policy' }).click();
+  const policy = page.getByRole('complementary', { name: 'Monitoring policy' });
+  await expect(policy).toContainText('Read only when you choose Observe now.');
+  await policy.getByRole('button', { name: 'example-fixture.com' }).click();
+  await expect(page.getByRole('complementary', { name: 'example-fixture.com' }).getByRole('listitem').filter({ hasText: 'Proven by:' })).toContainText(/DNS TXT record.*Verified/);
+  /* One severity leaves its findings and what each hangs from; the address opens it again. */
+  await leaveFocus(card);
+  await openFilters(card);
+  await card.getByRole('combobox', { name: 'Severity' }).selectOption('medium');
+  await expect(card.getByRole('region', { name: 'Findings, 2' })).toBeVisible();
+  await expect(card.getByRole('region', { name: 'Checks, 2' })).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole('region', { name: 'Findings, 2' })).toBeVisible();
+  /* The other experience opens as it is with nothing chosen: a site's filter means nothing there. */
   await experience.getByRole('button', { name: 'Code Security' }).click();
-  await expect(page.getByRole('region', { name: 'How this workspace connects' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'How this workspace connects' })).toContainText('6 records and 5 relations');
+  await expect(page).toHaveURL(/\/workspace\/neural(\?view=list)?$/);
+});
+
+test('neural\'s assessments say what was never read, what is history and what a deployment does not read', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const unread = { observations: [], findings: [], unjudged: [] };
+  const never = one => ({ class: one, current: false, reason: 'never_read', due: true, nextDue: null, lastAttempt: null });
+  await serveSites(page, siteFixtures.siteStore({ change: one => (one.assetId === siteFixtures.DOMAIN ? { ...one, ...unread, checks: one.policy.classes.map(never) } : one) }));
+  await page.goto('/workspace/neural?experience=assessments&view=list');
+  const card = page.getByRole('region', { name: 'How this workspace\'s sites are assessed' });
+  await expect(card).toContainText('3 checks (0 current, 3 not read yet) and 0 findings.');
+  await expect(card.getByRole('region', { name: 'Checks, 3' })).toContainText('not read yet');
+  await expect(card.getByRole('region', { name: 'Checks, 3' })).not.toContainText('nothing found');
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-assessments-unread');
+  /* Read again and not answered: what is shown stays, and is said to be of the read before. */
+  await page.route(url => url.pathname === '/api/assets/v1/sites', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify(siteFixtures.refuse(503, 'ASSETS_UNAVAILABLE').body) }), { times: 1 });
+  await card.getByRole('button', { name: 'Read this workspace\'s sites again' }).click();
+  await expect(card.getByRole('alert')).toContainText('What is shown is from the read before');
+  await expect(card.getByRole('region', { name: 'Checks, 3' })).toBeVisible();
+  await shoot(page, info, 'neural-assessments-stale');
+  /* Where the deployment reads no site, that is said above what is drawn, and where there is nothing to draw. */
+  await serveSites(page, siteFixtures.siteStore({ checks: 'off' }));
+  await page.reload();
+  await expect(card).toContainText('Site checks are off in this deployment.');
+  await page.route(url => url.pathname === '/api/assets/v1/sites', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"checks":"off","sites":[]}' }));
+  await page.reload();
+  const none = page.getByRole('region', { name: 'No site to relate yet' });
+  await expect(none).toContainText('Site checks are off in this deployment.');
+  await expect(none).not.toContainText('prove you control it to start');
+  await shoot(page, info, 'neural-assessments-none');
 });
 
 /*

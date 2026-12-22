@@ -156,7 +156,8 @@ assert.equal(m.methodLabel('carrier_pigeon'), 'carrier_pigeon');
 assert.match(m.KIND_HELP.domain, /DNS TXT record/);
 
 /* ---- The policy form, held to the plane's bounds before it leaves ---- */
-assert.deepEqual(m.checkPolicy(m.POLICY_DEFAULTS), {
+assert.deepEqual(m.checkPolicy(m.POLICY_DEFAULTS), { ok: false, problems: { classes: 'Choose at least one check.' } }, 'no check is approved that the owner did not choose');
+assert.deepEqual(m.checkPolicy({ ...m.POLICY_DEFAULTS, classes: [...m.CLASSES].reverse() }), {
   ok: true, body: { classes: ['tls_certificate', 'dns_email_policy', 'security_headers'], intervalSeconds: 86400, dailyBudget: 3, lifetimeSeconds: 2592000, scheduled: false }
 });
 assert.deepEqual(m.checkPolicy({ classes: ['security_headers', 'tls_certificate'], intervalHours: '1', dailyBudget: '1', lifetimeDays: '1', scheduled: false }), {
@@ -194,12 +195,32 @@ assert.match(m.proofText(alone, at => at), /the proof goes on if it is still the
 for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, { policy: proven.policy }, { policy: { ...alone.policy, expired: true } }, { policy: null }]) {
   assert.equal(m.proofText({ ...alone, ...change }, at => at), m.PROOF_LASTS, JSON.stringify(change));
 }
-/* The form opens with the terms that stand, so an owner who changes one keeps the others; else with what this deployment reads. */
+/* Where a site is on its way, as its record has it; one step at most is the next, and none is done that is not. */
+{
+  const at = Date.parse('2026-12-21T00:00:00Z');
+  const states = (change, now = at, reading = true) => m.siteSteps({ ...proven, ...change }, now, reading).map(step => step.state);
+  const unread = { observations: [], findings: [], checks: proven.checks.map(one => ({ ...one, current: false, reason: 'never_read', lastAttempt: null })) };
+  const late = Date.parse(proven.verifiedUntil) - 3_600_000;
+  const watched = { ...proven.policy, scheduled: true };
+  for (const [what, got, wanted] of [
+    ['read and current', states({}), ['done', 'done', 'done', 'done']],
+    ['never proven', states({ state: 'pending', policy: null, ...unread }), ['done', 'current', 'upcoming', 'upcoming']],
+    ['proven, nothing approved', states({ policy: null, ...unread }), ['done', 'done', 'current', 'upcoming']],
+    ['approved, nothing read', states(unread), ['done', 'done', 'done', 'current']],
+    ['a policy that ended', states({ policy: { ...proven.policy, expired: true } }), ['done', 'done', 'attention', 'upcoming']],
+    ['a proof that ended', states({ state: 'expired' }), ['done', 'attention', 'upcoming', 'upcoming']],
+    ['a proof about to end', states({}, late), ['done', 'attention', 'done', 'done']],
+    ['a proof about to end that goes on', states({ policy: watched }, late), ['done', 'done', 'done', 'done']],
+    ['suspended', states({ state: 'pending', policy: null, suspended: true }), ['done', 'unavailable', 'upcoming', 'upcoming']],
+    ['a deployment that reads nothing', states({}, at, false), ['done', 'done', 'done', 'unavailable']]
+  ]) assert.deepEqual(got, wanted, what);
+  assert.deepEqual([{}, { state: 'pending' }, { state: 'expired' }, { state: 'removed' }].map(change => m.needsProof({ ...proven, ...change }, at)), [false, true, true, false]);
+  assert.match(m.siteSteps({ ...proven, state: 'pending', challenge: { method: 'dns_txt', expiresAt: '2026-12-23T00:00:00Z' } }, at, true)[1].detail, /^Publish what the challenge showed/);
+}
+/* The form opens with the terms that stand, so an owner who changes one keeps the others; a first approval opens with no check chosen. */
 const standingTerms = { ...proven.policy, classes: ['security_headers'], intervalSeconds: 7200, dailyBudget: 5, approvedAt: '2026-12-20T08:00:00Z', expiresAt: '2027-01-09T08:00:00Z', scheduled: true };
 assert.deepEqual(m.policyForm({ ...proven, policy: standingTerms }), { classes: ['security_headers'], intervalHours: '2', dailyBudget: '5', lifetimeDays: '20', scheduled: true });
-assert.deepEqual(m.policyForm({ ...proven, policy: null }), m.POLICY_DEFAULTS);
-assert.deepEqual(m.policyForm({ ...proven, policy: null, reads: ['control_proof', 'tls_certificate'] }).classes, ['tls_certificate']);
-assert.deepEqual(m.policyForm({ ...proven, policy: null, reads: [] }).classes, m.POLICY_DEFAULTS.classes);
+assert.deepEqual(m.policyForm({ ...proven, policy: null }), { classes: [], intervalHours: '24', dailyBudget: '3', lifetimeDays: '30', scheduled: false });
 assert.deepEqual([...m.allowedClasses({ ...proven, policy: { ...proven.policy, expired: true } })], [], 'an expired policy allows nothing');
 assert.deepEqual([...m.allowedClasses({ ...proven, state: 'expired' })], [], 'nor does a proof past its days');
 assert.deepEqual([...m.allowedClasses(pending)], []);

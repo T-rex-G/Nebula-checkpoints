@@ -32,6 +32,7 @@ import type { AssessmentScope } from './assessment-export.ts';
 import { AssetCoverage } from './AssetCoverage.tsx';
 import type { Assessment, Clock, Decision, DecisionRequest, DispositionState, Due, Filters, FindingsExportScope, ResolvedState, Standing, Summary, Tracked, Trend } from './standing-model.ts';
 import { addressFilters, filtersSearch } from './findings-address.ts';
+import { findingInNeural } from '../neural/neural-address.ts';
 
 const UNREADABLE = 'The findings could not be read: the service answered in a form this page does not know.';
 
@@ -567,8 +568,8 @@ function dueDetail(clock: Clock | null, due: Due | null): string {
 }
 
 /* A finding opened. Its heading takes focus when it opens, so it is said; the fix and the identifiers are set apart. */
-function Detail({ finding, standing, send, onDecided, onBack }: {
-  readonly finding: Tracked; readonly standing: Standing; readonly send: Send; readonly onDecided: () => void; readonly onBack: () => void;
+function Detail({ finding, standing, send, link, onDecided, onBack }: {
+  readonly finding: Tracked; readonly standing: Standing; readonly send: Send; readonly link: PageLinkOf; readonly onDecided: () => void; readonly onBack: () => void;
 }): ReactElement {
   const status = statusOf(finding);
   const due = dueOf(standing, finding, new Date());
@@ -606,6 +607,7 @@ function Detail({ finding, standing, send, onDecided, onBack }: {
         <Stat label="Rule"><span className="ws-mono ws-id">{finding.ruleId}</span></Stat>
         <Stat label="Engine">Uranus {finding.engineVersion}</Stat>
       </dl>
+      <div className="ws-actions">{link(findingInNeural(finding.assetId, finding.findingId), 'See how it relates', `See how it relates: ${finding.title}`)}</div>
       <h3 className="ws-subtitle">How it was found</h3>
       <EvidenceView finding={finding} />
       <AdvisoryBindingFacts finding={finding} />
@@ -832,7 +834,7 @@ export function FindingsPage({ deps, link, scope }: { readonly deps: PageDeps; r
           ) : <p className="ws-text ws-muted">{value.tracked.length || !scope ? 'No finding matches these filters.' : scope.none}</p>}
         </section>
         {/* Keyed by the finding, so opening another enters anew and a decision's reload does not. */}
-        {current ? <Detail key={keyOf(current)} finding={current} standing={value} send={send} onDecided={reload} onBack={back} /> : null}
+        {current ? <Detail key={keyOf(current)} finding={current} standing={value} send={send} link={link} onDecided={reload} onBack={back} /> : null}
       </div>
       {scope ? null : <NoLongerListed standing={value} />}
     </div>

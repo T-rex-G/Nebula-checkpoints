@@ -412,11 +412,15 @@ body[data-view="workspace"] .acct-shell{display:none}
 
 /* -- Findings (NX-6) -------------------------------------------------------------- */
 /* A severity or an outcome is a word in ink and a shape in its tone: the tone only adds to the word, and the shape holds 3:1 in both themes. */
-.ws-sev{display:inline-flex;align-items:center;gap:6px;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);white-space:nowrap;color:var(--text-primary)}
+/* Its word stands on the line of the words beside it; its mark is centred on the word. */
+.ws-sev>svg{align-self:center}
+.ws-sev{display:inline-flex;align-items:baseline;gap:6px;font-size:var(--font-size-xs);font-weight:var(--font-weight-medium);white-space:nowrap;color:var(--text-primary)}
 .ws-sev-icon{width:12px;height:12px;flex:0 0 12px;fill:var(--tone,currentColor)}
 /* A count of none recedes by its colour, not by fading, so the figure still reads. */
 .ws-sev[data-zero="true"]{color:var(--text-tertiary)}
 .ws-sev[data-zero="true"] .ws-sev-icon{fill:none;stroke:var(--text-tertiary);stroke-width:1.5}
+/* When what is shown was read, and the way to read it again. */
+.ws-fresh{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .ws-filters{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
 .ws-filters .ws-field{flex:1 1 10rem;min-width:0}
 /* The filters past the search stand in the bar; on a narrow screen they wait behind a button that says how many are set. */
@@ -628,6 +632,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-input:focus-visible,.ws-select:focus-visible{outline:1px solid var(--focus-ring);outline-offset:0;border-color:var(--focus-ring);box-shadow:0 0 0 4px var(--focus-halo)}
 /* The page's heading is focused by the page, not by a key, so a screen reader says where the person is: it is not a control, and draws no ring. */
 .ws-title:focus-visible{outline:none}
+/* A heading that focus is sent to says where the reader is; it is nothing to press, so it is marked more quietly than a control. */
+.ws :is(h2,h3,h4)[tabindex="-1"]:focus-visible{outline:1px solid var(--focus-ring);outline-offset:4px;border-radius:var(--radius-xs)}
 /* The ink pill's ring stands off it, so the ring is seen against the ground, not the ink. */
 .ws-rail-item:focus-visible,.ws-tab:focus-visible,.ws-segment:focus-visible{outline-offset:3px}
 /* Whatever takes focus on the page is brought into view below the bar along the top, not under it, Shift+Tab included. */
@@ -693,6 +699,7 @@ body[data-view="workspace"] .acct-shell{display:none}
 @media (pointer:coarse){
   .ws-btn,.ws-btn-small,.ws-menu,.ws-input,.ws-select,.ws-toggle,.ws-brand,.ws-commit summary,.ws-search,.ws-account-button,.ws-account-item,.ws-tab,.ws-segment,.ws-palette-option,.ws-ids summary{min-height:44px}
   :is(.ws-actions,.ws-card,.ws-block,.ws-card-head,.ws-stepper-action)>.ws-link{display:inline-flex;align-items:center;min-height:44px}
+  .ws-form label.ws-text{display:block;padding:var(--space-3) 0}
   .ws-menu,.ws-search{min-width:44px;justify-content:center}
   .ws-rail-collapse,.ws-rail-close,.ws-copy-button,.ws-copy-chip{min-width:44px;min-height:44px}
   :is(.ws-neural-relations,.ws-neural-path) .ws-link-button{display:inline-flex;align-items:center;min-height:44px}
@@ -701,27 +708,35 @@ body[data-view="workspace"] .acct-shell{display:none}
 
 /* -- Neural (NX-6) -------------------------------------------------------------------- */
 /*
- * How a workspace's records relate: the filters, then the map or the list, with the detail of the node in focus beside
- * them on a wide screen and under them on a narrow one. A node on the map is a card with a bar in its tone and its words;
- * a solid line is observed, a dashed one inferred. Nothing is drawn that is not a record.
+ * How a workspace's records relate: the filters, then the map, the list or the timeline, with the detail of the record
+ * in focus beside them on a wide screen and in their place on a narrow one. A node on the map is a card with a bar in
+ * its tone and its words; a solid line is observed, a thick one verified, a dashed one inferred. Nothing is drawn that
+ * is not a record.
  */
 .ws-neural{display:grid;gap:var(--space-4);min-width:0}
-.ws-neural-controls{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-3)}
-.ws-neural-controls .ws-field{flex:1 1 9rem;min-width:0}
-.ws-neural-controls .ws-field-grow{flex:2 1 16rem;max-width:none}
-.ws-neural-bar{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:var(--space-3)}
-.ws-neural-bar .ws-field{max-width:none}
+.ws-filters .ws-neural-kinds{flex:1 1 100%;grid-column:1/-1;max-width:none}
+.ws-neural-read{display:grid;gap:var(--space-2);justify-items:start}
+/* What is drawn is what the page is for, so the filters wait behind their button at any width; how it is drawn stays in reach. */
+.ws-filters-fold .ws-filters-toggle{display:inline-flex;flex:none}
+.ws-filters-fold .ws-neural-view{flex:none}
+.ws-filters-fold .ws-filters-more{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));align-items:end;gap:var(--space-3);flex:1 1 100%}
+.ws-filters-fold .ws-filters-more[data-open="false"]{display:none}
+.ws-neural-part summary{cursor:pointer}
+.ws-neural-part ul{margin:var(--space-2) 0 0;padding-left:var(--space-4);display:grid;gap:var(--space-1)}
 .ws-neural-focus{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3);border:1px solid var(--border-subtle);border-radius:var(--radius-md)}
 .ws-neural-focus .ws-text{margin:0;flex:1 1 16rem}
 .ws-neural-body{display:grid;gap:var(--space-4);min-width:0}
-@media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}}
+@media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}.ws-neural-back{display:none}}
+/* What is said to a screen reader stays; the rest waits behind the detail's way back. */
+@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
 .ws-neural-stage{position:relative;height:clamp(17rem,68vh,40rem);min-width:0;border:1px solid var(--border-default);border-radius:var(--radius-md);
-  background:var(--surface-sunken);overflow:hidden;touch-action:none;cursor:grab}
+  background:var(--surface-sunken);overflow:hidden;touch-action:pan-y;cursor:grab}
 .ws-neural-stage[data-dragging]{cursor:grabbing}
 .ws-neural-tools{position:absolute;top:var(--space-2);right:var(--space-2);z-index:1;display:flex;gap:var(--space-1)}
 .ws-neural-svg{display:block}
 .ws-neural-head{font-size:12px;font-weight:600;fill:var(--text-secondary)}
-.ws-neural-edge{fill:none;stroke:var(--border-strong);stroke-width:1.25}
+/* A line's style says how a relation is known, so it stands off the ground as a control's edge does. */
+.ws-neural-edge{fill:none;stroke:var(--border-control);stroke-width:1.25}
 .ws-neural-edge[data-basis="inferred"]{stroke-dasharray:5 4}
 .ws-neural-edge[data-basis="verified"]{stroke-width:2.5}
 .ws-neural-edge[data-dim]{opacity:.15}
@@ -743,11 +758,14 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-row[aria-pressed="true"]{background:var(--surface-selected);box-shadow:inset 0 0 0 1px var(--border-control)}
 .ws-neural-detail{display:grid;gap:var(--space-3);align-content:start;padding:var(--space-4);border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-raised);min-width:0}
-.ws-neural-relations,.ws-neural-path{margin:0;padding-left:var(--space-4);display:grid;gap:var(--space-2);font-size:var(--font-size-sm);overflow-wrap:anywhere}
+.ws-neural-relations,.ws-neural-path{list-style:none;margin:0;padding:0;display:grid;font-size:var(--font-size-sm);overflow-wrap:anywhere}
+.ws-neural-relations li{display:grid;gap:2px;padding:var(--space-2) 0;border-top:1px solid var(--border-subtle)}
 .ws-neural-relation{color:var(--text-secondary)}
-.ws-neural-path li{display:grid;gap:2px;justify-items:start}
+/* A path reads down one line, a step between each two records. */
+.ws-neural-path li{display:grid;gap:2px;justify-items:start;padding:0 0 var(--space-2) var(--space-3);border-left:1px solid var(--border-control)}
+.ws-neural-path li:last-child{padding-bottom:0}
 .ws-neural-key{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4)}
-.ws-neural-key-line{display:inline-block;width:28px;margin-right:var(--space-1);vertical-align:middle;border-top:2px solid var(--border-strong)}
+.ws-neural-key-line{display:inline-block;width:28px;margin-right:var(--space-1);vertical-align:middle;border-top:2px solid var(--border-control)}
 .ws-neural-key-line[data-basis="inferred"]{border-top-style:dashed}
 .ws-neural-key-line[data-basis="verified"]{border-top-width:4px}
 

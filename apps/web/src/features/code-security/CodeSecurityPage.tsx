@@ -28,6 +28,7 @@ import { limitShort } from './scan-model.ts';
 import { assetCoverageWord, assetStatusLook, findingsPath, headPath, headText, readChecked, readStanding, staleLine } from './standing-model.ts';
 import type { AssetAssessment } from './standing-model.ts';
 import { RepoName } from './AssetCoverage.tsx';
+import { repositoryInNeural } from '../neural/neural-address.ts';
 import { repositoryRows } from '../overview/workspace-overview.ts';
 import type { RepositoryRow } from '../overview/workspace-overview.ts';
 
@@ -497,7 +498,7 @@ export function CodeSecurityPage({ deps, link }: { readonly deps: PageDeps; read
       <section className="ws-block" aria-labelledby="wsScansTitle">
         <div className="ws-block-head">
           <h2 className="ws-section-title" id="wsScansTitle">Scans of {chosenName}</h2>
-          <div className="ws-actions">{history}</div>
+          <div className="ws-actions">{history}{chosen ? link(repositoryInNeural(chosen), 'See how it relates', `See how it relates: ${chosenName}`) : null}</div>
         </div>
         {scans.loaded.kind === 'loading' ? <Reading what="Reading this repository's scans…" /> : null}
         {scans.loaded.kind === 'failed' ? <Failed said={scans.loaded.said} retry={() => setScansAgain(n => n + 1)} /> : null}

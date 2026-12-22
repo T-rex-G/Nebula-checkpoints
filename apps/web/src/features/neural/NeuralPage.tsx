@@ -1,365 +1,163 @@
 /*
- * Workspace -> Neural: how this workspace's connections and repositories relate, from the asset overview, and, for each
- * repository a reader opens, how its commits, scans, findings, decisions, files, packages, advisories and recorded
- * events relate, from the plane's relationship read of it (workspace-graph.ts). Nothing is aggregated or inferred here.
+ * Workspace -> Neural, in two experiences switched above the card (ADR-119). Code Security: how this workspace's
+ * connections and repositories relate, from the asset overview, and, for each repository a reader opens, how its
+ * commits, scans, findings, decisions, files, packages, advisories and recorded events relate, from the plane's
+ * relationship read of it (workspace-graph.ts). Security Assessments: the workspace's sites, the proof and policy each
+ * is read under, the checks of each and what they found (assessment-graph.ts). Nothing is aggregated or inferred here.
  *
- * Two views of the same nodes and relations: a map, to see the shape, panned by dragging, zoomed with its buttons or
- * Ctrl and the wheel, and fitted to what is shown (graph-camera.ts's framing); and a list, grouped by kind, which is
- * the way through by keyboard and screen reader. Choosing a node in either focuses it: both then show only what it is
- * part of, the detail beside them says each relation (observed, or inferred by its stated rule) and leads to the
- * node at its other end, and a second node chosen there shows the path between them. A solid line is observed, a
- * dashed one inferred. The camera moves smoothly only for a reader who allows motion.
+ * Both are drawn alike (NeuralViews.tsx): a map, a list and a timeline of the same records. Choosing a record focuses
+ * it: each view then shows only what it is part of, and its detail says each relation, what holds it, and leads to the
+ * record at its other end; a second record chosen there shows how the two are joined. What is shown is kept in the
+ * address (neural-address.ts), so a reload, Back or a link from a finding, a scan, a repository or a site opens it.
  *
- * Two experiences, switched above the card (ADR-119): Code Security, the repositories' records above; and Security
- * Assessments, the workspace's sites, the checks read of each and what they found (assessment-graph.ts), drawn by the
- * same map, list and live region. A site not proven is shown pending and joined to nothing.
+ * Every read says when it was made and can be made again; one that fails takes nothing from what is shown, and says so.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
-import type { Look, Overview } from '../assets/assets-model.ts';
-import { Callout, Failed, Reading, StatusMark, When, loaded, useSend } from '../assets/AssetPages.tsx';
-import type { Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
-import { SCAN_STATES, SEVERITIES, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
-import type { Severity } from '../code-security/scan-model.ts';
+import type { Answer, Overview } from '../assets/assets-model.ts';
+import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, useHeld, useSend } from '../assets/AssetPages.tsx';
+import type { Held, Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
+import { SCAN_STATES, SEVERITIES, categoryLabel, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
-import { CopyText } from '../code-security/FindingsPage.tsx';
-import { ZOOM, zoomAround, zoomStep } from './graph-camera.ts';
-import type { CameraTarget } from './graph-camera.ts';
-import { short } from './graph-model.ts';
-import { clamp } from './graph-scene.ts';
+import type { GraphPath } from './graph-path.ts';
+import { ASSESSMENT_COLUMNS, NO_ASSESSMENT_FILTERS, READINGS, assessmentFiltersSet, assessmentFocus, assessmentKindLabel, buildAssessmentGraph, readingLabel, visibleAssessment } from './assessment-graph.ts';
+import type { AssessmentFilters, AssessmentNode } from './assessment-graph.ts';
+import { NEURAL_PAGE, assessmentsSearch, codeSearch, neuralAddress } from './neural-address.ts';
+import type { Experience, View } from './neural-address.ts';
 import {
-  CODE_COLUMNS, NODE_H, NODE_KINDS, NODE_W, NO_GRAPH_FILTERS, buildWorkspaceGraph, focusOf, frameMap, kindLabel, layoutColumns, pathBetween, relationsOf, searchNodes,
-  visibleGraph
-} from './workspace-graph.ts';
-import type { Columned, Columns, GraphFilters, NodeKind, ReadNote, Size, WorkspaceEdge, WorkspaceGraph, WorkspaceNode } from './workspace-graph.ts';
-import { boundText, readRelationships, relationshipsPath, unknownText } from './relationships-model.ts';
+  BASIS_WORDS, Choice, LIST_ROWS, NeuralFilters, NeuralKey, NeuralView, Provenance, RecordDetail, returnTo, searchSaid, sideBySide, usualView
+} from './NeuralViews.tsx';
+import type { Drawn } from './NeuralViews.tsx';
+import { boundText, readRelationships, relationWords, relationshipsPath, unknownText } from './relationships-model.ts';
 import type { Relationships } from './relationships-model.ts';
-import { ASSESSMENT_COLUMNS, assessmentFocus, assessmentKindLabel, buildAssessmentGraph } from './assessment-graph.ts';
-import type { AssessmentGraph, AssessmentNode } from './assessment-graph.ts';
-import { SITES_PAGE, SITES_PATH, readAnswer, readSites } from '../sites/sites-model.ts';
-import type { Site } from '../sites/sites-model.ts';
+import {
+  ALL_KINDS, CODE_COLUMNS, NODE_KINDS, NO_GRAPH_FILTERS, buildWorkspaceGraph, filtersSet, focusOf, kindLabel, pathBetween, relationsOf, searchNodes, visibleGraph
+} from './workspace-graph.ts';
+import type { GraphFilters, NodeKind, ReadNote, WorkspaceEdge, WorkspaceGraph, WorkspaceNode } from './workspace-graph.ts';
+import { CHECKS_OFF, CLASSES, SITES_PAGE, SITES_PATH, SITE_SEVERITIES, classLabel, readAnswer, readSiteList, severityLabel as siteSeverityLabel } from '../sites/sites-model.ts';
+import type { SiteList } from '../sites/sites-model.ts';
 
-const UNREAD_OVERVIEW = 'The repositories and connections could not be read, so none of them is shown.';
-const UNREAD_RELATIONSHIPS = 'How its records relate could not be read, so none of them is shown.';
+const takeOverview = (answer: Answer | null): Loaded<Overview> => loaded(answer, readOverview, 'The repositories and connections could not be read, so none of them is shown.');
+const takeRelationships = (answer: Answer | null): Loaded<Relationships> => loaded(answer, readRelationships, 'How its records relate could not be read, so none of them is shown.');
+const takeSites = (answer: Answer | null): Loaded<SiteList> => readAnswer(answer, readSiteList, 'This workspace\'s sites could not be read, so none of them is shown.');
+const ALL = 'all';
+const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
-/* The overview, the hub every repository hangs from. `again` asks again. */
-function useOverview(deps: PageDeps): { readonly overview: Loaded<Overview>; readonly again: () => void } {
-  const send = useSend(deps);
-  const [overview, setOverview] = useState<Loaded<Overview>>({ kind: 'loading' });
-  const [asked, setAsked] = useState(0);
-  const again = useCallback(() => { setOverview({ kind: 'loading' }); setAsked(n => n + 1); }, []);
+/*
+ * What is shown, kept in the address without adding to history; but on a narrow screen a record opened takes the place
+ * of the views, so there it is a step of its own and the system's Back returns to them.
+ */
+function useAddress(search: string, node: string | null): void {
   useEffect(() => {
-    let live = true;
-    void (async () => {
-      const answer = await send('GET', OVERVIEW_PATH);
-      if (live) setOverview(loaded(answer, readOverview, UNREAD_OVERVIEW));
-    })();
-    return () => { live = false; };
-  }, [send, asked]);
-  return { overview, again };
+    if (search === window.location.search) return;
+    const address = `${window.location.pathname}${search}`;
+    const opensPage = node !== null && neuralAddress(window.location.search).node === null && !sideBySide();
+    if (opensPage) window.history.pushState(window.history.state, '', address);
+    else window.history.replaceState(window.history.state, '', address);
+  }, [search, node]);
 }
 
-const valueOf = <T,>(read: Loaded<T>): T | null => (read.kind === 'ready' ? read.value : null);
-
-/* How many records a search matched, said once something is searched for. */
-function searchSaid(query: string, count: number): string {
-  if (!query.trim()) return '';
-  return `${count} ${count === 1 ? 'record matches' : 'records match'} the search.`;
-}
-
-/* What the map and the list draw of a node, whichever experience it is from. */
-type Drawn<K extends string> = Columned & { readonly id: string; readonly kind: K; readonly detail: string; readonly look: Look };
-
-/* ---- The map -------------------------------------------------------------------------------------------------- */
-
-const HEAD_Y = -28;
-const ZOOM_STEP = 1.25;
-const WHEEL_STEP = 1.1;
-/* A press that moves less than this is a click on what is under it, not a drag. */
-const DRAG_SLOP = 4;
-const LABEL_CHARS = 30;
-const BEND = 0.5;
-
-
-/* The curve from the right of one node to the left of another (or back, when the other stands to its left). */
-function curve(from: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number }): string {
-  const forward = to.x >= from.x;
-  const x1 = forward ? from.x + NODE_W : from.x;
-  const x2 = forward ? to.x : to.x + NODE_W;
-  const y1 = from.y + NODE_H / 2;
-  const y2 = to.y + NODE_H / 2;
-  const reach = Math.max(Math.abs(x2 - x1) * BEND, NODE_W / 2);
-  const out = forward ? reach : -reach;
-  return `M${x1} ${y1} C${x1 + out} ${y1} ${x2 - out} ${y2} ${x2} ${y2}`;
-}
-
-function NeuralMap<K extends string, N extends Drawn<K>>({ columns, nodes, edges, selected, lit, matches, onSelect }: {
-  readonly columns: Columns<K>; readonly nodes: readonly N[]; readonly edges: readonly WorkspaceEdge[]; readonly selected: string | null;
-  readonly lit: ReadonlySet<string> | null; readonly matches: ReadonlySet<string>; readonly onSelect: (id: string) => void;
-}): ReactElement {
-  const stage = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState<Size | null>(null);
-  const [camera, setCamera] = useState<CameraTarget>({ zoom: 1, panX: 0, panY: 0 });
-  const [dragging, setDragging] = useState(false);
-  const press = useRef<{ readonly x: number; readonly y: number; readonly panX: number; readonly panY: number; moved: boolean } | null>(null);
-  const layout = useMemo(() => layoutColumns(nodes, columns), [nodes, columns]);
-  const at = useMemo(() => new Map(layout.placed.map(one => [one.node.id, one])), [layout]);
-  const box = useMemo(() => ({ ...layout.box, minY: layout.box.minY + HEAD_Y - NODE_H }), [layout]);
-  /* A node chosen stands in the middle across, with what it hangs from and what hangs from it either side. */
-  const chosen = selected ? at.get(selected) : undefined;
-  const centre = chosen ? chosen.x + NODE_W / 2 : null;
-  const frame = useCallback((whole: boolean): CameraTarget | null => (size ? frameMap(size, box, whole, centre) : null), [size, box, centre]);
-
-  useEffect(() => {
-    const element = stage.current;
-    if (!element) return undefined;
-    const measure = (): void => setSize({ width: element.clientWidth, height: element.clientHeight });
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(element);
-    return () => watch.disconnect();
-  }, []);
-  /* What is shown changed, or the stage did: framed again, readably. */
-  useEffect(() => { const next = frame(false); if (next) setCamera(next); }, [frame]);
-  /* Ctrl or Command with the wheel (and a trackpad's pinch) zooms about the pointer; the wheel alone scrolls the page. */
-  useEffect(() => {
-    const element = stage.current;
-    if (!element || !size) return undefined;
-    const wheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      setCamera(now => zoomAround({ ...size, dpr: 1, ...now }, event.clientX - rect.left, event.clientY - rect.top, now.zoom * (event.deltaY < 0 ? WHEEL_STEP : 1 / WHEEL_STEP)));
-    };
-    element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, [size]);
-
-  const down = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    press.current = { x: event.clientX, y: event.clientY, panX: camera.panX, panY: camera.panY, moved: false };
-  };
-  const move = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    const held = press.current;
-    if (!held) return;
-    const dx = event.clientX - held.x, dy = event.clientY - held.y;
-    if (!held.moved && Math.hypot(dx, dy) < DRAG_SLOP) return;
-    if (!held.moved) { held.moved = true; setDragging(true); event.currentTarget.setPointerCapture(event.pointerId); }
-    setCamera(now => ({ ...now, panX: held.panX + dx, panY: held.panY + dy }));
-  };
-  const up = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    const held = press.current;
-    press.current = null;
-    setDragging(false);
-    if (held?.moved) return;
-    const target = (event.target as Element).closest('[data-node]');
-    const id = target?.getAttribute('data-node');
-    if (id) onSelect(id);
-  };
-  const zoomBy = (factor: number): void => setCamera(now => zoomStep(now, factor));
-  const width = size?.width ?? 0, height = size?.height ?? 0;
-  const heads = columns.kinds.map(kind => ({ kind, placed: layout.placed.filter(one => one.node.kind === kind) })).filter(one => one.placed.length);
+/* What stands above the views while a record is in focus: what is shown of the rest, and the way back to all of it. */
+function FocusLine({ name, count, onLeave }: { readonly name: string; readonly count: number; readonly onLeave: () => void }): ReactElement {
   return (
-    <div className="ws-neural-stage" ref={stage} data-dragging={dragging ? 'true' : undefined}>
-      <div className="ws-neural-tools" role="group" aria-label="Map view">
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label="Zoom in" disabled={camera.zoom >= ZOOM.max} onClick={() => zoomBy(ZOOM_STEP)}>+</button>
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-label="Zoom out" disabled={camera.zoom <= ZOOM.min} onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
-        <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => { const next = frame(true); if (next) setCamera(next); }}>Fit all</button>
-      </div>
-      {/* The map is drawn for the eye and the pointer; the list beside it holds the same nodes and relations for the keyboard and a screen reader. */}
-      <svg className="ws-neural-svg" width={width} height={height} aria-hidden="true" focusable="false" onPointerDown={down} onPointerMove={move} onPointerUp={up}
-        onPointerCancel={() => { press.current = null; setDragging(false); }}>
-        <g className="ws-neural-camera" style={{ transform: `translate(${width / 2 + camera.panX}px, ${height / 2 + camera.panY}px) scale(${clamp(camera.zoom, ZOOM.min, ZOOM.max)})` }}>
-          {heads.map(({ kind, placed }) => (
-            <text key={kind} className="ws-neural-head" x={placed[0]?.x ?? 0} y={HEAD_Y}>
-              {columns.label(kind, placed.length)} {placed.length}{layout.hidden[kind] ? ` + ${layout.hidden[kind]} in the list` : ''}
-            </text>
-          ))}
-          {edges.map(edge => {
-            const from = at.get(edge.source), to = at.get(edge.target);
-            if (!from || !to) return null;
-            const on = !lit || (lit.has(edge.source) && lit.has(edge.target));
-            return <path key={edge.id} className="ws-neural-edge" data-basis={edge.basis} data-dim={on ? undefined : 'true'} d={curve(from, to)} />;
-          })}
-          {layout.placed.map(({ node, x, y }) => (
-            <g key={node.id} className="ws-neural-node" data-node={node.id} data-tone={node.look.tone} data-selected={node.id === selected ? 'true' : undefined}
-              data-dim={lit && !lit.has(node.id) ? 'true' : undefined} data-match={matches.has(node.id) ? 'true' : undefined} transform={`translate(${x} ${y})`}>
-              <rect className="ws-neural-box" width={NODE_W} height={NODE_H} rx={8} />
-              <rect className="ws-neural-tone" width={4} height={NODE_H - 16} x={8} y={8} rx={2} />
-              <text className="ws-neural-label" x={20} y={18}>{short(node.label, LABEL_CHARS)}</text>
-              <text className="ws-neural-sub" x={20} y={34}>{short(node.detail, LABEL_CHARS + 6)}</text>
-            </g>
-          ))}
-        </g>
-      </svg>
+    <div className="ws-neural-focus">
+      <p className="ws-text">Showing <b>{name}</b> and what is connected to it: {plural(count, 'record')}.</p>
+      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onLeave}>Show everything</button>
     </div>
   );
 }
 
-/* ---- The list: the same nodes, by kind, each a button that focuses it ------------------------------------------------- */
-
-/* The most a kind's list shows at once; narrowing or focusing shows the rest. */
-const LIST_ROWS = 200;
-
-function NeuralList<K extends string, N extends Drawn<K>>({ columns, nodes, selected, onSelect }: {
-  readonly columns: Columns<K>; readonly nodes: readonly N[]; readonly selected: string | null; readonly onSelect: (id: string) => void;
-}): ReactElement {
+/* The record an address names is not among those read: said, never drawn and never taken for one that holds nothing. */
+function Missing({ why, onLeave }: { readonly why: string; readonly onLeave: () => void }): ReactElement {
   return (
-    <div className="ws-neural-list">
-      {columns.kinds.map(kind => {
-        const members = nodes.filter(node => node.kind === kind);
-        if (!members.length) return null;
-        return (
-          <section key={kind} className="ws-neural-group" aria-label={`${columns.label(kind, members.length)}, ${members.length}`}>
-            <h3 className="ws-subtitle">{columns.label(kind, members.length)} <span className="ws-muted">{members.length}</span></h3>
-            <ul className="ws-rows">
-              {members.slice(0, LIST_ROWS).map(node => (
-                <li key={node.id}>
-                  <button type="button" className="ws-row-button ws-neural-row" data-tone={node.look.tone} aria-pressed={node.id === selected} onClick={() => onSelect(node.id)}>
-                    <span className="ws-finding-line"><StatusMark look={node.look}>{node.label}</StatusMark></span>
-                    <span className="ws-row-meta">{node.detail}{node.at ? <> · <When at={node.at} /></> : null}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {members.length > LIST_ROWS ? <p className="ws-text ws-muted">{members.length - LIST_ROWS} more: narrow the filters or focus a node to see them.</p> : null}
-          </section>
-        );
-      })}
-    </div>
+    <Callout tone="info">
+      <p className="ws-text">The record this address names is not in what was read. {why}</p>
+      <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onLeave}>Show everything</button></div>
+    </Callout>
   );
 }
 
-/* ---- The detail of the node in focus -------------------------------------------------------------------------- */
+/* ---- Code Security: a repository's own read, and how two records are joined ------------------------------------- */
 
-const BASIS_WORDS = Object.freeze({ observed: 'Observed', verified: 'Verified', inferred: 'Inferred' });
-/* A record or a decision is told from its like by what it is about: "Repository added: granted · octo-owner/infra". */
-const optionText = (node: WorkspaceNode): string => (node.kind === 'event' || node.kind === 'decision' ? `${node.label} · ${node.detail}` : node.label);
-const OBSERVED_LOOK = Object.freeze({ tone: 'neutral', glyph: 'check' } as const);
-const INFERRED_LOOK = Object.freeze({ tone: 'pending', glyph: 'ring' } as const);
-const BASIS_LOOKS = Object.freeze({ observed: OBSERVED_LOOK, verified: Object.freeze({ tone: 'good', glyph: 'check' } as const), inferred: INFERRED_LOOK });
-
-function NodeDetail({ graph, shown, node, toward, setToward, onSelect, onOpen, read, link }: {
-  readonly graph: WorkspaceGraph; readonly shown: readonly WorkspaceNode[]; readonly node: WorkspaceNode; readonly toward: string | null;
-  readonly setToward: (id: string | null) => void; readonly onSelect: (id: string) => void; readonly onOpen: (assetId: string) => void;
-  readonly read: Loaded<Relationships> | null; readonly link: PageLinkOf;
-}): ReactElement {
-  const pathId = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
-  /* A node chosen here replaces the button pressed, so focus goes to the heading of what it opened, not to the page. */
-  const moved = useRef(false);
-  useEffect(() => {
-    if (moved.current) heading.current?.focus();
-    moved.current = false;
-  }, [node.id]);
-  const go = (id: string): void => { moved.current = true; onSelect(id); };
-  /*
-   * Reading a repository's relationships, the button keeps focus (aria-disabled, not disabled, which would drop it); a
-   * failure is announced beside it, and what is read takes the button's place, so focus goes to that.
-   */
+/*
+ * A repository's relationships, read from its detail. The button keeps focus while it reads (aria-disabled, not
+ * disabled, which would drop it); what is read for the first time is what the reader asked for, so focus goes to that.
+ */
+function RepositoryRead({ held, onRead }: { readonly held: Held<Relationships> | null; readonly onRead: () => void }): ReactElement {
   const asked = useRef(false);
   const said = useRef<HTMLParagraphElement>(null);
+  const read = held?.read ?? null;
   useEffect(() => {
     if (!asked.current || read?.kind !== 'ready') return;
     asked.current = false;
     said.current?.focus();
   }, [read]);
-  const relations = relationsOf(graph.nodes, graph.edges, node.id);
-  const path = toward ? pathBetween(graph.nodes, graph.edges, node.id, toward) : null;
+  const words = { loading: 'Reading how its records relate…', failed: 'Read it again', ready: held?.busy ? 'Reading again…' : 'Read again', none: 'Read how its records relate' };
+  return (
+    <div className="ws-neural-read">
+      {read?.kind === 'ready' ? <p className="ws-text ws-muted" ref={said} tabIndex={-1}>How its records relate is shown, as read <When at={read.value.asOf} />.</p> : null}
+      {read?.kind === 'failed' ? <Callout tone="critical" alert><p className="ws-text">{read.said}</p></Callout> : null}
+      {held?.failed ? <Callout tone="serious" alert><p className="ws-text">{held.failed} What is shown is from the read before, and may no longer be so.</p></Callout> : null}
+      <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={held?.busy || undefined}
+        onClick={() => { if (held?.busy) return; asked.current = read?.kind !== 'ready'; onRead(); }}>{words[read?.kind ?? 'none']}</button>
+    </div>
+  );
+}
+
+/* A record or a decision is told from its like by what it is about: "Repository added: granted · octo-owner/infra". */
+const nameOf = (node: Pick<Drawn<string>, 'kind' | 'label' | 'detail'>): string => (node.kind === 'event' || node.kind === 'decision' ? `${node.label} · ${node.detail}` : node.label);
+/* A step the way its relation reads, whichever way the path walks it: "Recorded event is about the decision". */
+const stepText = (edge: WorkspaceEdge, source: WorkspaceNode, target: WorkspaceNode): string =>
+  `${kindLabel(source.kind)} ${relationWords(edge.relation).step} ${source.kind === target.kind ? 'another' : 'the'} ${kindLabel(target.kind).toLowerCase()} (${BASIS_WORDS[edge.basis].toLowerCase()})`;
+
+function PathTo({ graph, choices, toward, onToward, path, byRule, onByRule, onSelect }: {
+  readonly graph: WorkspaceGraph; readonly choices: readonly WorkspaceNode[]; readonly toward: string | null; readonly onToward: (id: string | null) => void;
+  readonly path: GraphPath<WorkspaceEdge> | null; readonly byRule: boolean; readonly onByRule: () => void; readonly onSelect: (id: string) => void;
+}): ReactElement {
+  const id = useId();
   const byId = new Map(graph.nodes.map(one => [one.id, one]));
   return (
-    <aside className="ws-neural-detail" aria-labelledby="wsNeuralNodeTitle">
-      <p className="ws-caption">{kindLabel(node.kind)}</p>
-      <h3 className="ws-section-title" id="wsNeuralNodeTitle" ref={heading} tabIndex={-1}>{node.label}</h3>
-      <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
-      {node.to ? <div className="ws-actions">{link(node.to, `Open the ${kindLabel(node.kind).toLowerCase()}`, `Open ${node.label}`)}</div> : null}
-      {node.kind === 'repository' && node.assetId ? (
-        <div className="ws-actions">
-          {read?.kind === 'ready' ? (
-            <p className="ws-text ws-muted" ref={said} tabIndex={-1}>How its records relate is shown, as read <When at={read.value.asOf} />.</p>
-          ) : (
-            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={read?.kind === 'loading' || undefined}
-              onClick={() => { if (read?.kind === 'loading') return; asked.current = true; onOpen(node.assetId as string); }}>
-              {read?.kind === 'loading' ? 'Reading how its records relate…' : read?.kind === 'failed' ? 'Read it again' : 'Read how its records relate'}
-            </button>
-          )}
-          {read?.kind === 'failed' ? <Callout tone="critical" alert><p className="ws-text">{read.said}</p></Callout> : null}
-        </div>
-      ) : null}
-      {node.facts.length ? (
-        <dl className="ws-facts">
-          {node.facts.map(([label, value]) => <div className="ws-fact" key={label}><dt className="ws-fact-label">{label}</dt><dd className="ws-fact-value">{value}</dd></div>)}
-        </dl>
-      ) : null}
-      <h4 className="ws-field-label">Relations ({relations.length})</h4>
-      {relations.length ? (
-        <ul className="ws-neural-relations">
-          {relations.map(({ edge, other, outward }) => (
-            <li key={edge.id}>
-              <span className="ws-neural-relation">{outward ? `This ${edge.relation}` : `${kindLabel(other.kind)} that ${edge.relation} this`}:</span>{' '}
-              <button type="button" className="ws-link-button" onClick={() => go(other.id)}>{other.label}</button>{' '}
-              <StatusMark look={BASIS_LOOKS[edge.basis]}>{BASIS_WORDS[edge.basis]}</StatusMark>
-              {edge.rule ? <span className="ws-row-meta"> {edge.rule}</span> : null}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="ws-text ws-muted">Nothing read is joined to it.</p>}
+    <>
       <div className="ws-field">
-        <label className="ws-field-label" htmlFor={pathId}>How it is joined to</label>
-        <select id={pathId} className="ws-select" value={toward ?? ''} onChange={event => setToward(event.target.value || null)}>
-          <option value="">Choose a node</option>
+        <label className="ws-field-label" htmlFor={id}>How it is joined to</label>
+        <select id={id} className="ws-select" value={toward ?? ''} onChange={event => onToward(event.target.value || null)}>
+          <option value="">Choose a record</option>
           {NODE_KINDS.map(kind => {
-            const members = shown.filter(one => one.kind === kind && one.id !== node.id);
+            const members = choices.filter(one => one.kind === kind);
             return members.length ? (
               <optgroup key={kind} label={kindLabel(kind, members.length)}>
-                {members.slice(0, LIST_ROWS).map(one => <option key={one.id} value={one.id}>{optionText(one)}</option>)}
+                {members.slice(0, LIST_ROWS).map(one => <option key={one.id} value={one.id}>{nameOf(one)}</option>)}
               </optgroup>
             ) : null;
           })}
         </select>
       </div>
-      {toward && !path ? <p className="ws-text ws-muted">Nothing read joins them.</p> : null}
+      {toward && !path ? (
+        <div className="ws-neural-read">
+          <p className="ws-text ws-muted" role="status">{byRule ? 'Nothing read joins them, by a record or by a rule.' : 'No recorded relation joins them.'}</p>
+          {byRule ? null : <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onByRule}>Look among inferred relations too</button>}
+        </div>
+      ) : null}
       {path ? (
-        <ol className="ws-neural-path" aria-label={`Path in ${path.edges.length} ${path.edges.length === 1 ? 'step' : 'steps'}`}>
-          {path.nodeIds.map((id, at) => {
+        <ol className="ws-neural-path" aria-label={`Path in ${plural(path.edges.length, 'step')}`}>
+          {path.nodeIds.map((one, at) => {
             const step = path.edges[at - 1];
-            const one = byId.get(id);
+            const node = byId.get(one);
             const source = step ? byId.get(step.source) : undefined, target = step ? byId.get(step.target) : undefined;
             return (
-              <li key={id}>
-                {/* Each step said the way its relation reads, whichever way the path walks it: "Recorded event records the decision". */}
-                {step && source && target ? (
-                  <span className="ws-row-meta">{kindLabel(source.kind)} {step.relation} the {kindLabel(target.kind).toLowerCase()} ({BASIS_WORDS[step.basis].toLowerCase()})</span>
-                ) : null}
-                <button type="button" className="ws-link-button" onClick={() => go(id)}>{one ? `${kindLabel(one.kind)}: ${one.label}` : id}</button>
+              <li key={one}>
+                {step && source && target ? <><span className="ws-row-meta">{stepText(step, source, target)}</span><Provenance edge={step} /></> : null}
+                <button type="button" className="ws-link-button" onClick={() => onSelect(one)}>{node ? `${kindLabel(node.kind)}: ${node.label}` : one}</button>
               </li>
             );
           })}
         </ol>
       ) : null}
-      {node.ids.length ? (
-        <details className="ws-ids">
-          <summary>Identifiers</summary>
-          <dl className="ws-facts">
-            {node.ids.map(([label, value]) => (
-              <div className="ws-fact" key={label}><dt className="ws-fact-label">{label}</dt>
-                <dd className="ws-fact-value"><span className="ws-mono ws-id-full">{value}</span> <CopyText text={value} label={`Copy the ${label.toLowerCase()} id`} /></dd></div>
-            ))}
-          </dl>
-        </details>
-      ) : null}
-    </aside>
+    </>
   );
 }
-
-/* ---- The page ------------------------------------------------------------------------------------------------------ */
-
-const ALL = 'all';
-/* The list first where the map would leave no room to scroll past it: a narrow screen, or a short one (a phone held sideways). */
-const LIST_FIRST = '(max-width: 719.98px), (max-height: 539.98px)';
-type View = 'map' | 'list';
-
 
 /* What one opened repository's read left out, said plainly: the parts cut at their bound, and the parts not recorded. */
 function ReadNotes({ notes }: { readonly notes: readonly ReadNote[] }): ReactElement | null {
@@ -368,324 +166,298 @@ function ReadNotes({ notes }: { readonly notes: readonly ReadNote[] }): ReactEle
   return (
     <Callout tone="warning">
       {partial.map(note => (
-        <div key={note.assetId} className="ws-text">
-          <p className="ws-text"><b>{note.name}</b> is shown in part, as read <When at={note.asOf} />.</p>
-          <ul className="ws-neural-relations">
+        <details key={note.assetId} className="ws-text ws-neural-part">
+          <summary><b>{note.name}</b> is shown in part, as read <When at={note.asOf} />: {plural(note.unknown.length + (note.cut.length ? 1 : 0), 'reason')}</summary>
+          <ul>
             {note.cut.length ? <li>Partial: this holds {note.cut.map(boundText).join(', ')}; the read stops there.</li> : null}
             {note.unknown.map(one => <li key={`${one.part}:${one.reason}`}>Not known: {unknownText(one)}</li>)}
           </ul>
-        </div>
+        </details>
       ))}
     </Callout>
   );
 }
 
+/* Asks a kind for its plural. */
+const MANY = 2;
+/* Each kind of record, shown or not, with how many the other filters let through: a kind hidden keeps its count. */
+function KindToggles({ kinds, count, onChange }: { readonly kinds: ReadonlySet<NodeKind>; readonly count: (kind: NodeKind) => number; readonly onChange: (kinds: ReadonlySet<NodeKind>) => void }): ReactElement {
+  const label = useId();
+  const toggle = (kind: NodeKind): void => onChange(new Set(NODE_KINDS.filter(one => (one === kind) !== kinds.has(one))));
+  return (
+    <div className="ws-field ws-neural-kinds">
+      <span className="ws-field-label" id={label}>Show</span>
+      <div className="ws-toggles" role="group" aria-labelledby={label}>
+        {NODE_KINDS.map(kind => <button key={kind} type="button" className="ws-toggle" aria-pressed={kinds.has(kind)} onClick={() => toggle(kind)}>{kindLabel(kind, MANY)} <b>{count(kind)}</b></button>)}
+      </div>
+    </div>
+  );
+}
+
+const RELATION_CHOICES = Object.freeze([{ value: ALL, label: 'Recorded and inferred' }, { value: 'recorded', label: 'Recorded only' }] as const);
+
 function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
-  const { overview, again } = useOverview(deps);
-  /* Each repository opened, read once; a failed read is asked again only when the reader asks. */
-  const [documents, setDocuments] = useState<ReadonlyMap<string, Loaded<Relationships>>>(new Map());
-  const [filters, setFilters] = useState<GraphFilters>(NO_GRAPH_FILTERS);
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
-  const [toward, setToward] = useState<string | null>(null);
-  const [view, setView] = useState<View>(() => (window.matchMedia(LIST_FIRST).matches ? 'list' : 'map'));
+  const [start] = useState(() => neuralAddress(window.location.search));
+  const overview = useHeld(send, OVERVIEW_PATH, takeOverview);
+  /* Each repository opened, read once, and again only when the reader asks. */
+  const [documents, setDocuments] = useState<ReadonlyMap<string, Held<Relationships>>>(new Map());
+  /* Those the address names, opened once the overview says the workspace lists them. */
+  const [waiting, setWaiting] = useState<readonly string[]>(() => [...new Set([...start.opened, ...(start.filters.assetId === ALL ? [] : [start.filters.assetId])])]);
+  const [filters, setFilters] = useState<GraphFilters>(start.filters);
+  const [query, setQuery] = useState(start.query);
+  const [selected, setSelected] = useState<string | null>(start.node);
+  const [toward, setToward] = useState<string | null>(start.toward);
+  const [byRule, setByRule] = useState(false);
+  const [usual] = useState(usualView);
+  const [chosenView, setChosenView] = useState<View | null>(start.view);
   const [said, setSaid] = useState('');
-  const ids = { search: useId(), severity: useId(), repository: useId(), state: useId(), kinds: useId(), view: useId() };
-  const graph = useMemo(() => buildWorkspaceGraph({
-    overview: valueOf(overview),
-    documents: new Map([...documents].flatMap(([assetId, read]) => (read.kind === 'ready' ? [[assetId, read.value] as const] : [])))
-  }), [overview, documents]);
-  const visible = useMemo(() => visibleGraph(graph, filters), [graph, filters]);
-  const focus = useMemo(() => (selected ? focusOf(visible.nodes, visible.edges, selected) : null), [visible, selected]);
-  const path = useMemo(() => (selected && toward ? pathBetween(graph.nodes, graph.edges, selected, toward) : null), [graph, selected, toward]);
-  const lit = useMemo(() => (focus ? new Set([...focus.nodes, ...(path?.nodeIds ?? [])]) : null), [focus, path]);
-  const shownNodes = useMemo(() => (lit ? visible.nodes.concat(graph.nodes.filter(one => lit.has(one.id) && !visible.nodes.includes(one))).filter(one => lit.has(one.id)) : visible.nodes), [visible, graph, lit]);
-  const shownEdges = useMemo(() => {
-    const held = new Set(shownNodes.map(one => one.id));
-    return graph.edges.filter(edge => held.has(edge.source) && held.has(edge.target));
-  }, [graph, shownNodes]);
-  const matches = useMemo(() => searchNodes(shownNodes, query), [shownNodes, query]);
+  const ids = { title: useId(), search: useId() };
+  const view = chosenView ?? usual;
 
-  /* A repository's relationships, read when it is first opened, or again after a read that failed. */
-  const open = useCallback((assetId: string, force = false) => {
+  const hub = overview.read.kind === 'ready' ? overview.read.value : null;
+  const graph = useMemo(() => buildWorkspaceGraph({
+    overview: hub, documents: new Map([...documents].flatMap(([assetId, { read }]) => (read.kind === 'ready' ? [[assetId, read.value] as const] : [])))
+  }), [hub, documents]);
+  const visible = useMemo(() => visibleGraph(graph, filters), [graph, filters]);
+  const edges = useMemo(() => (filters.inferred ? graph.edges : graph.edges.filter(edge => edge.basis !== 'inferred')), [graph, filters.inferred]);
+  const node = useMemo(() => graph.nodes.find(one => one.id === selected) ?? null, [graph, selected]);
+  const path = useMemo(() => {
+    if (!node || !toward) return null;
+    return pathBetween(graph.nodes, graph.edges, node.id, toward) ?? (byRule ? pathBetween(graph.nodes, graph.edges, node.id, toward, true) : null);
+  }, [graph, node, toward, byRule]);
+  /* In focus: what the record is part of among what the filters show, and every record of the path asked for. */
+  const shownNodes = useMemo(() => {
+    if (!node) return visible.nodes;
+    const within = visible.nodes.includes(node) ? visible.nodes : graph.nodes;
+    const kept = new Set([...focusOf(within, edges, node.id).nodes, ...(path?.nodeIds ?? [])]);
+    return graph.nodes.filter(one => kept.has(one.id));
+  }, [graph, visible, edges, node, path]);
+  const shownEdges = useMemo(() => {
+    const kept = new Set(shownNodes.map(one => one.id));
+    const onPath = new Set((path?.edges ?? []).map(edge => edge.id));
+    return graph.edges.filter(edge => kept.has(edge.source) && kept.has(edge.target) && (filters.inferred || edge.basis !== 'inferred' || onPath.has(edge.id)));
+  }, [graph, filters.inferred, shownNodes, path]);
+  const matches = useMemo(() => (query.trim() ? searchNodes(shownNodes, query) : null), [shownNodes, query]);
+  const pathNodes = useMemo(() => (path ? new Set(path.nodeIds) : null), [path]);
+
+  const open = useCallback((assetId: string, again = false) => {
     const now = documents.get(assetId);
-    if (now && (now.kind === 'loading' || !force)) return;
-    setDocuments(held => new Map(held).set(assetId, { kind: 'loading' }));
+    if (now && (now.busy || !again)) return;
+    setDocuments(held => new Map(held).set(assetId, heldBusy(held.get(assetId))));
     void (async () => {
-      const read = loaded(await send('GET', relationshipsPath(assetId)), readRelationships, UNREAD_RELATIONSHIPS);
-      setDocuments(held => new Map(held).set(assetId, read));
+      const next = takeRelationships(await send('GET', relationshipsPath(assetId)));
+      setDocuments(held => new Map(held).set(assetId, heldNext(held.get(assetId) ?? heldBusy<Relationships>(undefined), next)));
     })();
   }, [documents, send]);
+  useEffect(() => {
+    if (!hub || !waiting.length) return;
+    const listed = new Set(hub.repositories.map(one => one.assetId));
+    waiting.filter(one => listed.has(one)).forEach(one => open(one));
+    setFilters(now => (now.assetId === ALL || listed.has(now.assetId) ? now : { ...now, assetId: ALL }));
+    setWaiting([]);
+  }, [hub, waiting, open]);
+  useAddress(codeSearch({ view: chosenView, query, filters, opened: waiting.length ? waiting : [...documents.keys()], node: selected, toward }), selected);
+
   const choose = useCallback((id: string) => {
-    const node = graph.nodes.find(one => one.id === id);
+    const next = graph.nodes.find(one => one.id === id);
     setSelected(id);
     setToward(null);
-    if (node) setSaid(`Focused on ${kindLabel(node.kind).toLowerCase()} ${node.label}.`);
+    setByRule(false);
+    if (next) setSaid(`Focused on ${kindLabel(next.kind).toLowerCase()} ${next.label}.`);
     /* Opening a repository is the way from the overview to its detail. */
-    if (node?.kind === 'repository' && node.assetId) open(node.assetId);
+    if (next?.kind === 'repository' && next.assetId) open(next.assetId);
   }, [graph, open]);
+  const leave = (): void => {
+    const from = sideBySide() ? null : selected;
+    setSelected(null);
+    setToward(null);
+    setSaid('Showing everything.');
+    returnTo(from, ids.search);
+  };
+  /* A filter keeps the record in focus while it still shows it; when it does not, that is said. */
+  const narrow = (change: Partial<GraphFilters>): void => {
+    const next = { ...filters, ...change };
+    setFilters(next);
+    if (!node || visibleGraph(graph, next).nodes.includes(node)) return;
+    setSelected(null);
+    setToward(null);
+    setSaid(`${node.label} is not in what these filters show, so it is no longer in focus.`);
+  };
+  const readAgain = (): void => { overview.again(); [...documents.keys()].forEach(one => open(one, true)); };
 
-  if (overview.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
+  if (overview.read.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   /* A read that failed is said with a way to ask again; what it would have held is not known, so nothing is called empty. */
-  if (overview.kind === 'failed') return <Failed said={overview.said} retry={again} />;
+  if (overview.read.kind === 'failed') return <Failed said={overview.read.said} retry={overview.again} />;
   if (!graph.nodes.length) {
     return (
-      <section className="ws-card ws-card-quiet" aria-labelledby="wsNeuralEmpty">
-        <h2 className="ws-card-title" id="wsNeuralEmpty">Nothing to relate yet</h2>
-        <p className="ws-text">The map draws what this workspace holds: its GitHub connection, the repositories it lists and, for each one opened, its commits, scans, findings, decisions, packages and the records of each. Connect GitHub to start.</p>
+      <section className="ws-card ws-card-quiet" aria-labelledby={ids.title}>
+        <h2 className="ws-card-title" id={ids.title}>Nothing to relate yet</h2>
+        <p className="ws-text">This draws what the workspace holds: its GitHub connection, the repositories it lists and, for each one opened, its commits, scans, findings, decisions, packages and the records of each. Connect GitHub to start.</p>
         <div className="ws-actions">{link('/workspace/management/integrations', 'Go to Integrations')}</div>
       </section>
     );
   }
-  const node = selected ? graph.nodes.find(one => one.id === selected) ?? null : null;
-  const set = <K extends keyof GraphFilters>(key: K, value: GraphFilters[K]): void => { setFilters(now => ({ ...now, [key]: value })); setSelected(null); setToward(null); };
-  const count = (kind: NodeKind): number => visible.nodes.filter(one => one.kind === kind).length;
+  const unkinded = visibleGraph(graph, { ...filters, kinds: ALL_KINDS }).nodes;
   const findings = graph.nodes.filter(one => one.kind === 'finding');
   const repositories = graph.nodes.filter(one => one.kind === 'repository').sort((a, b) => a.label.localeCompare(b.label));
   const states = [
     ...SCAN_STATES.map(state => ({ value: `scan:${state}`, label: `Scans: ${scanStateLabel(state).toLowerCase()}` })),
     ...DISPOSITIONS.map(state => ({ value: `finding:${state}`, label: `Findings: ${statusLabel(state).toLowerCase()}` }))
   ].map(one => ({ ...one, count: graph.nodes.filter(n => n.state === one.value).length })).filter(one => one.count > 0 || one.value === filters.state);
-  const opened = graph.notes.length;
+  const categories = [...new Set([...findings.flatMap(one => (one.category ? [one.category] : [])), ...(filters.category === ALL ? [] : [filters.category])])].sort();
+  const set = filtersSet(filters);
+  const busy = [...documents.values()].some(one => one.busy);
+  const noneFound = (filters.severity !== ALL || filters.category !== ALL) && findings.length > 0 && !unkinded.some(one => one.kind === 'finding');
   /* The repository chosen in the filter, while its records are not here to show: being read, or not readable. The detail of one in focus says its own. */
-  const chosen = node ? undefined : documents.get(filters.assetId);
+  const chosen = node ? undefined : documents.get(filters.assetId)?.read;
+  const held = node?.kind === 'repository' && node.assetId ? documents.get(node.assetId) ?? null : null;
   return (
-    <section className="ws-card ws-neural" aria-labelledby="wsNeuralTitle">
+    <section className="ws-card ws-neural" aria-labelledby={ids.title} data-detail={node ? 'true' : 'false'}>
       <div className="ws-block-head">
-        <h2 className="ws-card-title" id="wsNeuralTitle">How this workspace connects</h2>
+        <h2 className="ws-card-title" id={ids.title}>How this workspace connects</h2>
         <p className="ws-text ws-muted">
-          {graph.nodes.length} records and {graph.edges.length} relations: the connections and repositories, and {opened ? `the ${opened === 1 ? 'repository' : `${opened} repositories`} opened, as the service relates them` : 'no repository opened yet'}.
-          {' '}Choose a repository to read how its commits, scans, findings, packages and records relate. A solid line is recorded in the data, a thick one verified, a dashed one inferred by a rule it states.
+          {plural(graph.nodes.length, 'record')} and {plural(graph.edges.length, 'relation')}, with {graph.notes.length ? plural(graph.notes.length, 'repository', 'repositories') : 'no repository'} opened.
+          {graph.notes.length ? null : ' Choose a repository to read how its commits, scans, findings, packages and records relate.'}
         </p>
       </div>
+      <Freshness held={{ ...overview, busy: overview.busy || busy }} again={readAgain} what="the repositories and those opened" />
       <ReadNotes notes={graph.notes} />
-      <div className="ws-neural-controls" role="search" aria-label="Narrow the records">
-        <div className="ws-field ws-field-grow">
-          <label className="ws-field-label" htmlFor={ids.search}>Search</label>
-          <input id={ids.search} className="ws-input" type="search" value={query} placeholder="A repository, finding, file or package" onChange={event => setQuery(event.target.value)} />
-        </div>
-        <div className="ws-field">
-          <label className="ws-field-label" htmlFor={ids.severity}>Severity</label>
-          <select id={ids.severity} className="ws-select" value={filters.severity} onChange={event => set('severity', event.target.value as Severity | 'all')}>
-            <option value={ALL}>Any</option>
-            {SEVERITIES.map(severity => <option key={severity} value={severity}>{severityLabel(severity)} ({findings.filter(one => one.severity === severity).length})</option>)}
-          </select>
-        </div>
-        <div className="ws-field">
-          <label className="ws-field-label" htmlFor={ids.repository}>Repository</label>
-          <select id={ids.repository} className="ws-select" value={filters.assetId} onChange={event => {
-            set('assetId', event.target.value);
+      <NeuralFilters searchId={ids.search} query={query} placeholder="A repository, finding, rule, file, package or commit" onQuery={setQuery} set={set} view={view} onView={setChosenView}
+        onClear={() => { setQuery(''); narrow(NO_GRAPH_FILTERS); }}>
+        <Choice label="Severity" value={filters.severity} onChange={severity => narrow({ severity })}
+          options={[{ value: ALL, label: 'Any' }, ...SEVERITIES.map(one => ({ value: one, label: `${severityLabel(one)} (${findings.filter(found => found.severity === one).length})` }))]} />
+        <Choice label="Category" value={filters.category} onChange={category => narrow({ category })}
+          options={[{ value: ALL, label: 'Any' }, ...categories.map(one => ({ value: one, label: `${categoryLabel(one)} (${findings.filter(found => found.category === one).length})` }))]} />
+        <Choice label="Repository" value={filters.assetId} options={[{ value: ALL, label: 'Any' }, ...repositories.map(one => ({ value: one.assetId ?? '', label: one.label }))]}
+          onChange={assetId => {
+            narrow({ assetId });
             /* Choosing it asks again after a read that failed. */
-            if (event.target.value !== ALL) open(event.target.value, documents.get(event.target.value)?.kind === 'failed');
-          }}>
-            <option value={ALL}>Any</option>
-            {repositories.map(one => <option key={one.id} value={one.assetId ?? ''}>{one.label}</option>)}
-          </select>
-        </div>
-        <div className="ws-field">
-          <label className="ws-field-label" htmlFor={ids.state}>State</label>
-          <select id={ids.state} className="ws-select" value={filters.state} onChange={event => set('state', event.target.value)}>
-            <option value={ALL}>Any</option>
-            {states.map(one => <option key={one.value} value={one.value}>{one.label} ({one.count})</option>)}
-          </select>
-        </div>
-      </div>
+            if (assetId !== ALL) open(assetId, documents.get(assetId)?.read.kind === 'failed');
+          }} />
+        <Choice label="State" value={filters.state} onChange={state => narrow({ state })}
+          options={[{ value: ALL, label: 'Any' }, ...states.map(one => ({ value: one.value, label: `${one.label} (${one.count})` }))]} />
+        <Choice label="Relations" value={filters.inferred ? ALL : 'recorded'} onChange={value => narrow({ inferred: value === ALL })} options={RELATION_CHOICES} />
+        <KindToggles kinds={filters.kinds} count={kind => unkinded.filter(one => one.kind === kind).length} onChange={kinds => narrow({ kinds })} />
+      </NeuralFilters>
       {chosen?.kind === 'loading' ? <Reading what="Reading how this repository's records relate…" /> : null}
       {chosen?.kind === 'failed' ? <Failed said={chosen.said} retry={() => open(filters.assetId, true)} /> : null}
-      <div className="ws-neural-bar">
-        <div className="ws-field">
-          <span className="ws-field-label" id={ids.kinds}>Show</span>
-          <div className="ws-toggles" role="group" aria-labelledby={ids.kinds}>
-            {NODE_KINDS.map(kind => {
-              const on = filters.kinds.has(kind);
-              return (
-                <button key={kind} type="button" className="ws-toggle" aria-pressed={on} onClick={() => {
-                  const next = new Set(filters.kinds);
-                  if (on) next.delete(kind); else next.add(kind);
-                  set('kinds', next);
-                }}>{kindLabel(kind, 2)} <b>{count(kind)}</b></button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="ws-field">
-          <span className="ws-field-label" id={ids.view}>View</span>
-          <div className="ws-toggles" role="group" aria-labelledby={ids.view}>
-            {(['map', 'list'] as const).map(one => (
-              <button key={one} type="button" className="ws-toggle" aria-pressed={view === one} onClick={() => setView(one)}>{one === 'map' ? 'Map' : 'List'}</button>
-            ))}
-          </div>
-        </div>
-      </div>
-      {node ? (
-        <div className="ws-neural-focus">
-          <p className="ws-text">Showing what <b>{node.label}</b> is part of: {shownNodes.length} records.</p>
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => {
-            setSelected(null);
-            setToward(null);
-            setSaid('Showing everything.');
-            /* The button goes with what it undoes; the search is where a reader goes next. */
-            document.getElementById(ids.search)?.focus();
-          }}>Show everything</button>
-        </div>
-      ) : null}
-      <p className="ws-row-meta" role="status">{searchSaid(query, matches.size)}</p>
+      {selected && !node && !waiting.length && !busy ? <Missing onLeave={leave} why="It may be older than what one read holds, of a repository not opened here, or no longer kept." /> : null}
+      <p className="ws-row-meta" role="status">{noneFound ? 'No finding of the repositories opened matches these filters.' : searchSaid(query, matches?.size ?? 0, repositories.length - graph.notes.length)}</p>
+      {node ? <FocusLine name={node.label} count={shownNodes.length} onLeave={leave} /> : null}
       {/* Said to a screen reader; the focus is in view already, in the line above and in the detail. */}
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
       <div className="ws-neural-body" data-detail={node ? 'true' : 'false'}>
-        {view === 'map'
-          ? <NeuralMap columns={CODE_COLUMNS} nodes={shownNodes} edges={shownEdges} selected={selected} lit={path ? new Set(path.nodeIds) : null} matches={matches} onSelect={choose} />
-          : <NeuralList columns={CODE_COLUMNS} nodes={query.trim() ? shownNodes.filter(one => matches.has(one.id)) : shownNodes} selected={selected} onSelect={choose} />}
+        <NeuralView columns={CODE_COLUMNS} view={view} nodes={shownNodes} edges={shownEdges} selected={selected} path={pathNodes} matches={matches} onSelect={choose} />
         {node ? (
-          <NodeDetail graph={graph} shown={visible.nodes} node={node} toward={toward} setToward={setToward} onSelect={choose} link={link}
-            onOpen={assetId => open(assetId, true)} read={node.assetId && node.kind === 'repository' ? documents.get(node.assetId) ?? null : null} />
+          <RecordDetail kind={kindLabel(node.kind)} node={node} back="Back to the records" onBack={leave} onSelect={choose} nameOf={nameOf}
+            open={node.to ? link(node.to, `Open the ${kindLabel(node.kind).toLowerCase()}`, `Open the ${kindLabel(node.kind).toLowerCase()}: ${node.label}`) : null}
+            actions={node.kind === 'repository' && node.assetId ? <RepositoryRead key={node.id} held={held} onRead={() => open(node.assetId as string, true)} /> : null}
+            relations={relationsOf(graph.nodes, edges, node.id)} unlinked="Nothing read is joined to it.">
+            <PathTo graph={graph} choices={visible.nodes.filter(one => one.id !== node.id)} toward={toward} onToward={id => { setToward(id); setByRule(false); }} path={path}
+              byRule={byRule} onByRule={() => setByRule(true)} onSelect={choose} />
+          </RecordDetail>
         ) : null}
       </div>
-      <p className="ws-text ws-muted ws-neural-key">
-        <span><span className="ws-neural-key-line" data-basis="observed" aria-hidden="true" /> Observed: a field of one record names the other.</span>
-        <span><span className="ws-neural-key-line" data-basis="verified" aria-hidden="true" /> Verified: a verification record proves the link.</span>
-        <span><span className="ws-neural-key-line" data-basis="inferred" aria-hidden="true" /> Inferred: joined by the rule shown with it.</span>
-        {view === 'map' ? <span>Drag to move; Ctrl or Command with the wheel to zoom. The list holds the same records for the keyboard.</span> : null}
-      </p>
+      <NeuralKey bases={['observed', 'verified', 'inferred']} view={view} />
     </section>
   );
 }
 
 /* ---- Security Assessments ------------------------------------------------------------------------------------------ */
 
-const UNREAD_SITES = 'This workspace\'s sites could not be read, so none of them is shown.';
-
-/* A node of the assessment in focus: what it is, its relations each leading to the node at the other end, and its site. */
-function AssessmentDetail({ graph, node, onSelect, link }: {
-  readonly graph: AssessmentGraph; readonly node: AssessmentNode; readonly onSelect: (id: string) => void; readonly link: PageLinkOf;
-}): ReactElement {
-  const titleId = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
-  /* A node chosen here replaces the button pressed, so focus goes to the heading of what it opened. */
-  const moved = useRef(false);
-  useEffect(() => {
-    if (moved.current) heading.current?.focus();
-    moved.current = false;
-  }, [node.id]);
-  const relations = relationsOf(graph.nodes, graph.edges, node.id);
-  return (
-    <aside className="ws-neural-detail" aria-labelledby={titleId}>
-      <p className="ws-caption">{assessmentKindLabel(node.kind)}</p>
-      <h3 className="ws-section-title" id={titleId} ref={heading} tabIndex={-1}>{node.label}</h3>
-      <p className="ws-row-meta"><StatusMark look={node.look}>{node.detail}</StatusMark>{node.at ? <> · <When at={node.at} /></> : null}</p>
-      <div className="ws-actions">{link(node.to, 'Open in Domains & sites', `Open in Domains & sites: ${node.label}`)}</div>
-      <dl className="ws-facts">
-        {node.facts.map(([label, value]) => <div className="ws-fact" key={`${label}: ${value}`}><dt className="ws-fact-label">{label}</dt><dd className="ws-fact-value">{value}</dd></div>)}
-      </dl>
-      <h4 className="ws-field-label">Relations ({relations.length})</h4>
-      {relations.length ? (
-        <ul className="ws-neural-relations">
-          {relations.map(({ edge, other, outward }) => (
-            <li key={edge.id}>
-              <span className="ws-neural-relation">{outward ? `This ${edge.relation}` : assessmentKindLabel(other.kind)}:</span>{' '}
-              <button type="button" className="ws-link-button" onClick={() => { moved.current = true; onSelect(other.id); }}>{other.label}</button>{' '}
-              <StatusMark look={OBSERVED_LOOK}>{BASIS_WORDS.observed}</StatusMark>
-            </li>
-          ))}
-        </ul>
-      ) : <p className="ws-text ws-muted">{node.pending ? 'Not linked: control of this name is not proven, so nothing about it is read.' : 'Nothing read is joined to it.'}</p>}
-    </aside>
-  );
-}
+const CHECK_CHOICES = Object.freeze([{ value: ALL, label: 'Any' } as const, ...CLASSES.map(one => ({ value: one, label: classLabel(one) }))]);
+const READING_CHOICES = Object.freeze([{ value: ALL, label: 'Any' } as const, ...READINGS.map(one => ({ value: one, label: readingLabel(one) }))]);
 
 function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
-  const [sites, setSites] = useState<Loaded<readonly Site[]>>({ kind: 'loading' });
-  const [asked, setAsked] = useState(0);
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
-  const [view, setView] = useState<View>(() => (window.matchMedia(LIST_FIRST).matches ? 'list' : 'map'));
+  const [start] = useState(() => neuralAddress(window.location.search));
+  const list = useHeld(send, SITES_PATH, takeSites);
+  const [filters, setFilters] = useState<AssessmentFilters>(start.sites);
+  const [query, setQuery] = useState(start.query);
+  const [selected, setSelected] = useState<string | null>(start.node);
+  const [usual] = useState(usualView);
+  const [chosenView, setChosenView] = useState<View | null>(start.view);
   const [said, setSaid] = useState('');
-  const ids = { title: useId(), search: useId(), view: useId() };
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      const read = readAnswer(await send('GET', SITES_PATH), readSites, UNREAD_SITES);
-      if (live) setSites(read);
-    })();
-    return () => { live = false; };
-  }, [send, asked]);
-  const graph = useMemo(() => buildAssessmentGraph(valueOf(sites) ?? []), [sites]);
-  const lit = useMemo(() => (selected ? assessmentFocus(graph.edges, selected) : null), [graph, selected]);
-  const shownNodes = useMemo(() => (lit ? graph.nodes.filter(one => lit.has(one.id)) : graph.nodes), [graph, lit]);
-  const shownEdges = useMemo(() => (lit ? graph.edges.filter(edge => lit.has(edge.source) && lit.has(edge.target)) : graph.edges), [graph, lit]);
-  const matches = useMemo(() => searchNodes(shownNodes, query), [shownNodes, query]);
+  const ids = { title: useId(), search: useId() };
+  const view = chosenView ?? usual;
+  const sites = list.read.kind === 'ready' ? list.read.value : null;
+  const graph = useMemo(() => buildAssessmentGraph(sites?.sites ?? []), [sites]);
+  const visible = useMemo(() => visibleAssessment(graph, filters), [graph, filters]);
+  const node = useMemo(() => graph.nodes.find(one => one.id === selected) ?? null, [graph, selected]);
+  const shown = useMemo(() => {
+    if (!node) return visible;
+    const within = visible.nodes.includes(node) ? visible : graph;
+    const kept = assessmentFocus(within.edges, node.id);
+    return { nodes: within.nodes.filter(one => kept.has(one.id)), edges: within.edges.filter(edge => kept.has(edge.source) && kept.has(edge.target)) };
+  }, [graph, visible, node]);
+  const matches = useMemo(() => (query.trim() ? searchNodes(shown.nodes, query) : null), [shown, query]);
+  useAddress(assessmentsSearch({ view: chosenView, query, sites: filters, node: selected }), selected);
   const choose = useCallback((id: string) => {
-    const node = graph.nodes.find(one => one.id === id);
+    const next = graph.nodes.find(one => one.id === id);
     setSelected(id);
-    if (node) setSaid(`Focused on ${assessmentKindLabel(node.kind).toLowerCase()} ${node.label}.`);
+    if (next) setSaid(`Focused on ${assessmentKindLabel(next.kind).toLowerCase()} ${next.label}.`);
   }, [graph]);
+  const leave = (): void => {
+    const from = sideBySide() ? null : selected;
+    setSelected(null);
+    setSaid('Showing everything.');
+    returnTo(from, ids.search);
+  };
+  const narrow = (change: Partial<AssessmentFilters>): void => {
+    const next = { ...filters, ...change };
+    setFilters(next);
+    if (!node || visibleAssessment(graph, next).nodes.includes(node)) return;
+    setSelected(null);
+    setSaid(`${node.label} is not in what these filters show, so it is no longer in focus.`);
+  };
 
-  if (sites.kind === 'loading') return <Reading what="Reading this workspace's sites…" />;
-  if (sites.kind === 'failed') return <Failed said={sites.said} retry={() => { setSites({ kind: 'loading' }); setAsked(n => n + 1); }} />;
+  if (list.read.kind === 'loading') return <Reading what="Reading this workspace's sites…" />;
+  if (list.read.kind === 'failed') return <Failed said={list.read.said} retry={list.again} />;
+  const off = sites?.checks === 'off';
   if (!graph.nodes.length) {
     return (
       <section className="ws-card ws-card-quiet" aria-labelledby={ids.title}>
         <h2 className="ws-card-title" id={ids.title}>No site to relate yet</h2>
-        <p className="ws-text">This draws the sites this workspace registered, the checks read of each verified one and what they found. Register a site and prove you control it to start.</p>
+        <p className="ws-text">This draws the sites this workspace registered, the proof and policy each is read under, its checks and what they found. {off ? CHECKS_OFF : 'Register a site and prove you control it to start.'}</p>
         <div className="ws-actions">{link(SITES_PAGE, 'Go to Domains & sites')}</div>
       </section>
     );
   }
-  const node = selected ? graph.nodes.find(one => one.id === selected) ?? null : null;
-  const count = (kind: AssessmentNode['kind']): number => graph.nodes.filter(one => one.kind === kind).length;
-  const pending = graph.nodes.filter(one => one.kind === 'site' && one.pending).length;
-  const current = graph.nodes.filter(one => one.kind === 'check' && !one.old).length;
+  const of = (kind: AssessmentNode['kind']): readonly AssessmentNode[] => graph.nodes.filter(one => one.kind === kind);
+  const reading = (one: AssessmentNode['reading']): number => of('check').filter(check => check.reading === one).length;
+  const set = assessmentFiltersSet(filters);
   return (
-    <section className="ws-card ws-neural" aria-labelledby={ids.title}>
+    <section className="ws-card ws-neural" aria-labelledby={ids.title} data-detail={node ? 'true' : 'false'}>
       <div className="ws-block-head">
         <h2 className="ws-card-title" id={ids.title}>How this workspace&apos;s sites are assessed</h2>
         <p className="ws-text ws-muted">
-          {count('site')} {assessmentKindLabel('site', count('site')).toLowerCase()} ({pending} not proven), {count('check')} {assessmentKindLabel('check', count('check')).toLowerCase()}
-          {' '}({current} current) and {count('finding')} {assessmentKindLabel('finding', count('finding')).toLowerCase()}. Each site proven leads to the checks read of it, and
-          each check to what it found. A check is current while its last reading is what the site shows now; one that is not keeps what was last read, and says why. A site
-          not proven is shown pending and joined to nothing, because no check is read for it.
+          {plural(of('site').length, 'site')} ({of('site').filter(one => one.pending).length} not proven), {plural(of('check').length, 'check')} ({reading('current')} current
+          {reading('unread') ? `, ${reading('unread')} not read yet` : ''}) and {plural(of('finding').length, 'finding')}. A site not proven is joined to nothing, because no check
+          is read for it.
         </p>
       </div>
-      <div className="ws-neural-controls" role="search" aria-label="Narrow the records">
-        <div className="ws-field ws-field-grow">
-          <label className="ws-field-label" htmlFor={ids.search}>Search</label>
-          <input id={ids.search} className="ws-input" type="search" value={query} placeholder="A site, check or finding" onChange={event => setQuery(event.target.value)} />
-        </div>
-      </div>
-      <div className="ws-neural-bar">
-        <div className="ws-field">
-          <span className="ws-field-label" id={ids.view}>View</span>
-          <div className="ws-toggles" role="group" aria-labelledby={ids.view}>
-            {(['map', 'list'] as const).map(one => (
-              <button key={one} type="button" className="ws-toggle" aria-pressed={view === one} onClick={() => setView(one)}>{one === 'map' ? 'Map' : 'List'}</button>
-            ))}
-          </div>
-        </div>
-      </div>
-      {node ? (
-        <div className="ws-neural-focus">
-          <p className="ws-text">Showing what <b>{node.label}</b> is part of: {shownNodes.length} records.</p>
-          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => {
-            setSelected(null);
-            setSaid('Showing everything.');
-            document.getElementById(ids.search)?.focus();
-          }}>Show everything</button>
-        </div>
-      ) : null}
-      <p className="ws-row-meta" role="status">{searchSaid(query, matches.size)}</p>
+      {off ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
+      <Freshness held={list} again={list.again} what="this workspace's sites" />
+      <NeuralFilters searchId={ids.search} query={query} placeholder="A site, check, finding or rule" onQuery={setQuery} set={set} view={view} onView={setChosenView} onClear={() => { setQuery(''); narrow(NO_ASSESSMENT_FILTERS); }}>
+        <Choice label="Severity" value={filters.severity} onChange={severity => narrow({ severity })}
+          options={[{ value: ALL, label: 'Any' }, ...SITE_SEVERITIES.map(one => ({ value: one, label: `${siteSeverityLabel(one)} (${of('finding').filter(found => found.severity === one).length})` }))]} />
+        <Choice label="Check" value={filters.check} onChange={check => narrow({ check })} options={CHECK_CHOICES} />
+        <Choice label="Reading" value={filters.reading} onChange={next => narrow({ reading: next })} options={READING_CHOICES} />
+      </NeuralFilters>
+      {selected && !node ? <Missing onLeave={leave} why="Its site may have been removed, or a later read no longer shows it." /> : null}
+      <p className="ws-row-meta" role="status">{set && !visible.nodes.length ? 'No check or finding matches these filters.' : searchSaid(query, matches?.size ?? 0)}</p>
+      {node ? <FocusLine name={node.label} count={shown.nodes.length} onLeave={leave} /> : null}
       <div className="ws-sr" role="status" aria-live="polite" aria-atomic="true">{said}</div>
       <div className="ws-neural-body" data-detail={node ? 'true' : 'false'}>
-        {view === 'map'
-          ? <NeuralMap columns={ASSESSMENT_COLUMNS} nodes={shownNodes} edges={shownEdges} selected={selected} lit={null} matches={matches} onSelect={choose} />
-          : <NeuralList columns={ASSESSMENT_COLUMNS} nodes={query.trim() ? shownNodes.filter(one => matches.has(one.id)) : shownNodes} selected={selected} onSelect={choose} />}
-        {node ? <AssessmentDetail graph={graph} node={node} onSelect={choose} link={link} /> : null}
+        <NeuralView columns={ASSESSMENT_COLUMNS} view={view} nodes={shown.nodes} edges={shown.edges} selected={selected} path={null} matches={matches} onSelect={choose} />
+        {node ? (
+          <RecordDetail kind={assessmentKindLabel(node.kind)} node={node} back="Back to the records" onBack={leave} onSelect={choose} nameOf={one => one.label}
+            open={link(node.to, 'Open in Domains & sites', `Open in Domains & sites: ${node.label}`)} relations={relationsOf(graph.nodes, graph.edges, node.id)}
+            unlinked={node.pending ? 'Not linked: control of this name is not proven, so nothing about it is read.' : 'Nothing read is joined to it.'} />
+        ) : null}
       </div>
-      <p className="ws-text ws-muted ws-neural-key">
-        <span><span className="ws-neural-key-line" data-basis="observed" aria-hidden="true" /> Observed: a record of the site names the other end.</span>
-        {view === 'map' ? <span>Drag to move; Ctrl or Command with the wheel to zoom. The list holds the same records for the keyboard.</span> : null}
-      </p>
+      <NeuralKey bases={['observed', 'verified']} view={view} />
     </section>
   );
 }
@@ -693,26 +465,34 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
 /* ---- The page: one experience at a time ------------------------------------------------------------------------- */
 
 const EXPERIENCES = Object.freeze([['code', 'Code Security'], ['assessments', 'Security Assessments']] as const);
-type Experience = (typeof EXPERIENCES)[number][0];
 
 /* Each experience stands on its own half of the workspace's assets: only what is served is offered, and nothing is asked of the other. */
 export function NeuralPage({ deps, link, repositories, sites }: {
   readonly deps: PageDeps; readonly link: PageLinkOf; readonly repositories: boolean; readonly sites: boolean;
 }): ReactElement {
-  const [experience, setExperience] = useState<Experience>(repositories ? 'code' : 'assessments');
+  const both = repositories && sites;
+  const [named, setNamed] = useState<Experience>(() => neuralAddress(window.location.search).experience);
+  const served: Experience = repositories ? 'code' : 'assessments';
+  const experience = both ? named : served;
   const label = useId();
-  if (!repositories || !sites) return experience === 'code' ? <CodeSecurityNeural deps={deps} link={link} /> : <AssessmentNeural deps={deps} link={link} />;
+  /* The other experience opens as it is with nothing chosen: a filter or a record of one means nothing in the other. */
+  const change = (next: Experience): void => {
+    if (next === experience) return;
+    window.history.replaceState(window.history.state, '', next === 'code' ? NEURAL_PAGE : `${NEURAL_PAGE}?experience=${next}`);
+    setNamed(next);
+  };
+  const page: Readonly<Record<Experience, ReactNode>> = { code: <CodeSecurityNeural deps={deps} link={link} />, assessments: <AssessmentNeural deps={deps} link={link} /> };
   return (
     <>
-      <div className="ws-field">
-        <span className="ws-field-label" id={label}>Experience</span>
-        <div className="ws-toggles" role="group" aria-labelledby={label}>
-          {EXPERIENCES.map(([one, words]) => (
-            <button key={one} type="button" className="ws-toggle" aria-pressed={experience === one} onClick={() => setExperience(one)}>{words}</button>
-          ))}
+      {both ? (
+        <div>
+          <span className="ws-sr" id={label}>Experience</span>
+          <div className="ws-toggles" role="group" aria-labelledby={label}>
+            {EXPERIENCES.map(([one, words]) => <button key={one} type="button" className="ws-toggle" aria-pressed={experience === one} onClick={() => change(one)}>{words}</button>)}
+          </div>
         </div>
-      </div>
-      {experience === 'code' ? <CodeSecurityNeural deps={deps} link={link} /> : <AssessmentNeural deps={deps} link={link} />}
+      ) : null}
+      {page[experience]}
     </>
   );
 }

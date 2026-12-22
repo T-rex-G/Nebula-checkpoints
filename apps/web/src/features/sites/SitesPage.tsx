@@ -13,14 +13,16 @@ import type { FormEvent, ReactElement, RefObject } from 'react';
 
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
-import { Callout, ConfirmDialog, Fact, Failed, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useSend } from '../assets/AssetPages.tsx';
-import type { Loaded, PageDeps, Send } from '../assets/AssetPages.tsx';
+import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useSend } from '../assets/AssetPages.tsx';
+import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
+import { siteInNeural } from '../neural/neural-address.ts';
+import { StepList } from '../overview/WorkspaceOverview.tsx';
 import {
   CHECKS_OFF, CLASSES, KIND_HELP, NOT_READ_HERE, POLICY_LIMITS, SITES_PATH, SITE_KINDS, SITE_RULES, SITE_SEVERITIES, SUSPENDED, allowedClasses, attemptText,
   checkPolicy, classLabel, classReads, evidenceText, explainFinding, findingCounts, findingSummary, groupFindings, historyPath, isRead, kindLabel, latestObservations, mayRead, methodLabel,
-  methodsFor, notCurrent, notCurrentText, policyForm, proofText, provable, readAnswer, readChallenge, readHistory, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel, severityLook,
-  siteActionPath, sitePath, stateLabel, stateLook, stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
+  methodsFor, needsProof, notCurrent, notCurrentText, policyForm, proofText, provable, readAnswer, readChallenge, readHistory, readObserved, readSite, readSiteList, refusalText, resultFacts, severityLabel,
+  severityLook, siteActionPath, sitePath, siteSteps, stateLabel, stateLook, stateSentence, stillOpen, summaryEnds, termsText, unjudgedText, wasRead
 } from './sites-model.ts';
 import type { Challenge, CheckClass, HistoryPage, Method, PastAttempt, PolicyField, PolicyForm, Site, SiteKind, SiteList } from './sites-model.ts';
 
@@ -33,7 +35,7 @@ const namedSite = (): string | null => {
 };
 /* A browser's timer holds a signed 32-bit count of milliseconds: a longer wait would end at once. */
 const LONGEST_TIMER = 2_147_483_647;
-const UNREAD_SITES ='This workspace\'s sites could not be read, so none of them is shown.';
+const takeSites = (answer: Answer | null): Loaded<SiteList> => readAnswer(answer, readSiteList, 'This workspace\'s sites could not be read, so none of them is shown.');
 const UNREAD_SITE = 'The site could not be read, so nothing about it is shown.';
 const STALE_SITE = 'The site could not be read again, so what is shown here may be out of date.';
 
@@ -160,7 +162,22 @@ function Instructions({ issued, target, heading }: { readonly issued: Challenge;
   );
 }
 
-/* Opened with the terms that stand, so changing one never drops the others. */
+/* What is wrong with a field, marked as wrong and not only in words. */
+const Problem = ({ id, text }: { readonly id: string; readonly text: string }): ReactElement =>
+  <p className="ws-row-meta" id={id}><StatusMark look={{ tone: 'critical', glyph: 'alert' }}>{text}</StatusMark></p>;
+
+/* An instant as the plane keeps one, "2026-12-29T00:00:00Z", drawn as the reader's own time; "DV certificate" is drawn as it is.
+   https://regex101.com/?flavor=javascript&regex=%5E%5Cd%7B4%7D-%5Cd%7B2%7D-%5Cd%7B2%7DT%5Cd%7B2%7D%3A%5Cd%7B2%7D%3A%5Cd%7B2%7DZ%24&testString=2026-12-29T00:00:00Z%0ADV%20certificate */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+function ResultFacts({ result }: { readonly result: Readonly<Record<string, unknown>> }): ReactElement {
+  return (
+    <dl className="ws-facts">
+      {resultFacts(result).map(([label, value]) => <Fact key={label} label={label}>{INSTANT.test(value) ? <When at={value} /> : <span className="ws-id-full">{value}</span>}</Fact>)}
+    </dl>
+  );
+}
+
+/* Opened with the terms that stand, so changing one never drops the others; a first approval opens with no check chosen. */
 function PolicyFormView({ site, busy, error, onApprove }: {
   readonly site: Site; readonly busy: boolean; readonly error: string | null; readonly onApprove: (form: PolicyForm) => void;
 }): ReactElement {
@@ -186,7 +203,7 @@ function PolicyFormView({ site, busy, error, onApprove }: {
         <input id={id(field)} className="ws-input" type="number" inputMode="numeric" min={min} max={max} step={1} required value={form[field]}
           aria-invalid={problem ? true : undefined} aria-describedby={problem ? id(`${field}-problem`) : undefined}
           onChange={event => setForm(now => ({ ...now, [field]: event.target.value }))} />
-        {problem ? <p className="ws-row-meta" id={id(`${field}-problem`)}>{problem}</p> : null}
+        {problem ? <Problem id={id(`${field}-problem`)} text={problem} /> : null}
       </div>
     );
   };
@@ -202,7 +219,7 @@ function PolicyFormView({ site, busy, error, onApprove }: {
             }} /> {classLabel(one)} <span className="ws-muted">{classReads(one)}{isRead(site) && !site.reads.includes(one) ? ' This deployment does not read it of this site.' : ''}</span>
           </label>
         ))}
-        {problems.classes ? <p className="ws-row-meta" id={id('classes-problem')}>{problems.classes}</p> : null}
+        {problems.classes ? <Problem id={id('classes-problem')} text={problems.classes} /> : null}
       </div>
       {number('intervalHours', 'Hours between reads of each check')}
       {number('dailyBudget', 'Observations in any 24 hours, in all')}
@@ -263,7 +280,7 @@ function PastRow({ past }: { readonly past: PastAttempt }): ReactElement {
           <>
             <p className="ws-text">{past.findings.length ? `Found: ${past.findings.map(one => explainFinding(one.rule).title).join('; ')}.` : 'Nothing was found in what was read.'}</p>
             {past.unjudged.map(one => <p key={one.reason} className="ws-text">{unjudgedText(one)}</p>)}
-            <dl className="ws-facts">{resultFacts(past.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl>
+            <ResultFacts result={past.result} />
           </>
         ) : null}
       </div>
@@ -319,7 +336,7 @@ function CheckRow({ site, one, send, now, offered, busy, working, error, onObser
         {kept && check && !check.current ? <p className="ws-text">{notCurrentText(check)}</p> : null}
         {tried && tried.state !== 'recorded' ? <p className="ws-text">Last tried <When at={tried.admittedAt} />. {attemptText(tried.state)}</p> : null}
         {offered && !may ? <p className="ws-row-meta" id={nextId}>{check?.nextDue ? <>It may be read again from <When at={check.nextDue} />.</> : 'It may not be read just now.'}</p> : null}
-        {kept ? <dl className="ws-facts">{resultFacts(kept.result).map(([label, value]) => <Fact key={label} label={label}><span className="ws-id-full">{value}</span></Fact>)}</dl> : null}
+        {kept ? <ResultFacts result={kept.result} /> : null}
         {error}
         {tried ? <CheckHistory send={send} assetId={site.assetId} one={one} /> : null}
       </div>
@@ -376,8 +393,13 @@ function FindingsView({ site }: { readonly site: Site }): ReactElement {
   );
 }
 
-function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }: {
-  readonly send: Send; readonly assetId: string; readonly checksOff: boolean; readonly onChanged: () => void; readonly onRemoved: (target: string) => void; readonly onClose: () => void;
+/*
+ * One site, its way from a name to what it shows first, then its parts in the order they matter now: what it has to
+ * be proven for, or approved, before what was read; and once it is watched, what was found before how it is watched.
+ */
+function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onClose }: {
+  readonly send: Send; readonly link: PageLinkOf; readonly assetId: string; readonly checksOff: boolean; readonly onChanged: () => void; readonly onRemoved: (target: string) => void;
+  readonly onClose: () => void;
 }): ReactElement {
   const [standing, setStanding] = useState<Loaded<Site>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -488,7 +510,10 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     const checked = checkPolicy(form);
     if (busy || !checked.ok) return;
     const answer = await act('approve', 'POST', siteActionPath(assetId, 'policy'), checked.body);
-    if (answer) changed(answer, now => (now.policy ? `The monitoring policy is approved. ${termsText(now.policy)}` : 'The monitoring policy is approved.'));
+    if (!answer) return;
+    changed(answer, now => (now.policy ? `The monitoring policy is approved. ${termsText(now.policy)}` : 'The monitoring policy is approved.'));
+    /* A first approval moves the form below what there is to read, so focus goes to the name it is of. */
+    if (!site.policy) heading.current?.focus();
   };
   const revoke = async (): Promise<void> => {
     if (busy) return;
@@ -512,8 +537,86 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
     if (answer) onRemoved(site.target);
   };
 
+  const prove = checksOff || !provable(site) ? null : (
+    <div className="ws-block" key="prove">
+      <h3 className="ws-subtitle">Prove control</h3>
+      <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {proofText(site, formatInstant)}</p>
+      <div className="ws-form">
+        <div className="ws-field">
+          <label className="ws-field-label" htmlFor={methodId}>Method</label>
+          <select id={methodId} className="ws-select" value={chosen} onChange={event => setMethod(event.target.value as Method)}>
+            {methods.map(one => <option key={one} value={one}>{methodLabel(one)}</option>)}
+          </select>
+        </div>
+        <div className="ws-actions">
+          <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void challenge(); }}>
+            {working === 'challenge' ? 'Issuing…' : challengeWord}
+          </button>
+          <button type="button" className="ws-btn ws-btn-primary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void verify(); }}>
+            {working === 'verify' ? 'Verifying…' : 'Verify'}
+          </button>
+        </div>
+      </div>
+      {error('challenge')}
+      {publish ? <Instructions issued={publish} target={site.target} heading={told} /> : null}
+      {site.challenge && !publish ? (
+        <p className="ws-text">
+          A challenge ({methodLabel(site.challenge.method)}) is open until <When at={site.challenge.expiresAt} />. Its value cannot be shown again: if you published it, choose
+          Verify; if you no longer have it, issue a new one, which replaces it.
+        </p>
+      ) : null}
+      {error('verify')}
+    </div>
+  );
+  const terms = site.state === 'pending' && !site.policy ? null : (
+    <div className="ws-block" key="terms">
+      <h3 className="ws-subtitle">Monitoring policy</h3>
+      {site.policy ? (
+        <>
+          <p className="ws-text">{termsText(site.policy)}</p>
+          <dl className="ws-facts">
+            <Fact label="Approved"><When at={site.policy.approvedAt} /></Fact>
+            <Fact label={site.policy.expired ? 'Ended' : 'Ends'}><When at={site.policy.expiresAt} /></Fact>
+          </dl>
+          {site.policy.expired ? <Callout tone="serious"><p className="ws-text">This policy has ended, so nothing is read. Approve new terms to observe the site again.</p></Callout> : null}
+          <div className="ws-actions">
+            <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void revoke(); }}>
+              {working === 'revoke' ? 'Revoking…' : 'Revoke policy'}
+            </button>
+          </div>
+          {error('revoke')}
+        </>
+      ) : <p className="ws-text ws-muted">No policy is approved, so nothing about this site is read.</p>}
+      {site.state === 'verified' && site.policy ? <p className="ws-text ws-muted">Approving the terms below replaces this policy.</p> : null}
+      {site.state === 'verified'
+        ? <PolicyFormView key={site.policy?.policyId ?? 'none'} site={site} busy={busy} error={errors.approve ?? null} onApprove={form => { void approve(form); }} />
+        : <p className="ws-text ws-muted">A policy can be approved once control of the site is proven.</p>}
+    </div>
+  );
+  const observations = site.state === 'pending' ? null : (
+    <div className="ws-block" key="observations">
+      <h3 className="ws-subtitle">Observations</h3>
+      {allowed.length || checksOff || unread || site.suspended ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
+      <ul className="ws-rows">
+        {CLASSES.map(one => (
+          <CheckRow key={one} site={site} one={one} send={send} now={now} offered={allowed.includes(one)} busy={busy} working={working === one} error={error(one)}
+            onObserve={() => { void observe(one); }} />
+        ))}
+      </ul>
+    </div>
+  );
+  const findings = site.state === 'pending' ? null : (
+    <div className="ws-block" key="findings">
+      <h3 className="ws-subtitle">Findings</h3>
+      <FindingsView site={site} />
+    </div>
+  );
+  const watched = site.policy !== null && !site.policy.expired;
+  const settled = watched || site.state !== 'verified' ? [findings, observations, terms] : [terms, findings, observations];
+  const parts = needsProof(site, now) || site.challenge ? [prove, ...settled] : [...settled, prove];
+
   return (
-    <section className="ws-card" aria-labelledby={titleId}>
+    <section className="ws-detail" aria-labelledby={titleId}>
       <Outcome said={said} />
       <div className="ws-card-head">
         <div className="ws-block-head">
@@ -524,6 +627,8 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onClose}>Close</button>
       </div>
       <p className="ws-text">{stateSentence(site.state)}</p>
+      {checksOff && !removed ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
+      {removed ? null : <StepList steps={siteSteps(site, now, !checksOff)} label={`Where ${site.target} stands`} />}
       {site.suspended && !removed ? <Callout tone="serious"><p className="ws-text">{SUSPENDED}</p></Callout> : null}
       {unread ? <Callout tone="serious"><p className="ws-text">{NOT_READ_HERE}</p></Callout> : null}
       {stale ? <Failed said={STALE_SITE} retry={reread} /> : null}
@@ -536,82 +641,9 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
         <Fact label="Registered"><When at={site.registeredAt} /></Fact>
       </dl>
 
-      {checksOff || !provable(site) ? null : (
-        <div className="ws-block">
-          <h3 className="ws-subtitle">Prove control</h3>
-          <p className="ws-text ws-muted">{KIND_HELP[site.kind]} {proofText(site, formatInstant)}</p>
-          <div className="ws-form">
-            <div className="ws-field">
-              <label className="ws-field-label" htmlFor={methodId}>Method</label>
-              <select id={methodId} className="ws-select" value={chosen} onChange={event => setMethod(event.target.value as Method)}>
-                {methods.map(one => <option key={one} value={one}>{methodLabel(one)}</option>)}
-              </select>
-            </div>
-            <div className="ws-actions">
-              <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void challenge(); }}>
-                {working === 'challenge' ? 'Issuing…' : challengeWord}
-              </button>
-              <button type="button" className="ws-btn ws-btn-primary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void verify(); }}>
-                {working === 'verify' ? 'Verifying…' : 'Verify'}
-              </button>
-            </div>
-          </div>
-          {error('challenge')}
-          {publish ? <Instructions issued={publish} target={site.target} heading={told} /> : null}
-          {site.challenge && !publish ? (
-            <p className="ws-text">
-              A challenge to prove it by {methodLabel(site.challenge.method)} is open until <When at={site.challenge.expiresAt} />. Its value cannot be shown again: if you published
-              it, choose Verify; if you no longer have it, issue a new one, which replaces it.
-            </p>
-          ) : null}
-          {error('verify')}
-        </div>
-      )}
+      <div className="ws-actions">{link(siteInNeural(site.assetId), 'See how it relates', `See how it relates: ${site.target}`)}</div>
 
-      {removed ? null : (
-        <div className="ws-block">
-          <h3 className="ws-subtitle">Monitoring policy</h3>
-          {site.policy ? (
-            <>
-              <p className="ws-text">{termsText(site.policy)}</p>
-              <dl className="ws-facts">
-                <Fact label="Approved"><When at={site.policy.approvedAt} /></Fact>
-                <Fact label={site.policy.expired ? 'Ended' : 'Ends'}><When at={site.policy.expiresAt} /></Fact>
-              </dl>
-              {site.policy.expired ? <Callout tone="serious"><p className="ws-text">This policy has ended, so nothing is read. Approve new terms to observe the site again.</p></Callout> : null}
-              <div className="ws-actions">
-                <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" aria-disabled={busy || undefined} onClick={() => { void revoke(); }}>
-                  {working === 'revoke' ? 'Revoking…' : 'Revoke policy'}
-                </button>
-              </div>
-              {error('revoke')}
-            </>
-          ) : <p className="ws-text ws-muted">No policy is approved, so nothing about this site is read.</p>}
-          {site.state === 'verified' && site.policy ? <p className="ws-text ws-muted">Approving the terms below replaces this policy.</p> : null}
-          {site.state === 'verified'
-            ? <PolicyFormView key={site.policy?.policyId ?? 'none'} site={site} busy={busy} error={errors.approve ?? null} onApprove={form => { void approve(form); }} />
-            : <p className="ws-text ws-muted">A policy can be approved once control of the site is proven.</p>}
-        </div>
-      )}
-
-      {removed ? null : (
-        <div className="ws-block">
-          <h3 className="ws-subtitle">Observations</h3>
-          {checksOff ? <p className="ws-text ws-muted">{CHECKS_OFF}</p> : null}
-          {allowed.length || checksOff || unread || site.suspended ? null : <p className="ws-text ws-muted">Observing needs a verified site and a monitoring policy that has not ended, and reads only the checks it allows.</p>}
-          <ul className="ws-rows">
-            {CLASSES.map(one => (
-              <CheckRow key={one} site={site} one={one} send={send} now={now} offered={allowed.includes(one)} busy={busy} working={working === one} error={error(one)}
-                onObserve={() => { void observe(one); }} />
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="ws-block">
-        <h3 className="ws-subtitle">Findings</h3>
-        <FindingsView site={site} />
-      </div>
+      {removed ? findings : parts}
 
       {removed ? null : (
         <div className="ws-block">
@@ -634,14 +666,29 @@ function SiteDetail({ send, assetId, checksOff, onChanged, onRemoved, onClose }:
 
 /* ---- The page --------------------------------------------------------------------------------------------------- */
 
-export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
+/* What is and is not read of a site, and the form that registers one: open where there is none yet, waiting behind its name where there are. */
+function Register({ first, children }: { readonly first: boolean; readonly children: ReactElement }): ReactElement {
+  const id = useId();
+  const rules = <Callout tone="info">{SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}</Callout>;
+  const help = <p className="ws-text ws-muted">Choose its kind, then give its name. It is observed only once you prove you control it and approve what may be read.</p>;
+  if (first) return <section className="ws-card" aria-labelledby={id}><h2 className="ws-card-title" id={id}>Register a site</h2>{help}{children}{rules}</section>;
+  return <details className="ws-card ws-ids"><summary>Register another site</summary><div className="ws-section-body">{help}{children}{rules}</div></details>;
+}
+
+/* From this many sites, the list can be searched. */
+const SEARCHED_FROM = 10;
+/* From this width a site opened stands beside the list (workspace.css says the same); below it, it is the page. */
+const SIDE_BY_SIDE = '(min-width: 1200px)';
+
+export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly link: PageLinkOf }): ReactElement {
   const send = useSend(deps);
-  const [list, setList] = useState<Loaded<SiteList>>({ kind: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+  const list = useHeld(send, SITES_PATH, takeSites);
   const [open, setOpen] = useState<string | null>(namedSite);
+  const [query, setQuery] = useState('');
   const [said, setSaid] = useState('');
+  const searchId = useId();
   const listHeading = useRef<HTMLHeadingElement>(null);
-  const reload = useCallback(() => setAttempt(n => n + 1), []);
+  const reload = list.again;
   /*
    * The detail closed, or its site removed: focus goes back to the list it was opened from, once the detail is gone.
    * Until then a removal's dialog is still open, and nothing behind an open dialog can take focus.
@@ -653,64 +700,62 @@ export function SitesPage({ deps }: { readonly deps: PageDeps }): ReactElement {
     returning.current = false;
     listHeading.current?.focus();
   }, [open]);
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      const read = readAnswer(await send('GET', SITES_PATH), readSiteList, UNREAD_SITES);
-      if (live) setList(read);
-    })();
-    return () => { live = false; };
-  }, [send, attempt]);
-  /* The site opened is kept in the address, without adding to history. */
+  /* The site opened is kept in the address, without adding to history; but on a narrow screen it is a page of its own, so there the system's Back returns to the list. */
   useEffect(() => {
     const search = open ? `?site=${open}` : '';
-    if (search !== window.location.search) window.history.replaceState(window.history.state, '', `${window.location.pathname}${search}`);
+    if (search === window.location.search) return;
+    const address = `${window.location.pathname}${search}`;
+    if (open && namedSite() === null && !window.matchMedia(SIDE_BY_SIDE).matches) window.history.pushState(window.history.state, '', address);
+    else window.history.replaceState(window.history.state, '', address);
   }, [open]);
 
-  const sites = list.kind === 'ready' ? list.value.sites : [];
-  const checksOff = list.kind === 'ready' && list.value.checks === 'off';
+  const { read } = list;
+  const sites = read.kind === 'ready' ? read.value.sites : [];
+  const checksOff = read.kind === 'ready' && read.value.checks === 'off';
+  const wanted = query.trim().toLowerCase();
+  const shown = sites.length > SEARCHED_FROM && wanted ? sites.filter(site => `${site.target} ${stateLabel(site.state)}`.toLowerCase().includes(wanted)) : sites;
+  const register = (
+    <RegisterForm send={send} onRegistered={site => {
+      setSaid(provable(site) ? `${site.target} is registered. Prove you control it next.` : `${site.target} is registered.`);
+      setOpen(site.assetId);
+      reload();
+    }} />
+  );
   return (
     <>
       <Outcome said={said} />
-      {checksOff ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
-      <Callout tone="info">
-        {SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}
-      </Callout>
-      <div className="ws-sections">
-        <section className="ws-section" aria-labelledby="wsSitesRegister">
-          <div className="ws-section-head">
-            <h2 className="ws-section-title" id="wsSitesRegister">Register a site</h2>
-            <p className="ws-section-text">Choose its kind, then give its name. It is observed only once you prove you control it and approve what may be read.</p>
-          </div>
-          <div className="ws-section-body">
-            <RegisterForm send={send} onRegistered={site => {
-              setSaid(provable(site) ? `${site.target} is registered. Prove you control it next.` : `${site.target} is registered.`);
-              setOpen(site.assetId);
-              reload();
-            }} />
-          </div>
-        </section>
-        <section className="ws-section" aria-labelledby="wsSitesList">
-          <div className="ws-section-head">
-            <h2 className="ws-section-title" id="wsSitesList" ref={listHeading} tabIndex={-1}>Your sites</h2>
-            <p className="ws-section-text">Each name, its state, until when its proof stands, and what was found in what was read.</p>
-          </div>
-          <div className="ws-section-body">
-            {list.kind === 'loading' ? <Reading what="Reading this workspace's sites…" /> : null}
-            {list.kind === 'failed' ? <Failed said={list.said} retry={reload} /> : null}
-            {list.kind === 'ready' && !sites.length ? <p className="ws-text ws-muted">This workspace has registered no site.</p> : null}
-            {sites.length ? (
+      <div className="ws-findings" data-open={open ? 'true' : 'false'}>
+        {checksOff ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
+        <div className="ws-investigate" data-open={open ? 'true' : 'false'}>
+          <section className="ws-block ws-investigate-list" aria-labelledby="wsSitesList">
+            <div className="ws-block-head">
+              <h2 className="ws-section-title" id="wsSitesList" ref={listHeading} tabIndex={-1}>Your sites</h2>
+              <p className="ws-row-meta">Each name, its state, until when its proof stands, and what was found in what was read.</p>
+            </div>
+            {read.kind === 'loading' ? <Reading what="Reading this workspace's sites…" /> : null}
+            {read.kind === 'failed' ? <Failed said={read.said} retry={reload} /> : null}
+            {read.kind === 'ready' ? <Freshness held={list} again={reload} what="this workspace's sites" /> : null}
+            {read.kind === 'ready' && !sites.length ? <p className="ws-text ws-muted">This workspace has registered no site.</p> : null}
+            {sites.length > SEARCHED_FROM ? (
+              <div className="ws-field" role="search" aria-label="Search the sites">
+                <label className="ws-field-label" htmlFor={searchId}>Search by name or state</label>
+                <input id={searchId} className="ws-input" type="search" value={query} onChange={event => setQuery(event.target.value)} />
+                <p className="ws-row-meta" role="status">Showing {shown.length} of {sites.length}</p>
+              </div>
+            ) : null}
+            {shown.length ? (
               <ul className="ws-rows">
-                {sites.map(site => <SiteRow key={site.assetId} site={site} open={site.assetId === open} onOpen={() => setOpen(site.assetId)} />)}
+                {shown.map(site => <SiteRow key={site.assetId} site={site} open={site.assetId === open} onOpen={() => setOpen(site.assetId)} />)}
               </ul>
             ) : null}
-          </div>
-        </section>
+          </section>
+          {open ? (
+            <SiteDetail key={open} send={send} link={link} assetId={open} checksOff={checksOff} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
+              onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
+          ) : null}
+        </div>
+        {read.kind === 'ready' ? <Register first={!sites.length}>{register}</Register> : null}
       </div>
-      {open ? (
-        <SiteDetail key={open} send={send} assetId={open} checksOff={checksOff} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
-          onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
-      ) : null}
     </>
   );
 }

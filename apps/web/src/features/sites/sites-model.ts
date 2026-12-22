@@ -344,10 +344,10 @@ export type PolicyField = keyof PolicyForm;
 export type PolicyCheck =
   | { readonly ok: true; readonly body: PolicyBody }
   | { readonly ok: false; readonly problems: Readonly<Partial<Record<PolicyField, string>>> };
-/* Each check once a day, for a month, and only when asked: reading on its own is the owner's to choose. */
-export const POLICY_DEFAULTS: PolicyForm = Object.freeze({ classes: CLASSES, intervalHours: '24', dailyBudget: '3', lifetimeDays: '30', scheduled: false });
+/* Each check chosen once a day, for a month, and only when asked. Which checks, and reading on its own, are the owner's to choose: neither is chosen for them. */
+export const POLICY_DEFAULTS: PolicyForm = Object.freeze({ classes: Object.freeze([]), intervalHours: '24', dailyBudget: '3', lifetimeDays: '30', scheduled: false });
 
-/* The form as it opens for a site: the terms that stand, or the defaults, with only the checks this deployment reads of it where it reads any. */
+/* The form as it opens for a site: the terms that stand, so an owner who changes one keeps the others; or the defaults. */
 export function policyForm(site: Site): PolicyForm {
   const { policy } = site;
   if (policy) {
@@ -357,8 +357,7 @@ export function policyForm(site: Site): PolicyForm {
       scheduled: policy.scheduled
     };
   }
-  const read = CLASSES.filter(one => site.reads.includes(one));
-  return { ...POLICY_DEFAULTS, classes: read.length ? read : CLASSES };
+  return POLICY_DEFAULTS;
 }
 
 /* A whole number written in decimal digits: matches "24"; refuses "", "1.5", "-1", "1e3", " 3".
@@ -401,6 +400,50 @@ export const termsText = (policy: SitePolicy): string =>
 /* The checks that may be read now: a verified site's, under a policy that has not ended, that this deployment reads and its operator has not suspended. */
 export const allowedClasses = (site: Site): readonly CheckClass[] =>
   (site.state === 'verified' && !site.suspended && site.policy && !site.policy.expired ? site.policy.classes.filter(one => site.reads.includes(one)) : []);
+
+/* ---- Where a site is on its way: registered, proven, approved, observed ---- */
+
+const SOON_MS = 172_800_000;
+/* Whether a proof that stands ends within two days, as the plane's own look for it begins. */
+export const proofEndsSoon = (site: Site, now: number): boolean => site.state === 'verified' && site.verifiedUntil !== null && Date.parse(site.verifiedUntil) - now <= SOON_MS;
+/* Whether its owner has to prove it, now or within two days: never proven, ended, or about to end with nothing keeping it. */
+export const needsProof = (site: Site, now: number): boolean => site.state === 'pending' || site.state === 'expired' || (proofEndsSoon(site, now) && !renews(site));
+
+export interface SiteStep {
+  readonly id: 'registered' | 'proven' | 'approved' | 'observed'; readonly title: string; readonly detail: string;
+  readonly state: 'done' | 'current' | 'attention' | 'upcoming' | 'unavailable';
+}
+type StepWords = Pick<SiteStep, 'state' | 'detail'>;
+function provenStep(site: Site, now: number, reading: boolean): StepWords {
+  if (site.state === 'verified' && !needsProof(site, now)) {
+    return { state: 'done', detail: proofEndsSoon(site, now) ? 'The proof ends soon, and goes on if what you published is still there.' : 'Control of this name is proven.' };
+  }
+  if (!reading || !provable(site)) return { state: 'unavailable', detail: 'Nothing of this site is read here now, so control of it cannot be proven.' };
+  if (site.state === 'verified') return { state: 'attention', detail: 'The proof ends within two days. Prove control again to keep observing the site.' };
+  if (site.state === 'expired') return { state: 'attention', detail: 'The proof has ended, so nothing is read. Prove control again.' };
+  return { state: 'current', detail: site.challenge ? 'Publish what the challenge showed, then choose Verify.' : 'Issue a challenge, publish what it shows, then choose Verify.' };
+}
+function approvedStep(site: Site): StepWords {
+  if (site.state !== 'verified') return { state: 'upcoming', detail: 'Comes once control is proven.' };
+  if (!site.policy) return { state: 'current', detail: 'Choose which checks may be read, how often and for how long.' };
+  if (site.policy.expired) return { state: 'attention', detail: 'The policy has ended, so nothing is read. Approve new terms.' };
+  return { state: 'done', detail: site.policy.scheduled ? 'Its checks are read on their own, and when you ask.' : 'Its checks are read when you choose Observe now.' };
+}
+function observedStep(site: Site, reading: boolean): StepWords {
+  if (site.state !== 'verified' || !site.policy || site.policy.expired) return { state: 'upcoming', detail: 'Comes once a policy stands.' };
+  const allowed = reading ? allowedClasses(site) : [];
+  if (!allowed.length) return { state: 'unavailable', detail: 'None of the checks the policy allows is read here now.' };
+  const waiting = allowed.filter(one => !site.checks.some(seen => seen.class === one && seen.current)).length;
+  if (!waiting) return { state: 'done', detail: 'Every check the policy allows has a current reading.' };
+  return { state: 'current', detail: `${plural(waiting, 'check')} without a current reading. ${site.policy.scheduled ? 'Each is read on its own when it is due, or when you choose Observe now.' : 'Choose Observe now.'}` };
+}
+/* The way from a name to what it shows, each step as this site's record has it. `reading` is whether this deployment reads sites at all. */
+export const siteSteps = (site: Site, now: number, reading: boolean): readonly SiteStep[] => [
+  { id: 'registered', title: 'Registered', state: 'done', detail: 'Its name is in this workspace.' },
+  { id: 'proven', title: 'Control proven', ...provenStep(site, now, reading) },
+  { id: 'approved', title: 'Policy approved', ...approvedStep(site) },
+  { id: 'observed', title: 'Observed', ...observedStep(site, reading) }
+];
 
 /* ---- Observations ---- */
 

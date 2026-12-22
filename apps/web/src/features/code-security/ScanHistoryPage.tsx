@@ -29,6 +29,7 @@ import {
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
+import { scanInNeural } from '../neural/neural-address.ts';
 
 /* The plane lists a repository's 50 newest scans (scans.rs); they are shown this many at a time. */
 export const SERVICE_SCANS = 50;
@@ -129,6 +130,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
                 aria-label={`Cancel the scan of ${scan.fullName} requested ${when}`}>{cancelling ? 'Cancelling…' : 'Cancel scan'}</button>
             ) : null}
             {link(scanAddress(scan), 'Open in Code review', `Open in Code review, the scan of ${scan.fullName} requested ${when}`)}
+            {link(scanInNeural(scan.assetId, scan.scanId), 'See how it relates', `See how it relates, the scan of ${scan.fullName} requested ${when}`)}
           </div>
         </div>
       </details>

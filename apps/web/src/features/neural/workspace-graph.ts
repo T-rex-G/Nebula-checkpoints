@@ -15,19 +15,21 @@
  * said beside the graph, never filled in.
  */
 import type { Look, Overview } from '../assets/assets-model.ts';
-import { CONNECTION_STATES, connectionLook, stateLabel as connectionStateLabel } from '../assets/assets-model.ts';
-import type { Decision } from '../activity/activity-model.ts';
-import { decisionLook, reasonLabel, stageLabel as activityStageLabel } from '../activity/activity-model.ts';
+import { CONNECTION_STATES, OVERVIEW_PATH, connectionLook, reasonText as connectionReasonText, stateLabel as connectionStateLabel } from '../assets/assets-model.ts';
+import type { Actor, Day, Decision } from '../activity/activity-model.ts';
+import { actorLabel, byDay, decisionLabel, decisionLook, reasonLabel, stageLabel as activityStageLabel } from '../activity/activity-model.ts';
 import type { ScanState, Severity } from '../code-security/scan-model.ts';
-import { SCAN_STATES, SEVERITIES, scanLook, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
+import {
+  SCAN_STAGES, SCAN_STATES, SEVERITIES, categoryLabel, scanLook, scanReasonText, severityLabel, shortCommit, stageLabel as scanStageLabel, stateLabel as scanStateLabel,
+  verdictLabel
+} from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
 import { FIT, ZOOM } from './graph-camera.ts';
 import type { CameraTarget } from './graph-camera.ts';
 import { shortestPath } from './graph-path.ts';
 import { clamp } from './graph-scene.ts';
 import type { GraphPath } from './graph-path.ts';
-import { relationWords } from './relationships-model.ts';
-import type { Basis, Bound, Fact, RelationNode, Relationships, UnknownPart } from './relationships-model.ts';
+import type { Basis, Bound, Evidence, RelationNode, Relationships, UnknownPart } from './relationships-model.ts';
 
 export type { Basis } from './relationships-model.ts';
 
@@ -58,21 +60,29 @@ export interface WorkspaceNode {
   readonly at: string | null;
   /* Its identifiers, for the detail's copy affordance only. */
   readonly ids: readonly (readonly [string, string])[];
+  /* A finding's category ("secrets"), as the engine names it; null for any other kind. */
+  readonly category: string | null;
   /* What else its record says, in words, for the detail. */
-  readonly facts: readonly (readonly [string, string])[];
+  readonly facts: readonly NodeFact[];
   /* Where in the workspace it is open, if anywhere. */
   readonly to: string | null;
 }
+/* One thing a record says: its label and its value in words; an instant is drawn as the reader's own time, a path or a rule as code. */
+export type FactForm = 'time' | 'code';
+export type NodeFact = readonly [label: string, value: string, as?: FactForm];
 
 export interface WorkspaceEdge {
   readonly id: string;
   readonly source: string;
   readonly target: string;
-  /* The relation in words, read source to target. */
+  /* The relation's code, read source to target; relationWords says it. */
   readonly relation: string;
   readonly basis: Basis;
   /* For an inferred edge, the rule that joined its ends. */
   readonly rule: string | null;
+  /* The record that holds it, and when that says it came to be, where it says. */
+  readonly evidence: Evidence;
+  readonly at: string | null;
 }
 
 /* What one repository's read left out: the parts cut at their bound, and the parts the store does not record. */
@@ -110,76 +120,123 @@ const findingPage = (assetId: string, findingId: string): string => `/workspace/
 /* The record's own key, after the kind and the scope the plane gave its id: "scan:5a1b" is 5a1b, "finding:asset/f-1" is f-1. */
 const keyOf = (id: string): string => id.slice(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1);
 
-const FACT_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  provider: 'Provider', defaultBranch: 'Default branch', private: 'Private', presence: 'Listed by GitHub', authority: 'Access', reason: 'Reason',
-  stage: 'Stage', failedStage: 'Stopped at', findingCount: 'Findings', attempts: 'Attempts', finishedAt: 'Finished', coverage: 'Coverage',
-  ruleId: 'Rule', category: 'Category', verdict: 'Verdict', path: 'File', line: 'Line', disposition: 'Decision', expiresAt: 'Until', lapsed: 'Lapsed',
-  ecosystem: 'Ecosystem', name: 'Name', version: 'Version', purl: 'Package URL', source: 'Known from', direct: 'Direct dependency',
-  dev: 'Development only', manifest: 'Declared in', decision: 'Decision', actor: 'By'
+/* ---- What a record says, in words ---- */
+
+const spaced = (code: string): string => code.replaceAll('_', ' ');
+const from = (table: Readonly<Record<string, string>>) => (code: string): string => (Object.hasOwn(table, code) ? table[code] as string : spaced(code));
+const scanStage = (code: string): string => (oneOf(SCAN_STAGES, code) ? scanStageLabel(code) : spaced(code));
+/* A reason is written by the record's kind: a decision's is its author's own words, the others' a code the page has words for. */
+const REASON_WORDS: Readonly<Partial<Record<RelationNode['kind'], (code: string) => string | null>>> = Object.freeze({
+  connection: (code: string) => (code.endsWith('verified') ? null : connectionReasonText(code)), scan: scanReasonText, event: reasonLabel
 });
-/* Every fact in words, a flag as yes or no; one the page has no label for is said by its name. Ids are kept apart. */
-const factWords = (facts: Readonly<Record<string, Fact>>): readonly (readonly [string, string])[] =>
-  Object.entries(facts).filter(([name]) => name !== 'commit' && name !== 'purl')
-    .map(([name, value]) => [Object.hasOwn(FACT_LABELS, name) ? FACT_LABELS[name] as string : name, value === true ? 'Yes' : value === false ? 'No' : String(value)] as const);
+const STAGE_WORDS: Readonly<Partial<Record<RelationNode['kind'], (code: string) => string>>> = Object.freeze({ scan: scanStage, event: activityStageLabel });
+
+interface FactWords { readonly label: string; readonly say?: (value: string, kind: RelationNode['kind']) => string | null; readonly as?: FactForm }
+const FACTS: Readonly<Record<string, FactWords>> = Object.freeze({
+  provider: { label: 'Provider', say: from({ github: 'GitHub' }) },
+  defaultBranch: { label: 'Default branch', as: 'code' },
+  private: { label: 'Private' },
+  presence: { label: 'Listed by GitHub', say: from({ listed: 'Yes', removed: 'No longer' }) },
+  authority: { label: 'Access', say: from({ verified: 'Verified' }) },
+  reason: { label: 'Reason', say: (value, kind) => (REASON_WORDS[kind] ? REASON_WORDS[kind](value) : value) },
+  stage: { label: 'Stage', say: (value, kind) => (STAGE_WORDS[kind] ?? spaced)(value) },
+  failedStage: { label: 'Stopped while', say: scanStage },
+  findingCount: { label: 'Findings' },
+  attempts: { label: 'Attempts' },
+  finishedAt: { label: 'Ended', as: 'time' },
+  coverage: { label: 'Coverage', say: from({ complete: 'The whole commit was read', incomplete: 'Part of the commit was read' }) },
+  ruleId: { label: 'Rule', as: 'code' },
+  category: { label: 'Category', say: categoryLabel },
+  verdict: { label: 'Confidence', say: verdictLabel },
+  path: { label: 'File', as: 'code' },
+  line: { label: 'Line' },
+  disposition: { label: 'Decision', say: value => (oneOf(DISPOSITIONS, value) ? statusLabel(value) : spaced(value)) },
+  expiresAt: { label: 'Until', as: 'time' },
+  lapsed: { label: 'Lapsed' },
+  ecosystem: { label: 'Ecosystem' },
+  name: { label: 'Name', as: 'code' },
+  version: { label: 'Version', as: 'code' },
+  source: { label: 'Known from', say: from({ lock: 'A lockfile', pin: 'An exact version in a manifest', range: 'A version range in a manifest', osv: 'OSV (osv.dev)' }) },
+  direct: { label: 'Direct dependency' },
+  dev: { label: 'Development only' },
+  manifest: { label: 'Declared in', as: 'code' },
+  decision: { label: 'Outcome', say: value => (oneOf<Decision>(['allow', 'deny', 'record'], value) ? decisionLabel(value) : spaced(value)) },
+  actor: { label: 'By', say: value => (oneOf<Actor>(['you', 'member', 'service'], value) ? actorLabel(value) : spaced(value)) }
+});
+/* The facts said among a record's identifiers instead. */
+const IDENTIFYING: ReadonlySet<string> = new Set(['commit', 'purl']);
+const FLAGS = Object.freeze({ true: 'Yes', false: 'No' } as const);
+/* Every fact in words, a flag as yes or no; one the page has no label for is said by its name, and one whose words say nothing is left out. */
+const factWords = (one: RelationNode): readonly NodeFact[] => Object.entries(one.facts).flatMap(([name, value]): NodeFact[] => {
+  if (IDENTIFYING.has(name)) return [];
+  const { label, say, as } = Object.hasOwn(FACTS, name) ? FACTS[name] as FactWords : { label: name, say: undefined, as: undefined };
+  if (typeof value === 'boolean') return [[label, FLAGS[`${value}`]]];
+  const said = typeof value === 'string' && say ? say(value, one.kind) : String(value);
+  if (said === null) return [];
+  return [as ? [label, said, as] : [label, said]];
+});
 
 interface Context { readonly assetId: string; readonly name: string; readonly decided: ReadonlyMap<string, string> }
 
-/* A record of a repository's read as the map and the list say it. */
-function nodeOf(one: RelationNode, at: Context): WorkspaceNode {
-  const text = (name: string): string | null => (typeof one.facts[name] === 'string' ? one.facts[name] as string : null);
-  const base = { id: one.id, kind: one.kind, severity: one.severity, state: one.state, assetId: at.assetId, at: one.at, facts: factWords(one.facts), ids: [], to: null, look: NEUTRAL };
-  const state = (one.state ?? '').slice(one.kind.length + 1);
-  switch (one.kind) {
-    case 'repository': {
-      const verified = text('authority') === 'verified';
-      return { ...base, label: one.label, detail: `${verified ? 'Verified access' : 'No verified access'}${text('presence') === 'removed' ? ' · No longer listed by GitHub' : ''}`,
-        look: verified ? GOOD : NEUTRAL, ids: [['Repository', at.assetId]], to: `/workspace/security/code?asset=${enc(at.assetId)}` };
-    }
-    case 'connection':
-      return { ...base, label: `GitHub: ${one.label}`, detail: oneOf(CONNECTION_STATES, state) ? connectionStateLabel(state) : state,
-        ids: [['Connection', keyOf(one.id)]], to: '/workspace/management/integrations' };
-    case 'revision':
-      return { ...base, label: `Commit ${one.label.slice(0, 7)}`, detail: `A commit of ${at.name} its scans read`, ids: [['Commit', one.label]] };
-    case 'scan': {
-      const scanState: ScanState | null = oneOf(SCAN_STATES, state) ? state : null;
-      const count = typeof one.facts.findingCount === 'number' ? `, ${one.facts.findingCount} ${one.facts.findingCount === 1 ? 'finding' : 'findings'}` : '';
-      const said = scanState ? scanStateLabel(scanState) : state;
-      return { ...base, label: `${said} scan of ${at.name}`, detail: `${said}${count}${text('coverage') === 'incomplete' ? ', read in part' : ''}`,
-        look: scanState ? scanLook(scanState) : NEUTRAL, ids: [['Scan', keyOf(one.id)], ['Commit', one.label]],
-        to: `/workspace/security/code?asset=${enc(at.assetId)}&scan=${enc(keyOf(one.id))}` };
-    }
-    case 'finding': {
-      const path = text('path');
-      const line = typeof one.facts.line === 'number' ? `:${one.facts.line}` : '';
-      return { ...base, label: one.label, detail: `${one.severity ? severityLabel(one.severity) : 'No severity'} · ${path ? `${path}${line}` : 'no file named'}`,
-        look: one.severity ? SEVERITY_LOOKS[one.severity] : NEUTRAL, ids: [['Finding', keyOf(one.id)], ['Rule', text('ruleId') ?? '']],
-        to: findingPage(at.assetId, keyOf(one.id)) };
-    }
-    case 'decision': {
-      const disposition = text('disposition');
-      const finding = at.decided.get(one.id);
-      return { ...base, label: `${oneOf(DISPOSITIONS, disposition) ? statusLabel(disposition) : one.label}${one.facts.lapsed === true ? ', lapsed' : ''}`,
-        detail: text('reason') ?? 'No reason given', to: finding ? findingPage(at.assetId, keyOf(finding)) : null };
-    }
-    case 'file':
-      return { ...base, label: one.label, detail: `A file of ${at.name} a finding names` };
-    case 'package': {
-      const kind = `${one.facts.direct === true ? 'direct' : 'indirect'}${one.facts.dev === true ? ', development only' : ''}`;
-      return { ...base, label: one.label, detail: `${text('ecosystem') ?? 'Package'} · ${kind}`, ids: text('purl') ? [['Package URL', text('purl') as string]] : [],
-        to: '/workspace/security/code/dependencies' };
-    }
-    case 'advisory':
-      return { ...base, label: one.label, detail: 'An advisory recorded for its latest succeeded scan', look: ADVISED, ids: [['Advisory', one.label]],
-        to: '/workspace/security/code/dependencies' };
-    case 'event': {
-      const decision = text('decision');
-      return { ...base, label: `${activityStageLabel(text('stage') ?? '')}: ${reasonLabel(text('reason') ?? '')}`, detail: at.name,
-        look: oneOf<Decision>(['allow', 'deny', 'record'], decision) ? decisionLook(decision) : NEUTRAL, ids: [['Record', keyOf(one.id)]], to: '/workspace/activity' };
-    }
-    default:
-      return { ...base, label: one.label, detail: '' };
+/* What differs from kind to kind: a record's name, the line under it, how it looks, its identifiers and where it is open. */
+type Said = Pick<WorkspaceNode, 'label' | 'detail'> & Partial<Pick<WorkspaceNode, 'look' | 'ids' | 'to'>>;
+const textOf = (one: RelationNode, name: string): string | null => (typeof one.facts[name] === 'string' ? one.facts[name] as string : null);
+/* A record's state without its kind: "scan:failed" is failed. */
+const bareState = (one: RelationNode): string => (one.state ?? '').slice(one.kind.length + 1);
+const DEPENDENCIES_PAGE = '/workspace/security/code/dependencies';
+const SAY: Readonly<Record<RelationNode['kind'], (one: RelationNode, at: Context) => Said>> = Object.freeze({
+  repository: (one: RelationNode, at: Context) => {
+    const verified = textOf(one, 'authority') === 'verified';
+    return { label: one.label, detail: `${verified ? 'Verified access' : 'No verified access'}${textOf(one, 'presence') === 'removed' ? ' · No longer listed by GitHub' : ''}`,
+      look: verified ? GOOD : NEUTRAL, ids: [['Repository', at.assetId]] as const, to: `/workspace/security/code?asset=${enc(at.assetId)}` };
+  },
+  connection: (one: RelationNode) => {
+    const state = bareState(one);
+    return { label: `GitHub: ${one.label}`, detail: oneOf(CONNECTION_STATES, state) ? connectionStateLabel(state) : state, ids: [['Connection', keyOf(one.id)]] as const,
+      to: '/workspace/management/integrations' };
+  },
+  revision: (one: RelationNode, at: Context) => ({ label: `Commit ${shortCommit(one.label)}`, detail: `A commit of ${at.name} its scans read`, ids: [['Commit', one.label]] as const }),
+  scan: (one: RelationNode, at: Context) => {
+    const state = bareState(one);
+    const known: ScanState | null = oneOf(SCAN_STATES, state) ? state : null;
+    const count = typeof one.facts.findingCount === 'number' ? `, ${one.facts.findingCount} ${one.facts.findingCount === 1 ? 'finding' : 'findings'}` : '';
+    const said = known ? scanStateLabel(known) : state;
+    return { label: `${said} scan of ${at.name}`, detail: `${said}${count}${textOf(one, 'coverage') === 'incomplete' ? ', read in part' : ''}`,
+      look: known ? scanLook(known) : NEUTRAL, ids: [['Scan', keyOf(one.id)], ['Commit', one.label]] as const,
+      to: `/workspace/security/code?asset=${enc(at.assetId)}&scan=${enc(keyOf(one.id))}` };
+  },
+  finding: (one: RelationNode, at: Context) => {
+    const path = textOf(one, 'path');
+    const line = typeof one.facts.line === 'number' ? `:${one.facts.line}` : '';
+    return { label: one.label, detail: `${one.severity ? severityLabel(one.severity) : 'No severity'} · ${path ? `${path}${line}` : 'no file named'}`,
+      look: one.severity ? SEVERITY_LOOKS[one.severity] : NEUTRAL, ids: [['Finding', keyOf(one.id)], ['Rule', textOf(one, 'ruleId') ?? '']] as const,
+      to: findingPage(at.assetId, keyOf(one.id)) };
+  },
+  decision: (one: RelationNode, at: Context) => {
+    const disposition = textOf(one, 'disposition');
+    const finding = at.decided.get(one.id);
+    return { label: `${oneOf(DISPOSITIONS, disposition) ? statusLabel(disposition) : one.label}${one.facts.lapsed === true ? ', lapsed' : ''}`,
+      detail: textOf(one, 'reason') ?? 'No reason given', to: finding ? findingPage(at.assetId, keyOf(finding)) : null };
+  },
+  file: (one: RelationNode, at: Context) => ({ label: one.label, detail: `A file of ${at.name} a finding names` }),
+  package: (one: RelationNode) => {
+    const purl = textOf(one, 'purl');
+    return { label: one.label, detail: `${textOf(one, 'ecosystem') ?? 'Package'} · ${one.facts.direct === true ? 'direct' : 'indirect'}${one.facts.dev === true ? ', development only' : ''}`,
+      ids: purl ? [['Package URL', purl]] as const : [], to: DEPENDENCIES_PAGE };
+  },
+  advisory: (one: RelationNode) => ({ label: one.label, detail: 'An advisory recorded for its latest succeeded scan', look: ADVISED, ids: [['Advisory', one.label]] as const,
+    to: DEPENDENCIES_PAGE }),
+  event: (one: RelationNode, at: Context) => {
+    const decision = textOf(one, 'decision');
+    return { label: `${activityStageLabel(textOf(one, 'stage') ?? '')}: ${reasonLabel(textOf(one, 'reason') ?? '')}`, detail: at.name,
+      look: oneOf<Decision>(['allow', 'deny', 'record'], decision) ? decisionLook(decision) : NEUTRAL, ids: [['Record', keyOf(one.id)]] as const, to: '/workspace/activity' };
   }
-}
+});
+/* A record of a repository's read as the map and the list say it. */
+const nodeOf = (one: RelationNode, at: Context): WorkspaceNode => ({
+  id: one.id, kind: one.kind, severity: one.severity, state: one.state, category: one.kind === 'finding' ? textOf(one, 'category') : null, assetId: at.assetId, at: one.at,
+  facts: factWords(one), ids: [], to: null, look: NEUTRAL, ...SAY[one.kind](one, at)
+});
 
 /* The graph the reads hold. A read that failed (null, or absent) adds nothing, and takes nothing from the others. */
 export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
@@ -191,17 +248,17 @@ export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
 
   reads.overview?.connections.forEach(connection => nodes.set(`connection:${connection.connectionId}`, {
     id: `connection:${connection.connectionId}`, kind: 'connection', label: `GitHub: ${connection.accountLogin}`,
-    detail: connectionStateLabel(connection.state), look: connectionLook(connection), severity: null, state: null, assetId: null, at: connection.verifiedAt,
+    detail: connectionStateLabel(connection.state), look: connectionLook(connection), severity: null, state: null, category: null, assetId: null, at: connection.verifiedAt,
     ids: [['Connection', connection.connectionId], ['Installation', String(connection.installationId)]], facts: [], to: '/workspace/management/integrations'
   }));
   reads.overview?.repositories.forEach(one => {
     names.set(one.assetId, one.fullName);
     nodes.set(repositoryId(one.assetId), {
       id: repositoryId(one.assetId), kind: 'repository', label: one.fullName, detail: one.selected ? 'Selected' : 'Not selected', look: NEUTRAL,
-      severity: null, state: null, assetId: one.assetId, at: null, ids: [['Repository', one.assetId]], facts: [], to: `/workspace/security/code?asset=${enc(one.assetId)}`
+      severity: null, state: null, category: null, assetId: one.assetId, at: null, ids: [['Repository', one.assetId]], facts: [], to: `/workspace/security/code?asset=${enc(one.assetId)}`
     });
     join({ id: `lists:connection:${one.connectionId}>${repositoryId(one.assetId)}`, source: `connection:${one.connectionId}`, target: repositoryId(one.assetId),
-      relation: relationWords('lists'), basis: 'observed', rule: null });
+      relation: 'lists', basis: 'observed', rule: null, evidence: { record: 'nv_asset_repositories', key: one.assetId, path: OVERVIEW_PATH }, at: null });
   });
 
   const notes: ReadNote[] = [];
@@ -213,7 +270,7 @@ export function buildWorkspaceGraph(reads: GraphReads): WorkspaceGraph {
       if (one.kind === 'connection' && nodes.has(one.id)) return;
       nodes.set(one.id, nodeOf(one, { assetId: document.assetId, name, decided }));
     });
-    document.edges.forEach(one => join({ id: one.id, source: one.source, target: one.target, relation: relationWords(one.relation), basis: one.basis, rule: one.rule }));
+    document.edges.forEach(join);
     notes.push({ assetId: document.assetId, name, asOf: document.asOf, cut: document.limits.filter(one => one.truncated), unknown: document.unknown });
   });
 
@@ -228,9 +285,16 @@ export interface GraphFilters {
   readonly assetId: string | 'all';
   /* A node state, kind:state; 'all' for none. */
   readonly state: string | 'all';
+  /* A finding's category, as the engine names it. */
+  readonly category: string | 'all';
+  /* Whether relations inferred by a rule are shown beside those recorded. */
+  readonly inferred: boolean;
 }
 export const ALL_KINDS: ReadonlySet<NodeKind> = new Set(NODE_KINDS);
-export const NO_GRAPH_FILTERS: GraphFilters = Object.freeze({ kinds: ALL_KINDS, severity: 'all', assetId: 'all', state: 'all' });
+export const NO_GRAPH_FILTERS: GraphFilters = Object.freeze({ kinds: ALL_KINDS, severity: 'all', assetId: 'all', state: 'all', category: 'all', inferred: true });
+/* How many filters differ from the view with none set. */
+export const filtersSet = (filters: GraphFilters): number =>
+  (['severity', 'assetId', 'state', 'category', 'inferred'] as const).filter(key => filters[key] !== NO_GRAPH_FILTERS[key]).length + (filters.kinds.size < ALL_KINDS.size ? 1 : 0);
 
 /* What a node hangs from: a finding from its scan, a decision from its finding, an event from what it is about. */
 const PARENT_KINDS: Readonly<Record<NodeKind, readonly NodeKind[]>> = Object.freeze({
@@ -239,9 +303,9 @@ const PARENT_KINDS: Readonly<Record<NodeKind, readonly NodeKind[]>> = Object.fre
 });
 
 /*
- * The graph the filters let through. A filter narrows the kind it is about -- a severity, findings; a state, scans or
- * findings -- and what hangs from a node it hides goes with it, so nothing is left joined to nothing it was about.
- * Connections and repositories stay as context, unless a repository is chosen.
+ * The graph the filters let through. A filter narrows the kind it is about -- a severity or a category, findings; a
+ * state, scans or findings -- and what hangs from a node it hides goes with it, so nothing is left joined to nothing it
+ * was about. Connections and repositories stay as context, unless a repository is chosen.
  */
 export function visibleGraph(graph: WorkspaceGraph, filters: GraphFilters): { readonly nodes: readonly WorkspaceNode[]; readonly edges: readonly WorkspaceEdge[] } {
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
@@ -254,11 +318,14 @@ export function visibleGraph(graph: WorkspaceGraph, filters: GraphFilters): { re
     if (PARENT_KINDS[source.kind].includes(target.kind)) parents.set(source.id, [...(parents.get(source.id) ?? []), target.id]);
   });
   const stateKind = filters.state === 'all' ? null : filters.state.split(':')[0];
+  const wanted = (node: WorkspaceNode | undefined): boolean => node?.kind === 'finding'
+    && (filters.severity === 'all' || node.severity === filters.severity) && (filters.category === 'all' || node.category === filters.category);
+  const byFinding = filters.severity !== 'all' || filters.category !== 'all';
   const own = (node: WorkspaceNode): boolean => {
     if (!filters.kinds.has(node.kind)) return false;
     if (filters.assetId !== 'all' && node.kind !== 'connection' && node.assetId !== filters.assetId) return false;
-    if (filters.severity !== 'all' && node.kind === 'finding' && node.severity !== filters.severity) return false;
-    if (filters.severity !== 'all' && node.kind === 'scan' && !graph.edges.some(edge => edge.source === node.id && byId.get(edge.target)?.severity === filters.severity)) return false;
+    if (byFinding && node.kind === 'finding' && !wanted(node)) return false;
+    if (byFinding && node.kind === 'scan' && !graph.edges.some(edge => edge.source === node.id && wanted(byId.get(edge.target)))) return false;
     return !(stateKind === node.kind && node.state !== filters.state);
   };
   const memo = new Map<string, boolean>();
@@ -277,16 +344,22 @@ export function visibleGraph(graph: WorkspaceGraph, filters: GraphFilters): { re
     nodes = nodes.filter(node => node.kind !== 'connection' || linked.has(node.id));
   }
   const ids = new Set(nodes.map(node => node.id));
-  return { nodes, edges: graph.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)) };
+  return { nodes, edges: graph.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target) && (filters.inferred || edge.basis !== 'inferred')) };
 }
 
-/* The nodes whose words hold every word searched for, in any case. Any experience's nodes: only their words are read. */
-export function searchNodes(nodes: readonly { readonly id: string; readonly label: string; readonly detail: string }[], query: string): ReadonlySet<string> {
+/* What a search reads of a node, whichever experience it is from: its words, what its record says and its identifiers. */
+interface Searched {
+  readonly id: string; readonly label: string; readonly detail: string;
+  readonly facts?: readonly NodeFact[]; readonly ids?: readonly (readonly [string, string])[];
+}
+const searchedText = (node: Searched): string => [node.label, node.detail, ...(node.facts ?? []).map(([, value]) => value), ...(node.ids ?? []).map(([, value]) => value)].join(' ').toLowerCase();
+/* The nodes that hold every word searched for, in any case: a full commit, a package's URL or a rule finds its record too. */
+export function searchNodes(nodes: readonly Searched[], query: string): ReadonlySet<string> {
   /* Words split on runs of white space: "sql  injection" is two words; "sql" is one.
      https://regex101.com/?flavor=javascript&regex=%5Cs%2B&testString=sql%20%20injection%0Asql */
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return new Set();
-  return new Set(nodes.filter(node => words.every(word => `${node.label} ${node.detail}`.toLowerCase().includes(word))).map(node => node.id));
+  return new Set(nodes.filter(node => { const text = searchedText(node); return words.every(word => text.includes(word)); }).map(node => node.id));
 }
 
 /* ---- Focus and paths -------------------------------------------------------------------------------------------- */
@@ -339,9 +412,12 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
   return { nodes: kept, edges: new Set(edges.filter(edge => kept.has(edge.source) && kept.has(edge.target)).map(edge => edge.id)) };
 }
 
-/* How two nodes are joined: the fewest relations, observed or inferred, each walked either way (graph-path.ts). */
-export const pathBetween = (nodes: readonly WorkspaceNode[], edges: readonly WorkspaceEdge[], from: string, to: string): GraphPath<WorkspaceEdge> | null =>
-  shortestPath(nodes, edges, from, to);
+/*
+ * How two nodes are joined: the fewest relations, each walked either way (graph-path.ts). Over recorded relations alone,
+ * unless inferred ones are asked for too: a shorter way by a rule never takes the place of one the records hold.
+ */
+export const pathBetween = (nodes: readonly WorkspaceNode[], edges: readonly WorkspaceEdge[], from: string, to: string, inferred = false): GraphPath<WorkspaceEdge> | null =>
+  shortestPath(nodes, inferred ? edges : edges.filter(edge => edge.basis !== 'inferred'), from, to);
 
 /* The relations of one node, each with the node at its other end, the way a reader would say them from this one. */
 export function relationsOf<N extends { readonly id: string }>(nodes: readonly N[], edges: readonly WorkspaceEdge[], id: string): readonly { readonly edge: WorkspaceEdge; readonly other: N; readonly outward: boolean }[] {
@@ -351,6 +427,16 @@ export function relationsOf<N extends { readonly id: string }>(nodes: readonly N
     const other = byId.get(outward ? edge.target : edge.source);
     return (outward || edge.target === id) && other ? [{ edge, other, outward }] : [];
   });
+}
+
+/* ---- When each came to be ------------------------------------------------------------------------------------- */
+
+type Dated<N> = N & { readonly at: string };
+export interface Timeline<N> { readonly days: readonly Day<Dated<N>>[]; readonly undated: readonly N[] }
+/* The nodes by the day each came to be, newest first; those whose record gives no time stand apart, never dated by another's. */
+export function timelineOf<N extends { readonly at: string | null; readonly label: string }>(nodes: readonly N[], dayOf?: (at: string) => string): Timeline<N> {
+  const dated = nodes.filter((node): node is Dated<N> => node.at !== null).sort((a, b) => b.at.localeCompare(a.at) || a.label.localeCompare(b.label));
+  return { days: byDay(dated, dayOf), undated: nodes.filter(node => node.at === null) };
 }
 
 /* ---- Where each is drawn -------------------------------------------------------------------------------------- */
@@ -364,7 +450,7 @@ export const MAP_ROWS = 40;
 
 /* What the columns read of a node, whichever experience it is from (this one's, or assessment-graph.ts's). */
 export interface Columned {
-  readonly kind: string; readonly label: string; readonly assetId: string | null; readonly at: string | null; readonly severity: string | null;
+  readonly id: string; readonly kind: string; readonly label: string; readonly assetId: string | null; readonly at: string | null; readonly severity: string | null;
 }
 /* One experience's columns: its kinds left to right and their words, the kind whose name groups the others, and its severities, most severe first. */
 export interface Columns<K extends string> {
@@ -383,14 +469,16 @@ export interface Layout<N = WorkspaceNode> {
 /*
  * Columns, left to right as a reader follows a finding back: connection, repository, scan, finding, decision, then the
  * recorded events. Within a column, by repository name so a repository's things sit level with it, then the most
- * severe or newest first. Kinds with nothing to show take no column. Another experience names its own columns.
+ * severe or newest first. Kinds with nothing to show take no column. Another experience names its own columns. What a
+ * search matched (`first`) stands before the rest, so no match is among the rows a full column leaves out.
  */
-export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label'> = CODE_COLUMNS): Layout<N> {
+const NONE_FIRST: ReadonlySet<string> = new Set();
+export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: Omit<Columns<string>, 'label'> = CODE_COLUMNS, first: ReadonlySet<string> = NONE_FIRST): Layout<N> {
   const names = new Map(nodes.filter(node => node.kind === columns.hub).map(node => [node.assetId, node.label]));
   const repoOf = (node: N): string => names.get(node.assetId) ?? '';
   /* Most severe first; a node with no severity after every one that has. */
   const severityRank = (severity: string | null): number => (severity ? columns.severities.indexOf(severity) : columns.severities.length);
-  const order = (a: N, b: N): number => repoOf(a).localeCompare(repoOf(b))
+  const order = (a: N, b: N): number => Number(first.has(b.id)) - Number(first.has(a.id)) || repoOf(a).localeCompare(repoOf(b))
     || severityRank(a.severity) - severityRank(b.severity)
     || (b.at ?? '').localeCompare(a.at ?? '') || a.label.localeCompare(b.label);
   const placed: Placed<N>[] = [];
@@ -408,9 +496,38 @@ export function layoutColumns<N extends Columned>(nodes: readonly N[], columns: 
   return { placed, hidden, box: { minX: 0, minY: 0, maxX: Math.max(column - 1, 0) * COLUMN_W + NODE_W, maxY: Math.max(rows - 1, 0) * ROW_H + NODE_H } };
 }
 
+const HALF = 0.5;
+const half = (length: number): number => length * HALF;
+interface Corner { readonly x: number; readonly y: number }
+/* The room between two columns, and between two rows. */
+const COLUMN_GAP = COLUMN_W - NODE_W;
+const ROW_GAP = ROW_H - NODE_H;
+/* A bend between two points a column's gap apart, level at both ends. */
+const bend = (x1: number, y1: number, x2: number, y2: number): string => `C${half(x1 + x2)} ${y1} ${half(x1 + x2)} ${y2} ${x2} ${y2}`;
+/*
+ * The line from one node to another, each given by its top left corner: from its right to the other's left, or back when
+ * the other stands to its left. One that spans a column goes along the gap beside its own row, never behind a node it
+ * does not join, which would read as joined to it; two of one column are joined by a loop at their right.
+ */
+export function edgeLine(source: Corner, target: Corner): string {
+  const y1 = source.y + half(NODE_H), y2 = target.y + half(NODE_H);
+  const right = source.x + NODE_W;
+  if (source.x === target.x) return `M${right} ${y1} C${right + COLUMN_GAP} ${y1} ${right + COLUMN_GAP} ${y2} ${right} ${y2}`;
+  const forward = target.x > source.x;
+  const x1 = forward ? right : source.x, x2 = forward ? target.x : target.x + NODE_W;
+  if (Math.abs(x2 - x1) <= COLUMN_GAP) return `M${x1} ${y1} ${bend(x1, y1, x2, y2)}`;
+  const lane = target.y < source.y ? source.y - half(ROW_GAP) : source.y + NODE_H + half(ROW_GAP);
+  const step = forward ? COLUMN_GAP : -COLUMN_GAP;
+  return `M${x1} ${y1} ${bend(x1, y1, x1 + step, lane)} L${x2 - step} ${lane} ${bend(x2 - step, lane, x2, y2)}`;
+}
+
 export interface Size { readonly width: number; readonly height: number }
 /* What the map's tools cover at the stage's edges, in pixels. */
-export const STAGE_INSETS = Object.freeze({ left: 24, right: 24, top: 56, bottom: 24 });
+const EDGE_ROOM = 24;
+const TOOLS_ROOM = 56;
+export const STAGE_INSETS = Object.freeze({ left: EDGE_ROOM, right: EDGE_ROOM, top: TOOLS_ROOM, bottom: EDGE_ROOM });
+/* The least a node is drawn at unasked: its name stands at 11 pixels or more. */
+const READABLE = 0.92;
 export interface Box { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number }
 
 /*
@@ -423,10 +540,11 @@ export function frameMap(size: Size, box: Box, whole: boolean, centre: number | 
   const roomW = Math.max(1, size.width - STAGE_INSETS.left - STAGE_INSETS.right);
   const roomH = Math.max(1, size.height - STAGE_INSETS.top - STAGE_INSETS.bottom);
   const fit = Math.min(roomW / Math.max(1, box.maxX - box.minX), roomH / Math.max(1, box.maxY - box.minY));
-  const zoom = clamp(whole ? fit : Math.max(fit, FIT.readable), ZOOM.min, FIT.max);
+  /* All of it is asked for by name, so no least zoom holds it back: a full column of a small screen is drawn as small as it takes. */
+  const zoom = whole ? Math.min(fit, FIT.max) : clamp(Math.max(fit, READABLE), ZOOM.min, FIT.max);
   const spanW = (box.maxX - box.minX) * zoom, spanH = (box.maxY - box.minY) * zoom;
-  const across = centre === null ? STAGE_INSETS.left : clamp(STAGE_INSETS.left + roomW / 2 - (centre - box.minX) * zoom, STAGE_INSETS.left + roomW - spanW, STAGE_INSETS.left);
-  const left = spanW <= roomW ? STAGE_INSETS.left + (roomW - spanW) / 2 : across;
-  const top = STAGE_INSETS.top + Math.max(0, (roomH - spanH) / 2);
-  return { zoom, panX: left - size.width / 2 - box.minX * zoom, panY: top - size.height / 2 - box.minY * zoom };
+  const across = centre === null ? STAGE_INSETS.left : clamp(STAGE_INSETS.left + half(roomW) - (centre - box.minX) * zoom, STAGE_INSETS.left + roomW - spanW, STAGE_INSETS.left);
+  const left = spanW <= roomW ? STAGE_INSETS.left + half(roomW - spanW) : across;
+  const top = STAGE_INSETS.top + Math.max(0, half(roomH - spanH));
+  return { zoom, panX: left - half(size.width) - box.minX * zoom, panY: top - half(size.height) - box.minY * zoom };
 }

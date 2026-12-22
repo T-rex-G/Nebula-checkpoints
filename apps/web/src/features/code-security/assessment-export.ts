@@ -191,7 +191,7 @@ export function toAssessmentJson(scope: AssessmentScope): Record<string, unknown
       const result = one.asset.latestSucceeded;
       return {
         assetId: one.asset.assetId, fullName: one.asset.fullName, defaultBranch: one.asset.defaultBranch, presence: one.asset.presence,
-        selected: one.asset.selected, status: one.status, stale: one.stale, staleReasons: one.staleReasons, latestScan: one.asset.latestScan,
+        selected: one.asset.selected, authorityCurrent: one.asset.authorityCurrent, status: one.status, stale: one.stale, staleReasons: one.staleReasons, latestScan: one.asset.latestScan,
         latestSucceeded: result ? { ...result, coverage: { ...result.coverage, readInFull: coverageComplete(result.coverage) } } : null,
         failure: failureOf(one), findings: findingCounts(one)
       };

@@ -3204,12 +3204,14 @@ async fn a_component_inventory_names_only_released_files() -> Outcome {
     Ok(())
 }
 
+/// A question that names no package a manifest must state ([`naming`] does).
 fn question(kind: &'static str, quota: u32) -> nv_authority_pg::lookups::Question {
     nv_authority_pg::lookups::Question {
         kind,
         source: "osv",
         request_key: "a".repeat(64),
         subjects: vec!["npm/lodash@4.17.20".to_owned()],
+        identities: Vec::new(),
         quota,
         named_only: false,
     }
@@ -3296,7 +3298,7 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
         .zip([ended("unavailable", None), ended("rate_limited", Some(429))])
     {
         store
-            .record_lookup(lookup, answer)
+            .record_lookup(lookup, answer, CORRELATION)
             .await
             .map_err(fail)?
             .map_err(|r| format!("{r:?}"))?;
@@ -3365,7 +3367,7 @@ async fn a_lookup_is_charged_only_with_consent_under_the_lease_within_the_quota(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     use nv_authority_pg::dependencies::{Dependencies, Quotas};
-    use nv_authority_pg::lookups::{Answer, EVICTED};
+    use nv_authority_pg::lookups::{Answer, EVICTED, Recorded};
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
     let first = ready(&store, &scratch, 2600).await?;
@@ -3439,17 +3441,12 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     if (nowhere, stranger) != (Err(Refused::Unknown), Err(Refused::NotOwner)) {
         return Err("an unknown asset and a stranger are refused".into());
     }
-    // The scan succeeds over a complete coverage with an inventory of five,
-    // and its worker asked four questions, the first still being answered.
-    // The workspace's cache holds stale and fresh answers from earlier
-    // scans, as does another workspace's.
+    // The scan runs, with an inventory of five, and its worker asked four
+    // questions, the first still being answered. The workspace's cache holds
+    // stale and fresh answers from earlier scans, as does another workspace's.
     let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"},{"id":"GHSA-35jh-r3h4-6jhm"}]},{"vulns":[{"id":"GHSA-xvch-5gv4-984h"}]}]}"#;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
-                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
-                coverage = '{{\"complete\": true, \"treeTruncated\": false, \"limits\": []}}'::jsonb
-          WHERE scan_id = '{scan}';
-         INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
+        "INSERT INTO nv_code_scan_inventories(scan_id, workspace_id, attempt, listed, kept)
          SELECT scan_id, workspace_id, 1, 5, 5 FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
          SELECT scan_id, workspace_id, 1, c.ordinal, c.ecosystem, c.name, c.version, c.purl, c.source, c.direct, c.dev, 'package-lock.json'
@@ -3469,9 +3466,9 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
                         ('{bob}'::uuid, 'osv', 'stale-', interval '-1 day', 2))
                 AS c(workspace, source, tag, expires, n),
                 generate_series(1, c.n) AS g;
-         INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status, from_cache,
+         INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, attempt, kind, source, request_key, subjects, status, from_cache,
                                           fetched_at, http_status, body_sha256, incomplete, asked_at)
-         SELECT gen_random_uuid(), scan_id, workspace_id, q.kind, q.source, q.request_key, q.subjects, q.status, q.from_cache,
+         SELECT gen_random_uuid(), scan_id, workspace_id, attempts, q.kind, q.source, q.request_key, q.subjects, q.status, q.from_cache,
                 now(), q.http_status, q.sha, q.incomplete, now() + q.after * interval '1 second'
            FROM nv_code_scans,
                 (VALUES ('osv_query', 'osv', repeat('a', 64), ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'asking', NULL::boolean, NULL::integer,
@@ -3519,11 +3516,23 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
     .bind(&first.scan)
     .fetch_one(&mut owner)
     .await?;
-    store
-        .record_lookup(&asking, osv(body, &sha))
+    let recorded = store
+        .record_lookup(&asking, osv(body, &sha), CORRELATION)
         .await
-        .map_err(fail)?
-        .map_err(|r| format!("{r:?}"))?;
+        .map_err(fail)?;
+    if recorded != Ok(Recorded::Kept) {
+        return Err(format!("the running attempt's answer is kept: {recorded:?}").into());
+    }
+    // The scan then succeeds over a complete coverage.
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = now(), finding_count = 0, stage = 'finished',
+                lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL,
+                coverage = '{\"complete\": true, \"treeTruncated\": false, \"limits\": []}'::jsonb
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .execute(&mut owner)
+    .await?;
     let cached: Vec<(bool, String, bool, i64)> = sqlx::query_as(
         "SELECT workspace_id = $1::uuid, source, expires_at > now(), count(*) FROM nv_dependency_lookup_cache
           GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
@@ -3669,9 +3678,20 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         102,
     )
     .await?;
+    store
+        .consent_dependencies(
+            &alice.principal,
+            &alice.workspace,
+            &second.asset,
+            (vec!["osv".to_owned()], false),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(|r| format!("{r:?}"))?;
     let asking: String = sqlx::query_scalar(
-        "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, kind, source, request_key, subjects, status)
-         SELECT gen_random_uuid(), scan_id, workspace_id, 'osv_query', 'osv', repeat('a', 64),
+        "INSERT INTO nv_code_scan_lookups(lookup_id, scan_id, workspace_id, attempt, kind, source, request_key, subjects, status)
+         SELECT gen_random_uuid(), scan_id, workspace_id, attempts, 'osv_query', 'osv', repeat('a', 64),
                 ARRAY['npm/lodash@4.17.20', 'npm/minimist@1.2.5'], 'asking'
            FROM nv_code_scans WHERE scan_id = $1::uuid
          RETURNING lookup_id::text",
@@ -3684,11 +3704,13 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
         answered: Vec::new(),
         ..osv(other, &other_sha)
     };
-    store
-        .record_lookup(&asking, later)
+    let recorded = store
+        .record_lookup(&asking, later, CORRELATION)
         .await
-        .map_err(fail)?
-        .map_err(|r| format!("{r:?}"))?;
+        .map_err(fail)?;
+    if recorded != Ok(Recorded::Kept) {
+        return Err(format!("the other scan's answer is kept: {recorded:?}").into());
+    }
     let replaced = read().await?.map_err(|r| format!("{r:?}"))?;
     let settled = |mut d: Dependencies| {
         for lookup in &mut d.lookups {
@@ -4311,6 +4333,9 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
          INSERT INTO nv_code_scan_components(scan_id, workspace_id, attempt, ordinal, ecosystem, name, version, purl, source, direct, dev, path)
          SELECT scan_id, workspace_id, 1, 0, 'npm', 'lodash', '4.17.20', NULL, 'lock', true, false, 'package-lock.json'
            FROM nv_code_scans WHERE scan_id = '{scan}';
+         INSERT INTO nv_code_scan_manifests(scan_id, workspace_id, attempt, path, blob_sha, names, versions)
+         SELECT scan_id, workspace_id, 1, 'a.js', repeat('a', 40), ARRAY['npm/lodash'], ARRAY['npm/lodash@4.17.20']
+           FROM nv_code_scans WHERE scan_id = '{scan}';
          INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
          SELECT workspace_id, 'osv', repeat('a', 64), now(), now() + interval '6 hours', 200, '{{}}', repeat('e', 64)
            FROM nv_code_scans WHERE scan_id = '{scan}';
@@ -4351,7 +4376,7 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
     .await?;
     owner.close().await?;
     assert!(
-        tables.len() >= 18,
+        tables.len() >= 23,
         "every table with row security: {tables:?}"
     );
 
@@ -4402,39 +4427,89 @@ async fn row_security_keeps_workspaces_apart_behind_the_filters() -> Outcome {
         "system work reads the asset tables: {assets:?}"
     );
 
-    // A row written into Alice's workspace under Bob's principal is refused by the policy itself.
-    sqlx::raw_sql("BEGIN")
-        .execute(&mut writer_connection)
-        .await?;
-    sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
-        .bind(&bob.principal)
-        .execute(&mut writer_connection)
-        .await?;
-    let forged = sqlx::query(
-        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
-                                           rule_id, category, severity, verdict, title, why, fix)
-         VALUES ($1::uuid, $2::uuid, 'f-forged', $3::uuid, $4, '3.0.0', 'uranus-3.0.0', 'SEC-011', 'injection', 'critical',
-                 'confirmed', 't', '', '')",
-    )
-    .bind(&alpha.scan)
-    .bind(&alice.workspace)
-    .bind(asset)
-    .bind(COMMIT)
-    .execute(&mut writer_connection)
-    .await;
-    sqlx::raw_sql("ROLLBACK")
-        .execute(&mut writer_connection)
-        .await?;
-    let code = forged.err().and_then(|error| {
-        error
-            .as_database_error()
-            .and_then(|db| db.code().map(std::borrow::Cow::into_owned))
-    });
-    assert_eq!(
-        code.as_deref(),
-        Some("42501"),
-        "row-level security refuses it"
-    );
+    // A row written into Alice's workspace under Bob's principal is refused
+    // by the policy itself, and none of hers there is changed or removed.
+    let mut as_bob = async |statement: String| -> Result<Result<u64, String>, Failure> {
+        sqlx::raw_sql("BEGIN")
+            .execute(&mut writer_connection)
+            .await?;
+        sqlx::query("SELECT set_config('nv.request_principal', $1, true)")
+            .bind(&bob.principal)
+            .execute(&mut writer_connection)
+            .await?;
+        let ended = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut writer_connection)
+            .await;
+        sqlx::raw_sql("ROLLBACK")
+            .execute(&mut writer_connection)
+            .await?;
+        Ok(match ended {
+            Ok(done) => Ok(done.rows_affected()),
+            Err(error) => Err(error
+                .as_database_error()
+                .and_then(|db| db.code().map(std::borrow::Cow::into_owned))
+                .unwrap_or_else(|| error.to_string())),
+        })
+    };
+    let (scan, hers, his) = (&alpha.scan, &alice.workspace, &bob.principal);
+    let site = "5e5e5e5e-0000-4000-8000-000000000048";
+    let policy = "5e5e5e5e-0000-4000-8000-000000000049";
+    for forged in [
+        format!(
+            "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                               rule_id, category, severity, verdict, title, why, fix)
+             VALUES ('{scan}', '{hers}', 'f-forged', '{asset}', '{COMMIT}', '3.0.0', 'uranus-3.0.0', 'SEC-011', 'injection', 'critical',
+                     'confirmed', 't', '', '')"
+        ),
+        format!(
+            "INSERT INTO nv_code_scan_manifests(scan_id, workspace_id, attempt, path, blob_sha, names, versions)
+             VALUES ('{scan}', '{hers}', 2, 'a.js', repeat('a', 40), ARRAY['npm/evil'], ARRAY['npm/evil@1.0.0'])"
+        ),
+        format!(
+            "INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+             VALUES ('{hers}', 'osv', repeat('f', 64), now(), now() + interval '6 hours', 200, '{{}}', repeat('e', 64))"
+        ),
+        format!(
+            "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by, decided_at)
+             VALUES (gen_random_uuid(), '{hers}', '{asset}', '{{osv}}', true, '{his}', now())"
+        ),
+        format!(
+            "INSERT INTO nv_asset_sites(asset_id, workspace_id, kind, target, state, epoch, registered_by)
+             VALUES (gen_random_uuid(), '{hers}', 'domain', 'forged.example.com', 'registered', 1, '{his}')"
+        ),
+        format!(
+            "INSERT INTO nv_asset_site_challenges(challenge_id, workspace_id, asset_id, target, method, purpose, token_digest, issued_by, expires_at)
+             VALUES (gen_random_uuid(), '{hers}', '{site}', 'rls.example.com', 'dns_txt', 'control', repeat('d', 64), '{his}', now() + interval '1 hour')"
+        ),
+        format!(
+            "INSERT INTO nv_asset_site_policies(policy_id, workspace_id, asset_id, classes, interval_seconds, daily_budget, approved_by, expires_at)
+             VALUES (gen_random_uuid(), '{hers}', '{site}', ARRAY['tls_certificate'], 3600, 1, '{his}', now() + interval '1 day')"
+        ),
+        format!(
+            "INSERT INTO nv_asset_site_observations(observation_id, workspace_id, asset_id, policy_id, class, epoch, ticket_digest, state, observed_at, result)
+             VALUES (gen_random_uuid(), '{hers}', '{site}', '{policy}', 'tls_certificate', 2, repeat('d', 64), 'recorded', now(), '{{}}')"
+        ),
+    ] {
+        assert_eq!(
+            as_bob(forged.clone()).await?,
+            Err("42501".to_owned()),
+            "row-level security refuses it: {forged}"
+        );
+    }
+    for untouched in [
+        format!("UPDATE nv_asset_sites SET state = 'removed' WHERE workspace_id = '{hers}'"),
+        format!(
+            "UPDATE nv_asset_site_policies SET revoked_at = now() WHERE workspace_id = '{hers}'"
+        ),
+        format!(
+            "UPDATE nv_code_scan_lookups SET status = 'unavailable' WHERE workspace_id = '{hers}'"
+        ),
+        format!("DELETE FROM nv_asset_site_observations WHERE workspace_id = '{hers}'"),
+        format!("DELETE FROM nv_code_scan_manifests WHERE workspace_id = '{hers}'"),
+        format!("DELETE FROM nv_dependency_lookup_cache WHERE workspace_id = '{hers}'"),
+    ] {
+        assert_eq!(as_bob(untouched.clone()).await?, Ok(0), "{untouched}");
+    }
     writer_connection.close().await?;
     scratch.drop().await
 }
@@ -4569,7 +4644,10 @@ async fn a_charge_left_asking_is_ended_unavailable_once_no_request_can_answer_it
         answered: Vec::new(),
     };
     assert_eq!(
-        store.record_lookup(&old, late).await.map_err(fail)?,
+        store
+            .record_lookup(&old, late, CORRELATION)
+            .await
+            .map_err(fail)?,
         Err(Refused::Unknown)
     );
     // An ending ends its own scan's.
@@ -4615,6 +4693,776 @@ async fn a_charge_left_asking_is_ended_unavailable_once_no_request_can_answer_it
         )
     );
     owner.close().await?;
+    scratch.drop().await
+}
+
+const GHSA: &str = "GHSA-35jh-r3h4-6jhm";
+const CVE: &str = "CVE-2021-23337";
+const LODASH: &str = "npm/lodash@4.17.20";
+/// OSV's batch answer for lodash 4.17.20 alone.
+const NAMED: &str = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"}]}]}"#;
+
+/// The owner's consent to OSV for the asset, given or withdrawn as the page does it.
+async fn decide(store: &AssetStore, ready: &Ready, sources: &[&str]) -> Outcome {
+    store
+        .consent_dependencies(
+            &ready.owner.principal,
+            &ready.owner.workspace,
+            &ready.asset,
+            (sources.iter().map(|one| (*one).to_owned()).collect(), false),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    Ok(())
+}
+
+/// What `a.js`, the scan's one file, states when it is read as a manifest.
+fn stating(names: &[&str], versions: &[&str]) -> Vec<nv_authority_pg::lookups::Manifest> {
+    let owned = |list: &[&str]| list.iter().map(|one| (*one).to_owned()).collect();
+    vec![nv_authority_pg::lookups::Manifest {
+        path: "a.js".to_owned(),
+        blob_sha: BLOB.to_owned(),
+        names: owned(names),
+        versions: owned(versions),
+    }]
+}
+
+/// An OSV query that names `packages` (`ecosystem/name@version`), each as a manifest must state it.
+fn naming(packages: &[&str], quota: u32) -> nv_authority_pg::lookups::Question {
+    nv_authority_pg::lookups::Question {
+        subjects: packages.iter().map(|one| (*one).to_owned()).collect(),
+        identities: packages
+            .iter()
+            .map(|one| {
+                let name = one.rsplit_once('@').map_or(*one, |(name, _)| name);
+                (name.to_owned(), Some((*one).to_owned()))
+            })
+            .collect(),
+        ..question("osv_query", quota)
+    }
+}
+
+/// An answer OSV gave, not the cache.
+fn osv(body: &str, answered: &[&str]) -> nv_authority_pg::lookups::Answer {
+    nv_authority_pg::lookups::Answer {
+        status: "checked",
+        from_cache: false,
+        http_status: Some(200),
+        body: Some(body.to_owned()),
+        body_sha256: Some("e".repeat(64)),
+        fetched_at: None,
+        ttl_seconds: 3600,
+        incomplete: Vec::new(),
+        answered: answered.iter().map(|one| (*one).to_owned()).collect(),
+    }
+}
+
+/// The scan reads its one file, which states lodash 4.17.20, as the plane keeps it before it answers the worker.
+async fn read_manifest(store: &AssetStore, scan: &str, lease: &str) -> Outcome {
+    read_blob(store, scan, lease).await?;
+    store
+        .keep_manifests(scan, lease, stating(&["npm/lodash"], &[LODASH]))
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    Ok(())
+}
+
+async fn charge(
+    store: &AssetStore,
+    scan: &str,
+    lease: &str,
+    question: nv_authority_pg::lookups::Question,
+) -> Result<nv_authority_pg::lookups::Asked, Failure> {
+    store
+        .ask_lookup(scan, lease, 60, question, reading, CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)
+}
+
+/// The lookup it was charged as, with whether the cache answered it.
+fn charged(asked: nv_authority_pg::lookups::Asked) -> Result<(String, bool), Failure> {
+    match asked {
+        nv_authority_pg::lookups::Asked::Charged(lookup, cached) => Ok((lookup, cached.is_some())),
+        other => Err(format!("charged: {other:?}").into()),
+    }
+}
+
+/// How often the audit of the scan holds each of `reasons`.
+async fn audited(scratch: &Scratch, scan: &str, reasons: &[&str]) -> Result<Vec<i64>, Failure> {
+    let mut owner = scratch.owner().await?;
+    let counts = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM nv_asset_audit WHERE job_id = $1::uuid AND reason = asked.reason)
+           FROM unnest($2::text[]) WITH ORDINALITY AS asked(reason, place) ORDER BY place",
+    )
+    .bind(scan)
+    .bind(reasons)
+    .fetch_all(&mut owner)
+    .await?;
+    owner.close().await?;
+    Ok(counts)
+}
+
+/// A second attempt of the scan, its first lapsed: its lease.
+async fn claimed_again(
+    store: &AssetStore,
+    scratch: &Scratch,
+    scan: &str,
+) -> Result<String, Failure> {
+    let mut owner = scratch.owner().await?;
+    sqlx::query(LAPSED_PAST_BACKOFF)
+        .bind(scan)
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    let lease = "lease-provenance-again-0123456789abcdef0123".to_owned();
+    let claimed = store
+        .claim_scan("race-again", &lease, 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?
+        .ok_or("the scan claimed again")?;
+    assert_eq!(claimed.scan_id, scan);
+    Ok(lease)
+}
+
+/// The store discloses a package only if a file it released to the attempt
+/// that asks states it (051, ADR-114 §3): the worker's word for it, a file
+/// not released, another blob at that path or another attempt's reading
+/// count for nothing. What it refuses is charged to no one and is in the
+/// audit; a name alone needs only the name. A retry is a new attempt: it
+/// reads the manifest again, may read again what the workspace's cache
+/// holds though the first attempt spent the scan's quota, and sends nothing
+/// more out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lookup_names_only_what_a_released_manifest_states() -> Outcome {
+    use nv_authority_pg::lookups::{Asked, Recorded};
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 3100).await?;
+    decide(&store, &ready, &["osv"]).await?;
+    let (scan, lease) = (ready.scan.as_str(), ready.lease.as_str());
+    let keep = async |lease: &str, manifests| {
+        store
+            .keep_manifests(scan, lease, manifests)
+            .await
+            .map_err(fail)?
+            .map_err(fail)
+    };
+    let ask = async |lease: &str, packages: &[&str], quota| {
+        charge(&store, scan, lease, naming(packages, quota)).await
+    };
+
+    let lodash = stating(&["npm/lodash"], &[LODASH]);
+    keep(lease, lodash.clone()).await?;
+    assert_eq!(
+        ask(lease, &[LODASH], 2).await?,
+        Asked::Undeclared(vec![0]),
+        "a file not released yet states nothing"
+    );
+    read_blob(&store, scan, lease).await?;
+    for one in &lodash {
+        let (mut elsewhere, mut another) = (one.clone(), one.clone());
+        "b.js".clone_into(&mut elsewhere.path);
+        another.blob_sha = "b".repeat(40);
+        keep(lease, vec![elsewhere, another]).await?;
+    }
+    keep("lease-stranger-0123456789abcdef0123456789", lodash.clone()).await?;
+    assert_eq!(ask(lease, &[LODASH], 2).await?, Asked::Undeclared(vec![0]));
+
+    keep(lease, lodash.clone()).await?;
+    assert_eq!(
+        ask(lease, &["npm/evil@1.0.0", LODASH, "npm/lodash@4.17.21"], 2).await?,
+        Asked::Undeclared(vec![0, 2]),
+        "a package and a version no manifest states, by their places"
+    );
+    let by_name = |name: &str| nv_authority_pg::lookups::Question {
+        source: "registry",
+        subjects: vec![name.to_owned()],
+        identities: vec![(name.to_owned(), None)],
+        ..question("registry", 2)
+    };
+    let mut owner = scratch.owner().await?;
+    let none: i64 = sqlx::query_scalar("SELECT count(*) FROM nv_code_scan_lookups")
+        .fetch_one(&mut owner)
+        .await?;
+    assert_eq!(none, 0, "nothing refused is charged");
+    assert_eq!(audited(&scratch, scan, &["lookup_undeclared"]).await?, [3]);
+    store
+        .consent_dependencies(
+            &ready.owner.principal,
+            &ready.owner.workspace,
+            &ready.asset,
+            (vec!["osv".to_owned()], true),
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    assert_eq!(
+        charge(&store, scan, lease, by_name("npm/evil")).await?,
+        Asked::Undeclared(vec![0])
+    );
+    charged(charge(&store, scan, lease, by_name("npm/lodash")).await?)?;
+
+    // The first attempt spends the scan's quota of two; its answer is cached.
+    let (first, cached) = charged(ask(lease, &[LODASH], 2).await?)?;
+    assert!(!cached);
+    assert_eq!(
+        store
+            .record_lookup(&first, osv(NAMED, &[GHSA]), CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Recorded::Kept)
+    );
+    assert!(
+        charged(ask(lease, &[LODASH], 2).await?)?.1,
+        "from the cache"
+    );
+    assert_eq!(ask(lease, &[LODASH], 2).await?, Asked::QuotaExhausted);
+
+    let again = claimed_again(&store, &scratch, scan).await?;
+    assert_eq!(
+        ask(&again, &[LODASH], 2).await?,
+        Asked::Undeclared(vec![0]),
+        "what the first attempt was given the second was not"
+    );
+    read_manifest(&store, scan, &again).await?;
+    assert!(
+        charged(ask(&again, &[LODASH], 2).await?)?.1,
+        "the retry reads the cached answer again"
+    );
+    // An advisory the first attempt's answer named is not the second's to ask about.
+    let named_only = nv_authority_pg::lookups::Question {
+        subjects: vec![GHSA.to_owned()],
+        named_only: true,
+        ..question("osv_record", 9)
+    };
+    assert_eq!(
+        charge(&store, scan, &again, named_only).await?,
+        Asked::Refused("lookup_unnamed")
+    );
+    // Another question, not cached, would be the scan's third sent out.
+    let uncached = nv_authority_pg::lookups::Question {
+        request_key: "b".repeat(64),
+        ..naming(&[LODASH], 1)
+    };
+    assert_eq!(
+        charge(&store, scan, &again, uncached).await?,
+        Asked::QuotaExhausted
+    );
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A consent holds from the question to its answer (ADR-114 §2). Withdrawn
+/// before, nothing is charged, whatever the cache holds fresh; withdrawn
+/// while a question is being charged, the withdrawal waits for that charge
+/// and the answer that comes after it is not kept, given to no one and
+/// named nowhere: its receipt is (when, its HTTP status and its SHA-256),
+/// and the audit says why. An answer that comes after its attempt is over
+/// is the same, by another reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_the_consent_or_the_attempt_is_over_keeps_only_its_receipt() -> Outcome {
+    use nv_authority_pg::lookups::{Asked, Recorded};
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 3110).await?;
+    let (scan, lease) = (ready.scan.as_str(), ready.lease.as_str());
+    decide(&store, &ready, &["osv"]).await?;
+    read_manifest(&store, scan, lease).await?;
+
+    // Withdrawn while the question is held inside its transaction: it waits.
+    let (judge, on_reached, release) = held_judge(reading);
+    let asking = {
+        let (store, scan, lease) = (store.clone(), ready.scan.clone(), ready.lease.clone());
+        tokio::spawn(async move {
+            store
+                .ask_lookup(&scan, &lease, 60, naming(&[LODASH], 9), judge, CORRELATION)
+                .await
+        })
+    };
+    arrived(on_reached).await?;
+    let withdrawing = {
+        let (store, p, w, a) = (
+            store.clone(),
+            ready.owner.principal.clone(),
+            ready.owner.workspace.clone(),
+            ready.asset.clone(),
+        );
+        tokio::spawn(async move {
+            store
+                .consent_dependencies(&p, &w, &a, (Vec::new(), false), CORRELATION)
+                .await
+        })
+    };
+    assert!(
+        someone_waits(&scratch).await?,
+        "a withdrawal waits for the question being charged"
+    );
+    release.send(())?;
+    let (flying, _) = charged(asking.await?.map_err(fail)?.map_err(fail)?)?;
+    withdrawing.await?.map_err(fail)?.map_err(fail)?;
+    assert_eq!(
+        store
+            .record_lookup(&flying, osv(NAMED, &[GHSA]), CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Recorded::Withdrawn)
+    );
+    assert_eq!(
+        charge(&store, scan, lease, naming(&[LODASH], 9)).await?,
+        Asked::NotAsked
+    );
+
+    // Given again: the answer withheld is not in the cache; a new one is.
+    decide(&store, &ready, &["osv"]).await?;
+    let (kept, cached) = charged(charge(&store, scan, lease, naming(&[LODASH], 9)).await?)?;
+    assert!(!cached, "what was withheld is not cached");
+    assert_eq!(
+        store
+            .record_lookup(&kept, osv(NAMED, &[GHSA]), CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Recorded::Kept)
+    );
+    decide(&store, &ready, &["deps_dev"]).await?;
+    assert_eq!(
+        charge(&store, scan, lease, naming(&[LODASH], 9)).await?,
+        Asked::NotAsked,
+        "a fresh cached answer is not read without the consent"
+    );
+    decide(&store, &ready, &["osv"]).await?;
+
+    // Its attempt lapses and another begins before the answer comes.
+    let other = nv_authority_pg::lookups::Question {
+        request_key: "b".repeat(64),
+        ..naming(&[LODASH], 9)
+    };
+    let (late, _) = charged(charge(&store, scan, lease, other).await?)?;
+    claimed_again(&store, &scratch, scan).await?;
+    assert_eq!(
+        store
+            .record_lookup(&late, osv(NAMED, &[GHSA]), CORRELATION)
+            .await
+            .map_err(fail)?,
+        Ok(Recorded::Late)
+    );
+
+    let mut owner = scratch.owner().await?;
+    let receipts: Vec<(String, Option<i32>, bool, bool, i32, bool)> = sqlx::query_as(
+        "SELECT status, http_status, body_sha256 IS NOT NULL, fetched_at IS NOT NULL, cardinality(answered), advisories IS NULL
+           FROM nv_code_scan_lookups WHERE lookup_id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], lookup_id)",
+    )
+    .bind([&flying, &kept, &late])
+    .fetch_all(&mut owner)
+    .await?;
+    let receipt = ("unavailable".to_owned(), Some(200), true, true, 0, true);
+    assert_eq!(
+        receipts,
+        [
+            receipt.clone(),
+            ("checked".to_owned(), Some(200), true, true, 1, false),
+            receipt
+        ]
+    );
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT request_key FROM nv_dependency_lookup_cache")
+            .fetch_all(&mut owner)
+            .await?;
+    assert_eq!(keys, ["a".repeat(64)], "only the answer that was kept");
+    owner.close().await?;
+    assert_eq!(
+        audited(&scratch, scan, &["lookup_consent_withdrawn", "lookup_late"]).await?,
+        [1, 1]
+    );
+    scratch.drop().await
+}
+
+/// Advisories a worker claims: each id, with a CVE or none.
+type Claims<'a> = &'a [(&'a str, Option<&'a str>)];
+
+/// A dependency finding on lodash 4.17.20 at `a.js`, claiming `advisories`.
+fn dependency(id: &str, advisories: Claims<'_>) -> Finding {
+    Finding {
+        rule_id: "DEP-003".to_owned(),
+        category: "dependencies".to_owned(),
+        severity: "serious".to_owned(),
+        evidence: serde_json::from_value(serde_json::json!({
+            "v": 1, "kind": "fact", "subject": { "package": "lodash", "version": "4.17.20", "ecosystem": "npm" }
+        }))
+        .ok(),
+        advisories: advisories
+            .iter()
+            .map(|(id, cve)| nv_authority_pg::scans::Advisory {
+                id: (*id).to_owned(),
+                cve: cve.map(str::to_owned),
+                ..nv_authority_pg::scans::Advisory::default()
+            })
+            .collect(),
+        ..finding(id)
+    }
+}
+
+async fn publish_findings(
+    store: &AssetStore,
+    ready: &Ready,
+    lease: &str,
+    findings: Vec<Finding>,
+) -> Result<Verdict, Failure> {
+    let read_one = serde_json::json!({
+        "filesInTree": 1, "eligible": 1, "read": 1, "unreadable": 0, "skipped": {},
+        "treeTruncated": false, "complete": true, "limits": []
+    });
+    store
+        .publish_scan(
+            &ready.scan,
+            lease,
+            RULESET,
+            findings,
+            read_one,
+            publishing,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)
+}
+
+/// The scan's attempt asks OSV of lodash 4.17.20, then for its advisory's
+/// record, and is answered both: the ids of the two lookups.
+async fn advised(store: &AssetStore, scan: &str, lease: &str) -> Result<(String, String), Failure> {
+    let (query, _) = charged(charge(store, scan, lease, naming(&[LODASH], 9)).await?)?;
+    store
+        .record_lookup(&query, osv(NAMED, &[GHSA]), CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let record = nv_authority_pg::lookups::Question {
+        request_key: "c".repeat(64),
+        subjects: vec![GHSA.to_owned()],
+        named_only: true,
+        ..question("osv_record", 9)
+    };
+    let (record, _) = charged(charge(store, scan, lease, record).await?)?;
+    let body = format!(r#"{{"id":"{GHSA}","aliases":["{CVE}"]}}"#);
+    store
+        .record_lookup(&record, osv(&body, &[GHSA, CVE]), CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    Ok((query, record))
+}
+
+/// A publication that names an advisory, or a CVE of one, that the plane's
+/// own answers to this attempt do not name publishes nothing at all: no
+/// finding of it, no advisory, a failed scan that says so, and the reason in
+/// the audit. So does one that says a version has advisories and names none
+/// where the whole answer says it has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contradicted_advisory_prevents_the_publication() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let cases: [(Claims<'_>, &str); 3] = [
+        (
+            &[(GHSA, None), ("GHSA-fabricated-0000", None)],
+            "advisory_unnamed",
+        ),
+        (&[(GHSA, Some("CVE-2099-0001"))], "advisory_mismatch"),
+        (&[], "advisory_unnamed"),
+    ];
+    for (installation, (claims, reason)) in (3120_u64..).zip(cases) {
+        let ready = ready(&store, &scratch, installation).await?;
+        decide(&store, &ready, &["osv"]).await?;
+        read_manifest(&store, &ready.scan, &ready.lease).await?;
+        if claims.is_empty() {
+            let (query, _) =
+                charged(charge(&store, &ready.scan, &ready.lease, naming(&[LODASH], 9)).await?)?;
+            store
+                .record_lookup(&query, osv(r#"{"results":[{}]}"#, &[]), CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+        } else {
+            advised(&store, &ready.scan, &ready.lease).await?;
+        }
+        // A finding of no advisory beside it goes down with it.
+        let findings = vec![finding("f-sound"), dependency("f-claims", claims)];
+        assert_eq!(
+            publish_findings(&store, &ready, &ready.lease, findings).await?,
+            Verdict::Stop(Ending::Failed, "publication_invalid"),
+            "{claims:?}"
+        );
+        assert_eq!(
+            scan_state(&scratch, &ready.scan).await?,
+            ("failed".to_owned(), "publication_invalid".to_owned(), 0),
+            "{claims:?}"
+        );
+        assert_eq!(
+            audited(&scratch, &ready.scan, &[reason, "published"]).await?,
+            [1, 0]
+        );
+        let mut owner = scratch.owner().await?;
+        let advisories: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM nv_code_scan_finding_advisories WHERE scan_id = $1::uuid",
+        )
+        .bind(&ready.scan)
+        .fetch_one(&mut owner)
+        .await?;
+        owner.close().await?;
+        assert_eq!(advisories, 0);
+        assert!(
+            publish_findings(&store, &ready, &ready.lease, Vec::new())
+                .await
+                .is_err(),
+            "the lease that was refused publishes nothing after"
+        );
+    }
+    scratch.drop().await
+}
+
+/// What binds a finding's advisory reads the same as written in the scan's
+/// own answer and in the findings, each naming the lookups that named it,
+/// whose SHA-256 and time the dependencies read gives. The claim a worker makes
+/// cannot name a lookup itself. Each other state keeps no advisory as
+/// verified: never asked, asked by an earlier attempt only, unanswered, and
+/// a CVE whose record was not read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_verified_binding_survives_the_write_and_every_read() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 3130).await?;
+    decide(&store, &ready, &["osv"]).await?;
+    read_manifest(&store, &ready.scan, &ready.lease).await?;
+    let (query, record) = advised(&store, &ready.scan, &ready.lease).await?;
+    let claimed: nv_authority_pg::scans::Advisory =
+        serde_json::from_value(serde_json::json!({ "id": GHSA, "cve": CVE }))?;
+    let forged = serde_json::from_value::<nv_authority_pg::scans::Advisory>(
+        serde_json::json!({ "id": GHSA, "cve": CVE, "queryLookupId": "forged" }),
+    );
+    assert!(
+        forged.map_or(true, |one| one.query_lookup_id.is_none()),
+        "a worker's claim names no lookup"
+    );
+    let mut sound = dependency("f-verified", &[]);
+    sound.advisories = vec![claimed];
+    assert_eq!(
+        publish_findings(&store, &ready, &ready.lease, vec![sound]).await?,
+        Verdict::Go
+    );
+    let expected = serde_json::json!([{ "id": GHSA, "cve": CVE, "queryLookupId": query, "recordLookupId": record }]);
+    let (p, w, a) = (&ready.owner.principal, &ready.owner.workspace, &ready.asset);
+    let (_, findings, _) = store
+        .scan(p, w, &ready.scan)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let verified = serde_json::json!("verified");
+    let one = serde_json::to_value(&findings)?;
+    assert_eq!(
+        (
+            one.pointer("/0/advisoryBinding"),
+            one.pointer("/0/advisories")
+        ),
+        (Some(&verified), Some(&expected)),
+        "the scan's answer: {one}"
+    );
+    let standing = serde_json::to_value(
+        store
+            .findings(p, w, Some(a))
+            .await
+            .map_err(fail)?
+            .map_err(fail)?,
+    )?;
+    assert_eq!(
+        (
+            standing.pointer("/tracked/0/advisoryBinding"),
+            standing.pointer("/tracked/0/advisories")
+        ),
+        (Some(&verified), Some(&expected)),
+        "the findings answer: {standing}"
+    );
+    let dependencies = serde_json::to_value(
+        store
+            .dependencies(
+                p,
+                w,
+                a,
+                nv_authority_pg::dependencies::Quotas {
+                    osv_query: 9,
+                    licence: 9,
+                    registry: 9,
+                },
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?,
+    )?;
+    for lookup in [&query, &record] {
+        let receipt = dependencies
+            .pointer("/lookups")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|all| {
+                all.iter()
+                    .find(|one| one.pointer("/lookupId") == Some(&serde_json::json!(lookup)))
+            })
+            .and_then(|one| one.pointer("/answerSha256"));
+        assert_eq!(
+            receipt,
+            Some(&serde_json::json!("e".repeat(64))),
+            "{lookup} has its receipt: {dependencies}"
+        );
+    }
+
+    // The other states, each on a scan of its own.
+    let claims: Claims<'_> = &[(GHSA, Some(CVE))];
+    for (installation, state) in (3131_u64..).zip(["unasked", "unavailable", "checked", "stale"]) {
+        let ready = self::ready(&store, &scratch, installation).await?;
+        decide(&store, &ready, &["osv"]).await?;
+        read_manifest(&store, &ready.scan, &ready.lease).await?;
+        let mut lease = ready.lease.clone();
+        match state {
+            "unavailable" => {
+                charged(charge(&store, &ready.scan, &lease, naming(&[LODASH], 9)).await?)?;
+            }
+            "checked" => {
+                let (query, _) =
+                    charged(charge(&store, &ready.scan, &lease, naming(&[LODASH], 9)).await?)?;
+                store
+                    .record_lookup(&query, osv(NAMED, &[GHSA]), CORRELATION)
+                    .await
+                    .map_err(fail)?
+                    .map_err(fail)?;
+            }
+            "stale" => {
+                advised(&store, &ready.scan, &lease).await?;
+                lease = claimed_again(&store, &scratch, &ready.scan).await?;
+                read_blob(&store, &ready.scan, &lease).await?;
+            }
+            _ => {}
+        }
+        assert_eq!(
+            publish_findings(&store, &ready, &lease, vec![dependency("f-state", claims)]).await?,
+            Verdict::Go,
+            "{state}"
+        );
+        let mut owner = scratch.owner().await?;
+        let kept: (String, i64, i64) = sqlx::query_as(
+            "SELECT f.advisory_binding, count(a.advisory_id), count(a.cve)
+               FROM nv_code_scan_findings f LEFT JOIN nv_code_scan_finding_advisories a USING (scan_id, finding_id)
+              WHERE f.scan_id = $1::uuid GROUP BY f.advisory_binding",
+        )
+        .bind(&ready.scan)
+        .fetch_one(&mut owner)
+        .await?;
+        owner.close().await?;
+        assert_eq!(kept, (state.to_owned(), i64::from(state == "checked"), 0));
+    }
+    scratch.drop().await
+}
+
+/// Every claim, whoever makes it, sweeps what no scan can use again: what
+/// manifests stated to an attempt that is over, and answers past their time
+/// in any workspace, one that scans no more too. What a running attempt
+/// reads and an answer still fresh stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_sweeps_what_no_scan_can_use_any_more() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let over = ready(&store, &scratch, 3140).await?;
+    let running = ready(&store, &scratch, 3141).await?;
+    for one in [&over, &running] {
+        read_manifest(&store, &one.scan, &one.lease).await?;
+    }
+    assert_eq!(
+        publish_findings(&store, &over, &over.lease, Vec::new()).await?,
+        Verdict::Go
+    );
+    let mut owner = scratch.owner().await?;
+    sqlx::query(
+        "INSERT INTO nv_dependency_lookup_cache(workspace_id, source, request_key, fetched_at, expires_at, http_status, body, body_sha256)
+         SELECT s.workspace_id, 'osv', repeat(k.key, 64), now() - interval '2 days', now() + k.left_, 200, '{}', repeat('e', 64)
+           FROM nv_code_scans s, (VALUES ('a', interval '-1 second'), ('b', interval '1 hour')) AS k(key, left_)",
+    )
+    .execute(&mut owner)
+    .await?;
+    let none = store
+        .claim_scan(
+            "race-sweep",
+            "lease-provenance-sweep-0123456789abcdef01234",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(none.is_none(), "nothing to claim");
+    let manifests: Vec<String> =
+        sqlx::query_scalar("SELECT scan_id::text FROM nv_code_scan_manifests")
+            .fetch_all(&mut owner)
+            .await?;
+    assert_eq!(
+        manifests,
+        [running.scan.as_str()],
+        "the running attempt's stays"
+    );
+    let fresh: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT left(request_key, 1), count(DISTINCT workspace_id) FROM nv_dependency_lookup_cache GROUP BY 1",
+    )
+    .fetch_all(&mut owner)
+    .await?;
+    assert_eq!(
+        fresh,
+        [("b".to_owned(), 2)],
+        "expired answers of both workspaces went"
+    );
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// A selection stands while its installation is suspended or its proof has
+/// lapsed, and covers nothing then: the assessment says both apart, and says
+/// the same of the authority as the relationships read of the same moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selection_without_a_current_authority_says_so_in_every_read() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    // A suspended installation fences its connection: `stale`, its grants standing.
+    let suspended = "UPDATE nv_asset_connections SET state = 'stale', reason = 'installation_suspended' WHERE workspace_id = $1::uuid";
+    let lapsed = "UPDATE nv_asset_grants SET issued_at = now() - interval '31 days', proof_verified_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE workspace_id = $1::uuid";
+    for (installation, change) in [(3150, suspended), (3151, lapsed)] {
+        let ready = ready(&store, &scratch, installation).await?;
+        assert_eq!(
+            read_and_publish(&store, &ready, "f-one").await?,
+            Verdict::Go
+        );
+        let (p, w, a) = (&ready.owner.principal, &ready.owner.workspace, &ready.asset);
+        let both = async || -> Result<(bool, bool, bool), Failure> {
+            let standing = store
+                .findings(p, w, Some(a))
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            let one = standing.assets.first().ok_or("the asset")?;
+            let doc = store
+                .relationships(p, w, a)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            let verified = doc
+                .edges
+                .iter()
+                .any(|edge| edge.basis == nv_authority_pg::relationships::Basis::Verified);
+            Ok((one.selected, one.authority_current, verified))
+        };
+        assert_eq!(both().await?, (true, true, true));
+        let mut owner = scratch.owner().await?;
+        sqlx::query(change).bind(w).execute(&mut owner).await?;
+        owner.close().await?;
+        assert_eq!(both().await?, (true, false, false), "{change}");
+    }
     scratch.drop().await
 }
 

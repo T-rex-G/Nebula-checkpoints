@@ -42,13 +42,15 @@ const STORING_OR_SERVING = Object.freeze([...STORING, 'axum', 'tower-http']);
 const CRATES = Object.freeze({
   'nv-contracts': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-codeowners': { workspace: [], forbidden: INPUT_OUTPUT },
+  /* What a dependency lookup may name (ADR-114): it reads text it is handed, and nothing else. */
+  'nv-manifests': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-authority': { workspace: [], forbidden: INPUT_OUTPUT },
   'nv-authority-pg': { workspace: ['nv-authority'], forbidden: SERVING },
   /* The GitHub adapter (ADR-112): an HTTPS client and nothing that stores or serves. */
   'nv-github': { workspace: [], forbidden: STORING_OR_SERVING },
   /* The local simulator: the adapter's codec behind a server; nothing ships it. */
   'nv-github-sim': { workspace: ['nv-github'], forbidden: STORING, leaf: true },
-  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true }
+  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true }
 });
 const SQLX_USERS = Object.freeze(['nv-authority-pg']);
 const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio', 'tls-rustls-ring-native-roots']);

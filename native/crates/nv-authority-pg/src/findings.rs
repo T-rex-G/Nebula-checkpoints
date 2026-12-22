@@ -176,8 +176,14 @@ pub struct Assessed {
     pub default_branch: String,
     /// `listed` while the installation still lists it, `removed` once not.
     pub presence: String,
-    /// Whether a verified authority covers it now.
+    /// Whether its owner selected it and the selection still stands: neither
+    /// deselected nor revoked, whatever its proof's time.
     pub selected: bool,
+    /// Whether an authority covers it now: a selection within its time under
+    /// a verified connection, as the relationships read asks it. A selected
+    /// asset without one (its installation suspended, its proof lapsed) is
+    /// scanned no more, and what is shown of it is not current.
+    pub authority_current: bool,
     pub latest_scan: Option<ScanRecord>,
     pub latest_succeeded: Option<Succeeded>,
 }
@@ -288,6 +294,7 @@ fn assessed_of(row: &PgRow) -> Result<Assessed, sqlx::Error> {
         default_branch: row.try_get("default_branch")?,
         presence: row.try_get("presence")?,
         selected: row.try_get("selected")?,
+        authority_current: row.try_get("authority_current")?,
         latest_scan: scan_record(row, "l_")?,
         latest_succeeded,
     })
@@ -498,6 +505,10 @@ async fn assessed(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.asset_id::text AS asset_id, r.full_name, r.default_branch, r.presence,
                 EXISTS (SELECT 1 FROM nv_asset_grants g WHERE g.asset_id = r.asset_id AND g.state = 'verified') AS selected,
+                EXISTS (SELECT 1 FROM nv_asset_grants g
+                          JOIN nv_asset_connections c ON c.connection_id = r.connection_id AND c.workspace_id = r.workspace_id
+                         WHERE g.workspace_id = r.workspace_id AND g.asset_id = r.asset_id AND g.state = 'verified' AND g.expires_at > now()
+                           AND c.state = 'verified') AS authority_current,
                 {latest}, {succeeded},
                 COALESCE((ss.coverage ->> 'complete')::boolean, false) AS complete,
                 ARRAY(SELECT jsonb_array_elements_text(COALESCE(ss.coverage -> 'limits', '[]'::jsonb))) AS limits,

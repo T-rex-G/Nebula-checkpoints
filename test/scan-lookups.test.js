@@ -122,6 +122,38 @@ test('unavailable, rate-limited, exhausted and refused answers throw, so the cli
   assert.equal(unreachable.tally.unavailable, 1);
 });
 
+/*
+ * The plane refuses a whole batch for one identifier outside its grammar (lookups.rs), so the worker leaves those out,
+ * and the engine reads their places as unknown. What it is given must hold one result for each package it asked about.
+ */
+test('a batch goes without the packages the plane would not take, and they alone stay unknown', async () => {
+  const entries = [['a b', '1.0.0'], ['lodash', '4.17.20'], ['x'.repeat(257), '1'], ['minimist', '^1 || 2'], ['..', '1'], ['ms', '2.0.0'], ['q', 'v'.repeat(129)]]
+    .map(([name, version]) => ({ ecosystem: 'npm', name, version }));
+  const results = { results: [{ vulns: [{ id: 'GHSA-35jh-r3h4-6jhm' }] }, {}] };
+  const broker = plane(() => ({ status: 'checked', statusCode: 200, body: JSON.stringify(results) }));
+  const { ids, unknown } = await queryAdvisoryIds(entries, lookupTransport(broker, SCAN, LEASE).transport);
+  assert.deepEqual(broker.sent.map(call => call.body.identifiers.map(one => one.name)), [['lodash', 'ms']]);
+  assert.deepEqual([...ids.values()], [['GHSA-35jh-r3h4-6jhm'], []]);
+  assert.equal(unknown.size, 5, 'never no advisory');
+  /* Seven results for two packages would answer for the wrong ones: nothing is read of them. */
+  const wrong = plane(() => ({ status: 'checked', statusCode: 200, body: JSON.stringify({ results: entries.map(() => ({})) }) }));
+  const misread = await queryAdvisoryIds(entries, lookupTransport(wrong, SCAN, LEASE).transport);
+  assert.deepEqual([misread.ids.size, misread.unknown.size], [0, 7]);
+  /* With none left, the plane is asked nothing. */
+  const none = plane(() => assert.fail('asked'));
+  const only = lookupTransport(none, SCAN, LEASE);
+  assert.equal((await queryAdvisoryIds(entries.slice(0, 1), only.transport)).unknown.size, 1);
+  assert.deepEqual([none.sent.length, only.advisories], [0, { answered: 0, missed: 1 }]);
+});
+
+test('a source that limits the rate is left alone for the rest of the scan', async () => {
+  const broker = plane(() => ({ status: 'rate_limited', statusCode: 429 }));
+  const { transport, tally } = lookupTransport(broker, SCAN, LEASE);
+  for (const id of ['GHSA-xvch-5gv4-984h', 'GHSA-35jh-r3h4-6jhm', 'GHSA-r5fr-rjxr-66jc']) await fetchAdvisoryRecords([id], transport);
+  assert.equal(broker.sent.length, 1);
+  assert.equal(tally.rate_limited, 3);
+});
+
 test('past the lookups\' time nothing is asked: each question is unavailable, an advisory one missed', async () => {
   const broker = plane(() => ({ status: 'checked', statusCode: 200, body: fixture('osv-querybatch.json') }));
   let over = false;

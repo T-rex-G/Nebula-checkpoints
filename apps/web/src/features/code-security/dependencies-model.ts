@@ -132,18 +132,19 @@ const SOURCE_LABELS: Readonly<Record<Source, string>> = Object.freeze({ osv: 'OS
 export const sourceLabel = (source: Source): string => SOURCE_LABELS[source];
 
 const CHECK_LABELS: Readonly<Record<CheckStatus, string>> = Object.freeze({
-  checked: 'Checked', unknown: 'Unknown: no usable answer', unavailable: 'Source unavailable', rate_limited: 'Rate limited by the source',
+  checked: 'Checked', unknown: 'Unknown: no usable answer', unavailable: 'No answer kept', rate_limited: 'Rate limited by the source',
   quota_exhausted: 'Scan\'s lookup quota used up', not_asked: 'Not asked (no consent)', unsupported: 'Not offered for this ecosystem'
 });
 /*
  * Whether the consent allows asking about a kind of check: OSV for advisories, deps.dev for licences, each package's
  * registry for its own. A check not asked where it does was not looked up: the plane answers not_asked without reading
- * consent when the deployment has lookups off (lookups.rs), and a scan before the consent asked no one.
+ * consent when the deployment has lookups off (lookups.rs), a scan before the consent asked no one, and the plane asks
+ * about no package it did not itself read in one of the scan's manifests or lockfiles.
  */
 export type CheckKind = 'advisory' | 'licence' | 'registry';
 export const allows = (consent: Consent | null, kind: CheckKind): boolean =>
   Boolean(consent && (kind === 'registry' ? consent.registry : consent.sources.includes(kind === 'advisory' ? 'osv' : 'deps_dev')));
-const NOT_LOOKED_UP = 'Not looked up (lookups off, or the scan predates the consent)';
+const NOT_LOOKED_UP = 'Not looked up (lookups off, scanned before the consent, or not confirmed in a manifest)';
 /* A check in a few words, `allowed` as `allows` says for its kind; a checked one whose answer was incomplete says so. */
 export function checkLabel(check: Check | null, allowed: boolean): string {
   if (!check) return 'Status not recognised';
@@ -168,7 +169,7 @@ const plural = (count: number, one: string, many: string): string => `${count} $
 const packages = (count: number): string => plural(count, 'package', 'packages');
 
 const STATUS_PHRASES: Readonly<Record<Exclude<CheckStatus, 'checked'>, string>> = Object.freeze({
-  not_asked: 'not asked (no consent)', unknown: 'asked, with no usable answer', unavailable: 'not checked: the source was unavailable',
+  not_asked: 'not asked (no consent)', unknown: 'asked, with no usable answer', unavailable: 'not checked: asked, but no answer was kept (the source failed, or the consent or the scan ended first)',
   rate_limited: 'not checked: the source limited the rate of questions', quota_exhausted: 'not checked: the scan\'s lookup quota was used up',
   unsupported: 'not checked: no source is asked about this ecosystem'
 });
@@ -182,7 +183,7 @@ export function coverageLines(coverage: DependencyCoverage, allowed: boolean): r
   lines.push(...CHECK_STATUSES.flatMap(status => {
     const count = counts[status] ?? 0;
     if (status === 'checked' || !count) return [];
-    const phrase = status === 'not_asked' && allowed ? 'not looked up: lookups are off on this deployment, or the scan predates the consent' : STATUS_PHRASES[status];
+    const phrase = status === 'not_asked' && allowed ? 'not looked up: lookups are off on this deployment, the scan predates the consent, or the service did not find the package in a manifest itself' : STATUS_PHRASES[status];
     return [`${packages(count)} ${phrase}.`];
   }));
   if (unrecognised) lines.push(`${packages(unrecognised)} with a status this page does not recognise.`);

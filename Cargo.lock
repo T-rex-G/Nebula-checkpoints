@@ -870,6 +870,7 @@ dependencies = [
  "nv-contracts",
  "nv-github",
  "nv-github-sim",
+ "nv-manifests",
  "rustls",
  "serde",
  "serde_json",
@@ -909,6 +910,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "nv-manifests"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
 ]
 
 [[package]]

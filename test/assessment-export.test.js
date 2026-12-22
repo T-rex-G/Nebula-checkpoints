@@ -29,7 +29,7 @@ const record = (over = {}) => ({
 });
 const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 3, oversize: 0, unreadable: 0, sla: null, ...over });
 const asset = (n, over = {}) => ({
-  assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, latestScan: null, latestSucceeded: null, ...over
+  assetId: uuid(100 + n), fullName: `acme/repo-${n}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, latestScan: null, latestSucceeded: null, ...over
 });
 /* An asset whose latest scan succeeded, with that result's coverage. */
 const done = (n, scan, findingCount, coverage = {}) => {
@@ -284,6 +284,14 @@ function exportsOf(body, workspace = uuid(999)) {
   assert.equal(cancelled.sarif.runs[0].invocations[0].toolExecutionNotifications[0].message.text, 'The scan was cancelled, so it has no result.');
   const fenced = exportsOf(answer({ assets: [asset(1, { latestScan: record({ state: 'fenced', reason: 'authority_changed', findingCount: null }) })] }));
   assert.equal(fenced.json.assets[0].failure.reasonText, 'Access to the repository changed while it waited or ran.');
+}
+
+/* Its installation suspended after its result: every export says the result is not current, and why. */
+{
+  const { json, csv, sarif } = exportsOf(answer({ assets: [{ ...done(1, 1, 1), authorityCurrent: false }], tracked: [finding(1, 1, 'f-1')] }));
+  assert.deepEqual([json.assets[0].selected, json.assets[0].authorityCurrent, json.assets[0].staleReasons], [true, false, ['authority_lapsed']]);
+  assert.deepEqual([csv[0].stale, csv[0].stale_reasons], ['yes', 'authority_lapsed']);
+  assert.deepEqual(sarif.runs[0].properties.staleReasons, ['authority_lapsed']);
 }
 
 /* Failed after an older result: the failure is listed, the older result and its findings stand, marked not current; two runs. */

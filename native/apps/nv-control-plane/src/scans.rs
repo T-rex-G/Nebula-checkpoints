@@ -33,6 +33,7 @@ use nv_authority_pg::assets::Refused;
 use nv_authority_pg::assets::SCHEMA;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried, MAX_COMPONENTS};
+use nv_authority_pg::lookups::ADVISORY_RULES;
 use nv_authority_pg::scans::{
     ANALYSIS_LIMITS, Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding,
     Listing, Progress, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
@@ -41,7 +42,7 @@ use nv_github::codec;
 use serde_json::{Value, json};
 
 use crate::assets::{Assets, caller, finish, look, refuse, refused, unavailable};
-use crate::lookups::{is_advisory_id, is_cve};
+use crate::lookups::{is_advisory_id, is_cve, keep_declared};
 use crate::mint_correlation_id;
 use crate::provider::{RepositoryProvider, pinned_tree};
 
@@ -1153,6 +1154,12 @@ async fn blob(
         .await;
     match (released, delivered, text) {
         (Ok(Ok((_, Verdict::Go, true))), _, Some(text)) => {
+            if keep_declared(&assets, &scan_id, &lease, &[(&sha, &text)])
+                .await
+                .is_err()
+            {
+                return unavailable(&correlation);
+            }
             finish(Json(json!({ "text": text })).into_response(), &correlation)
         }
         (Ok(Ok((_, Verdict::Go, false))), Delivered::NotText, _) => finish(
@@ -1386,6 +1393,19 @@ async fn blobs(
     if let Some(error) = refusal {
         return provider_failure(error, &correlation);
     }
+    let given_texts: Vec<(&str, &str)> = delivered
+        .iter()
+        .zip(&texts)
+        .zip(&released)
+        .filter(|(_, released)| **released)
+        .filter_map(|(((sha, _), text), _)| Some((sha.as_str(), text.as_deref()?)))
+        .collect();
+    if keep_declared(&assets, &scan_id, &lease, &given_texts)
+        .await
+        .is_err()
+    {
+        return unavailable(&correlation);
+    }
     let mut given = delivered.iter().zip(texts).zip(released);
     let answered: Vec<Value> = shas
         .iter()
@@ -1596,10 +1616,6 @@ fn finding_holds(finding: &Finding) -> bool {
             .is_none_or(|evidence| evidence.holds() && evidence_fits(evidence))
         && advisories_hold(finding)
 }
-
-/// The rules whose findings name advisories (ADR-114 §5): a version with
-/// advisories, a range whose own floor has one, a malicious package.
-const ADVISORY_RULES: [&str; 3] = ["DEP-003", "DEP-005", "DEP-006"];
 
 /// The most advisories a finding names: as many as the engine lists.
 const MAX_ADVISORIES: usize = 6;

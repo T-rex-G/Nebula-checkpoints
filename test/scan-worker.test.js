@@ -241,7 +241,19 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(slow.calls.filter(call => call.path.endsWith('/lookups')).length, 1, 'no question is asked past the lookups\' time');
     assert(slow.calls.find(call => call.path.endsWith('/publish')).body.coverage.limits.includes('dependency_advisories_not_checked'));
   }
-  const idle = { async call() { return { status: 204, body: null }; } };
+  /* What a scan learnt of KEV and EPSS is under its own owner's consent: the next scan, another owner's, starts with none. */
+  const caches = [];
+  const learning = async ({ intelCache }) => {
+    caches.push({ cache: intelCache, held: intelCache.epss.size + (intelCache.kev ? 1 : 0) });
+    intelCache.epss.set('CVE-2021-23337', { epss: 0.9, percentile: 0.99, at: Date.now() });
+    intelCache.kev = { at: Date.now(), entries: new Map() };
+    throw new Error('enough');
+  };
+  for (const other of [broker(), broker()]) assert.equal(await runOnce({ broker: other, worker: 'test-worker', audit: learning, log: () => {} }), 'failed');
+  assert.deepEqual(caches.map(one => one.held), [0, 0]);
+  assert.notEqual(caches[0].cache, caches[1].cache);
+
+  const idle ={ async call() { return { status: 204, body: null }; } };
   assert.equal(await runOnce({ broker: idle, worker: 'test-worker' }), 'idle');
   /* A broker that will not run this engine or ruleset: refused, and nothing read. */
   const pinned = { calls: 0, async call() { this.calls += 1; return { status: 409, body: null }; } };

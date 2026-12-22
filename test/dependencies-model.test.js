@@ -84,18 +84,21 @@ malformed.forEach((one, at) => assert.equal(readDependencies(one), null, `malfor
 
 /* ---- Saying it ---- */
 assert.deepEqual(coverageLines(read.coverage), [
-  '2 of 4 packages checked against OSV.', '1 of those answers was incomplete.', '1 package not checked: the source was unavailable.',
+  '2 of 4 packages checked against OSV.', '1 of those answers was incomplete.',
+  '1 package not checked: asked, but no answer was kept (the source failed, or the consent or the scan ended first).',
   '1 package not checked: the scan\'s lookup quota was used up.'
 ]);
 assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 1 }, false),
   ['0 of 4 packages checked against OSV.', '3 packages not asked (no consent).', '1 package with a status this page does not recognise.']);
 /*
  * Consent given and still not asked: a deployment with lookups off answers not_asked without reading consent
- * (lookups.rs), and a scan before the consent asked no one. Said so, never "no consent".
+ * (lookups.rs), a scan before the consent asked no one, and a package the plane did not read in a manifest itself is
+ * asked about by no one. Said so, never "no consent".
  */
 assert.deepEqual(coverageLines({ counts: { not_asked: 3 }, incomplete: 0, unrecognised: 0 }, true),
-  ['0 of 3 packages checked against OSV.', '3 packages not looked up: lookups are off on this deployment, or the scan predates the consent.']);
-assert.equal(checkLabel(check('not_asked'), true), 'Not looked up (lookups off, or the scan predates the consent)');
+  ['0 of 3 packages checked against OSV.',
+    '3 packages not looked up: lookups are off on this deployment, the scan predates the consent, or the service did not find the package in a manifest itself.']);
+assert.equal(checkLabel(check('not_asked'), true), 'Not looked up (lookups off, scanned before the consent, or not confirmed in a manifest)');
 assert.equal(model.allows(read.consent, 'advisory'), true, 'OSV allowed');
 assert.equal(model.allows(read.consent, 'licence'), true, 'deps.dev allowed');
 assert.equal(model.allows(read.consent, 'registry'), false, 'registries not allowed');

@@ -139,6 +139,12 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             writes: INSERT,
             row_security: true,
         },
+        TableGrant {
+            table: "nv_code_scan_manifests",
+            // DELETE: what manifests stated to an attempt that is over (051).
+            writes: &[Write::Insert, Write::Delete],
+            row_security: true,
+        },
         // A workspace's sites, their challenges, monitoring policies and
         // observations (048, sites.rs). DELETE: what is past its retention.
         TableGrant {
@@ -173,7 +179,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
 /// The schema this build reads and writes: the newest file in `db/migrations`
 /// when it was built. Any other newest migration, older or newer, is refused,
 /// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "050_site_authority";
+pub const SCHEMA: &str = "051_dependency_provenance";
 
 /// The lock the migration runner holds while it applies migrations
 /// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).

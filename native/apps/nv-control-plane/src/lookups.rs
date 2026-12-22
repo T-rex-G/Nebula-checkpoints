@@ -2,12 +2,15 @@
 //!
 //! `POST /internal/scans/v1/{scan}/lookups`: the worker names a kind and
 //! package identifiers, never a host, a path or a body. The plane holds the
-//! identifiers to a grammar, the store judges the scan under its lease,
-//! checks the asset's consent and charges the scan's quota in one
-//! transaction, and only then does the plane build the request itself for one
-//! of an exact set of hosts, with no credentials or cookies, following no
-//! redirect, within a deadline and a response bound. A definite answer is
-//! kept per workspace with its provenance and served from there while fresh.
+//! identifiers to a grammar; the store judges the scan under its lease,
+//! checks the asset's consent, refuses a package no manifest the plane read
+//! for this attempt states ([`keep_declared`]) and charges the scan's quota,
+//! in one transaction; and only then does the plane send the request it built
+//! itself to one of an exact set of hosts, with no credentials or cookies,
+//! following no redirect, within a deadline and a response bound. The answer
+//! is the worker's only once it is recorded with the consent and the attempt
+//! still standing. A definite answer is kept per workspace with its
+//! provenance and served from there while fresh.
 
 use std::time::Duration;
 
@@ -23,9 +26,10 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use nv_authority::asset::{Action, Stage};
+use nv_authority_pg::StoreError;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::dependencies::pypi_name;
-use nv_authority_pg::lookups::{Answer, Asked, Question};
+use nv_authority_pg::lookups::{Answer, Asked, Manifest, Question, Recorded};
 use nv_authority_pg::scans::Step;
 use nv_github::codec::sha256_hex;
 use serde_json::{Value, json};
@@ -250,21 +254,84 @@ pub fn configured(
     }
 }
 
+/// Reads the manifests and lockfiles among `texts` (blob ids and their texts,
+/// just released to the attempt) and keeps the packages they state: what the
+/// attempt's lookups may name. Called before the worker is given the texts,
+/// so it cannot ask about a file before the plane has read it. Nothing is
+/// read when the deployment allows no lookup.
+///
+/// # Errors
+///
+/// The store's: the texts are then not given, and the worker asks again.
+pub(crate) async fn keep_declared(
+    assets: &Assets,
+    scan_id: &str,
+    lease: &str,
+    texts: &[(&str, &str)],
+) -> Result<(), StoreError> {
+    if assets.lookups.is_none() || texts.is_empty() {
+        return Ok(());
+    }
+    let shas: Vec<String> = texts.iter().map(|(sha, _)| (*sha).to_owned()).collect();
+    let Ok(paths) = assets.store.paths_of(scan_id, &shas).await? else {
+        return Ok(());
+    };
+    let files: Vec<(String, String, String)> = paths
+        .into_iter()
+        .filter(|(_, path)| nv_manifests::is_manifest(path))
+        .filter_map(|(blob, path)| {
+            let (_, text) = texts.iter().find(|(sha, _)| *sha == blob)?;
+            Some((blob, path, (*text).to_owned()))
+        })
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    // Off the runtime's own threads: a lockfile may be a megabyte.
+    let read = tokio::task::spawn_blocking(move || {
+        files
+            .into_iter()
+            .filter_map(|(blob_sha, path, text)| {
+                let declared = nv_manifests::declared(&path, &text)?;
+                Some(Manifest {
+                    path,
+                    blob_sha,
+                    names: declared.names.into_iter().collect(),
+                    versions: declared.versions.into_iter().collect(),
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match read {
+        Ok(manifests) => assets
+            .store
+            .keep_manifests(scan_id, lease, manifests)
+            .await
+            .map(drop),
+        // A reader that failed states nothing: its packages are asked about by no one.
+        Err(error) => {
+            tracing::warn!(%error, "a scan's manifests could not be read; their packages are not looked up");
+            Ok(())
+        }
+    }
+}
+
 /// A charged lookup whose answer is not yet recorded. Dropped while it holds
 /// one (the request cut by the route's timeout, or the plane stopping), it is
 /// recorded `unavailable`: the worker had no answer, and the charge does not
 /// read `asking` for ever.
-struct Unrecorded(Option<(AssetStore, String, Answer)>);
+struct Unrecorded(Option<(AssetStore, String, Answer, String)>);
 
 impl Drop for Unrecorded {
     fn drop(&mut self) {
-        if let (Some((store, lookup, answer)), Ok(runtime)) =
+        if let (Some((store, lookup, answer, correlation)), Ok(runtime)) =
             (self.0.take(), tokio::runtime::Handle::try_current())
         {
             runtime.spawn(async move {
                 // A refusal means the answer was recorded meanwhile. A store failure leaves the charge `asking`, which the
                 // owner's read reports as unavailable, never as checked: said here, since no request is left to answer.
-                if let Err(error) = store.record_lookup(&lookup, answer).await {
+                if let Err(error) = store.record_lookup(&lookup, answer, &correlation).await {
                     tracing::warn!(?error, "a cut lookup could not be recorded as unavailable");
                 }
             });
@@ -304,8 +371,12 @@ struct Lookup {
     identifiers: Vec<Identifier>,
 }
 
+/// Printable ASCII without spaces, and not a path's own segment: a name and a
+/// version stand in a request's path.
 fn printable(value: &str, max: usize) -> bool {
-    (1..=max).contains(&value.len()) && value.bytes().all(|b| (b'!'..=b'~').contains(&b))
+    (1..=max).contains(&value.len())
+        && value.bytes().all(|b| (b'!'..=b'~').contains(&b))
+        && !matches!(value, "." | "..")
 }
 
 pub(crate) fn is_advisory_id(id: &str) -> bool {
@@ -360,10 +431,42 @@ fn version_holds(version: Option<&str>) -> Option<&str> {
     version.filter(|v| printable(v, 128))
 }
 
+/// What the plane built for a worker's lookup.
+struct Built {
+    kind: &'static Kind,
+    outbound: Outbound,
+    subjects: Vec<String>,
+    /// The packages the request names, each as a manifest must state it
+    /// ([`Question::identities`]), in the order of the worker's identifiers.
+    identities: Vec<(String, Option<String>)>,
+}
+
+impl Built {
+    fn question(&self) -> Question {
+        Question {
+            kind: self.kind.name,
+            source: self.kind.source,
+            request_key: request_key(&self.outbound),
+            subjects: self.subjects.clone(),
+            identities: self.identities.clone(),
+            quota: self.kind.quota,
+            named_only: matches!(self.kind.name, "osv_record" | "epss"),
+        }
+    }
+}
+
+/// A package as a request names it, and as a manifest must state it.
+fn identity(ecosystem: &str, name: &str, version: Option<&str>) -> (String, Option<String>) {
+    (
+        format!("{ecosystem}/{name}"),
+        version.map(|version| nv_manifests::version_key(ecosystem, name, version)),
+    )
+}
+
 /// The question and the request the plane builds for `lookup`, or `None`
 /// when an identifier is out of the grammar or the bounds.
 #[allow(clippy::too_many_lines)] // one arm per kind, each request beside its grammar
-fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
+fn build(lookup: &Lookup) -> Option<Built> {
     let kind = KINDS.iter().find(|kind| kind.name == lookup.kind)?;
     let ids = &lookup.identifiers;
     if ids.len() > kind.most || (kind.most > 0 && ids.is_empty()) {
@@ -391,6 +494,7 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
         path,
         body: None,
     };
+    let mut identities = Vec::new();
     let (outbound, subjects) = match kind.name {
         "osv_query" => {
             let mut queries = Vec::new();
@@ -399,6 +503,7 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
                 let version = version_holds(p.version.as_deref())?;
                 queries.push(json!({ "package": { "name": p.name, "ecosystem": osv_ecosystem(&p.ecosystem)? }, "version": version }));
                 subjects.push(format!("{}/{}@{version}", p.ecosystem, p.name));
+                identities.push(identity(&p.ecosystem, &p.name, Some(version)));
             }
             let body = json!({ "queries": queries }).to_string();
             (
@@ -439,6 +544,7 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
             } else {
                 version.to_owned()
             };
+            identities.push(identity(system, &name, Some(&version)));
             let path = format!(
                 "/v3/systems/{system}/packages/{}/versions/{}",
                 component(&name),
@@ -486,6 +592,7 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
                 "pypi" => ("pypi.org", format!("/pypi/{}/json", component(&name))),
                 _ => return None,
             };
+            identities.push(identity(&p.ecosystem, &name, None));
             (
                 Outbound {
                     method: "HEAD",
@@ -498,7 +605,30 @@ fn build(lookup: &Lookup) -> Option<(&'static Kind, Outbound, Vec<String>)> {
         }
         _ => return None,
     };
-    Some((kind, outbound, subjects))
+    Some(Built {
+        kind,
+        outbound,
+        subjects,
+        identities,
+    })
+}
+
+/// An OSV batch's answer for the packages the worker named: `null`, which
+/// answers nothing, at the places of those that were not asked about; no
+/// results at all when the answer is not one for each of the `asked`.
+fn with_unasked(body: &str, asked: usize, unasked: &[usize]) -> String {
+    let mut answer: Value = serde_json::from_str(body).unwrap_or_default();
+    let whole = answer
+        .get_mut("results")
+        .and_then(Value::as_array_mut)
+        .filter(|results| results.len() == asked);
+    let Some(results) = whole else {
+        return "{}".to_owned();
+    };
+    for &place in unasked {
+        results.insert(place.min(results.len()), Value::Null);
+    }
+    answer.to_string()
 }
 
 /// The SHA-256 of what is sent: method, host, path and body.
@@ -539,6 +669,12 @@ fn named(kind: &Kind, subjects: &[String], body: &str) -> (Vec<String>, Vec<Stri
                 Some(results) => {
                     for (result, subject) in results.iter().zip(subjects) {
                         let vulns = result.get("vulns").and_then(Value::as_array);
+                        // A result is an object, its `vulns` a list or absent: any other says nothing.
+                        if !result.is_object() || (vulns.is_none() && result.get("vulns").is_some())
+                        {
+                            incomplete.push(subject.clone());
+                            continue;
+                        }
                         let listed: Vec<Value> = vulns
                             .into_iter()
                             .flatten()
@@ -556,9 +692,15 @@ fn named(kind: &Kind, subjects: &[String], body: &str) -> (Vec<String>, Vec<Stri
                 None => incomplete = subjects.to_vec(),
             }
         }
+        // Only the record asked for speaks of its id.
         "osv_record" => {
-            answered.extend(ids(Some(&json!([value.get("id")]))));
-            answered.extend(ids(value.get("aliases")));
+            let id = value.get("id").and_then(Value::as_str);
+            if id.is_some() && id == subjects.first().map(String::as_str) {
+                answered.extend(ids(Some(&json!([id]))));
+                answered.extend(ids(value.get("aliases")));
+            } else {
+                incomplete = subjects.to_vec();
+            }
         }
         _ => {}
     }
@@ -622,10 +764,8 @@ pub(crate) async fn lookups(
         Ok(lease) => lease,
         Err(response) => return response,
     };
-    let built = serde_json::from_slice::<Lookup>(&body)
-        .ok()
-        .and_then(|lookup| build(&lookup));
-    let Some((kind, outbound, subjects)) = built else {
+    let lookup = serde_json::from_slice::<Lookup>(&body).ok();
+    let Some((mut lookup, mut built)) = lookup.and_then(|one| build(&one).map(|b| (one, b))) else {
         return refuse(
             StatusCode::BAD_REQUEST,
             "SCAN_LOOKUP_INVALID",
@@ -641,47 +781,66 @@ pub(crate) async fn lookups(
             Err(response) => response,
         };
     };
-    let issuer = assets.issuer.to_string();
-    let judge = move |step: &Step| verdict(step, Stage::PreAction, Action::RunAnalysis, &issuer);
-    let question = Question {
-        kind: kind.name,
-        source: kind.source,
-        request_key: request_key(&outbound),
-        subjects: subjects.clone(),
-        quota: kind.quota,
-        named_only: matches!(kind.name, "osv_record" | "epss"),
-    };
-    let asked = assets
-        .store
-        .ask_lookup(
+    let ask = |question: Question| {
+        let issuer = assets.issuer.to_string();
+        assets.store.ask_lookup(
             &scan_id,
             &lease,
             LEASE_SECONDS,
             question,
-            judge,
+            move |step: &Step| verdict(step, Stage::PreAction, Action::RunAnalysis, &issuer),
             &correlation,
         )
-        .await;
+    };
+    let mut asked = ask(built.question()).await;
+    // An OSV batch goes on without the packages no manifest states: the rest are still answered.
+    let mut unasked = Vec::new();
+    if built.kind.name == "osv_query"
+        && let Ok(Ok(Asked::Undeclared(places))) = &asked
+        && places.len() < lookup.identifiers.len()
+    {
+        unasked.clone_from(places);
+        let mut place = 0_usize..;
+        lookup
+            .identifiers
+            .retain(|_| place.next().is_none_or(|at| !unasked.contains(&at)));
+        if let Some(rest) = build(&lookup) {
+            asked = ask(rest.question()).await;
+            built = rest;
+        }
+    }
+    let refused = |reason: &str| {
+        finish(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "code": "SCAN_LOOKUP_REFUSED", "reason": reason })),
+            )
+                .into_response(),
+            &correlation,
+        )
+    };
     let (lookup, cached) = match asked {
         Ok(Ok(Asked::Charged(lookup, cached))) => (lookup, cached),
         Ok(Ok(Asked::NotAsked)) => return plain("not_asked", &correlation),
         Ok(Ok(Asked::QuotaExhausted)) => return plain("quota_exhausted", &correlation),
-        Ok(Ok(Asked::Refused(reason))) => {
-            return finish(
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({ "code": "SCAN_LOOKUP_REFUSED", "reason": reason })),
-                )
-                    .into_response(),
-                &correlation,
-            );
-        }
+        Ok(Ok(Asked::Undeclared(_))) => return refused("lookup_undeclared"),
+        Ok(Ok(Asked::Refused(reason))) => return refused(reason),
         Ok(Ok(Asked::Stopped(reason))) => return stopped(reason, &correlation),
         Ok(Err(_)) => return lapsed(&correlation),
         Err(_) => return unavailable(&correlation),
     };
-    let unanswered = answer_of(kind, &subjects, "unavailable", false, None);
-    let mut unrecorded = Unrecorded(Some((assets.store.clone(), lookup.clone(), unanswered)));
+    let Built {
+        kind,
+        outbound,
+        subjects,
+        ..
+    } = built;
+    let mut unrecorded = Unrecorded(Some((
+        assets.store.clone(),
+        lookup.clone(),
+        answer_of(kind, &subjects, "unavailable", false, None),
+        correlation.clone(),
+    )));
     let answer = match cached {
         Some(hit) => answer_of(
             kind,
@@ -717,14 +876,27 @@ pub(crate) async fn lookups(
         "fromCache": answer.from_cache,
         "statusCode": answer.http_status,
         "sha256": answer.body_sha256,
-        "body": if matches!(answer.status, "checked" | "unknown") { answer.body.clone() } else { None },
+        "body": match (answer.status, &answer.body) {
+            ("checked", Some(body)) if !unasked.is_empty() => Some(with_unasked(body, subjects.len(), &unasked)),
+            ("checked" | "unknown", Some(body)) => Some(body.clone()),
+            _ => None,
+        },
     });
-    match assets.store.record_lookup(&lookup, answer).await {
-        Ok(_) => {
-            unrecorded.0 = None;
-            finish(Json(reply).into_response(), &correlation)
-        }
-        // Left armed: the guard records the charge unavailable once this returns.
+    let recorded = assets
+        .store
+        .record_lookup(&lookup, answer, &correlation)
+        .await;
+    // Left armed for a store that failed: the guard records the charge unavailable once this returns.
+    if recorded.is_ok() {
+        unrecorded.0 = None;
+    }
+    match recorded {
+        Ok(Ok(Recorded::Kept)) => finish(Json(reply).into_response(), &correlation),
+        // The consent went while the source was asked: the worker asks this source no more, and is told nothing it said.
+        Ok(Ok(Recorded::Withdrawn)) => plain("not_asked", &correlation),
+        Ok(Ok(Recorded::Late)) => lapsed(&correlation),
+        // Ended meanwhile, as one stranded: what is recorded is that it was not answered.
+        Ok(Err(_)) => plain("unavailable", &correlation),
         Err(_) => unavailable(&correlation),
     }
 }
@@ -735,7 +907,60 @@ mod tests {
 
     fn lookup(value: Value) -> Option<(&'static str, Outbound, Vec<String>)> {
         let parsed: Lookup = serde_json::from_value(value).ok()?;
-        build(&parsed).map(|(kind, outbound, subjects)| (kind.name, outbound, subjects))
+        build(&parsed).map(|built| (built.kind.name, built.outbound, built.subjects))
+    }
+
+    /// The packages a lookup names, as a manifest must state them.
+    fn named_as(value: Value) -> Vec<(String, Option<String>)> {
+        serde_json::from_value(value)
+            .ok()
+            .and_then(|parsed: Lookup| build(&parsed))
+            .map_or_default(|built| built.identities)
+    }
+
+    #[test]
+    fn a_package_is_asked_about_as_a_manifest_must_state_it() {
+        let one = |kind: &str, ecosystem: &str, name: &str, version: &str| {
+            named_as(
+                json!({ "kind": kind, "identifiers": [{ "ecosystem": ecosystem, "name": name, "version": version }] }),
+            )
+        };
+        let of =
+            |name: &str, version: Option<&str>| vec![(name.to_owned(), version.map(str::to_owned))];
+        // OSV is asked in the worker's spelling, deps.dev and PyPI in the canonical one.
+        assert_eq!(
+            one("osv_query", "pypi", "PyYAML", "5.3"),
+            of("pypi/PyYAML", Some("pypi/pyyaml@5.3"))
+        );
+        assert_eq!(
+            one("licence", "pypi", "PyYAML", "5.3"),
+            of("pypi/pyyaml", Some("pypi/pyyaml@5.3"))
+        );
+        assert_eq!(
+            one("licence", "go", "github.com/a/B", "1.2.3"),
+            of("go/github.com/a/B", Some("go/github.com/a/b@1.2.3"))
+        );
+        assert_eq!(
+            one("registry", "npm", "@types/node", "1"),
+            of("npm/@types/node", None)
+        );
+        assert_eq!(
+            named_as(json!({ "kind": "osv_record", "identifiers": ["GHSA-35jh-r3h4-6jhm"] })),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_batch_answers_nothing_about_the_packages_left_out_of_it() {
+        let body = r#"{"results":[{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"}]},{}]}"#;
+        assert_eq!(
+            with_unasked(body, 2, &[0, 2]),
+            r#"{"results":[null,{"vulns":[{"id":"GHSA-35jh-r3h4-6jhm"}]},null,{}]}"#
+        );
+        // Three results for two packages would answer for the wrong ones.
+        for body in [r#"{"results":[{},{},{}]}"#, r#"{"results":{}}"#, "[]", "no"] {
+            assert_eq!(with_unasked(body, 2, &[1]), "{}", "{body}");
+        }
     }
 
     #[test]
@@ -825,6 +1050,9 @@ mod tests {
             json!({ "kind": "registry", "identifiers": [{ "ecosystem": "maven", "name": "a" }] }),
             json!({ "kind": "fetch", "identifiers": ["https://evil.example/"] }),
             json!({ "kind": "osv_query", "identifiers": [{ "ecosystem": "npm", "name": "x".repeat(257), "version": "1" }] }),
+            json!({ "kind": "licence", "identifiers": [{ "ecosystem": "npm", "name": "..", "version": "1" }] }),
+            json!({ "kind": "licence", "identifiers": [{ "ecosystem": "npm", "name": "a", "version": ".." }] }),
+            json!({ "kind": "registry", "identifiers": [{ "ecosystem": "npm", "name": "." }] }),
         ] {
             assert!(lookup(refused.clone()).is_none(), "{refused}");
         }
@@ -902,14 +1130,48 @@ mod tests {
         let (answered, incomplete) = named(kind, &subjects, body);
         assert_eq!(answered, ["GHSA-aaaa-bbbb-cccc", "MAL-2024-1"]);
         assert_eq!(incomplete, subjects);
-        let (_, short) = named(kind, &subjects, r#"{"results":[]}"#);
-        assert_eq!(short, subjects);
-        let (record, _) = named(
-            &KINDS[1],
-            &[],
-            r#"{"id":"GHSA-xvch-5gv4-984h","aliases":["CVE-2021-44906","not an id!"]}"#,
+        for unread in [
+            r#"{"results":[]}"#,
+            r#"{"results":[null,{"vulns":"none"}]}"#,
+            r#"{"results":[{"vulns":null},[]]}"#,
+            r#"{"results":[{"vulns":{}},7]}"#,
+            "not json",
+        ] {
+            assert_eq!(
+                named(kind, &subjects, unread),
+                (Vec::new(), subjects.to_vec()),
+                "{unread}"
+            );
+        }
+        // What a source leaves out is that it holds none.
+        assert_eq!(
+            named(kind, &subjects, r#"{"results":[{},{"vulns":[]}]}"#),
+            (Vec::new(), Vec::new())
         );
-        assert_eq!(record, ["CVE-2021-44906", "GHSA-xvch-5gv4-984h"]);
+        let asked = ["GHSA-xvch-5gv4-984h".to_owned()];
+        let body = r#"{"id":"GHSA-xvch-5gv4-984h","aliases":["CVE-2021-44906","not an id!"]}"#;
+        assert_eq!(
+            named(&KINDS[1], &asked, body),
+            (
+                vec![
+                    "CVE-2021-44906".to_owned(),
+                    "GHSA-xvch-5gv4-984h".to_owned()
+                ],
+                Vec::new()
+            )
+        );
+        // Another record, or none, says nothing of the one asked for.
+        for other in [
+            r#"{"id":"GHSA-0000-0000-0000","aliases":["CVE-2021-44906"]}"#,
+            r#"{"aliases":["CVE-2021-44906"]}"#,
+            "{}",
+        ] {
+            assert_eq!(
+                named(&KINDS[1], &asked, other),
+                (Vec::new(), asked.to_vec()),
+                "{other}"
+            );
+        }
         assert_eq!(
             [
                 status_of(200),

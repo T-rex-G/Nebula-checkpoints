@@ -11,17 +11,18 @@
 const assert = require('assert');
 const { violations } = require('../ci/native-dependency-policy');
 
-const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-authority', 'nv-authority-pg', 'nv-github', 'nv-github-sim', 'nv-control-plane'];
+const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github', 'nv-github-sim', 'nv-control-plane'];
 
 /* Normal dependencies of each crate, shaped like the resolved workspace. */
 const BASE = Object.freeze({
   'nv-contracts': ['serde', 'regex'],
   'nv-codeowners': ['serde', 'serde_json'],
+  'nv-manifests': ['regex', 'serde_json'],
   'nv-authority': ['serde', 'sha2'],
   'nv-authority-pg': ['nv-authority', 'sqlx', 'tokio'],
   'nv-github': ['hyper', 'rustls', 'tokio'],
   'nv-github-sim': ['nv-github', 'axum', 'tokio'],
-  'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'nv-github', 'axum', 'tokio'],
+  'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-github', 'axum', 'tokio'],
   rustls: [],
   'rustls-native-certs': ['openssl-probe'],
   'openssl-probe': [],

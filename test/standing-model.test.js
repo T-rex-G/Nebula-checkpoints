@@ -177,7 +177,7 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   const cover = (over = {}) => ({ complete: true, limits: [], eligible: 20, read: 20, unsupported: 26, oversize: 0, unreadable: 0, sla: null, ...over });
   const succeeded = (over = {}, coverage = {}) => ({ ...record(over), coverage: cover(coverage) });
   const asset = (name, over = {}) => ({
-    assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, latestScan: null, latestSucceeded: null, ...over
+    assetId: `asset-${name}`, fullName: `acme/${name}`, defaultBranch: 'main', presence: 'listed', selected: true, authorityCurrent: true, latestScan: null, latestSucceeded: null, ...over
   });
   const done = (findingCount, coverage = {}) => ({ latestScan: record({ findingCount }), latestSucceeded: succeeded({ findingCount }, coverage) });
   const assets = [
@@ -213,6 +213,11 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.deepEqual(model.assetStanding(aged, new Date('2027-02-20T00:00:00Z')).staleReasons, ['aged']);
   assert.equal(model.assetStanding(aged, NOW).stale, false);
   assert.deepEqual(model.assetStanding(asset('removed', { ...done(0), presence: 'removed' }), NOW).staleReasons, ['removed']);
+  /* Selected and listed, its installation suspended: still counted, and said not to be current. */
+  const suspended = model.assetStanding(asset('suspended', { ...done(0), authorityCurrent: false }), NOW);
+  assert.deepEqual([suspended.counted, suspended.stale, suspended.staleReasons], [true, true, ['authority_lapsed']]);
+  assert.match(model.staleLine(suspended.staleReasons, 'Counted from an earlier scan'), /^Not current: its GitHub connection is suspended/);
+  assert.deepEqual(model.assetStanding(asset('left', { ...done(0), selected: false, authorityCurrent: false }), NOW).staleReasons, ['not_selected'], 'one deselected has no authority to lapse');
 
   const assessment = model.assess(standing, NOW);
   assert.deepEqual(assessment, {
@@ -397,8 +402,13 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
     assert.equal(model.readStanding(answer([dep(), dep({ ...bad, findingId: 'f-2' })])), null, 'and no part of it is shown as whole');
   }
 
-  const kept = [{ id: GHSA, cve: CVE }, { id: MAL, cve: null }];
-  assert.deepEqual(read({ advisoryBinding: 'verified', advisories: kept }).tracked[0].advisories, kept, "kept advisories in the plane's order");
+  const QUERY = '00000000-0000-4000-8000-0000000000a1';
+  const RECORD = '00000000-0000-4000-8000-0000000000a2';
+  const BOUND = { id: GHSA, cve: CVE, queryLookupId: QUERY, recordLookupId: RECORD };
+  const kept = [BOUND, { id: MAL, cve: null, queryLookupId: QUERY }];
+  assert.deepEqual(read({ advisoryBinding: 'verified', advisories: kept }).tracked[0].advisories, [BOUND, { ...kept[1], recordLookupId: null }], "kept advisories in the plane's order, with the lookups that named them");
+  const EARLIER = { id: GHSA, cve: CVE, queryLookupId: null, recordLookupId: null };
+  assert.deepEqual(read({ advisoryBinding: 'verified', advisories: [{ id: GHSA, cve: CVE }] }).tracked[0].advisories, [EARLIER], 'one kept before 051 names no lookup');
 
   const looks = {
     not_applicable: ['Not applicable', 'neutral', 'dash'], unasked: ['Not asked', 'neutral', 'dash'], stale: ['Earlier attempt only', 'neutral', 'dash'],
@@ -413,17 +423,17 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   assert.match(viewOf('checked').sentence, /did not confirm/);
 
   for (const binding of model.ADVISORY_BINDINGS) {
-    const listed = viewOf(binding, [{ id: GHSA, cve: CVE }]).advisories;
-    assert.deepEqual(listed, ['checked', 'verified'].includes(binding) ? [{ id: GHSA, cve: CVE }] : [], `${binding}: only a checked or verified binding lists advisories`);
+    const listed = viewOf(binding, [BOUND]).advisories;
+    assert.deepEqual(listed, ['checked', 'verified'].includes(binding) ? [BOUND] : [], `${binding}: only a checked or verified binding lists advisories`);
   }
 
   assert.equal(model.advisoryText({ id: GHSA, cve: CVE }), `${GHSA} (${CVE})`, 'an advisory with the CVE the plane kept');
   assert.equal(model.advisoryText({ id: MAL, cve: null }), MAL, 'and without one');
 
-  const standing = model.readStanding(answer([dep({ advisoryBinding: 'verified', advisories: [{ id: GHSA, cve: CVE }] }), finding({ findingId: 'f-2' })]));
+  const standing = model.readStanding(answer([dep({ advisoryBinding: 'verified', advisories: [BOUND] }), finding({ findingId: 'f-2' })]));
   const json = model.toEvidenceJson(standing, new Date('2026-12-21T00:00:00Z'));
   const exported = Object.fromEntries(json.findings.map(one => [one.findingId, [one.advisoryBinding, one.advisories]]));
-  assert.deepEqual(exported['f-1'], ['verified', [{ id: GHSA, cve: CVE }]], 'the findings JSON carries the binding as read');
+  assert.deepEqual(exported['f-1'], ['verified', [BOUND]], 'the findings JSON carries the binding as read, with its receipts');
   assert.deepEqual(exported['f-2'], [null, []], 'and none where none was made');
 }
 

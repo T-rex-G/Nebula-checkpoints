@@ -19,7 +19,7 @@ use crate::StoreError;
 use crate::assets::{
     AUTHORITY, AssetStore, Authorised, Outcome, Refused, Scope, authorised, schema_problem,
 };
-use crate::lookups::{bind_advisories, strand};
+use crate::lookups::{bind_advisories, strand, sweep};
 
 /// What a scan may spend, and how often it may be tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -172,20 +172,44 @@ pub struct Finding {
 
 /// One advisory a dependency finding names: its id, and the CVE it is an
 /// alias of, if any. Unknown fields are refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Advisory {
     pub id: String,
     #[serde(default)]
     pub cve: Option<String>,
+    /// The scan's lookup whose answer named the id (051); the asset's
+    /// dependencies read gives when it was fetched and its answer's SHA-256.
+    /// Never taken from the worker; none for one kept before.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub query_lookup_id: Option<String>,
+    /// The scan's lookup whose OSV record named the CVE, likewise.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub record_lookup_id: Option<String>,
 }
 
 /// A finding's advisory columns, of `nv_code_scan_findings f`: how its
 /// claims were bound, and the advisories kept for it, as JSON text (sqlx is
-/// built without its JSON types, ADR-111 §7).
+/// built without its JSON types, ADR-111 §7), read by [`kept_of`].
 pub(crate) const ADVISORY_COLUMNS: &str = "f.advisory_binding,
-    (SELECT json_agg(json_build_object('id', a.advisory_id, 'cve', a.cve) ORDER BY a.advisory_id)::text
+    (SELECT json_agg(json_build_array(a.advisory_id, a.cve, a.query_lookup_id, a.record_lookup_id) ORDER BY a.advisory_id)::text
        FROM nv_code_scan_finding_advisories a WHERE a.scan_id = f.scan_id AND a.finding_id = f.finding_id) AS advisories";
+
+/// The advisories in [`ADVISORY_COLUMNS`]' text.
+fn kept_of(text: &str) -> Option<Vec<Advisory>> {
+    type Row = (String, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<Row> = serde_json::from_str(text).ok()?;
+    Some(
+        rows.into_iter()
+            .map(|(id, cve, query_lookup_id, record_lookup_id)| Advisory {
+                id,
+                cve,
+                query_lookup_id,
+                record_lookup_id,
+            })
+            .collect(),
+    )
+}
 
 /// The most steps a finding's trace keeps.
 pub const TRACE_STEPS: usize = 32;
@@ -599,7 +623,7 @@ pub(crate) fn finding_of(row: &PgRow) -> Result<Finding, sqlx::Error> {
             .and_then(|text| serde_json::from_str::<Evidence>(&text).ok()),
         advisories: row
             .try_get::<Option<String>, _>("advisories")?
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| kept_of(&text))
             .unwrap_or_default(),
         advisory_binding: row.try_get("advisory_binding")?,
     })
@@ -1026,6 +1050,7 @@ impl AssetStore {
                 }
                 // Charges stranded `asking`, of any scan, those of scans that ended long ago included.
                 strand(c, None, &k).await?;
+                sweep(c).await?;
                 let row = sqlx::query(
                     "WITH picked AS (
                         SELECT scan_id, state = 'running' AS lapsed, stage AS reached FROM nv_code_scans s
@@ -1748,20 +1773,21 @@ async fn insert_finding(
     .rows_affected();
     // Only the finding written keeps advisories: a second of the same id keeps nothing.
     if inserted == 1 && !kept.is_empty() {
-        let (ids, cves): (Vec<String>, Vec<Option<String>>) =
-            kept.into_iter().map(|one| (one.id, one.cve)).unzip();
-        sqlx::query(
-            "INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve)
-             SELECT $1::uuid, $2::uuid, $3, kept.id, kept.cve FROM unnest($4::text[], $5::text[]) AS kept(id, cve)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(scan_id)
-        .bind(&step.workspace_id)
-        .bind(&finding.finding_id)
-        .bind(&ids)
-        .bind(&cves)
-        .execute(&mut *c)
-        .await?;
+        for one in kept {
+            sqlx::query(
+                "INSERT INTO nv_code_scan_finding_advisories(scan_id, workspace_id, finding_id, advisory_id, cve, query_lookup_id, record_lookup_id)
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7::uuid) ON CONFLICT DO NOTHING",
+            )
+            .bind(scan_id)
+            .bind(&step.workspace_id)
+            .bind(&finding.finding_id)
+            .bind(&one.id)
+            .bind(&one.cve)
+            .bind(&one.query_lookup_id)
+            .bind(&one.record_lookup_id)
+            .execute(&mut *c)
+            .await?;
+        }
     }
     Ok(())
 }

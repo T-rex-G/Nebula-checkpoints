@@ -28,6 +28,7 @@ import { setFlagsFromString } from 'node:v8';
 import { auditRepository, type AuditProgress, type AuditReader } from './audit-repository.ts';
 import { BUDGET, analyseOffThread, scanOffThread, type OffThreadOptions, type WorkerBudget } from './audit-worker.ts';
 import type { AuditTransport } from '../client/advisory-lookup.ts';
+import { createIntelCache } from '../client/exploit-intel.ts';
 import { lookupTransport, type AdvisoryTally } from './scan-lookups.ts';
 import { isAnalysis, isScan, posted } from './worker-answers.ts';
 import { componentInventory } from './scan-inventory.ts';
@@ -558,6 +559,8 @@ export async function runOnce(deps: {
       reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
       advisoryTransport: lookups, licenceTransport: lookups, intelTransport: lookups, registryTransport: lookups,
+      /* This scan's own: an answer another scan was given, under another owner's consent, is not this one's. */
+      intelCache: createIntelCache(),
       /* Off the event loop, as the interactive audit runs it: the renewals above keep their time while the engine works. */
       analyser: async input => posted(await analyseOffThread(input, { ...thread, budget: scanBudget(ends - now(), deps.thread?.budget, deps.memoryBytes ?? null), onStage: stage => heard(stage) }), isAnalysis),
       scanner: async input => posted(await scanOffThread(input, thread), isScan),

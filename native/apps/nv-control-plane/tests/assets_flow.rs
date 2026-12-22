@@ -199,8 +199,17 @@ fn sources(
     }
 }
 
+/// What `octo-owner/alpha` declares: the packages the plane lets a worker ask about.
+const PACKAGE_JSON: &str = r#"{"dependencies":{"express":"^4.17.1","lodash":"4.17.20","minimist":"1.2.5","moved":"1.0.0","throttled":"1.0.0","unheard-of":"1.0.0","slow":"1.0.0","withheld":"1.0.0"}}"#;
+const REQUIREMENTS: &str = "PyYAML==6.0.1\n";
+
 fn scenario(plane_base: &str, overreach: bool) -> Value {
     let files = |name: &str| json!([{ "path": "README.md", "content": format!("# {name}\n") }, { "path": "src/app.js", "content": "export const answer = 42;\n" }]);
+    let mut declaring = files("alpha");
+    if let Some(all) = declaring.as_array_mut() {
+        all.push(json!({ "path": "tools/package.json", "content": PACKAGE_JSON }));
+        all.push(json!({ "path": "tools/requirements.txt", "content": REQUIREMENTS }));
+    }
     json!({
         "app_id": 42,
         "app_slug": "nebulavisory-dev",
@@ -224,7 +233,7 @@ fn scenario(plane_base: &str, overreach: bool) -> Value {
               "permissions": { "contents": "read", "metadata": "read" }, "suspended": false, "repositories": [301] }
         ],
         "repositories": [
-            { "id": 101, "full_name": "octo-owner/alpha", "default_branch": "main", "private": true, "files": files("alpha") },
+            { "id": 101, "full_name": "octo-owner/alpha", "default_branch": "main", "private": true, "files": declaring },
             { "id": 102, "full_name": "octo-owner/beta", "default_branch": "main", "private": false, "files": files("beta") },
             { "id": 201, "full_name": "someone-else/gamma", "default_branch": "main", "private": true, "files": files("gamma") },
             { "id": 301, "full_name": "octo-org/delta", "default_branch": "main", "private": true, "files": files("delta") }
@@ -312,6 +321,9 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
             let answer = sources(&request, &seen);
             if request.uri().path().contains("/packages/slow/") {
                 tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if request.uri().path().contains("/packages/withheld/") {
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
             answer
         }
@@ -1509,8 +1521,21 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             .iter()
             .map(|entry| at(entry, &["path"]).clone())
             .collect::<Vec<_>>(),
-        [json!("README.md"), json!("src/app.js")]
+        [
+            json!("README.md"),
+            json!("src/app.js"),
+            json!("tools/package.json"),
+            json!("tools/requirements.txt")
+        ]
     );
+    let sha_of = |index: usize| {
+        entries
+            .get(index)
+            .and_then(|entry| at(entry, &["sha"]).as_str())
+            .map(str::to_owned)
+            .ok_or("a manifest's blob")
+    };
+    let (declared, pinned) = (sha_of(2)?, sha_of(3)?);
     let blob = at(entries.get(1).ok_or("app.js")?, &["sha"])
         .as_str()
         .ok_or("a blob")?
@@ -1820,6 +1845,40 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         "{:?}",
         given.body
     );
+    // A worker's word for a package is none: until the plane has given this
+    // attempt the file that states it, nothing is asked (ADR-114 §3).
+    let undeclared = |answer: &Answer| {
+        assert_eq!(
+            (answer.status, at(&answer.body, &["reason"])),
+            (422, &json!("lookup_undeclared")),
+            "{:?}",
+            answer.body
+        );
+    };
+    undeclared(&ask(packages.clone()).await?);
+    let asked_nothing = gate.outbound.lock().map_err(|_| "poisoned")?.is_empty();
+    assert!(
+        asked_nothing,
+        "an undeclared package never leaves the plane"
+    );
+    let read = gate
+        .worker(
+            "POST",
+            &batch,
+            Some(&lease),
+            &json!({ "shas": [declared] }).to_string(),
+        )
+        .await?;
+    assert_eq!(read.status, 200, "{:?}", read.body);
+    let read = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan_id}/blob/{pinned}"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    assert_eq!(at(&read.body, &["text"]), &json!(REQUIREMENTS));
     let first = ask(packages.clone()).await?;
     assert_eq!(
         (
@@ -1845,6 +1904,35 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         (json!("checked"), &json!(true), at(&first.body, &["body"])),
         "a fresh answer is served from the workspace's cache"
     );
+    // One no manifest states is left out of the batch: what is asked is the
+    // same question as before, and its place answers nothing.
+    let evil = json!({ "ecosystem": "npm", "name": "evil", "version": "1.0.0" });
+    let lodash = json!({ "ecosystem": "npm", "name": "lodash", "version": "4.17.20" });
+    let minimist = json!({ "ecosystem": "npm", "name": "minimist", "version": "1.2.5" });
+    let mixed =
+        ask(json!({ "kind": "osv_query", "identifiers": [lodash, evil, minimist] })).await?;
+    let results = |answer: &Answer| -> Result<Value, Failure> {
+        let body = at(&answer.body, &["body"]).as_str().unwrap_or_default();
+        Ok(at(&serde_json::from_str(body)?, &["results"]).clone())
+    };
+    let (whole, partly) = (results(&first)?, results(&mixed)?);
+    assert_eq!(
+        (at(&mixed.body, &["fromCache"]), &partly),
+        (
+            &json!(true),
+            &json!([whole.pointer("/0"), null, whole.pointer("/1")])
+        ),
+        "{:?}",
+        mixed.body
+    );
+    // A malformed answer, two results for the one package asked about, gives none.
+    let malformed = ask(json!({ "kind": "osv_query", "identifiers": [lodash, evil] })).await?;
+    assert_eq!(
+        (status(&malformed), at(&malformed.body, &["body"])),
+        (json!("checked"), &json!("{}"))
+    );
+    undeclared(&ask(json!({ "kind": "osv_query", "identifiers": [evil] })).await?);
+    undeclared(&ask(json!({ "kind": "licence", "identifiers": [evil] })).await?);
     let record =
         ask(json!({ "kind": "osv_record", "identifiers": ["GHSA-xvch-5gv4-984h"] })).await?;
     assert_eq!(status(&record), json!("checked"));
@@ -1900,6 +1988,26 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         (status(&missing), at(&missing.body, &["statusCode"])),
         (json!("unknown"), &json!(404))
     );
+    // The owner withdraws the consent while the source is being asked: the
+    // worker is told nothing of what it answered, and asks it no more.
+    let already = gate.outbound.lock().map_err(|_| "poisoned")?.len();
+    let (withheld, withdrawn) = tokio::join!(ask(package("withheld", "1.0.0")), async {
+        for _ in 0..50 {
+            if gate.outbound.lock().map_err(|_| "poisoned")?.len() > already {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        give(&alice_cookie, r#"{"sources":["osv"],"registry":false}"#).await
+    });
+    assert_eq!(withdrawn?.status, 201);
+    assert_eq!(withheld?.body, json!({ "status": "not_asked" }));
+    assert_eq!(
+        status(&ask(package("lodash", "4.17.20")).await?),
+        json!("not_asked"),
+        "nor is a fresh cached answer read after"
+    );
+    assert_eq!(give(&alice_cookie, registries).await?.status, 201);
     let smuggled = ask(json!({ "kind": "osv_query", "identifiers": [{ "ecosystem": "npm", "name": "a", "version": "1", "url": "https://evil.example/" }] })).await?;
     assert_eq!(
         (smuggled.status, at(&smuggled.body, &["code"])),
@@ -1910,6 +2018,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         seen,
         [
             "POST /api.osv.dev/v1/querybatch",
+            "POST /api.osv.dev/v1/querybatch",
             "GET /api.osv.dev/v1/vulns/GHSA-xvch-5gv4-984h",
             "GET /api.first.org/data/v1/epss?cve=CVE-2021-44906&limit=1",
             "HEAD /pypi.org/pypi/pyyaml/json",
@@ -1918,6 +2027,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             "GET /api.deps.dev/v3/systems/npm/packages/moved/versions/1.0.0",
             "GET /api.deps.dev/v3/systems/npm/packages/throttled/versions/1.0.0",
             "GET /api.deps.dev/v3/systems/npm/packages/unheard-of/versions/1.0.0",
+            "GET /api.deps.dev/v3/systems/npm/packages/withheld/versions/1.0.0",
         ],
         "one request per uncached charge, no credentials, no redirect followed"
     );
@@ -1980,6 +2090,19 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     )
     .fetch_all(&mut owner)
     .await?;
+    // The package no manifest states is a subject of no charge, a malformed
+    // answer names nothing, and the audit says what was refused and withheld.
+    let (evil, nothing_named, refusals, withheld): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE 'npm/evil@1.0.0' = ANY(subjects)),
+                count(*) FILTER (WHERE incomplete = subjects AND answered = '{}' AND kind = 'osv_query'),
+                (SELECT count(*) FROM nv_asset_audit WHERE job_id = $1::uuid AND reason = 'lookup_undeclared'),
+                (SELECT count(*) FROM nv_asset_audit WHERE job_id = $1::uuid AND reason = 'lookup_consent_withdrawn')
+           FROM nv_code_scan_lookups WHERE scan_id = $1::uuid",
+    )
+    .bind(&scan_id)
+    .fetch_one(&mut owner)
+    .await?;
+    assert_eq!((evil, nothing_named, refusals, withheld), (0, 1, 5, 1));
     owner.close().await?;
     let row =
         |kind: &str, status: &str, cache: bool| (kind.to_owned(), status.to_owned(), Some(cache));
@@ -1988,6 +2111,8 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         [
             row("osv_query", "checked", false),
             row("osv_query", "checked", true),
+            row("osv_query", "checked", true),
+            row("osv_query", "checked", false),
             row("osv_record", "checked", false),
             row("epss", "checked", false),
             row("registry", "checked", false),
@@ -1996,6 +2121,8 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             row("licence", "unavailable", false),
             row("licence", "rate_limited", false),
             row("licence", "unknown", false),
+            // Withheld, cut and failed to record.
+            row("licence", "unavailable", false),
             row("licence", "unavailable", false),
             row("licence", "unavailable", false),
         ]
@@ -2010,6 +2137,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             cache("kev", 200),
             cache("osv", 200),
             cache("osv", 200),
+            cache("osv", 200),
             cache("registry", 200)
         ],
         "only definite answers are kept"
@@ -2019,7 +2147,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
     // The days the run applied, and whose: here the defaults, the repository having no audit policy file.
-    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+    let coverage = json!({ "filesInTree": 4, "eligible": 4, "read": 4, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
         "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 7, "serious": 30, "warning": 90, "source": "default" } });
     let wrong =
         json!({ "engine": { "version": "2.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })
@@ -2036,7 +2164,7 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
         400
     );
     // A clock of more than a year is no clock the repository could set.
-    let unset = json!({ "filesInTree": 2, "eligible": 2, "read": 2, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
+    let unset = json!({ "filesInTree": 4, "eligible": 4, "read": 4, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": true,
         "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 366 } });
     let unset = json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": unset })
         .to_string();
@@ -2125,14 +2253,17 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
     );
     assert_eq!(at(assessed, &["latestScan", "retryAt"]), &json!(null));
     assert_eq!(at(assessed, &["latestScan", "lapsedAt"]), &json!(null));
-    // The broker's own count beside the worker's claim: both files released,
-    // nothing withheld or unanswered, and their bytes twice: read one at a
-    // time, then again in one batch, each read charged, each file once.
+    // The broker's own count beside the worker's claim: every file released,
+    // nothing withheld or unanswered, and the first two files' bytes twice:
+    // read one at a time, then again in one batch, each read charged, each file once.
+    let bytes = [68, PACKAGE_JSON.len(), REQUIREMENTS.len()]
+        .iter()
+        .sum::<usize>();
     assert_eq!(
         at(&shown.body, &["coverage", "broker"]),
         &json!({
-            "filesListed": 2, "entriesNotFollowed": 0, "filesReserved": 2, "filesReleased": 2, "filesWithheld": 0,
-            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": 68, "bytesReleased": 68,
+            "filesListed": 4, "entriesNotFollowed": 0, "filesReserved": 4, "filesReleased": 4, "filesWithheld": 0,
+            "filesNotText": 0, "filesUnavailable": 0, "filesUnanswered": 0, "bytesReserved": bytes, "bytesReleased": bytes,
             "findingsWithoutReleasedText": 0, "treeTruncated": false, "rulesetDigest": RULESET
         })
     );
@@ -2730,7 +2861,7 @@ async fn another_tenant_and_a_lapsed_session_change_nothing_and_a_deselect_stops
     );
     let finding = json!({ "findingId": "f1", "ruleId": "js.command-injection", "category": "injection", "severity": "critical", "verdict": "confirmed",
         "title": "Command built from the request", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1 });
-    let coverage = json!({ "filesInTree": 2, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": false,
+    let coverage = json!({ "filesInTree": 4, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false, "complete": false,
         "limits": ["dependency_advisories_not_checked"], "sla": { "critical": 3, "serious": 14, "warning": 60 } });
     let publication =
         json!({ "engine": { "version": "3.0.0", "ruleset": RULESET }, "findings": [finding], "coverage": coverage })

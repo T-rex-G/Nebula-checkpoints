@@ -146,13 +146,15 @@ async fn the_writer_role_is_held_to_its_profile() -> Outcome {
             "nv_asset_grants"
         )]))
     );
+    // Every grant but the one that lets it add to what is only added to.
     let narrower = scratch
-        .role(&[
-            WRITES[0],
-            WRITES[1],
-            "GRANT SELECT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO ",
-            WRITES[3],
-        ])
+        .role(&WRITES.map(|grant| {
+            if grant.contains("nv_asset_proofs") {
+                "GRANT SELECT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings TO "
+            } else {
+                grant
+            }
+        }))
         .await?;
     let store = AssetStore::connect_lazy_in(&narrower, "public", Limits::DEFAULT).map_err(fail)?;
     let Err(StoreError::Role(problems)) = store.verify_role().await else {
@@ -160,6 +162,10 @@ async fn the_writer_role_is_held_to_its_profile() -> Outcome {
     };
     assert!(
         problems.contains(&RoleProblem::CannotWrite("nv_asset_proofs")),
+        "{problems:?}"
+    );
+    assert!(
+        !problems.contains(&RoleProblem::CannotWrite("nv_asset_grants")),
         "{problems:?}"
     );
     // The authority's reader is not the asset store's writer, nor the reverse.

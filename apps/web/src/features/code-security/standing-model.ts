@@ -57,8 +57,14 @@ export interface Evidence {
  */
 export const ADVISORY_BINDINGS = Object.freeze(['not_applicable', 'unasked', 'stale', 'unavailable', 'checked', 'verified'] as const);
 export type AdvisoryBinding = (typeof ADVISORY_BINDINGS)[number];
-/* An advisory the scan's own lookups named, with the CVE its record named when that was confirmed too. */
-export interface BoundAdvisory { readonly id: string; readonly cve: string | null }
+/*
+ * An advisory the scan's own lookups named, with the CVE its record named when that was confirmed too, and the lookups
+ * that named them: the dependencies read gives each one's time and its answer's SHA-256. Null for one kept before 051.
+ */
+export interface BoundAdvisory {
+  readonly id: string; readonly cve: string | null;
+  readonly queryLookupId: string | null; readonly recordLookupId: string | null;
+}
 
 /* ---- The standing --------------------------------------------------------------- */
 
@@ -122,6 +128,8 @@ export interface SucceededScan extends ScanRecord { readonly coverage: CoverageS
 /* An asset in scope: selected now or scanned before, with its latest scan whatever its end, and its latest that succeeded. */
 export interface AssetAssessment {
   readonly assetId: string; readonly fullName: string; readonly defaultBranch: string; readonly presence: string; readonly selected: boolean;
+  /* An authority covers it now. A selected asset without one (its installation suspended, its proof lapsed) is scanned no more. */
+  readonly authorityCurrent: boolean;
   readonly latestScan: ScanRecord | null; readonly latestSucceeded: SucceededScan | null;
 }
 
@@ -186,7 +194,8 @@ function readDisposition(one: unknown): Disposition | null | undefined {
 function readAdvisories(one: unknown): BoundAdvisory[] | undefined {
   if (one === undefined || one === null) return [];
   if (!Array.isArray(one)) return undefined;
-  const read = one.map(each => (isRecord(each) && isText(each.id) && (each.cve === null || isText(each.cve)) ? { id: each.id, cve: each.cve } : null));
+  const read = one.map(each => (isRecord(each) && isText(each.id) && (each.cve === null || isText(each.cve))
+    ? { id: each.id, cve: each.cve, queryLookupId: textOrNull(each.queryLookupId), recordLookupId: textOrNull(each.recordLookupId) } : null));
   return read.every((each): each is BoundAdvisory => each !== null) ? read : undefined;
 }
 
@@ -258,7 +267,7 @@ function readCoverageSummary(one: unknown): CoverageSummary | null {
 
 function readAssessment(one: unknown): AssetAssessment | null {
   if (!isRecord(one) || !isText(one.assetId) || !isText(one.fullName) || typeof one.defaultBranch !== 'string' || !isText(one.presence)) return null;
-  if (typeof one.selected !== 'boolean') return null;
+  if (typeof one.selected !== 'boolean' || typeof one.authorityCurrent !== 'boolean') return null;
   const latestScan = one.latestScan === null ? null : readScanRecord(one.latestScan);
   if (one.latestScan !== null && latestScan === null) return null;
   const succeeded = one.latestSucceeded === null ? null : readScanRecord(one.latestSucceeded);
@@ -266,6 +275,7 @@ function readAssessment(one: unknown): AssetAssessment | null {
   if (one.latestSucceeded !== null && (succeeded === null || coverage === null)) return null;
   return {
     assetId: one.assetId, fullName: one.fullName, defaultBranch: one.defaultBranch, presence: one.presence, selected: one.selected,
+    authorityCurrent: one.authorityCurrent,
     latestScan, latestSucceeded: succeeded && coverage ? { ...succeeded, coverage } : null
   };
 }
@@ -296,11 +306,12 @@ export function readStanding(body: unknown): Standing | null {
 export const ASSET_STATUSES = Object.freeze(['not_scanned', 'queued', 'in_progress', 'failed', 'cancelled', 'fenced', 'partial', 'zero_findings', 'findings'] as const);
 export type AssetStatus = (typeof ASSET_STATUSES)[number];
 /*
- * Why what is shown for an asset may not be current: it is no longer selected or listed, a newer scan did not
+ * Why what is shown for an asset may not be current: it is no longer selected or listed, no authority covers it now though
+ * it is selected (its installation is suspended or could not be proven again, so no scan may read it), a newer scan did not
  * succeed or is still going (what is shown is from an older one), or its result is older than STALE_AFTER_DAYS. The
  * branch's head commit is not stored, so a newer commit is not something this can tell.
  */
-export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'aged'] as const);
+export const STALE_REASONS = Object.freeze(['not_selected', 'removed', 'authority_lapsed', 'newer_scan_unsuccessful', 'scan_queued', 'scan_in_progress', 'aged'] as const);
 export type StaleReason = (typeof STALE_REASONS)[number];
 export const STALE_AFTER_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -339,6 +350,7 @@ export function assetStanding(asset: AssetAssessment, now: Date): AssetStanding 
   const reasons: [boolean, StaleReason][] = [
     [!asset.selected, 'not_selected'],
     [asset.presence !== LISTED, 'removed'],
+    [isCounted(asset) && !asset.authorityCurrent, 'authority_lapsed'],
     [Boolean(result && latest && UNSUCCESSFUL.has(latest.state)), 'newer_scan_unsuccessful'],
     [Boolean(result && latest?.state === 'queued'), 'scan_queued'],
     [Boolean(result && latest?.state === 'running'), 'scan_in_progress'],
@@ -369,7 +381,8 @@ const ASSET_LOOKS: Readonly<Record<AssetStatus, Look>> = Object.freeze({
 });
 export const assetStatusLook = (status: AssetStatus): Look => ASSET_LOOKS[status];
 const STALE_WORDS: Readonly<Record<StaleReason, string>> = Object.freeze({
-  not_selected: 'no longer selected', removed: 'no longer listed by its installation', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
+  not_selected: 'no longer selected', removed: 'no longer listed by its installation',
+  authority_lapsed: 'its GitHub connection is suspended or not proven now, so no scan can read it', newer_scan_unsuccessful: 'a newer scan did not finish with a result',
   scan_queued: 'a newer scan is queued', scan_in_progress: 'a newer scan is in progress', aged: `its result is more than ${STALE_AFTER_DAYS} days old`
 });
 export const staleLabel = (reason: StaleReason): string => STALE_WORDS[reason];

@@ -10,6 +10,7 @@ resolver = "3"
 members = [
     "native/crates/nv-contracts",
     "native/crates/nv-codeowners",
+    "native/crates/nv-manifests",
     "native/crates/nv-authority",
     "native/crates/nv-authority-pg",
     "native/crates/nv-github",
@@ -65,6 +66,7 @@ nv-contracts = { path = "native/crates/nv-contracts" }
 nv-authority = { path = "native/crates/nv-authority" }
 nv-authority-pg = { path = "native/crates/nv-authority-pg" }
 nv-codeowners = { path = "native/crates/nv-codeowners" }
+nv-manifests = { path = "native/crates/nv-manifests" }
 nv-github = { path = "native/crates/nv-github" }
 nv-github-sim = { path = "native/apps/nv-github-sim" }
 

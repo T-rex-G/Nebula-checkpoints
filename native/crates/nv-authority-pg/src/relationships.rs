@@ -1060,12 +1060,14 @@ async fn published(
         "SELECT lookup_id::text AS lookup_id, status, subjects, incomplete, advisories::text AS advisories,
                 to_char(fetched_at AT TIME ZONE 'UTC', {TIME}) AS fetched_text
            FROM nv_code_scan_lookups
-          WHERE workspace_id = $1::uuid AND scan_id = $2::uuid AND kind = 'osv_query'
+          -- The succeeded attempt's own. One charged before 046 names none: the first attempt's, if there was no other.
+          WHERE workspace_id = $1::uuid AND scan_id = $2::uuid AND kind = 'osv_query' AND COALESCE(attempt, 1) = $4
           ORDER BY asked_at, lookup_id LIMIT $3"
     )))
     .bind(workspace)
     .bind(scan)
     .bind(OSV_LOOKUPS)
+    .bind(latest.attempts)
     .fetch_all(&mut *c)
     .await?
     .iter()

@@ -22,8 +22,13 @@ const EPSS_PREFIX = `${EPSS_URL}?`;
 const DEPS_DEV_PARTS = 5;
 const HTTP_OK = 200;
 const DEFINITE: ReadonlySet<string> = new Set(['checked', 'unknown']);
-/* After one of these, the plane would answer the same for the rest of the scan: the kind is not asked again. */
-const SETTLED: ReadonlySet<string> = new Set(['not_asked', 'quota_exhausted']);
+/* After one of these, the kind is not asked again: the plane would answer the same for the rest of the scan, or the source asked to be left alone. */
+const SETTLED: ReadonlySet<string> = new Set(['not_asked', 'quota_exhausted', 'rate_limited']);
+/* The plane's grammar for a package (lookups.rs, `printable`). It refuses a whole batch for one name or version outside it. */
+const MAX_NAME = 256;
+const MAX_VERSION = 128;
+/* Printable ASCII without spaces: accepts '@types/node', refuses '^1 || 2'. https://regex101.com/?regex=%5E%5B!-~%5D%2B%24&testString=%40types%2Fnode */
+const PRINTABLE = /^[!-~]+$/;
 const FROM_OSV: ReadonlyMap<string, string> = new Map(Object.entries(OSV_NAMES).map(([own, osv]) => [osv, own]));
 
 export type LookupKind = 'osv_query' | 'osv_record' | 'licence' | 'epss' | 'kev' | 'registry';
@@ -78,6 +83,22 @@ export function questionOf(input: GuardedFetchInput): LookupQuestion | null {
   return null;
 }
 
+const printable = (value: unknown, most: number): boolean =>
+  typeof value === 'string' && value.length <= most && PRINTABLE.test(value) && value !== '.' && value !== '..';
+/* The places of a batch's packages the plane would not take: left out, so that the others are still asked about. */
+function outsideGrammar(question: LookupQuestion): number[] {
+  if (question.kind !== 'osv_query') return [];
+  return question.identifiers.flatMap((one, at) => (isRecord(one) && printable(one.name, MAX_NAME) && printable(one.version, MAX_VERSION) ? [] : [at]));
+}
+/* A batch's answer with `null`, which the engine reads as unknown, at the places left out; nothing when it is not one result for each package asked. */
+function withUnasked(body: string, asked: number, left: readonly number[]): string {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return ''; }
+  const results: unknown = isRecord(parsed) ? parsed.results : null;
+  if (!Array.isArray(results) || results.length !== asked) return '';
+  return JSON.stringify({ results: left.reduce<unknown[]>((whole, at) => [...whole.slice(0, at), null, ...whole.slice(at)], results) });
+}
+
 /* What each kind's questions came to, for the run's log and coverage. */
 export type LookupTally = Record<string, number>;
 /* The advisory questions alone (osv_query): how many the plane answered `checked`, and how many it did not. */
@@ -94,8 +115,11 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     const question = questionOf(input);
     if (!question) throw new Error('No lookup stands for this request');
     const known = settled.get(question.kind);
+    const left = outsideGrammar(question);
+    const asked: LookupQuestion = left.length ? { kind: question.kind, identifiers: question.identifiers.filter((_, at) => !left.includes(at)) } : question;
+    const nothing = left.length > 0 && !asked.identifiers.length;
     /* A broker that cannot be reached, or a question past the lookups' time, is an unavailable answer, counted like any other. */
-    const answer = known || over() ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, question).catch(() => null);
+    const answer = known || nothing || over() ? null : await broker.call('POST', `/internal/scans/v1/${scanId}/lookups`, lease, asked).catch(() => null);
     const body = answer && answer.status === HTTP_OK && isRecord(answer.body) ? answer.body : null;
     const status = known || (body ? String(body.status) : 'unavailable');
     tally[status] = (tally[status] || 0) + 1;
@@ -103,7 +127,8 @@ export function lookupTransport(broker: Pick<Broker, 'call'>, scanId: string, le
     if (question.kind === 'osv_query') advisories[body && status === 'checked' ? 'answered' : 'missed'] += 1;
     if (SETTLED.has(status)) settled.set(question.kind, status);
     if (!body || !DEFINITE.has(status)) throw new Error(`The lookup was ${status}`);
-    return { statusCode: Number(body.statusCode), body: typeof body.body === 'string' ? body.body : '' };
+    const text = typeof body.body === 'string' ? body.body : '';
+    return { statusCode: Number(body.statusCode), body: left.length ? withUnasked(text, asked.identifiers.length, left) : text };
   };
   return { transport, tally, advisories };
 }

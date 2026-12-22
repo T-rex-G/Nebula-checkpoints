@@ -228,8 +228,51 @@ pub(crate) fn advisories_of(body: &str) -> Option<Vec<Vec<String>>> {
     )
 }
 
+/// Holds the asset's consent until the transaction ends: alone, to give or
+/// withdraw it; shared, by a lookup charged or recorded under it. A
+/// withdrawal therefore commits wholly before a charge reads it, or after.
+pub(crate) async fn hold_consent(
+    c: &mut sqlx::PgConnection,
+    asset: &str,
+    alone: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(if alone {
+        "SELECT pg_advisory_xact_lock(hashtext('nv.dependency-consent'), hashtext($1::uuid::text))"
+    } else {
+        "SELECT pg_advisory_xact_lock_shared(hashtext('nv.dependency-consent'), hashtext($1::uuid::text))"
+    })
+    .bind(asset)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
+/// Whether the asset's latest consent names `source`; none given names none.
+pub(crate) async fn consented(
+    c: &mut sqlx::PgConnection,
+    workspace: &str,
+    asset: &str,
+    source: &str,
+) -> Result<bool, sqlx::Error> {
+    let named: Option<bool> = sqlx::query_scalar(
+        "SELECT CASE WHEN $3 = 'registry' THEN registry ELSE $3 = ANY(sources) END
+           FROM nv_asset_dependency_consents
+          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid
+          ORDER BY decided_at DESC, consent_id DESC LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(asset)
+    .bind(source)
+    .fetch_optional(&mut *c)
+    .await?;
+    Ok(named == Some(true))
+}
+
 struct Asked {
     lookup: Lookup,
+    /// Asked by the attempt that succeeded. One charged before 046 names no
+    /// attempt: it is that attempt's only when the scan had no other.
+    current: bool,
     subjects: Vec<String>,
     incomplete: Vec<String>,
     /// What an OSV batch answer named per subject, as recorded with the lookup.
@@ -255,6 +298,7 @@ fn asked_of(row: &PgRow) -> Result<Asked, sqlx::Error> {
             fresh: row.try_get("fresh")?,
             subjects: subjects.len(),
         },
+        current: row.try_get("current")?,
         subjects,
         incomplete: one_spelling_each(&row.try_get::<Vec<String>, _>("incomplete")?),
     })
@@ -270,11 +314,18 @@ fn check(
     quota: u32,
 ) -> Check {
     let Some(one) = by_subject.get(&(kind, key)).and_then(|&i| asked.get(i)) else {
-        let spent = asked.iter().filter(|one| one.lookup.kind == kind).count();
+        // As ask_lookup counts it: what this attempt asked, and what any attempt sent out.
+        let spent = |counts: fn(&Asked) -> bool| {
+            let spent = asked
+                .iter()
+                .filter(|one| one.lookup.kind == kind && counts(one))
+                .count();
+            u32::try_from(spent).unwrap_or(u32::MAX) >= quota
+        };
         return Check {
             status: if !asked_about(kind, ecosystem) {
                 "unsupported"
-            } else if u32::try_from(spent).unwrap_or(u32::MAX) >= quota {
+            } else if spent(|one| one.current) || spent(|one| one.lookup.from_cache != Some(true)) {
                 "quota_exhausted"
             } else {
                 "not_asked"
@@ -389,8 +440,10 @@ async fn read(
                 to_char(l.asked_at AT TIME ZONE 'UTC', {TIME}) AS asked_at,
                 to_char(l.fetched_at AT TIME ZONE 'UTC', {TIME}) AS fetched_at,
                 to_char(k.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_at,
-                COALESCE(k.expires_at > now(), false) AS fresh
+                COALESCE(k.expires_at > clock_timestamp(), false) AS fresh,
+                CASE WHEN l.attempt IS NULL THEN s.attempts = 1 ELSE l.attempt = s.attempts END AS current
            FROM nv_code_scan_lookups l
+           JOIN nv_code_scans s ON s.scan_id = l.scan_id
            LEFT JOIN nv_dependency_lookup_cache k
              ON k.workspace_id = l.workspace_id AND k.source = l.source AND k.request_key = l.request_key
             AND k.body_sha256 = l.body_sha256
@@ -403,30 +456,22 @@ async fn read(
     .iter()
     .map(asked_of)
     .collect::<Result<Vec<_>, _>>()?;
-    // The latest lookup of each kind naming a subject speaks for it.
+    // The succeeded attempt's latest lookup of each kind naming a subject
+    // speaks for it, its status and what it named alike: an earlier answer
+    // does not stand in for one that went unanswered since.
     let mut by_subject: HashMap<(&str, &str), usize> = HashMap::new();
-    for (i, one) in asked.iter().enumerate() {
+    for (i, one) in asked.iter().enumerate().filter(|(_, one)| one.current) {
         for subject in &one.subjects {
             by_subject.insert((one.lookup.kind.as_str(), subject.as_str()), i);
         }
     }
-    // What each OSV batch answer named, as recorded with the scan's own
+    // What an OSV batch answer named, as recorded with the scan's own
     // lookup: a later answer in the cache, or none, changes nothing.
-    let mut named: HashMap<String, Vec<String>> = HashMap::new();
-    let mut unread: Vec<&str> = Vec::new();
-    for one in asked
-        .iter()
-        .filter(|one| one.lookup.kind == "osv_query" && one.lookup.status == "checked")
-    {
-        match &one.advisories {
-            Some(ids) => {
-                for (subject, ids) in one.subjects.iter().zip(ids) {
-                    named.insert(subject.clone(), ids.clone());
-                }
-            }
-            None => unread.extend(one.subjects.iter().map(String::as_str)),
-        }
-    }
+    let named = |subject: &str| -> Option<Vec<String>> {
+        let one = asked.get(*by_subject.get(&("osv_query", subject))?)?;
+        let at = one.subjects.iter().position(|s| s == subject)?;
+        one.advisories.as_ref()?.get(at).cloned()
+    };
     if let Some(attempt) = attempt {
         let rows = sqlx::query(
             "SELECT ordinal, ecosystem, name, version, purl, source, direct, dev, path
@@ -467,10 +512,9 @@ async fn read(
                 &registry_key,
                 quotas.registry,
             );
-            let advisories = named.get(&osv).cloned().unwrap_or_default();
-            if advisory.status == "checked" && unread.contains(&osv.as_str()) {
-                advisory.complete = false;
-            }
+            let advisories = named(&osv);
+            advisory.complete &= advisories.is_some();
+            let advisories = advisories.unwrap_or_default();
             let mut count = |status: &'static str| {
                 let n = answer.coverage.entry(status).or_default();
                 *n = n.saturating_add(1);
@@ -563,9 +607,11 @@ impl AssetStore {
                 if !known {
                     return Ok(Err(Refused::Unknown));
                 }
+                hold_consent(c, &a, true).await?;
+                // The time it was decided is read under the lock, so the latest is the last to commit.
                 let consent_id: String = sqlx::query_scalar(
-                    "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by)
-                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::text[], $4, $5::uuid)
+                    "INSERT INTO nv_asset_dependency_consents(consent_id, workspace_id, asset_id, sources, registry, decided_by, decided_at)
+                     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::text[], $4, $5::uuid, clock_timestamp())
                      RETURNING consent_id::text",
                 )
                 .bind(&w)

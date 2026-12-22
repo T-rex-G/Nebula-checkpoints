@@ -357,9 +357,9 @@ the service runs as").
    own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
    runs it, through the container's own socket, and it applies whole or not at all:
    `ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 psql -U postgres -d nebulavisory -v ON_ERROR_STOP=1 --single-transaction' < grants.sql`.
-   Then, as the owner through the tunnel, run the reader's and the writer's grants from
-   [NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md) item 4, with whatever the new
-   migration's header adds.
+   Then, as the owner through the tunnel, the plane's two roles:
+   `node scripts/db-role-grants.js native <reader> <writer> > native-grants.sql`, run the
+   same way. They take back what this release does not name.
 6. **Check the runtime role**, with the service's own credential:
    `docker compose run --rm --no-deps --entrypoint sh app -c 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check'`
    must exit 0.

@@ -58,15 +58,6 @@ const DATABASE = `nv_slice_${TAG}`;
 const ROLES = { owner: `nv_slice_owner_${TAG}`, runtime: `nv_slice_runtime_${TAG}`, reader: `nv_slice_reader_${TAG}`, writer: `nv_slice_writer_${TAG}` };
 const ISSUER = 'https://fixture-slice.clerk.accounts.dev';
 const PUBLISHABLE = `pk_test_${Buffer.from('fixture-slice.clerk.accounts.dev$').toString('base64')}`;
-/* The native store's profiles (native/crates/nv-authority-pg: READER, ASSET_WRITER); the plane refuses to start on anything else. */
-const READER_GRANTS = ['GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO'];
-const WRITER_GRANTS = [
-  'GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_asset_site_suspensions, nv_schema_migrations TO',
-  'GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files, nv_code_scan_lookups, nv_asset_site_policies TO',
-  'GRANT SELECT, INSERT ON nv_asset_proofs, nv_asset_webhook_deliveries, nv_asset_audit, nv_code_scan_findings, nv_code_finding_decisions, nv_code_scan_inventories, nv_code_scan_components, nv_asset_dependency_consents, nv_code_scan_finding_advisories TO',
-  'GRANT SELECT, INSERT, DELETE ON nv_code_scan_manifests TO',
-  'GRANT SELECT, INSERT, UPDATE, DELETE ON nv_asset_connect_states, nv_dependency_lookup_cache, nv_asset_sites, nv_asset_site_challenges, nv_asset_site_observations TO'
-];
 /* A synthetic repository Uranus finds a command injection in; no customer source. */
 const VULNERABLE = [
   "const { exec } = require('child_process');",
@@ -126,11 +117,9 @@ async function provision() {
     await runMigrations(owner, { directory: path.join(ROOT, 'db/migrations'), logger: null });
     await owner.query(`CREATE ROLE ${ROLES.runtime} LOGIN PASSWORD '${passwords.runtime}'`);
     for (const statement of (await grantsTool.main(['statements', ROLES.runtime, ROLES.owner, DATABASE])).statements) await owner.query(statement);
-    for (const [role, grants] of [[ROLES.reader, READER_GRANTS], [ROLES.writer, WRITER_GRANTS]]) {
-      const key = role === ROLES.reader ? 'reader' : 'writer';
-      await owner.query(`CREATE ROLE ${role} LOGIN PASSWORD '${passwords[key]}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
-      for (const grant of grants) await owner.query(`${grant} ${role}`);
-    }
+    for (const key of ['reader', 'writer']) await owner.query(`CREATE ROLE ${ROLES[key]} LOGIN PASSWORD '${passwords[key]}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`);
+    /* What the plane holds each of its connections to: it refuses to start on anything else. */
+    for (const statement of (await grantsTool.main(['native', ROLES.reader, ROLES.writer])).statements) await owner.query(statement);
   });
   return passwords;
 }

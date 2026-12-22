@@ -436,7 +436,8 @@ function redactErrorMessage(raw, secrets = []) {
     const value = String(secret || '');
     if (value) message = message.split(value).join('[redacted]');
   }
-  return message.slice(0, 240);
+  /* Bounded, and long enough for a refusal that names several statements to run: one cut off in a role's name is a statement for another role. */
+  return message.slice(0, 2000);
 }
 
 function requireEnvironment(env, key) {
@@ -685,6 +686,23 @@ async function migrateCommand(args, env, dependencies = {}) {
   }
 }
 
+/*
+ * A restore replaces the tables its backup holds and leaves any other, so over
+ * a database that has gone further it leaves two releases' tables under the
+ * earlier one's record. Read before anything is replaced: such a target is
+ * refused, and an empty database is what going back needs.
+ */
+async function assertTargetNotAhead(targetUrl, schemaVersion, env, connect) {
+  const client = await connect(targetUrl, DATABASE_VERIFICATION_OPTIONS, env);
+  try {
+    const versioned = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned`)).rows[0]?.versioned;
+    const at = versioned ? (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id : undefined;
+    if (at && at > schemaVersion) throw new Error(`Restore refused: the target is at ${at} and the backup is of ${schemaVersion}. Restore into an empty database`);
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 async function restoreCommand(args, env, dependencies = {}) {
   const sourceUrl = requireEnvironment(env, 'DATABASE_URL');
   const targetUrl = requireEnvironment(env, 'NV_RESTORE_DATABASE_URL');
@@ -700,10 +718,13 @@ async function restoreCommand(args, env, dependencies = {}) {
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const { manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
   const target = parseDatabaseUrl(targetUrl, 'NV_RESTORE_DATABASE_URL');
+  await assertTargetNotAhead(targetUrl, manifest.metadata.schemaVersion, env, dependencies.connectDatabaseImpl || connectDatabase);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath: args.backup, manifest, key },
     async plaintextPath => {
+      /* In one transaction: a restore that fails leaves the target as it was. */
       await (dependencies.spawnCheckedImpl || spawnChecked)('pg_restore', [
+        '--single-transaction',
         '--clean',
         '--if-exists',
         '--no-owner',

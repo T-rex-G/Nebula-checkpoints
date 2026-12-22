@@ -70,7 +70,7 @@ const SERVICE_TABLES = [
  *
  * The connected assets (038), the code security scans (039, ADR-113), the
  * decisions about a finding (042), dependency intelligence (044, ADR-114) and
- * a workspace's sites (048) are not here: they have one writer, the native
+ * a workspace's sites (048, 055) are not here: they have one writer, the native
  * asset store under a role of its own (ADR-112), and the runtime role holds
  * nothing on them.
  */
@@ -143,6 +143,49 @@ export function runtimeGrantStatements(names: RuntimeRoleNames): readonly string
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${owner} IN SCHEMA ${schema} REVOKE ALL ON SEQUENCES FROM ${runtime}`,
     ...roleSettingStatements(String(names.runtime))
   ]);
+}
+
+/*
+ * What the native plane's two roles hold at this release's schema, and nothing
+ * else: the reader's of a session's standing, and the writer's, the asset
+ * store's (ADR-112). The plane holds each of its connections to the same two
+ * lists (READER and ASSET_WRITER, native/crates/nv-authority-pg), refuses a
+ * role that holds more or less, and test/role-grants.test.js holds these to
+ * those. An earlier release's plane has an earlier list: a database restored
+ * for it takes that release's grants, not these.
+ */
+const READ: readonly string[] = Object.freeze(['SELECT']);
+const APPEND: readonly string[] = Object.freeze(['SELECT', 'INSERT']);
+const CHANGE: readonly string[] = Object.freeze(['SELECT', 'INSERT', 'UPDATE']);
+const every = (held: readonly string[], ...tables: readonly string[]): Record<string, readonly string[]> => Object.fromEntries(tables.map(table => [table, held]));
+export const NATIVE_READER_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze(
+  every(READ, 'nv_account_sessions', 'nv_identity_principals', 'nv_account_workspaces', 'nv_account_workspace_members', 'nv_schema_migrations'));
+export const NATIVE_WRITER_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  ...every(READ, 'nv_identity_principals', 'nv_account_workspaces', 'nv_account_workspace_members', 'nv_schema_migrations', 'nv_asset_site_suspensions'),
+  ...every(CHANGE, 'nv_asset_issuers', 'nv_asset_connections', 'nv_asset_repositories', 'nv_asset_grants', 'nv_code_scans', 'nv_code_scan_files', 'nv_code_scan_lookups',
+    'nv_asset_site_policies'),
+  ...every(APPEND, 'nv_asset_proofs', 'nv_asset_webhook_deliveries', 'nv_asset_audit', 'nv_code_scan_findings', 'nv_code_finding_decisions', 'nv_code_scan_inventories',
+    'nv_code_scan_components', 'nv_asset_dependency_consents', 'nv_code_scan_finding_advisories'),
+  ...every(Object.freeze(['SELECT', 'INSERT', 'DELETE']), 'nv_code_scan_manifests'),
+  ...every(RUNTIME_TABLE_PRIVILEGES, 'nv_asset_connect_states', 'nv_dependency_lookup_cache', 'nv_asset_sites', 'nv_asset_site_challenges', 'nv_asset_site_observations')
+});
+
+/*
+ * The statements that give the native plane's two roles what they hold, and
+ * take back whatever else they held on this schema's tables: run by the owner
+ * in one transaction, with the plane stopped, after every migration that adds
+ * a table it needs, and on a restored database, which gives nobody anything.
+ */
+export function nativeGrantStatements(names: { readonly reader: unknown; readonly writer: unknown; readonly schema?: unknown }): readonly string[] {
+  const reader = named(names.reader, 'A role');
+  const writer = named(names.writer, 'A role');
+  const schema = named(names.schema === undefined ? 'public' : names.schema, 'A schema');
+  if (reader === writer) throw new TypeError('The reader is not the writer');
+  return Object.freeze(([[reader, NATIVE_READER_TABLES], [writer, NATIVE_WRITER_TABLES]] as const).flatMap(([role, tables]) => [
+    `REVOKE ALL ON ALL TABLES IN SCHEMA ${schema} FROM ${role}`,
+    `REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${schema} FROM ${role}`,
+    ...Object.entries(tables).map(([table, held]) => `GRANT ${held.join(', ')} ON ${schema}."${table}" TO ${role}`)
+  ]));
 }
 
 /* What a credential holds, as the catalogs report it for the role a session is. */

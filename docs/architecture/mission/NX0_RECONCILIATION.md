@@ -626,6 +626,7 @@ Exact against this branch. Secret values go into the deployment's secret store a
      - 055 (NX-6 completion, ADR-122) adds a policy's schedule, when a site was first proven, and `nv_asset_site_suspensions`, an operator's stop to reads of sites. The writer needs SELECT on the new table and nothing more. The runtime role gets nothing.
    - As the owner: `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC;`
    - Reader: `CREATE ROLE <reader> LOGIN PASSWORD '<secret>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;` then `GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO <reader>;`
+   - `node scripts/db-role-grants.js native <reader> <writer>` writes the reader's and the writer's statements as one file, which the owner runs whole with the plane stopped. The lists here are the same ones, for reading.
    - Writer, created the same way, then:
      - `GRANT SELECT ON nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations, nv_asset_site_suspensions TO <writer>;`
      - `GRANT SELECT, INSERT, UPDATE ON nv_asset_issuers, nv_asset_connections, nv_asset_repositories, nv_asset_grants, nv_code_scans, nv_code_scan_files, nv_code_scan_lookups, nv_asset_site_policies TO <writer>;`

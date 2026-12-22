@@ -18,6 +18,12 @@
  *     allows a superuser, or a role with CREATEROLE that administers it. Where
  *     the owner is neither, a superuser runs the file.
  *
+ *   node scripts/db-role-grants.js native <reader role> <writer role> > native-grants.sql
+ *     The statements that give the native plane's two roles what they hold at
+ *     this release's schema, and nothing else, as the same kind of file. Run by
+ *     the owner, with the plane stopped, after a migration and on a restored
+ *     database. For an earlier release's plane, use that release's own list.
+ *
  *   node scripts/db-role-grants.js check
  *     Connects with DATABASE_URL -- the service's own credential -- and reads
  *     what that role holds. Exits 1 where it may do anything the runtime role
@@ -26,7 +32,10 @@
  *     Changes nothing.
  */
 
-const { runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
+const { nativeGrantStatements, runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, TRIGGERS_OFF } = require('../apps/api/src/platform/persistence/role-grants.ts');
+
+/* Statements as a file psql runs: a comment that says how, then each one ended. */
+const asFile = statements => `-- Run whole: psql --single-transaction -v ON_ERROR_STOP=1 -f <this file>\n${statements.map(statement => `${statement};\n`).join('')}`;
 
 async function check(env, connect) {
   const url = String(env.DATABASE_URL || '').trim();
@@ -54,7 +63,11 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
     const [runtime, owner, database] = rest;
     const statements = runtimeGrantStatements({ runtime, owner, database });
     if (command === 'statements') return { command, ok: true, runtime, owner, database, statements };
-    return { command, ok: true, sql: `-- Run whole: psql --single-transaction -v ON_ERROR_STOP=1 -f <this file>\n${statements.map(statement => `${statement};\n`).join('')}` };
+    return { command, ok: true, sql: asFile(statements) };
+  }
+  if (command === 'native' && rest.length === 2) {
+    const statements = nativeGrantStatements({ reader: rest[0], writer: rest[1] });
+    return { command, ok: true, statements, sql: asFile(statements) };
   }
   if (command === 'check' && rest.length === 0) {
     return check(env, dependencies.connect || (async url => {
@@ -64,12 +77,12 @@ async function main(argv = process.argv.slice(2), env = process.env, dependencie
       return client;
     }));
   }
-  throw new TypeError('Usage: db-role-grants.js statements|sql <runtime role> <owner role> <database> | check');
+  throw new TypeError('Usage: db-role-grants.js statements|sql <runtime role> <owner role> <database> | native <reader role> <writer role> | check');
 }
 
 if (require.main === module) {
   main().then(result => {
-    process.stdout.write(result.command === 'sql' ? result.sql : `${JSON.stringify(result, null, 2)}\n`);
+    process.stdout.write(result.sql ?? `${JSON.stringify(result, null, 2)}\n`);
     if (!result.ok) process.exitCode = 1;
   }).catch(error => {
     /* The message of a connection failure can carry the address it was given: only its code is written. */

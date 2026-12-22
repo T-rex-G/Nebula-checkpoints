@@ -310,6 +310,20 @@ const degradedProbe = rollback.indexOf('curl --proto');
 assert(deployIdentityCheck >= 0 && degradedProbe >= 0 && deployIdentityCheck < degradedProbe,
   'failed deploy identity must be captured before degraded probes run');
 
+/*
+ * Going back across a migration (E1): a new database and never the migrated one, then grants, then every session ended,
+ * then the release before; and the rehearsal of it that is named is there. No operations document says which migration is
+ * the newest: a backup and the record say it.
+ */
+const wayBack = rollback.slice(rollback.indexOf('### Back across a migration'), rollback.indexOf('## Evidence'));
+const inOrder = ['Make a new, empty database', 'scripts/alpha-db.js restore', 'db-role-grants.js check', 'DELETE FROM nv_account_sessions', 'Start exactly that release', 'Move the traffic'].map(step => wayBack.indexOf(step));
+assert(inOrder.every((at, step) => at > 0 && (step === 0 || at > inOrder[step - 1])), `the way back is in order: ${inOrder}`);
+assert.match(wayBack, /never beside the dump, and never in the application's environment/);
+assert(fs.existsSync(path.join(root, '../../../', (/node (test\/integration\/[\w-]+\.js) --fallback/.exec(wayBack) || [])[1])), 'the rehearsal it names is there');
+for (const file of ['06-failed-deploy-rollback.md', '07-database-backup-restore.md', '../SECURITY_DEPLOYMENT.md']) {
+  assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /015_alpha_privacy/, `${file} names an old migration as the newest`);
+}
+
 const databaseRestore = fs.readFileSync(path.join(root, '07-database-backup-restore.md'), 'utf8');
 assert.match(databaseRestore, /NV_BACKUP_RESULT="\$\(node scripts\/alpha-db\.js backup/);
 assert.match(databaseRestore, /readonly NV_BACKUP_FILE NV_BACKUP_MANIFEST/);

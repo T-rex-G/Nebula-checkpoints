@@ -174,6 +174,10 @@ const redacted = redactErrorMessage(
 );
 assert(!redacted.includes('secret'));
 assert(!redacted.includes('must-disappear'));
+/* What a refusal tells the operator to run is said whole: six statements, each naming a role as long as a name may be. */
+const remedies = Array.from({ length: 6 }, (_, at) => `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM ${String(at).repeat(63)}`).join('; ');
+assert(redactErrorMessage(`As that role, run: ${remedies}. Then run this again`).endsWith('Then run this again'));
+assert.strictEqual(redactErrorMessage('x'.repeat(5000)).length, 2000, 'and bounded all the same');
 
 const neonApiKey = ['neon', 'operator', 'fixture', '0123456789abcdef'].join('-');
 const controlPlaneUris = new Map([
@@ -311,6 +315,9 @@ function ownershipDependencies(overrides = {}) {
   const from = id => ids.slice(ids.indexOf(id));
   const restoredAt = '042_finding_decisions';
   const restored = [];
+  /* What the target is at before the restore: nothing recorded, unless a case says so. */
+  let targetAt = null;
+  let replaced = 0;
   const restoring = verification => restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
     manifest: '/tmp/nvx-backups/backup.nvxbackup.json'
@@ -330,22 +337,38 @@ function ownershipDependencies(overrides = {}) {
     decodeBackupKeyImpl: () => Buffer.alloc(32),
     readBackupRecordImpl: async () => ({ manifest: { metadata: { schemaVersion: restoredAt } } }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
-    spawnCheckedImpl: async () => true,
-    connectDatabaseImpl,
+    spawnCheckedImpl: async (command, options) => {
+      replaced += 1;
+      assert.deepStrictEqual([command, options.includes('--single-transaction')], ['pg_restore', true], 'a restore that fails leaves the target as it was');
+      return true;
+    },
+    connectDatabaseImpl: async (...given) => {
+      const client = await connectDatabaseImpl(...given);
+      return { ...client, async query(sql) {
+        if (/AS versioned/.test(sql)) return { rows: [{ versioned: targetAt !== null }] };
+        if (/^SELECT migration_id/.test(sql)) return { rows: [{ migration_id: targetAt }] };
+        return client.query(sql);
+      } };
+    },
     verifyMigrationsImpl: async () => ({ ok: false, expectedLatest: ids.at(-1), missing: [], changed: [], unknown: [], ...verification }),
     printResultImpl(result) { restored.push(result); }
   });
   const behind = from('043_scan_progress');
   await restoring({ missing: behind });
   assert.deepStrictEqual(restored.map(({ command, migration }) => [command, migration]), [['restore', restoredAt]], 'it says the version restored');
-  assert.strictEqual(observedVerificationOptions.length, 3);
+  assert.strictEqual(observedVerificationOptions.length, 4, 'two migrations, then a restore that reads its target before and after');
+  /* A target that has gone further than the backup is refused before anything is replaced; one behind it, or at it, is not. */
+  targetAt = '055_site_schedule';
+  await assert.rejects(restoring({ missing: behind }), /the target is at 055_site_schedule and the backup is of 042_finding_decisions\. Restore into an empty database/);
+  assert.strictEqual(replaced, 1, 'nothing was replaced');
+  for (targetAt of ['041_asset_connections', restoredAt]) await restoring({ missing: behind });
+  targetAt = null;
+  restored.length = 1;
   for (const record of [{ missing: from(restoredAt) }, { missing: behind.slice(1) }, { missing: [] }, { missing: ['041_asset_connections', ...behind] },
     { missing: behind, changed: ['003_intelligence'] }, { missing: behind, unknown: ['043_other'] }]) {
     await assert.rejects(restoring(record), /its record is not the backup's \(042_finding_decisions\)/);
   }
-  observedVerificationOptions.length = 3;
   assert.strictEqual(restored.length, 1);
-  assert.strictEqual(observedVerificationOptions.length, 3);
   for (const options of observedVerificationOptions) {
     assert.deepStrictEqual(options, DATABASE_VERIFICATION_OPTIONS,
       'migrate and restore must inject the finite database verification timeouts');

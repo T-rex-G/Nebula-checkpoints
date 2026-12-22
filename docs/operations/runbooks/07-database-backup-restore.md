@@ -67,8 +67,10 @@ Where the service runs as a role that owns nothing, a restore leaves that
 role the privileges of a new table on every table, because a backup carries
 none. Run the role's statements and its check again on the restored database
 ([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
-A native plane's reader and writer need theirs again too
-([NX0 12.6](../../architecture/mission/NX0_RECONCILIATION.md) item 4).
+A native plane's reader and writer need theirs again too:
+`node scripts/db-role-grants.js native <reader> <writer>` writes them for this
+release's schema. A database restored for an earlier release takes that
+release's own.
 
 What a backup and a restore hold to:
 
@@ -79,9 +81,16 @@ What a backup and a restore hold to:
   record of migrations against it, checksum by checksum, and prints it as
   `migration`. It does not migrate. A backup taken before an upgrade is
   therefore served by the release before it, or migrated again.
-- Restore into a new branch or an empty database. A restore replaces the
-  tables the backup holds and leaves any other, so over a newer schema the
-  newer tables stay.
+- Restore into an empty database, or over one at the same version or behind
+  it. A restore replaces the tables the backup holds and leaves any other, so
+  a target further on than the backup is refused before anything is replaced.
+  A new Neon branch is a copy of its parent: for a backup taken before an
+  upgrade, make a new database on the branch and restore into that.
+- A restore is one transaction. One that fails leaves the target as it was.
+- `pg_dump` and `pg_restore` are of the server's major version.
+
+Going back to the release before an upgrade is more than a restore:
+[runbook 06](06-failed-deploy-rollback.md), "Back across a migration".
 
 ## Recovery
 
@@ -89,7 +98,7 @@ Keep the encrypted backup outside source control. Promote no restored data autom
 
 ## Evidence
 
-Record source commit, backup/manifest paths, non-secret digests, `015_alpha_privacy`, isolated target reference, table counts, smoke output, and plaintext-cleanup confirmation.
+Record source commit, backup/manifest paths, non-secret digests, the backup's `schemaVersion`, isolated target reference, table counts, smoke output, and plaintext-cleanup confirmation.
 
 ```bash
 set -euo pipefail

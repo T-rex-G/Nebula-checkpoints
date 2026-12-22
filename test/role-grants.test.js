@@ -7,8 +7,8 @@
  */
 const assert = require('node:assert/strict');
 const {
-  RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES, TRIGGERS_OFF,
-  runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimePrivilegesOf
+  NATIVE_READER_TABLES, NATIVE_WRITER_TABLES, RUNTIME_TABLE_PRIVILEGES, RUNTIME_REFUSED_PRIVILEGES, RUNTIME_TABLES, TRIGGERS_OFF,
+  nativeGrantStatements, runtimeGrantStatements, readRuntimeStanding, runtimeDifferences, runtimePrivilegesOf
 } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { roleSettingStatements } = require('../apps/api/src/platform/persistence/role-settings.ts');
 const tool = require('../scripts/db-role-grants.js');
@@ -166,6 +166,29 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
   assert.deepEqual(lines, statements.map(statement => `${statement};`));
   const printed = spawnSync(process.execPath, [path.join(root, 'scripts/db-role-grants.js'), 'sql', 'nv_runtime', 'nv_owner', 'nvdb'], { encoding: 'utf8' });
   assert.deepEqual([printed.status, printed.stdout], [0, file.sql], 'the output is the file, not an account of it');
+  /*
+   * The native plane's two roles: what is given is what the plane holds each of its connections to, table by table and
+   * write by write, read from its own source, so a change to one side alone fails here before a plane refuses to start.
+   */
+  const profile = source => {
+    const WRITES = { READ: [], INSERT: ['INSERT'], INSERT_UPDATE: ['INSERT', 'UPDATE'] };
+    return Object.fromEntries([...source.matchAll(/table: "(nv_\w+)",\s*(?:\/\/[^\n]*\s*)*writes: (?:&\[([^\]]*)\]|(\w+))/g)].map(([, table, listed, named]) =>
+      [table, ['SELECT', ...(named ? WRITES[named] : [...listed.matchAll(/Write::(\w+)/g)].map(([, verb]) => verb.toUpperCase()))]]));
+  };
+  const reader = read('native/crates/nv-authority-pg/src/lib.rs').split('pub const READER')[1].split('\n};')[0];
+  for (const [held, source, tables] of [[NATIVE_READER_TABLES, reader, 5], [NATIVE_WRITER_TABLES, writer, 28]]) {
+    assert.equal(Object.keys(profile(source)).length, tables);
+    assert.deepEqual(Object.fromEntries(Object.entries(held).sort()), Object.fromEntries(Object.entries(profile(source)).sort()));
+  }
+  const native = await tool.main(['native', 'nv_reader', 'nv_writer'], {}, { connect: () => { throw new Error('native connects to nothing'); } });
+  assert.equal(native.statements.filter(statement => statement.startsWith('REVOKE ALL ON ALL')).length, 4, 'what they held before is taken back first');
+  assert(native.statements.includes('GRANT SELECT, INSERT, DELETE ON "public"."nv_code_scan_manifests" TO "nv_writer"'));
+  assert(!native.statements.some(statement => /"nv_reader"$/.test(statement) && /GRANT .*(INSERT|UPDATE|DELETE)/.test(statement)), 'the reader writes nothing');
+  const nativeFile = spawnSync(process.execPath, [path.join(root, 'scripts/db-role-grants.js'), 'native', 'nv_reader', 'nv_writer'], { encoding: 'utf8' });
+  assert.deepEqual([nativeFile.status, nativeFile.stdout], [0, native.sql]);
+  assert.throws(() => nativeGrantStatements({ reader: 'nv_one', writer: 'nv_one' }), /not the writer/);
+  assert.throws(() => nativeGrantStatements({ reader: 'nv"; DROP', writer: 'nv_one' }), /named by letters/);
+  await assert.rejects(tool.main(['native', 'nv_reader']), /Usage/);
   await assert.rejects(tool.main(['statements', 'nv_runtime']), /Usage/);
   await assert.rejects(tool.main(['sql', 'nv_runtime']), /Usage/);
   await assert.rejects(tool.main(['check'], {}), /DATABASE_URL is required/);

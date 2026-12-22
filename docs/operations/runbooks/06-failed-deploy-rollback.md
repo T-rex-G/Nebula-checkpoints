@@ -40,7 +40,42 @@ node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKU
 
 ## Recovery
 
-Roll back in Render only when compatibility is recorded. Otherwise restore into the isolated target, verify `015_alpha_privacy`, then execute the approved database recovery decision. Run smoke twice after recovery.
+Roll back in Render only when compatibility is recorded: the release you go back to knows every migration the database holds. Otherwise follow "Back across a migration" below. Run smoke twice after recovery.
+
+### Back across a migration
+
+An application rolled back alone does not run on a migrated database. It stops at start, or answers 503, because the record holds migrations it does not know. There are no down migrations, and a restore over the migrated database is refused. The way back is the backup taken before the upgrade, in a **new** database, under the release before.
+
+Have these in hand **before** the upgrade. If one is missing, do not migrate.
+
+1. The exact release to go back to: its commit, a clean checkout of it, and the digest of its archive (`node scripts/package-release.js <directory>`, run twice, gives the same bytes). Keep `git bundle create <file> HEAD` of that checkout beside the backup, because the commit may live only in a pull request's branch.
+2. The backup, taken with the service stopped, and verified. Its key is kept apart from it: never beside the dump, and never in the application's environment.
+3. That release's own grants. The server's come from its own `scripts/db-role-grants.js`. The native reader's and writer's are in its own NX0 12.6. This release's `db-role-grants.js native` is for this release's schema, and an earlier plane refuses a role that holds more than its own list.
+4. `pg_dump` and `pg_restore` of the server's major version. A newer `pg_restore` sets a parameter that an older server does not know, and the restore fails.
+
+Then:
+
+1. **Stop everything that writes.** Suspend the service. Leave the migrated database as it is: it holds the writes made since the backup.
+2. **Make a new, empty database**, owned by the owner role. On Neon, a branch is a copy of the migrated database. So make a branch, make a new database on it, and name that one in `NV_RESTORE_DATABASE_URL`. On the VPS, use `CREATE DATABASE` in the container.
+3. **Restore.** Use `node scripts/alpha-db.js restore` ([runbook 07](07-database-backup-restore.md)), or on the VPS the commands of [DEPLOY_VPS](../DEPLOY_VPS.md) §5. With `alpha-db.js` it is one transaction: a restore that fails leaves nothing. The printed `migration` must be the backup's `schemaVersion`.
+4. **Grant.** Run `REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`, then the three roles' statements from item 3 above. A backup carries no privileges. Then run that release's `db-role-grants.js check` with the service's own credential. It must exit 0.
+5. **End every session**, as the owner: `DELETE FROM nv_account_sessions`. A session signed out of since the backup is open again in it.
+6. **Compare** each `nv_` table's row count with the count recorded with the backup.
+7. **Start exactly that release** on the new database. `/readyz` must name the backup's migration. Sign in, and read a scan and a decision you know from before. In a drill, refuse the service's outbound network first: queued scans run and pending webhook deliveries are sent as soon as it starts.
+8. **Move the traffic**, and keep the migrated database until its lost writes have been read.
+
+**What is lost.** Every write since the backup: accounts, repositories connected, scans, decisions. An account first made after the backup gets a new workspace when it signs in again. What was *removed* since the backup is back, so do an erasure or a disconnection again. With the service stopped from the backup to the end of the migration, the loss begins with the first write after the upgrade.
+
+**How long it takes.** `test/integration/recovery-rehearsal.js` measures it on a local server: about 1 second to the restored and granted database and 2 more to the application, for a 0.4 MB dump. That is not a hosted time. There, the platform's build and start, the copy of the dump and a person's checks take most of it, and none of it has been measured.
+
+**Rehearse it** with the release you would go back to, on a disposable local PostgreSQL of the hosted major version:
+
+```bash
+set -euo pipefail
+: "${NV_TEST_DATABASE_URL:?a disposable loopback PostgreSQL and its superuser}"
+: "${NV_FALLBACK_CHECKOUT:?a clean, built checkout of the release to go back to}"
+node test/integration/recovery-rehearsal.js --fallback "$NV_FALLBACK_CHECKOUT"
+```
 
 ## Evidence
 

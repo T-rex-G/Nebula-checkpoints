@@ -282,7 +282,7 @@ the protected workflow installs the frozen candidate with lifecycle scripts
 disabled and exposes restore credentials only to the reviewed restore runner.
 That runner creates and removes a fresh encrypted backup, proves distinct
 source/target branch identities, repeats control-plane and live-session target
-verification, executes restore through migration `015_alpha_privacy`, and emits
+verification, executes restore through the candidate's newest migration, and emits
 a bounded credential-free record with nonzero backup, target, and restore
 digests. The hosted artifact retains that complete record and independently
 recomputed SHA-256; the standalone record and backup material are not uploaded.

@@ -1,0 +1,1138 @@
+diff --git a/apps/api/src/modules/uranus/application/audit-engine.ts b/apps/api/src/modules/uranus/application/audit-engine.ts
+index 7e581765..8b3c0d56 100644
+--- a/apps/api/src/modules/uranus/application/audit-engine.ts
++++ b/apps/api/src/modules/uranus/application/audit-engine.ts
+@@ -1,7 +1,7 @@
+ import { POLICY_PATH, readAuditPolicy } from '../../kepler/domain.ts';
+-import { detectInText, RULE_NARRATION } from '../../quasar/domain.ts';
++import { detectInText, PATH_RULES, RULE_NARRATION } from '../../quasar/domain.ts';
+ import { ownEntry } from '../../../platform/values/fields.ts';
+-import { LIMITS, selectFiles as selectWith, type AuditLimits, type Selection, type ReaderSkip, type TreeEntry } from '../domain/audit-files.ts';
++import { LIMITS, extensionOf, selectFiles as selectWith, type AuditLimits, type Selection, type ReaderSkip, type TreeEntry } from '../domain/audit-files.ts';
+ import { analyse as analyseWith, scanRules as scanWith, type AnalyseInput, type AuditFile, type AuditPorts, type Scan } from '../domain/code-audit.ts';
+ 
+ /*
+@@ -14,6 +14,7 @@ import { analyse as analyseWith, scanRules as scanWith, type AnalyseInput, type
+ export const AUDIT_PORTS: AuditPorts = Object.freeze({
+   detectSecrets: (text: string) => detectInText({ text }).candidates,
+   narrationOf: (rule: string) => ownEntry(RULE_NARRATION, rule),
++  pathRuleOf: (path: string) => PATH_RULES.find(rule => rule.extensions.includes(extensionOf(path)))?.rule,
+   readAuditPolicy
+ });
+ 
+diff --git a/apps/api/src/modules/uranus/domain/audit-catalog.ts b/apps/api/src/modules/uranus/domain/audit-catalog.ts
+index 8c81b8d1..128a9857 100644
+--- a/apps/api/src/modules/uranus/domain/audit-catalog.ts
++++ b/apps/api/src/modules/uranus/domain/audit-catalog.ts
+@@ -23,7 +23,7 @@ export interface RuleDefinition {
+ }
+ 
+ /* The engine's name and version, carried in every result and export. */
+-export const ENGINE = Object.freeze({ name: 'Uranus', version: '3.0.0', ruleset: RULESET_DIGEST });
++export const ENGINE = Object.freeze({ name: 'Uranus', version: '3.0.1', ruleset: RULESET_DIGEST });
+ 
+ export const CATEGORIES: readonly Category[] = Object.freeze([
+   Object.freeze({ id: 'supply-chain', label: 'Supply chain', weight: 0.15 }),
+diff --git a/apps/api/src/modules/uranus/domain/audit-findings.ts b/apps/api/src/modules/uranus/domain/audit-findings.ts
+index fab7e8c6..5b6cfb11 100644
+--- a/apps/api/src/modules/uranus/domain/audit-findings.ts
++++ b/apps/api/src/modules/uranus/domain/audit-findings.ts
+@@ -233,6 +233,7 @@ const GENERIC_CHECKS: Readonly<Record<string, readonly [string, string]>> = Obje
+   'SEC-007': ['Whether the signature is checked somewhere this file does not show, such as a shared middleware.', 'In a local run, post an unsigned event to the endpoint. A 2xx answer proves it.'],
+   'SEC-012': ['Whether a proxy, a gateway or the platform limits these routes outside the code.', 'Against a local run or a staging copy, send fifty failed sign-ins in a minute. If none is refused, add a limit.'],
+   'SUP-004': ['Whether the encoded blob is an asset or code.', 'Decode it in a sandbox and read what it is. Code nobody wrote is a compromise.'],
++  'SCR-001': ['The file is named as a store of keys or passwords. It was identified by its extension and not opened, so what it holds is not known.', 'Open it and see whether it holds a private key or a password that is still in use. If it does, replace them; if not, remove the file.'],
+   'DEP-004': ['Whether the name is the package you meant.', 'Compare it with the package’s documentation and with the URL the lockfile resolved it from.'],
+   'SEC-031': ['Whether this response reaches clients in production.', 'Trigger the error against a production-mode build. If the answer shows a stack or a raw message, this is confirmed.'],
+   'SEC-032': ['Whether the check the note asks for was added elsewhere.', 'Search for the check the note names. If it is missing, do the work or track it.']
+@@ -258,6 +259,11 @@ function validationText(item: RawItem): { blocker: string; check: string } {
+         blocker: 'Application input selects a filesystem pathname. The permitted directory or set of filenames needs verification.',
+         check: 'Review the accepted filenames and check that the resolved path stays inside the authorized directory.'
+       };
++    case 'sandboxed-frame':
++      return {
++        blocker: 'The document is written into a frame whose sandbox keeps its script from this page. Outside input still chooses what the frame shows.',
++        check: 'Check whether a visitor could take the frame’s content for the site’s own, and that nothing widens its sandbox elsewhere.'
++      };
+     case 'detached-document':
+       return {
+         blocker: 'The HTML parser creates a detached document. A rendering use has yet to be established.',
+diff --git a/apps/api/src/modules/uranus/domain/audit-secrets.ts b/apps/api/src/modules/uranus/domain/audit-secrets.ts
+index 49a0e450..0bbe1e8a 100644
+--- a/apps/api/src/modules/uranus/domain/audit-secrets.ts
++++ b/apps/api/src/modules/uranus/domain/audit-secrets.ts
+@@ -1,11 +1,13 @@
+ import type { DetectedCandidate, RuleNarration } from '../../quasar/domain.ts';
+-import { isTestPath } from './audit-files.ts';
++import { EXCLUDED_DIR, isFixturePath, isTestPath } from './audit-files.ts';
+ import type { RuleFile, RuleHit } from './line-rules.ts';
+ 
+ /* Exposure's detectors and what it says of each, as the audit is handed them: the module's wiring passes Quasar's own. */
+ export interface SecretPorts {
+   readonly detectSecrets: (text: string) => readonly DetectedCandidate[];
+   readonly narrationOf: (rule: string) => RuleNarration | undefined;
++  /* Exposure's path rule for a file that is a credential store whatever it holds (a keystore, a password database). */
++  readonly pathRuleOf: (path: string) => string | undefined;
+ }
+ 
+ /* A committed credential: the detector's kind of credential in words, never its value. */
+@@ -61,3 +63,26 @@ export function secretFindings(file: RuleFile, { detectSecrets, narrationOf }: S
+   }
+   return out;
+ }
++
++/* A file-level secret hit: a path, no line. */
++export interface PathSecretHit extends Omit<SecretHit, 'line'> {
++  readonly path: string;
++  readonly line: null;
++}
++
++/*
++ * A committed keystore or password database, named by its path and never read: it is binary, and its contents are the
++ * exposure. One finding per file, on no line. Tests, fixtures and vendored or built trees are left to Exposure, as the
++ * text detectors leave them.
++ */
++export function pathSecretFindings(paths: readonly string[], { pathRuleOf, narrationOf }: SecretPorts): PathSecretHit[] {
++  const out: PathSecretHit[] = [];
++  for (const path of paths) {
++    if (EXCLUDED_DIR.test(path) || isFixturePath(path)) continue;
++    const rule = pathRuleOf(path);
++    if (!rule) continue;
++    const narration = narrationOf(rule);
++    out.push({ rule: 'SCR-001', path, line: null, severity: narration ? narration.severity : 'serious', detail: { credential: credentialKind(rule, narrationOf) } });
++  }
++  return out;
++}
+diff --git a/apps/api/src/modules/uranus/domain/audit-text.ts b/apps/api/src/modules/uranus/domain/audit-text.ts
+index e47c820a..048340ab 100644
+--- a/apps/api/src/modules/uranus/domain/audit-text.ts
++++ b/apps/api/src/modules/uranus/domain/audit-text.ts
+@@ -45,7 +45,23 @@ export function fingerprint(rule: string, filePath: string, context: string): st
+  * the same line. Waived findings are not scored and are still reported, with
+  * their reason, so nothing disappears silently.
+  */
+-const WAIVER = /nv-audit-ignore\s+([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)(?:\s*(?:--|:|\u2014)\s*([^*\n]{1,200}?))?\s*(?:\*\/|-->)?\s*$/;
++const WAIVER = /nv-audit-ignore\s+([A-Z]{3}-\d{3}(?:\s*,\s*[A-Z]{3}-\d{3})*)/;
++const MAX_REASON = 200;
++/*
++ * What follows the rules is read by hand, not by the expression: one expression for the whole line tried every way to
++ * share a run of spaces between its parts, and a line of 800 spaces held a scan for twelve seconds.
++ */
++function waiverOn(text: string): { rules: string[]; reason: string | null } | null {
++  const match = WAIVER.exec(text);
++  if (!match) return null;
++  const after = text.slice(match.index + match[0].length).trimEnd().replace(/(?:\*\/|-->)$/, '').trim();
++  const separator = /^(?:--|:|\u2014)/.exec(after);
++  if (after && !separator) return null;
++  const reason = separator ? after.slice(separator[0].length).trim() : '';
++  // A note that stops at its separator was never finished.
++  if ((separator && !reason) || reason.length > MAX_REASON || reason.includes('*')) return null;
++  return { rules: (match[1] ?? '').split(',').map(part => part.trim()), reason: reason || null };
++}
+ /* A waiver: why the finding was waived, if the note says, and the line the note is on. */
+ export interface Suppression {
+   readonly reason: string | null;
+@@ -55,11 +71,8 @@ export interface Suppression {
+ export function suppression(lines: readonly string[] | null | undefined, line: number, rule: string): Suppression | null {
+   if (!lines) return null;
+   for (const index of [line - 1, line - 2]) {
+-    const match = WAIVER.exec(lines[index] || '');
+-    if (!match) continue;
+-    const named = match[1] ?? '';
+-    const rules = named.split(',').map(part => part.trim());
+-    if (rules.includes(rule)) return Object.freeze({ reason: match[2] ? match[2].trim() : null, line: index + 1 });
++    const waiver = waiverOn(lines[index] || '');
++    if (waiver?.rules.includes(rule)) return Object.freeze({ reason: waiver.reason, line: index + 1 });
+   }
+   return null;
+ }
+diff --git a/apps/api/src/modules/uranus/domain/code-audit.ts b/apps/api/src/modules/uranus/domain/code-audit.ts
+index 471336d3..10bed8ad 100644
+--- a/apps/api/src/modules/uranus/domain/code-audit.ts
++++ b/apps/api/src/modules/uranus/domain/code-audit.ts
+@@ -82,9 +82,17 @@ import {
+ import { fingerprint, lineOf, suppression, type Suppression } from './audit-text.ts';
+ import { LINE_RULES, WORKFLOW, codeOf, fileRules, lexical, type RuleFile } from './line-rules.ts';
+ import { clientFile, firebaseFindings, serviceRoleFindings, sqlEvents, sqlFindings, type SqlEvent } from './audit-database.ts';
+-import { secretFindings, type SecretPorts } from './audit-secrets.ts';
++import { pathSecretFindings, secretFindings, type SecretPorts } from './audit-secrets.ts';
++/* Markup counted as source by the readers, but not code a test would exercise. */
++const MARKUP_EXT: ReadonlySet<string> = new Set(['html', 'htm']);
++/*
++ * Test layouts isTestPath does not name, for HYG-009 only: Django's tests.py, a .NET *.Tests project, a testing/
++ * directory. Matches: app/tests.py, src/Api.Tests/Foo.cs, Api.Tests.csproj, pkg/testing/x.go.
++ * Rejects: app/tests_util.txt, src/Api.Testsuite/Foo.cs, mytesting/x.go.
++ */
++const TEST_EVIDENCE = /(^|\/)tests\.py$|(^|\/)[^/]+\.Tests(\/|\.csproj$)|(^|\/)testing\//;
+ import { dockerfileFindings, manifestFindings, terraformFindings } from './audit-infrastructure.ts';
+-import { advisoryKey, dedupePackages, lookAlike, nameKey, packageJsonFindings, packageKey, readDependencies, requirementsPackages, type DependencyReading, type InventoryEntry } from './dependencies.ts';
++import { LOCK_PARSERS, advisoryKey, dedupePackages, lookAlike, nameKey, namesWorkspace, packageJsonFindings, packageKey, readDependencies, requirementsPackages, type DependencyReading, type InventoryEntry } from './dependencies.ts';
+ import { advisoryFindings, assessDependencyRisk, type AdvisoryAnswer, type ExploitAnswer } from './advisories.ts';
+ import { SPLICE_RULES, assurance, boundToLiteral, describe, parsedAsNumber, splicedNames, type Finding, type RawItem } from './audit-findings.ts';
+ import { AI_USE, CONTROLS, controls, ledger, surfaceSummary } from './audit-ledger.ts';
+@@ -105,6 +113,13 @@ export interface AuditFile {
+   readonly path: string;
+   readonly text?: unknown;
+ }
++/* The most characters of workspace patterns held against manifests in one audit: past it, a manifest is judged by itself.
++ * 500 members under 500 patterns of 20 characters are 5 million; one file of 131,000 patterns over 6,000 manifests, 3 billion. */
++const MAX_WORKSPACE_MATCHING = 50_000_000;
++interface WorkspaceRoot {
++  readonly dir: string;
++  readonly patterns: readonly string[];
++}
+ /* What the per-file rules learn about the repository as a whole while they read it. */
+ interface ScanContext {
+   readonly raw: RawItem[];
+@@ -113,6 +128,11 @@ interface ScanContext {
+   rateLimited: boolean;
+   authRoute: { readonly path: string; readonly line: number } | null;
+   packageJsonWithDependencies: string | null;
++  /* Every package.json that declares registry packages, and those that declare workspaces, with the patterns that name them. */
++  readonly dependencyManifests: string[];
++  readonly workspaceRoots: WorkspaceRoot[];
++  /* A Rust file carries its unit tests inline, behind #[cfg(test)]. */
++  inlineTests: boolean;
+ }
+ /* A rules-only pass over files beyond the traced set: rules, places, packages and flags -- never text. */
+ export interface Scan {
+@@ -122,6 +142,9 @@ export interface Scan {
+   readonly rateLimited: boolean;
+   readonly authRoute: ScanContext['authRoute'];
+   readonly packageJsonWithDependencies: string | null;
++  readonly dependencyManifests?: readonly string[];
++  readonly workspaceRoots?: readonly WorkspaceRoot[];
++  readonly inlineTests?: boolean;
+   readonly controls: Readonly<Record<string, string>>;
+   readonly extensions: Readonly<Record<string, number>>;
+   readonly aiUsed: boolean;
+@@ -284,7 +307,7 @@ export function score(findings: readonly ScoredFinding[]): ScoreReading {
+  * declares packages -- goes on the context.
+  */
+ function scanContext(): ScanContext {
+-  return { raw: [], packages: [], usesEnvironment: false, rateLimited: false, authRoute: null, packageJsonWithDependencies: null };
++  return { raw: [], packages: [], usesEnvironment: false, rateLimited: false, authRoute: null, packageJsonWithDependencies: null, dependencyManifests: [], workspaceRoots: [], inlineTests: false };
+ }
+ function scanFile(file: RuleFile, context: ScanContext, ports: SecretPorts): void {
+   secretFindings(file, ports).forEach(finding => context.raw.push({ ...finding, path: file.path }));
+@@ -304,7 +327,10 @@ function scanFile(file: RuleFile, context: ScanContext, ports: SecretPorts): voi
+     manifest.out.forEach(finding => context.raw.push({ ...finding, path: file.path }));
+     context.packages.push(...manifest.packages);
+     if (manifest.hasDependencies && !context.packageJsonWithDependencies) context.packageJsonWithDependencies = file.path;
++    if (manifest.hasDependencies) context.dependencyManifests.push(file.path);
++    if (manifest.workspaces?.length) context.workspaceRoots.push({ dir: dirName(file.path), patterns: manifest.workspaces });
+   }
++  if (!context.inlineTests && file.ext === 'rs' && /#\[cfg\(test\)\]/.test(file.text)) context.inlineTests = true;
+   if (isRequirements(file.base) && !isFixturePath(file.path)) context.packages.push(...requirementsPackages(file));
+   if (isDockerfile(file.path)) context.raw.push(...dockerfileFindings(file).map(finding => ({ ...finding, path: file.path })));
+   if (file.ext === 'tf') context.raw.push(...terraformFindings(file).map(finding => ({ ...finding, path: file.path })));
+@@ -391,6 +417,7 @@ export function scanRules(files: readonly AuditFile[] | null | undefined, ports:
+   return {
+     raw: context.raw, packages: context.packages, usesEnvironment: context.usesEnvironment, rateLimited: context.rateLimited,
+     authRoute: context.authRoute, packageJsonWithDependencies: context.packageJsonWithDependencies,
++    dependencyManifests: context.dependencyManifests, workspaceRoots: context.workspaceRoots, inlineTests: context.inlineTests,
+     controls: controlsFound, extensions, aiUsed, files: read, database, databasePaths
+   };
+ }
+@@ -404,6 +431,8 @@ export function mergeScans(a: Scan | null | undefined, b: Scan | null | undefine
+     raw: [...a.raw, ...b.raw], packages: [...a.packages, ...b.packages],
+     usesEnvironment: a.usesEnvironment || b.usesEnvironment, rateLimited: a.rateLimited || b.rateLimited,
+     authRoute: a.authRoute || b.authRoute, packageJsonWithDependencies: a.packageJsonWithDependencies || b.packageJsonWithDependencies,
++    dependencyManifests: [...(a.dependencyManifests || []), ...(b.dependencyManifests || [])],
++    workspaceRoots: [...(a.workspaceRoots || []), ...(b.workspaceRoots || [])], inlineTests: Boolean(a.inlineTests || b.inlineTests),
+     controls: { ...b.controls, ...a.controls }, extensions, aiUsed: a.aiUsed || b.aiUsed, files: (a.files || 0) + (b.files || 0),
+     database: [...(a.database || []), ...(b.database || [])], databasePaths: [...(a.databasePaths || []), ...(b.databasePaths || [])]
+   };
+@@ -453,12 +482,15 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
+   if (packageJsonWithDependencies) {
+     const dir = dirName(packageJsonWithDependencies);
+     const locks = LOCKFILES.filter(lock => pathSet.has(dir ? `${dir}/${lock}` : lock));
+-    if (!locks.length && !LOCKFILES.some(lock => pathSet.has(lock))) raw.push({ rule: 'HYG-003', path: packageJsonWithDependencies, line: null });
+     if (locks.filter(lock => lock !== 'npm-shrinkwrap.json').length > 1) raw.push({ rule: 'HYG-004', path: packageJsonWithDependencies, line: null });
+   }
+   if (!allPaths.some(filePath => /^readme(\.[a-z]+)?$/i.test(filePath))) raw.push({ rule: 'HYG-008', path: null, line: null });
+-  const sourceCount = allPaths.filter(filePath => SOURCE_EXT.has(extensionOf(filePath)) && !EXCLUDED_DIR.test(filePath)).length;
+-  if (sourceCount >= 5 && !allPaths.some(filePath => isTestPath(filePath))) raw.push({ rule: 'HYG-009', path: null, line: null });
++  /* Markup is not code a test exercises; HTML does not make a repository one that needs tests. */
++  const sourceCount = allPaths.filter(filePath => SOURCE_EXT.has(extensionOf(filePath)) && !MARKUP_EXT.has(extensionOf(filePath)) && !EXCLUDED_DIR.test(filePath)).length;
++  const inlineTests = context.inlineTests || Boolean(beyond && beyond.inlineTests);
++  if (sourceCount >= 5 && !inlineTests && !allPaths.some(filePath => isTestPath(filePath) || TEST_EVIDENCE.test(filePath))) raw.push({ rule: 'HYG-009', path: null, line: null });
++  /* The extension says what such a file is meant to hold, not that it holds it. */
++  raw.push(...pathSecretFindings(allPaths, ports).map((hit): RawItem => ({ ...hit, verdict: 'needs-validation' })));
+   if (authRoute && !rateLimited) raw.push({ rule: 'SEC-012', path: authRoute.path, line: authRoute.line });
+   raw.push(...sqlFindings([...sqlEvents(prepared), ...((beyond && beyond.database) || [])], supabase));
+ 
+@@ -470,6 +502,40 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
+ 
+   /* Versions with published advisories, placed by how close they are to the running code and how exploited they are. */
+   const dependencies = readDependencies(files);
++  /*
++   * Every manifest that declares packages needs a lock: beside it, or above it when that lock installs it too. npm's says
++   * which directories it installs; another tool's, or one that was not read, does not, and is taken to cover what is
++   * below it rather than guessed about, unless the manifest beside it was read and makes no workspace. An unlocked member
++   * of a workspace is reported once, at the workspace's root.
++   */
++  const at = (dir: string, base: string): string => (dir ? `${dir}/${base}` : base);
++  const below = (dir: string, root: string): string => (root ? dir.slice(root.length + 1) : dir);
++  const workspaces = new Map([...context.workspaceRoots, ...((beyond && beyond.workspaceRoots) || [])].map(({ dir, patterns }) => [dir, { patterns, length: patterns.join('/').length }]));
++  const manifests = new Set([...context.dependencyManifests, ...((beyond && beyond.dependencyManifests) || [])]);
++  const unlocked = new Set<string>();
++  let matching = MAX_WORKSPACE_MATCHING;
++  for (const manifest of manifests) {
++    const own = dirName(manifest);
++    const above: string[] = [];
++    for (let dir = own; dir;) { dir = dirName(dir); above.push(dir); }
++    const locksAt = (dir: string): string[] => LOCKFILES.filter(lock => pathSet.has(at(dir, lock)));
++    const shares = (dir: string): boolean => !manifests.has(at(dir, 'package.json')) || workspaces.has(dir) || pathSet.has(at(dir, 'pnpm-workspace.yaml'));
++    const covers = (dir: string): boolean => {
++      const locks = locksAt(dir);
++      const members = locks.every(lock => LOCK_PARSERS[lock]?.[1] === LOCK_PARSERS['package-lock.json']?.[1]) ? dependencies.npmWorkspaces.get(dir) : undefined;
++      return locks.length > 0 && (members ? members.includes(below(own, dir)) : shares(dir));
++    };
++    const names = (dir: string): boolean => {
++      const root = workspaces.get(dir);
++      matching -= root ? root.length : 0;
++      return !!root && matching > 0 && namesWorkspace(root.patterns, below(own, dir));
++    };
++    if (locksAt(own).length || above.some(covers)) continue;
++    const root = above.find(dir => pathSet.has(at(dir, 'pnpm-workspace.yaml')) || names(dir));
++    const rootFile = root === undefined ? undefined : ['package.json', 'pnpm-workspace.yaml'].map(base => at(root, base)).find(file => pathSet.has(file));
++    unlocked.add(rootFile ?? manifest);
++  }
++  for (const manifest of [...unlocked].sort()) raw.push({ rule: 'HYG-003', path: manifest, line: null });
+   const vulnerabilities = advisoryFindings(dependencies.inventory, advisories);
+   const dependencyRisk = vulnerabilities.out.length
+     ? assessDependencyRisk(vulnerabilities.out, { files, allPaths, graphs: dependencies.graphs, intel: intel instanceof Map && intel.size ? intel : null })
+@@ -528,7 +594,9 @@ export function analyse({ files, paths, registry = new Map(), advisories = new M
+     rule: 'SEC-002', path: lead.path, line: lead.line, verdict: 'needs-validation',
+     evidence: 'pattern', flowBlocker: { reason: lead.reason }
+   }));
+-  raw.unshift(...traced, ...surfaced, ...leads);
++  /* One finding stands for a line: a write into a sandboxed frame does not speak for another beside it. */
++  const led = new Set(leads.map(lead => `${lead.path}\0${lead.line}`));
++  raw.unshift(...traced.filter(item => item.flowBlocker?.reason !== 'sandboxed-frame' || !led.has(`${item.path}\0${item.line}`)), ...surfaced, ...leads);
+   /* The semantic pass settles a line only when every potential markup operation there was accounted for. */
+   const safeMarkupLines = new Set((flowResult.semanticSites ?? [])
+     .filter(site => site.suppressPattern).map(site => `SEC-002\0${site.path}\0${site.line}`));
+diff --git a/apps/api/src/modules/uranus/domain/dependencies.ts b/apps/api/src/modules/uranus/domain/dependencies.ts
+index b6da7e69..884ba2e2 100644
+--- a/apps/api/src/modules/uranus/domain/dependencies.ts
++++ b/apps/api/src/modules/uranus/domain/dependencies.ts
+@@ -61,6 +61,8 @@ export interface DependencyReading {
+   readonly inventory: InventoryEntry[];
+   readonly graphs: Map<string, LockGraph>;
+   readonly setAside: string[];
++  /* The directories each npm lock installs beside its own, by the lock's directory, for the locks that say. */
++  readonly npmWorkspaces: ReadonlyMap<string, readonly string[]>;
+ }
+ interface ManifestRecord {
+   readonly dir: string;
+@@ -83,6 +85,7 @@ export interface PackageJsonReading {
+   readonly out: RuleHit[];
+   readonly packages: DeclaredPackage[];
+   readonly hasDependencies?: boolean;
++  readonly workspaces?: readonly string[];
+ }
+ /* A requirements file: its base name says whether only development needs it. */
+ export interface RequirementsFile extends ManifestFile {
+@@ -125,12 +128,32 @@ export function packageJsonFindings(file: ManifestFile): PackageJsonReading {
+   }
+   const first = open[0];
+   if (first !== undefined) out.push({ rule: 'HYG-005', line: keyLine(file.text, first) });
+-  return { out, packages, hasDependencies: packages.length > 0 };
++  const declaredWorkspaces = read(manifest, 'workspaces');
++  const listed = Array.isArray(declaredWorkspaces) ? declaredWorkspaces : read(declaredWorkspaces, 'packages');
++  const workspaces = Array.isArray(listed) ? listed.filter((pattern): pattern is string => typeof pattern === 'string') : [];
++  return { out, packages, hasDependencies: packages.length > 0, workspaces };
++}
++
++/* Whether a package.json's workspaces name a directory below it: `*` stands for part of one name, `**` for any below,
++ * and `!` takes one out again. */
++export function namesWorkspace(patterns: readonly string[], dir: string): boolean {
++  const names = dir.split('/');
++  const matches = (pattern: string): boolean => {
++    const parts = pattern.split('/').filter(part => part && part !== '.');
++    const deep = parts.indexOf('**');
++    if (deep < 0 && parts.length !== names.length) return false;
++    return (deep < 0 ? parts : parts.slice(0, deep)).every((part, at) => {
++      const name = names[at] ?? '', star = part.indexOf('*');
++      return star < 0 ? name === part : name.length >= part.length - 1 && name.startsWith(part.slice(0, star)) && name.endsWith(part.slice(part.lastIndexOf('*') + 1));
++    });
++  };
++  return patterns.some(pattern => !pattern.startsWith('!') && matches(pattern)) &&
++    !patterns.some(pattern => pattern.startsWith('!') && matches(pattern.slice(1)));
+ }
+ 
+ export function requirementsPackages(file: RequirementsFile): DeclaredPackage[] {
+   const packages: DeclaredPackage[] = [];
+-  file.text.split('\n').forEach((raw, index) => {
++  file.text.split(/\r?\n/).forEach((raw, index) => {
+     const line = raw.replace(/#.*$/, '').trim();
+     if (!line || line.startsWith('-') || /^(git\+|https?:|\.|\/)/.test(line) || line.includes('@ ')) return;
+     const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*([^;]*)/.exec(line);
+@@ -504,7 +527,8 @@ export function readDependencies(files: readonly DependencyFile[]): DependencyRe
+     for (const entry of lock.entries) if (Array.isArray(entry.namespaces) && entry.namespaces.length) namespaces.set(nameKey(lock.ecosystem, entry.name), entry.namespaces);
+     graphs.set(lock.path, { ecosystem: lock.ecosystem, requires, names, roots, namespaces, linked: !lock.flat && [...requires.values()].some(set => set.size > 0) });
+   }
+-  return { inventory, graphs, setAside };
++  const npmWorkspaces = new Map(locks.flatMap((lock): [string, string[]][] => (lock.ecosystem === 'npm' && lock.workspaces ? [[lock.dir, lock.workspaces]] : [])));
++  return { inventory, graphs, setAside, npmWorkspaces };
+ }
+ 
+ export function dependencyInventory(files: readonly DependencyFile[]): InventoryEntry[] {
+diff --git a/apps/api/src/modules/uranus/domain/uranus-flow.ts b/apps/api/src/modules/uranus/domain/uranus-flow.ts
+index 19d2484d..7deebe99 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-flow.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-flow.ts
+@@ -2502,14 +2502,15 @@ function analyseLexicalFlows(files: readonly FlowFile[], sources: ReadableFile[]
+   return { flows, routes, settled, stats, callSites: program.callSites };
+ }
+ 
++/* A flow something holds back: another on the same line speaks for the line before it does. */
++const heldBack = (flow: TracedFlowRecord): boolean => flow.blocker?.reason === 'path-contained' || flow.blocker?.reason === 'sandboxed-frame';
+ /* One flow per rule and sink line: several sources into one call are one finding with the first trace. */
+ function dedupe<T extends TracedFlowRecord>(flows: readonly T[]): T[] {
+   const seen = new Map<string, T>();
+   for (const flow of flows) {
+     const key = `${flow.rule}\0${flow.path}\0${flow.line}`;
+     const existing = seen.get(key);
+-    if (!existing || (existing.verdict !== 'confirmed' && flow.verdict === 'confirmed') ||
+-        (existing.blocker?.reason === 'path-contained' && flow.blocker?.reason !== 'path-contained')) seen.set(key, flow);
++    if (!existing || (existing.verdict !== 'confirmed' && flow.verdict === 'confirmed') || (heldBack(existing) && !heldBack(flow))) seen.set(key, flow);
+   }
+   return [...seen.values()];
+ }
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ruleset.ts b/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
+index 29709e6e..65904897 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ruleset.ts
+@@ -1,2 +1,2 @@
+ // Generated by node scripts/uranus-ruleset.js --write
+-export const RULESET_DIGEST = '5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a';
++export const RULESET_DIGEST = '22b44aec253ba0f036e9397c16c06e2658a953f68b9811fdc002d91627c97ee0';
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts b/apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts
+index 940b0ef8..bbabbdff 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ts-analysis.ts
+@@ -4,8 +4,9 @@ import { MONGO_METHODS, mayContainMarkupSink, mayContainSemanticSink, mayUseChil
+ import { isOrdinaryHtmlReceiver, semanticSink } from './uranus-ts-framework.ts';
+ import { koaRedirect, redirectValue } from './uranus-ts-koa.ts';
+ import { commandCall, type CommandBlocker, type Shell } from './uranus-ts-child-process.ts';
+-import { filesystemPaths, fixedPathChoice } from './uranus-ts-filesystem.ts';
++import { filesystemPaths, fixedPathChoice, streamPath, takesDirectory } from './uranus-ts-filesystem.ts';
+ import { restrictedDirectory } from './uranus-ts-path-guard.ts';
++import { runtimeFunction } from './uranus-ts-control.ts';
+ import { mongooseFilter } from './uranus-ts-mongoose.ts';
+ import { buildSemanticProject } from './uranus-ts-project.ts';
+ import { semanticSqlSink } from './uranus-ts-sql.ts';
+@@ -14,7 +15,7 @@ import { createSemanticReader, type SemanticValue } from './uranus-ts-values.ts'
+ import type { FlowFile, FlowRecord, CallSites, TracedFlowRecord } from './uranus-flow.ts';
+ import type { Step } from './uranus-cfamily.ts';
+ 
+-export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | 'redirect-authority' | CommandBlocker;
++export type SemanticReason = 'unknown-origin' | 'unknown-receiver' | 'html-context' | 'trust-boundary' | 'declared-input' | 'unverified-tag' | 'detached-document' | 'path-boundary' | 'path-contained' | 'redirect-authority' | 'sandboxed-frame' | CommandBlocker;
+ export interface SemanticStats {
+   files: number;
+   nodes: number;
+@@ -34,6 +35,7 @@ interface LineEvidence {
+   start: number;
+   operations: number;
+   safe: boolean;
++  sandboxed?: boolean;
+   unresolvedReturn?: boolean;
+   directReturn?: boolean;
+   leads: SemanticLead[];
+@@ -103,11 +105,26 @@ function traced(value: SemanticValue, path: string, line: number, kind: 'sql' |
+   trace.push({ path, line, role: 'sink', note: label });
+   const valueReason = value.reason === 'declared-input' || value.reason === 'unverified-tag' ? value.reason : null;
+   const reason = (kind === 'nosql' ? 'nosql' : blocker) ?? valueReason ?? (value.conditional ? 'conditional' : null);
+-  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011', redirect: 'SEC-020' }[kind], kind, severity: kind === 'sql' || kind === 'command' ? 'critical' : kind === 'redirect' ? 'warning' : 'serious', path, line,
++  // What is left past a proven restriction is a check to make, not a serious weakness.
++  const restricted = reason === 'path-contained' || reason === 'sandboxed-frame';
++  return { rule: { sql: 'SEC-001', dom: 'SEC-002', path: 'SEC-022', nosql: 'SEC-029', command: 'SEC-011', redirect: 'SEC-020' }[kind], kind,
++    severity: kind === 'sql' || kind === 'command' ? 'critical' : kind === 'redirect' || restricted ? 'warning' : 'serious', path, line,
+     source: 'a modeled application input', verdict: reason ? 'needs-validation' : 'confirmed',
+     blocker: reason ? { reason } : null, trace, viaHelper: trace.some(step => step.path !== path) ? 'file' : null };
+ }
+ 
++/* The tests that hold where a call stands and, for a call in a callback, those that held where the callback was written: a
++ * function expression exists only past them. They prove facts of immutable values alone, which no later call can change. */
++function guardsAround(node: ts.Node, guards: (node: ts.Node) => ReadonlyMap<ts.Node, boolean>): ReadonlyMap<ts.Node, boolean> {
++  const held = new Map(guards(node));
++  for (let at = node.parent; at && !ts.isSourceFile(at); at = at.parent) {
++    if (!runtimeFunction(at)) continue;
++    if (!ts.isArrowFunction(at) && !ts.isFunctionExpression(at)) break;
++    for (const [test, taken] of guards(at)) if (!held.has(test)) held.set(test, taken);
++  }
++  return held;
++}
++
+ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedFlowRecord[], stop: () => boolean, perFileLimit: number, callSites: CallSites) {
+   const lines = new Map<string, LineEvidence>();
+   const shadowed = new Set<string>(), ambient = new Set<string>();
+@@ -117,6 +134,7 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
+   const shellModes = new Map<TracedFlowRecord, Shell>();
+   const unresolvedPaths = new Set<TracedFlowRecord>();
+   const replacedPaths = new Set<TracedFlowRecord>();
++  const containedPaths = new Set<TracedFlowRecord>();
+   const safeFilters = new Map<string, boolean>();
+   const reported = new Map<string, Set<string>>();
+   for (const flow of legacy) {
+@@ -169,6 +187,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
+               const value = values().read(expression);
+               if (value.kind === 'literal' || value.kind === 'scalar' || value.kind === 'trusted-html' ||
+                   (value.kind === 'encoded-text' && sink.context === 'text')) continue;
++              // A sandbox keeps script from the page, so only markup an outsider can write is worth a look.
++              if (sink.policy === 'sandboxed-frame' && value.kind !== 'input') { line.sandboxed = true; continue; }
+               line.safe = false;
+               if (value.unresolvedReturn) { line.unresolvedReturn = true; stats.unresolvedOperations++; }
+               const obstacle = sink.policy;
+@@ -244,19 +264,30 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
+             if (value.kind === 'unknown') stats.unresolvedOperations++;
+           }
+         }
+-        if (filesystem && ts.isCallExpression(node)) {
++        const streamed = filesystem && ts.isCallExpression(node) && callSites.get(path)?.has(node.arguments.pos - 1) && streamPath(node, checker);
++        if (streamed && ts.isCallExpression(node) && restrictedDirectory(streamed, guardsAround(node, values().guards), checker)) {
++          for (const flow of callSites.get(path)?.get(node.arguments.pos - 1) ?? []) if (flow.rule === 'SEC-022') containedPaths.add(flow);
++        }
++        const paths = filesystem && ts.isCallExpression(node) ? filesystemPaths(node, checker) : [];
++        if (ts.isCallExpression(node) && paths.length && values().reachable(node)) {
+           let unresolved = false;
+-          for (const argument of filesystemPaths(node, checker)) {
+-            const reader = values();
+-            if (!reader.reachable(node)) break;
++          const reader = values(), guards = reader.guards(node), around = guardsAround(node, reader.guards), whole = takesDirectory(node, checker);
++          const slots = paths.map((argument, slot) => {
+             const value = reader.readPath(argument);
+-            const guards = reader.guards(node);
+-            const first = argument === node.arguments[0];
+-            const previous = first && (value.pathConstruction || value.asyncResult) ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
+-            const contained = value.kind === 'input' && value.pathConstruction && restrictedDirectory(argument, guards, checker);
++            const traces = slot === 0 ? callSites.get(path)?.get(node.arguments.pos - 1) : undefined;
++            // An input this model does not know leaves the token tracer's flow: its guard is read all the same.
++            const guarded = value.kind === 'input' ? value.pathConstruction : value.kind === 'unknown' && (slot > 0 || !!traces?.length);
++            return { argument, value, traces, restricted: guarded && restrictedDirectory(argument, around, checker, whole) };
++          });
++          // One finding stands for the call, so it says no less than its least known path: a copy is not contained by its source alone.
++          const settled = !slots.some(({ value, restricted }) => value.kind === 'unknown' && !restricted);
++          for (const { argument, value, traces, restricted } of slots) {
++            const previous = value.pathConstruction || value.asyncResult ? traces : undefined;
++            const contained = restricted && settled;
++            if (contained && value.kind === 'unknown') for (const flow of traces ?? []) if (flow.rule === 'SEC-022') containedPaths.add(flow);
+             // The token tracer observes only the first path slot. Replace its
+             // exact call only when the compiler settles that slot.
+-            if (contained || value.kind === 'literal' || (value.asyncResult && value.kind === 'scalar')) {
++            if ((contained && value.kind === 'input') || value.kind === 'literal' || (value.asyncResult && value.kind === 'scalar')) {
+               for (const flow of previous ?? []) if (flow.rule === 'SEC-022') replacedPaths.add(flow);
+             }
+             if (value.kind === 'literal' || value.kind === 'scalar' || fixedPathChoice(argument, guards, checker)) continue;
+@@ -300,7 +331,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
+     if (flow.rule !== 'SEC-002') return true;
+     const line = covered.get(keyOf(flow.path, flow.line));
+     if (!line) return true;
+-    if (line.safe) return false;
++    // What is written into a sandboxed frame settles that write alone: the token tracer may have seen another beside it.
++    if (line.safe) return !!line.sandboxed;
+     const entry = flow.trace[0];
+     if (!entry) return true;
+     const sourceLine = keyOf(entry.path, entry.line);
+@@ -323,6 +355,8 @@ export function analyseSemanticFlows(files: readonly FlowFile[], legacy: TracedF
+   const reconciled = kept.map(flow => flow.verdict === 'confirmed' && shellModes.has(flow)
+     ? { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'shell-option' as const } } : flow);
+   const flows = reconciled.map(flow => {
++    if (inspected && containedPaths.has(flow))
++      return { ...flow, severity: 'warning' as const, verdict: 'needs-validation' as const, blocker: { reason: 'path-contained' as const } };
+     if (inspected && flow.verdict === 'confirmed' && unresolvedPaths.has(flow))
+       return { ...flow, verdict: 'needs-validation' as const, blocker: { reason: 'unknown-origin' as const } };
+     const line = flow.rule === 'SEC-002' && flow.verdict === 'confirmed' && covered.get(keyOf(flow.path, flow.line));
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ts-candidates.ts b/apps/api/src/modules/uranus/domain/uranus-ts-candidates.ts
+index 3f4b4ddd..8393a77f 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ts-candidates.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ts-candidates.ts
+@@ -23,7 +23,8 @@ export function filesystemPathCount(name: string): number {
+   return onePath.has(name) ? 1 : 0;
+ }
+ 
+-const filesystemOperation = new RegExp('\\b(?:' + [...onePath, ...twoPaths].join('|') + ')(?:Sync)?\\b');
++/* A stream is not modeled as a use of its path, but a guard on the path is read (uranus-ts-filesystem.ts streamPath). */
++const filesystemOperation = new RegExp('\\b(?:create(?:Read|Write)Stream|(?:' + [...onePath, ...twoPaths].join('|') + ')(?:Sync)?)\\b');
+ const filesystemModule = /["'`](?:node:)?fs(?:\/promises)?["'`]/;
+ export function mayUseNodeFilesystem(text: string): boolean {
+   return filesystemModule.test(text) || text.includes('\\');
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ts-filesystem.ts b/apps/api/src/modules/uranus/domain/uranus-ts-filesystem.ts
+index 799b7621..96814d64 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ts-filesystem.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ts-filesystem.ts
+@@ -8,9 +8,9 @@ import { intact, library } from './uranus-ts-libraries.ts';
+ import { member, methodReplaced, unwrap } from './uranus-ts-symbols.ts';
+ 
+ type PathDialect = 'native' | 'posix' | 'win32';
+-type PathOperation = 'join' | 'resolve' | 'relative' | 'isAbsolute' | 'sep';
++type PathOperation = 'join' | 'resolve' | 'relative' | 'isAbsolute' | 'sep' | 'dirname';
+ function knownOperation(name: string): name is PathOperation {
+-  return name === 'join' || name === 'resolve' || name === 'relative' || name === 'isAbsolute' || name === 'sep';
++  return name === 'join' || name === 'resolve' || name === 'relative' || name === 'isAbsolute' || name === 'sep' || name === 'dirname';
+ }
+ 
+ export function pathOperation(expression: ts.Expression, checker: ts.TypeChecker): { name: PathOperation; dialect: PathDialect } | null {
+@@ -92,6 +92,19 @@ export function filesystemPaths(call: ts.CallExpression, checker: ts.TypeChecker
+   return call.arguments.slice(0, count);
+ }
+ 
++/* Whether a filesystem call takes away or replaces a directory as a whole, when that is what its path names. */
++export function takesDirectory(call: ts.CallExpression, checker: ts.TypeChecker): boolean {
++  const name = library(unwrap(call.expression), checker)?.name.replace(/^promises\./, '').replace(/Sync$/, '');
++  return name === 'rm' || name === 'rmdir' || name === 'rename' || name === 'cp';
++}
++
++/* The pathname of a file stream. What the stream does with it is the token tracer's to report; only a guard on it is read. */
++export function streamPath(call: ts.CallExpression, checker: ts.TypeChecker): ts.Expression | null {
++  const id = library(unwrap(call.expression), checker), first = call.arguments[0];
++  const opens = id && (id.package === 'node:fs' || id.package === 'fs') && (id.name === 'createReadStream' || id.name === 'createWriteStream');
++  return opens && first && !ts.isSpreadElement(first) ? first : null;
++}
++
+ /* A strict comparison can restrict an unchanged local binding to a finite set
+  * of actual string literals. Property getters, conversions and mutable bindings
+  * do not preserve this fact between the guard and the filesystem call. */
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ts-framework.ts b/apps/api/src/modules/uranus/domain/uranus-ts-framework.ts
+index 68f5f191..08cf63c9 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ts-framework.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ts-framework.ts
+@@ -20,7 +20,7 @@ export interface SemanticSink {
+   readonly additionalValues?: readonly ts.Expression[];
+   readonly kind: 'dom' | 'html';
+   readonly context: 'markup' | 'text';
+-  readonly policy: 'trust-boundary' | 'unknown-receiver' | 'detached-document' | null;
++  readonly policy: 'trust-boundary' | 'unknown-receiver' | 'detached-document' | 'sandboxed-frame' | null;
+   readonly label: string;
+ }
+ 
+@@ -280,6 +280,116 @@ export function isOrdinaryHtmlReceiver(node: ts.Node, checker: ts.TypeChecker):
+   return !!(prop && ['innerHTML', 'outerHTML', 'srcdoc'].includes(prop.name) && ordinaryData(prop.base, prop.name, checker));
+ }
+ 
++/* What a file does to a frame it holds in a const: where it writes a restricted sandbox, where it puts the frame into a
++ * document, where the frame goes to code this model does not know, and whether the file itself may widen the sandbox. */
++interface FrameUse {
++  readonly block: ts.Node;
++  readonly restricted: ts.Node[];
++  readonly shown: ts.Node[];
++  readonly escapes: ts.Node[];
++  open: boolean;
++}
++/* Putting an element into a document changes none of its attributes. */
++const INSERTIONS = new Set(['appendChild', 'append', 'prepend', 'insertBefore', 'replaceChildren', 'replaceChild', 'replaceWith', 'before', 'after']);
++const ATTRIBUTE_WRITES = new Set(['setAttribute', 'removeAttribute', 'toggleAttribute']);
++/* The members of a frame through which nothing reaches its sandbox. Any other hands the frame on: a handler is given it. */
++const FRAME_MEMBERS = new Set(['srcdoc', 'src', 'title', 'name', 'width', 'height', 'className', 'classList', 'id', 'style', 'dataset', 'hidden', 'loading',
++  'referrerPolicy', 'tabIndex', 'isConnected', 'remove']);
++
++/* A sandbox under which a document's script cannot reach the page it stands in: none runs, or it runs in an origin of its
++ * own, and nothing in it can navigate the page or open a window without the sandbox. */
++function restrictive(sandbox: string): boolean {
++  const flags = sandbox.toLowerCase().split(/\s+/);
++  return !(flags.includes('allow-scripts') && flags.includes('allow-same-origin')) && !flags.includes('allow-popups-to-escape-sandbox') &&
++    !flags.some(flag => flag.startsWith('allow-top-navigation'));
++}
++
++function recordFrameUse(name: ts.Identifier, frame: FrameUse, checker: ts.TypeChecker): void {
++  const access = name.parent;
++  if (ts.isVariableDeclaration(access) && access.name === name) return;
++  const write = (value: ts.Expression | undefined, at: ts.Node) => {
++    const sandbox = value && constantText(value, checker);
++    if (typeof sandbox === 'string' && restrictive(sandbox)) frame.restricted.push(at);
++    else frame.open = true;
++  };
++  if (!(ts.isPropertyAccessExpression(access) || ts.isElementAccessExpression(access)) || access.expression !== name) {
++    // The call answers with the frame, so its value is another name for it; and a method the project declares is not the DOM's.
++    const insertion = ts.isCallExpression(access) && ts.isExpressionStatement(access.parent) && member(access.expression, checker);
++    if (insertion && INSERTIONS.has(insertion.name) && !valueDeclaration(access.expression, checker)) frame.shown.push(name);
++    else frame.escapes.push(name);
++    return;
++  }
++  const prop = member(access, checker), use = access.parent;
++  if (prop?.name === 'sandbox') {
++    write(ts.isBinaryExpression(use) && use.left === access && use.operatorToken.kind === ts.SyntaxKind.EqualsToken ? use.right : undefined, use);
++  } else if (prop && ATTRIBUTE_WRITES.has(prop.name)) {
++    const args = ts.isCallExpression(use) && use.expression === access ? use.arguments : undefined;
++    const attribute = args?.[0] && constantText(args[0], checker)?.toLowerCase();
++    if (attribute === 'sandbox') write(prop.name === 'setAttribute' ? args?.[1] : undefined, use);
++    else if (!attribute || attribute.startsWith('on')) frame.escapes.push(name);
++  } else if (!prop || !FRAME_MEMBERS.has(prop.name)) frame.escapes.push(name);
++}
++
++/* Every frame a file creates and holds in a const, read in one pass over the file. */
++const framesByFile = new WeakMap<ts.SourceFile, ReadonlyMap<ts.Symbol, FrameUse>>();
++function framesIn(file: ts.SourceFile, checker: ts.TypeChecker): ReadonlyMap<ts.Symbol, FrameUse> {
++  const cached = framesByFile.get(file);
++  if (cached) return cached;
++  const names = new Set<string>(), frames = new Map<ts.Symbol, FrameUse>(), identifiers: ts.Identifier[] = [];
++  function visit(node: ts.Node): void {
++    if (ts.isIdentifier(node)) identifiers.push(node);
++    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
++      const init = initializer(node), created = init && unwrap(init);
++      const symbol = created && ts.isCallExpression(created) && roleOf(created, checker) === 'frame' && checker.getSymbolAtLocation(node.name);
++      if (symbol) {
++        const statement = node.parent.parent;
++        names.add(node.name.text);
++        frames.set(symbol, { block: statement.parent, restricted: [], shown: [], escapes: [],
++          open: !ts.isVariableStatement(statement) || !!(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) || reassigned(node, checker) });
++      }
++    }
++    ts.forEachChild(node, visit);
++  }
++  visit(file);
++  for (const name of identifiers) {
++    if (!names.has(name.text)) continue;
++    const { parent } = name;
++    const symbol = ts.isShorthandPropertyAssignment(parent) ? checker.getShorthandAssignmentValueSymbol(parent)
++      : ts.isExportSpecifier(parent) ? checker.getExportSpecifierLocalTargetSymbol(parent) : checker.getSymbolAtLocation(name);
++    const frame = symbol && frames.get(symbol);
++    if (frame) recordFrameUse(name, frame, checker);
++  }
++  framesByFile.set(file, frames);
++  return frames;
++}
++
++/* Whether one of `kinds` stands between a node and the block a frame is declared in. */
++function between(node: ts.Node, block: ts.Node, kinds: (at: ts.Node) => boolean): boolean {
++  for (let at = node; at !== block && at.parent; at = at.parent) if (kinds(at)) return true;
++  return false;
++}
++
++/* Whether a frame has a restrictive sandbox by the time a document is written into it, and keeps it while the document
++ * loads: written earlier in a block that holds the write, by the only code that can reach the frame. Code this model does
++ * not know may be given the frame only once the document is in it and on the page, and only where what stands later also
++ * runs later: not from a function or a loop that may come round again. */
++function sandboxedFrame(base: ts.Expression, write: ts.Node, checker: ts.TypeChecker): boolean {
++  const name = unwrap(base);
++  const symbol = ts.isIdentifier(name) && checker.getSymbolAtLocation(name);
++  const frame = symbol && framesIn(name.getSourceFile(), checker).get(symbol);
++  if (!frame || frame.open) return false;
++  const once = !frame.escapes.length || !between(write, frame.block, at => ts.isFunctionLike(at) || ts.isIterationStatement(at, false));
++  if (!once || !frame.escapes.every(escape => escape.pos >= write.end && frame.shown.some(shown => shown.pos < escape.pos) &&
++    !between(escape, frame.block, at => ts.isFunctionDeclaration(at) || ts.isClassLike(at)))) return false;
++  const blocks = new Set<ts.Node>();
++  for (let at: ts.Node = write; at.parent; at = at.parent) {
++    // A declared function can run before the statements written above it.
++    if (ts.isFunctionDeclaration(at) || ts.isClassLike(at)) break;
++    blocks.add(at.parent);
++  }
++  return frame.restricted.some(set => set.pos < write.pos && ts.isExpressionStatement(set.parent) && blocks.has(set.parent.parent));
++}
++
+ /* A character-escaped value only carries its guarantee where the surrounding
+  * expression supplies an HTML text insertion. Attribute, URL and raw-script
+  * parser states stay distinct. */
+@@ -326,8 +436,9 @@ export function semanticSink(node: ts.Node, checker: ts.TypeChecker): SemanticSi
+     const role = roleOf(prop.base, checker);
+     const supported = prop.name === 'srcdoc' ? role === 'frame' : element(role);
+     if (role && !supported) return null;
++    const sandboxed = supported && prop.name === 'srcdoc' && sandboxedFrame(prop.base, node, checker);
+     return { site: prop.key, value: node.right, kind: 'dom', context: role === 'raw-text-element' || !textContext(node.right) ? 'markup' : 'text',
+-      policy: supported ? null : 'unknown-receiver', label: 'HTML property assignment' };
++      policy: sandboxed ? 'sandboxed-frame' : supported ? null : 'unknown-receiver', label: 'HTML property assignment' };
+   }
+   if (ts.isCallExpression(node)) {
+     const call = htmlInvocation(node, checker);
+diff --git a/apps/api/src/modules/uranus/domain/uranus-ts-path-guard.ts b/apps/api/src/modules/uranus/domain/uranus-ts-path-guard.ts
+index ec3891b4..b54c637e 100644
+--- a/apps/api/src/modules/uranus/domain/uranus-ts-path-guard.ts
++++ b/apps/api/src/modules/uranus/domain/uranus-ts-path-guard.ts
+@@ -3,9 +3,17 @@
+ import { posix, win32 } from 'node:path';
+ import ts from 'typescript';
+ import { pathOperation } from './uranus-ts-filesystem.ts';
+-import { constantText, constInitializer, member, methodReplaced, unwrap } from './uranus-ts-symbols.ts';
++import { library } from './uranus-ts-libraries.ts';
++import { constantText, constInitializer, globalName, member, methodReplaced, unwrap } from './uranus-ts-symbols.ts';
+ 
+ type Dialect = NonNullable<ReturnType<typeof pathOperation>>['dialect'];
++/* What a relative path is known not to be: absolute, '..', something further up, or empty (the directory itself). */
++type Exclusion = 'absolute' | 'parent' | 'ancestor' | 'itself';
++type Exclusions = Map<ts.CallExpression, Set<Exclusion>>;
++
++/* Stands for a directory known only at run time while its constant segments are applied. */
++const RUNTIME = '/1/2/3/4/5/6/7/8';
++const MAX_ROOT_DEPTH = 8;
+ 
+ /* Resolve immutable captures to the same AST value. Repeating a call or
+  * reading a property twice does not establish identity. */
+@@ -20,8 +28,64 @@ function captured(expression: ts.Expression, checker: ts.TypeChecker): ts.Expres
+   return null;
+ }
+ 
++const nodeModule = (name: string, use: ts.Expression, checker: ts.TypeChecker): string | null => {
++  const id = library(use, checker);
++  return id && (id.package === name || id.package === 'node:' + name) ? id.name : null;
++};
++
++function importMeta(expression: ts.Expression, name: string): boolean {
++  return ts.isPropertyAccessExpression(expression) && expression.name.text === name && ts.isMetaProperty(expression.expression) &&
++    expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
++}
++
++/* The module's own file: __filename, import.meta.filename, fileURLToPath(import.meta.url). */
++function moduleFile(expression: ts.Expression, checker: ts.TypeChecker): boolean {
++  const written = unwrap(expression);
++  if (globalName(written, '__filename', checker)) return true;
++  const node = captured(expression, checker);
++  if (!node) return false;
++  if (globalName(node, '__filename', checker) || importMeta(node, 'filename')) return true;
++  const url = ts.isCallExpression(node) && node.arguments.length === 1 && node.arguments[0];
++  return !!url && importMeta(unwrap(url), 'url') && nodeModule('url', (node as ts.CallExpression).expression, checker) === 'fileURLToPath';
++}
++
++/* A directory whose text is known only at run time and is absolute whatever it is, as it would read from RUNTIME: the
++ * module's own directory, the working directory, or either (or the working directory alone, for resolve) with constant
++ * segments applied. The working directory of a file that changes it is not known to be anyone's choice. */
++function runtimePath(expression: ts.Expression, checker: ts.TypeChecker, depth = 0): string | null {
++  if (depth > MAX_ROOT_DEPTH) return null;
++  if (globalName(unwrap(expression), '__dirname', checker)) return RUNTIME;
++  const node = captured(expression, checker);
++  if (!node) return null;
++  if (importMeta(node, 'dirname')) return RUNTIME;
++  if (!ts.isCallExpression(node)) return null;
++  const settled = !node.getSourceFile().text.includes('chdir');
++  const [first, ...rest] = node.arguments;
++  const method = member(node.expression, checker);
++  if (!first && method?.name === 'cwd' && globalName(unwrap(method.base), 'process', checker)) {
++    return settled && !methodReplaced(node, method.base, method.name, checker) ? RUNTIME : null;
++  }
++  const operation = pathOperation(node.expression, checker);
++  if (operation?.dialect !== 'native') return null;
++  if (operation.name === 'dirname') return first && !rest.length && moduleFile(first, checker) ? RUNTIME : null;
++  if (operation.name !== 'join' && operation.name !== 'resolve') return null;
++  const base = first ? runtimePath(first, checker, depth + 1) : null;
++  if (base === null && (operation.name === 'join' || !settled)) return null;
++  const segments = (base === null ? node.arguments : rest).map(segment => constantText(segment, checker));
++  // A drive or a backslash means one thing on Windows and another elsewhere.
++  if (segments.some(segment => segment === null || /[\0\\]|^[a-z]:/i.test(segment))) return null;
++  return posix[operation.name](base ?? RUNTIME, ...segments.map(String));
++}
++/* Such a directory, when a constant names it: the program's own holds its settings and its source, and one above it may
++ * be the whole disk, so neither restricts anything. */
++function runtimeDirectory(expression: ts.Expression, checker: ts.TypeChecker): boolean {
++  const path = runtimePath(expression, checker);
++  return path !== null && !`${RUNTIME}/`.startsWith(path.endsWith('/') ? path : `${path}/`);
++}
++
+ function directory(expression: ts.Expression, dialect: Dialect, checker: ts.TypeChecker): boolean {
+   const value = constantText(expression, checker);
++  if (value === null) return dialect === 'native' && runtimeDirectory(expression, checker);
+   if (!value || value.includes('\0')) return false;
+   if (dialect === 'win32') return /^[a-z]:\\/i.test(value) && win32.normalize(value) === value && value !== win32.parse(value).root;
+   if (!posix.isAbsolute(value) || posix.normalize(value) !== value || value === '/') return false;
+@@ -29,7 +93,9 @@ function directory(expression: ts.Expression, dialect: Dialect, checker: ts.Type
+   return dialect === 'posix' || win32.normalize(value).split('\\').join('/') === value;
+ }
+ 
+-export function restrictedDirectory(expression: ts.Expression, guards: ReadonlyMap<ts.Node, boolean>, checker: ts.TypeChecker): boolean {
++/* Whether the guards around a call keep `expression` inside a known directory; and, where the call acts on a directory as
++ * a `whole`, off that directory itself. */
++export function restrictedDirectory(expression: ts.Expression, guards: ReadonlyMap<ts.Node, boolean>, checker: ts.TypeChecker, whole = false): boolean {
+   if (!guards.size) return false;
+   const target = captured(expression, checker);
+   if (!target || !ts.isCallExpression(target)) return false;
+@@ -40,7 +106,6 @@ export function restrictedDirectory(expression: ts.Expression, guards: ReadonlyM
+   // relative() resolves relative input against a working directory that can
+   // change before the filesystem call. Require an already anchored target.
+   const anchored = constructor.name === 'resolve' || (!!first && directory(first, dialect, checker));
+-  const exclusions = new Map<ts.CallExpression, Set<'absolute' | 'parent' | 'ancestor'>>();
+   let budget = 64;
+ 
+   function separator(expression: ts.Expression): boolean {
+@@ -48,55 +113,96 @@ export function restrictedDirectory(expression: ts.Expression, guards: ReadonlyM
+     return op?.name === 'sep' && op.dialect === dialect;
+   }
+ 
++  /* `root + sep` or `${root}${sep}`; after a root, a plain '/' too: where the separator is another one it matches no
++   * normalized path, so the check can only refuse more. */
+   function prefix(expression: ts.Expression, parent: boolean): boolean {
+     const node = captured(expression, checker);
+-    if (!node || !ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken || !separator(node.right)) return false;
+-    return parent ? constantText(node.left, checker) === '..' : directory(node.left, dialect, checker);
++    if (!node) return false;
++    let left: ts.Expression | undefined, ends = false;
++    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
++      left = node.left;
++      ends = separator(node.right) || (!parent && constantText(node.right, checker) === '/');
++    } else if (ts.isTemplateExpression(node) && !node.head.text) {
++      const [root, end, ...more] = node.templateSpans;
++      left = root?.expression;
++      ends = !more.length && (end ? !root?.literal.text && !end.literal.text && separator(end.expression) : !parent && root?.literal.text === '/');
++    }
++    if (!left || !ends) return false;
++    return parent ? constantText(left, checker) === '..' : directory(left, dialect, checker);
+   }
+ 
+-  function exclude(relative: ts.Expression, part: 'absolute' | 'parent' | 'ancestor'): boolean {
++  /* relative(root, target) for this target and a known directory. */
++  function relation(relative: ts.Expression): ts.CallExpression | null {
+     const rel = captured(relative, checker);
+-    if (!anchored || !rel || !ts.isCallExpression(rel) || rel.arguments.length !== 2) return false;
++    if (!anchored || !rel || !ts.isCallExpression(rel) || rel.arguments.length !== 2) return null;
+     const [root, value] = rel.arguments;
+-    if (!root || !value || captured(value, checker) !== target || !directory(root, dialect, checker)) return false;
++    if (!root || !value || captured(value, checker) !== target || !directory(root, dialect, checker)) return null;
+     const operation = pathOperation(rel.expression, checker);
+-    if (operation?.name !== 'relative' || operation.dialect !== dialect) return false;
+-    const facts = exclusions.get(rel) ?? new Set<'absolute' | 'parent' | 'ancestor'>();
+-    facts.add(part);
+-    exclusions.set(rel, facts);
+-    return facts.size === 3;
++    return operation?.name === 'relative' && operation.dialect === dialect ? rel : null;
+   }
+ 
+-  function proves(condition: ts.Expression, taken: boolean): boolean {
++  const needed: readonly Exclusion[] = whole ? ['absolute', 'parent', 'ancestor', 'itself'] : ['absolute', 'parent', 'ancestor'];
++  function exclude(relative: ts.Expression, parts: readonly Exclusion[], held: Exclusions): boolean {
++    const rel = relation(relative);
++    if (!rel) return false;
++    const facts = held.get(rel) ?? new Set<Exclusion>();
++    for (const part of parts) facts.add(part);
++    held.set(rel, facts);
++    return needed.every(part => facts.has(part));
++  }
++
++  /* The target is the directory itself: `target === root`, or a relative path that is empty. A read of it fails; a call
++   * that takes a directory away takes it all. */
++  function isRoot(value: ts.Expression, other: ts.Expression): boolean {
++    if (whole) return false;
++    if (captured(value, checker) === target) return directory(other, dialect, checker);
++    return constantText(other, checker) === '' && !!relation(value);
++  }
++
++  const copy = (held: Exclusions): Exclusions => new Map([...held].map(([rel, facts]) => [rel, new Set(facts)]));
++
++  function proves(condition: ts.Expression, taken: boolean, held: Exclusions): boolean {
+     if (--budget < 0) return false;
+     const node = unwrap(condition);
+-    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) return proves(node.operand, !taken);
++    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) return proves(node.operand, !taken, held);
+     if (ts.isBinaryExpression(node)) {
+       const op = node.operatorToken.kind;
+       // Only facts that hold together can populate the same relative-path proof.
+       if (op === (taken ? ts.SyntaxKind.AmpersandAmpersandToken : ts.SyntaxKind.BarBarToken)) {
+-        return proves(node.left, taken) || proves(node.right, taken);
++        return proves(node.left, taken, held) || proves(node.right, taken, held);
++      }
++      // Here only one side is known to hold, so each must prove the restriction alone.
++      if (op === (taken ? ts.SyntaxKind.BarBarToken : ts.SyntaxKind.AmpersandAmpersandToken)) {
++        return proves(node.left, taken, copy(held)) && proves(node.right, taken, copy(held));
++      }
++      if (op === (taken ? ts.SyntaxKind.EqualsEqualsEqualsToken : ts.SyntaxKind.ExclamationEqualsEqualsToken)) {
++        return isRoot(node.left, node.right) || isRoot(node.right, node.left);
+       }
+       if (op !== (taken ? ts.SyntaxKind.ExclamationEqualsEqualsToken : ts.SyntaxKind.EqualsEqualsEqualsToken)) return false;
+-      if (constantText(node.right, checker) === '..') return exclude(node.left, 'parent');
+-      return constantText(node.left, checker) === '..' && exclude(node.right, 'parent');
++      const [value, text] = constantText(node.right, checker) === null ? [node.right, node.left] : [node.left, node.right];
++      const other = constantText(text, checker);
++      return other === '..' ? exclude(value, ['parent'], held) : other === '' && exclude(value, ['itself'], held);
+     }
++    if (taken && ts.isIdentifier(node)) return exclude(node, ['itself'], held);
+     if (!ts.isCallExpression(node) || node.arguments.length !== 1) return false;
+     const argument = node.arguments[0];
+     if (!argument) return false;
+     const method = member(node.expression, checker);
+     if (method?.name === 'startsWith' && !methodReplaced(node, method.base, method.name, checker)) {
+-      return taken ? captured(method.base, checker) === target && prefix(argument, false) :
+-        prefix(argument, true) && exclude(method.base, 'ancestor');
++      if (taken) return captured(method.base, checker) === target && prefix(argument, false);
++      // Refusing every relative path that starts with two dots refuses the parent and everything above it.
++      if (constantText(argument, checker) === '..') return exclude(method.base, ['parent', 'ancestor'], held);
++      return prefix(argument, true) && exclude(method.base, ['ancestor'], held);
+     }
+     if (taken) return false;
+     const op = pathOperation(node.expression, checker);
+-    return op?.name === 'isAbsolute' && op.dialect === dialect && exclude(argument, 'absolute');
++    return op?.name === 'isAbsolute' && op.dialect === dialect && exclude(argument, ['absolute'], held);
+   }
+ 
++  const held: Exclusions = new Map();
+   for (const [guard, taken] of guards) {
+     if (budget <= 0) break;
+-    if (ts.isExpression(guard) && proves(guard, taken)) return true;
++    if (ts.isExpression(guard) && proves(guard, taken, held)) return true;
+   }
+   return false;
+ }
+diff --git a/test/code-audit-hygiene.test.js b/test/code-audit-hygiene.test.js
+new file mode 100644
+index 00000000..e2f2acaf
+--- /dev/null
++++ b/test/code-audit-hygiene.test.js
+@@ -0,0 +1,118 @@
++'use strict';
++
++/*
++ * Uranus 3.0.1: HYG-003 judges every manifest by its nearest lock or workspace root, HYG-009 knows more test layouts
++ * and no longer counts markup as source, and a committed keystore or password database is a committed credential.
++ */
++const test = require('node:test');
++const assert = require('node:assert');
++const { analyse } = require('../apps/api/src/modules/uranus/index.ts');
++
++const deps = JSON.stringify({ name: 'x', dependencies: { express: '^4.0.0' } });
++const workspace = JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] });
++const code = count => Array.from({ length: count }, (_, i) => ({ path: `src/m${i}.py`, text: 'x = 1\n' }));
++const hits = (files, rule) => analyse({ files, paths: files.map(file => file.path) }).findings
++  .filter(finding => finding.rule === rule).map(finding => finding.path).sort();
++
++test('HYG-003 judges each manifest by the nearest lock at or above it', () => {
++  assert.deepEqual(hits([{ path: 'SOURCE/package-lock.json', text: '{}' }, { path: 'SOURCE/lib/package.json', text: deps }], 'HYG-003'), []);
++  assert.deepEqual(hits([{ path: 'package-lock.json', text: '{}' }, { path: 'deep/x/package.json', text: deps }], 'HYG-003'), []);
++  assert.deepEqual(hits([{ path: 'a/package.json', text: deps }, { path: 'a/yarn.lock', text: '' }, { path: 'b/package.json', text: deps }], 'HYG-003'), ['b/package.json']);
++  assert.deepEqual(hits([{ path: 'a/package.json', text: deps }, { path: 'b/package.json', text: deps }], 'HYG-003'), ['a/package.json', 'b/package.json']);
++});
++
++test('HYG-003 asks an npm lock which directories it installs, and guesses for no other', () => {
++  const npmLock = (...members) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'root' }, ...Object.fromEntries(members.map(dir => [`node_modules/${dir}`, { resolved: dir, link: true }])) } });
++  const at = (lock, path, more = []) => hits([{ path: 'package-lock.json', text: lock }, { path, text: deps }, ...more], 'HYG-003');
++  assert.deepEqual(at(npmLock('packages/p'), 'packages/p/package.json'), []);
++  assert.deepEqual(at(npmLock('packages/p'), 'examples/demo/package.json'), ['examples/demo/package.json'], 'a project the root lock does not install has no lock');
++  assert.deepEqual(at(npmLock(), 'examples/demo/package.json', [{ path: 'yarn.lock', text: '' }]), [], 'a second lock beside it may');
++  assert.deepEqual(at(npmLock(), 'test/fixtures/app/package.json'), []);
++  /* A lock known by its name alone, as one past the reading budget is. */
++  assert.deepEqual(hits([{ path: 'package-lock.json' }, { path: 'examples/demo/package.json', text: deps }], 'HYG-003'), []);
++  assert.deepEqual(hits([{ path: 'package.json', text: '{"scripts":{"x":"echo \\"workspaces\\": 1"},"dependencies":{"express":"1.0.0"}}' }, { path: 'a/package.json', text: deps }], 'HYG-003'),
++    ['a/package.json', 'package.json'], 'the word in a script makes no workspace');
++  const patterns = JSON.stringify({ workspaces: { packages: ['./libs/**', 'apps/web-*', '!apps/web-old'] } });
++  assert.deepEqual(hits([{ path: 'package.json', text: patterns }, ...['libs/a/b', 'apps/web-shop', 'apps/web-old', 'tools/x'].map(dir => ({ path: `${dir}/package.json`, text: deps }))], 'HYG-003'),
++    ['apps/web-old/package.json', 'package.json', 'tools/x/package.json'], 'members are reported once at the root, and what the patterns leave out at its own path');
++});
++
++test('HYG-003 takes no lock to cover what the manifest beside it does not name, and no manifest to hold the audit up', () => {
++  const beside = (...more) => hits([{ path: 'services/package.json', text: deps }, { path: 'services/yarn.lock', text: '' }, { path: 'services/api/package.json', text: deps }, ...more], 'HYG-003');
++  assert.deepEqual(beside(), ['services/api/package.json'], 'read, and no workspace');
++  assert.deepEqual(beside({ path: 'services/pnpm-workspace.yaml', text: 'packages: ["*"]' }), []);
++  const many = [{ path: 'package.json', text: JSON.stringify({ workspaces: Array.from({ length: 120_000 }, () => 'b') }) },
++    ...Array.from({ length: 500 }, (_, i) => ({ path: `p/${i}/package.json`, text: deps }))];
++  const from = performance.now();
++  assert.equal(hits(many, 'HYG-003').length, 500);
++  assert.ok(performance.now() - from < 10_000, `${Math.round(performance.now() - from)} ms`);
++});
++
++test('HYG-003 reports an unlocked workspace once, at its root', () => {
++  const members = [{ path: 'packages/p/package.json', text: deps }, { path: 'packages/q/package.json', text: deps }];
++  assert.deepEqual(hits([{ path: 'package.json', text: workspace }, ...members], 'HYG-003'), ['package.json']);
++  assert.deepEqual(hits([{ path: 'package.json', text: workspace }, { path: 'pnpm-lock.yaml', text: '' }, ...members], 'HYG-003'), []);
++  assert.deepEqual(hits([{ path: 'web/pnpm-workspace.yaml', text: 'packages: ["*"]' }, { path: 'web/app/package.json', text: deps }], 'HYG-003'), ['web/pnpm-workspace.yaml']);
++});
++
++test('HYG-009 recognises tests.py, *.Tests projects, Rust inline tests and testing/ directories', () => {
++  assert.deepEqual(hits(code(6), 'HYG-009'), [null]);
++  for (const evidence of [
++    { path: 'app/tests.py', text: 'def test_x(): pass\n' },
++    { path: 'src/Api.Tests/UnitTest1.cs', text: 'class T {}\n' },
++    { path: 'Api.Tests.csproj', text: '<Project />\n' },
++    { path: 'src/lib.rs', text: 'pub fn f() {}\n#[cfg(test)]\nmod tests {}\n' },
++    { path: 'pkg/testing/helpers.go', text: 'package testing\n' }
++  ]) assert.deepEqual(hits([...code(6), evidence], 'HYG-009'), [], evidence.path);
++  assert.deepEqual(hits([...code(6), { path: 'src/Api.Testsuite/Foo.cs', text: 'class F {}\n' }], 'HYG-009'), [null]);
++});
++
++test('a proven guard or sandbox lowers a finding, and nothing less does', () => {
++  for (const { id, kind, rule, files, now } of require('./helpers/uranus-candidate-cases.js')) {
++    const found = analyse({ files, paths: files.map(file => file.path) }).findings.filter(finding => finding.rule === rule);
++    assert.deepEqual(found.map(finding => finding.severity), kind === 'false-positive' ? now : ['serious'], id);
++    if (kind === 'false-positive') assert.ok(found.every(finding => finding.verdict === 'needs-validation'), `${id}: what is left is a check to make, never confirmed`);
++  }
++  /* One finding stands for a line: the page's own markup speaks for it, not the frame beside it. */
++  const text = ["const frame = document.createElement('iframe');", "frame.sandbox = '';", 'export function preview(html, render) {',
++    '  frame.srcdoc = location.hash; document.body.innerHTML = render(html);', '}'].join('\n');
++  assert.deepEqual(analyse({ files: [{ path: 'web/preview.js', text }] }).findings.filter(finding => finding.rule === 'SEC-002').map(({ line, severity }) => [line, severity]), [[4, 'serious']]);
++});
++
++test('a waiver is read as before, and in a time its line cannot set', () => {
++  const { suppression } = require('../apps/api/src/modules/uranus/domain/audit-text.ts');
++  const waived = note => suppression(['one', `two // ${note}`, 'three'], 2, 'SEC-010');
++  assert.deepEqual(waived('nv-audit-ignore SEC-010 -- a sandboxed console'), { reason: 'a sandboxed console', line: 2 });
++  assert.deepEqual(waived('nv-audit-ignore SEC-005 , SEC-010: both */'), { reason: 'both', line: 2 });
++  assert.deepEqual(suppression(['// nv-audit-ignore SEC-010', 'two'], 2, 'SEC-010'), { reason: null, line: 1 }, 'on the line above');
++  for (const spelling of ['nv-audit-ignore SEC-010', 'nv-audit-ignore SEC-010 -->', 'nv-audit-ignore   SEC-010   ']) assert.deepEqual(waived(spelling), { reason: null, line: 2 }, spelling);
++  for (const other of ['nv-audit-ignore', 'nv-audit-ignore SEC-0101', 'nv-audit-ignore SEC-010 because', 'nv-audit-ignore SEC-010:', 'nv-audit-ignore SEC-010 --','nv-audit-ignore SEC-011 -- another', `nv-audit-ignore SEC-010 -- ${'x'.repeat(201)}`, 'nv-audit-ignore SEC-010 -- a * b']) {
++    assert.equal(waived(other), null, other);
++  }
++  const from = performance.now();
++  assert.equal(waived(`nv-audit-ignore SEC-010:${' '.repeat(100_000)}*x`), null);
++  assert.equal(waived('nv-audit-ignore SEC-010:               x'.repeat(5_000)), null);
++  assert.ok(performance.now() - from < 1_000, `${Math.round(performance.now() - from)} ms`);
++});
++
++test('a requirements file with Windows line ends is read without its comments', () => {
++  const { requirementsPackages } = require('../apps/api/src/modules/uranus/domain/dependencies.ts');
++  assert.deepEqual(requirementsPackages({ path: 'requirements.txt', base: 'requirements.txt', text: 'flask==2.0.1 # the web server\r\nrequests==2.31.0\r\n' }).map(({ name, spec, line }) => [name, spec, line]),
++    [['flask', '==2.0.1', 1], ['requests', '==2.31.0', 2]]);
++});
++
++test('HYG-009 does not count markup as source', () => {
++  const site = [...Array.from({ length: 6 }, (_, i) => ({ path: `site/p${i}.html`, text: '<p>x</p>\n' })), { path: 'site/a.js', text: 'let a = 1;\n' }];
++  assert.deepEqual(hits(site, 'HYG-009'), []);
++});
++
++test('a committed keystore or password database is a committed credential, never read', () => {
++  const files = [{ path: 'android/app/release.jks' }, { path: 'vault/team.kdbx' }, { path: 'Signing/Release.KEYSTORE' },
++    { path: 'test/fixtures/client.p12' }, { path: 'node_modules/pkg/key.pfx' }, { path: 'src/fixtures/a.jks' }];
++  const found = analyse({ files, paths: files.map(file => file.path) }).findings.filter(finding => finding.rule === 'SCR-001');
++  assert.deepEqual(found.map(finding => finding.path).sort(), ['Signing/Release.KEYSTORE', 'android/app/release.jks', 'vault/team.kdbx']);
++  assert.ok(found.every(finding => finding.line === null && finding.severity === 'serious' && finding.verdict === 'needs-validation'));
++  assert.ok(found.every(finding => /identified by its extension and not opened/.test(finding.blocker)), 'and says so');
++  assert.deepEqual(found.map(finding => finding.detail.credential).sort(),
++    ['Keystore file (PKCS#12, Java or BouncyCastle)', 'Keystore file (PKCS#12, Java or BouncyCastle)', 'Password database (KeePass)']);
++});
+diff --git a/test/code-audit-ui.test.js b/test/code-audit-ui.test.js
+index d3cf5e27..09698565 100644
+--- a/test/code-audit-ui.test.js
++++ b/test/code-audit-ui.test.js
+@@ -129,7 +129,7 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
+   assert.match(waivedBrief, /\*\*What is unknown\.\*\* .+\n\n\*\*How to confirm\.\*\* /);
+   assert.match(waivedBrief, /## Coverage\n\n\| Class \| Status \| What was read \|/);
+   assert.match(waivedBrief, /\| Business logic \| Not assessed \|/);
+-  assert.match(waivedBrief, /by Uranus 3\.0\.0\.\n\d+ confirmed, \d+ to confirm\./);
++  assert.match(waivedBrief, /by Uranus 3\.0\.1\.\n\d+ confirmed, \d+ to confirm\./);
+   assert.match(waivedBrief, /\| SEC-005 \| .+ \| `src\/nonce\.js:1` \| display nonce \\\| not a secret \|/, 'a pipe in the reason cannot break the table');
+ 
+   /* SARIF 2.1.0: rules once each, tagged with their CWE; results at file and line; a waiver as an in-source suppression. */
+@@ -178,7 +178,7 @@ const terms = require('../apps/web/src/features/uranus/audit-terms.ts');
+   assert.strictEqual(lead.properties.verdict, 'needs-validation');
+   assert(lead.properties.howToConfirm.length > 20);
+   assert(!lead.codeFlows);
+-  assert.strictEqual(repoRun.properties.engine, 'Uranus 3.0.0');
++  assert.strictEqual(repoRun.properties.engine, 'Uranus 3.0.1');
+   assert(repoRun.properties.coverage.some(entry => entry.class === 'logic' && entry.status === 'not-assessed'));
+   assert.strictEqual(repoRun.tool.driver.rules[sqlResult.ruleIndex].id, 'SEC-001', 'ruleIndex points at its rule');
+   assert(sqlResult.partialFingerprints['nebulaverseFinding/v1']);
+diff --git a/test/scan-worker.test.js b/test/scan-worker.test.js
+index bb056904..6df626ea 100644
+--- a/test/scan-worker.test.js
++++ b/test/scan-worker.test.js
+@@ -96,10 +96,10 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
+   assert.deepEqual(plain.calls[inventoried].body, { listed: 1, components: [
+     { ecosystem: 'npm', name: 'express', version: '4.17.1', purl: 'pkg:npm/express@4.17.1', source: 'pin', direct: true, dev: false, path: 'package.json' }
+   ] });
+-  assert.equal(published.engine.version, '3.0.0', 'Uranus 3.0.0, unchanged');
++  assert.equal(published.engine.version, '3.0.1', 'Uranus 3.0.1');
+   assert.match(RULESET_DIGEST, /^[0-9a-f]{64}$/);
+   assert.equal(published.engine.ruleset, RULESET_DIGEST, 'the publication names the ruleset it ran');
+-  assert.deepEqual(plain.calls.find(call => call.path.endsWith('/claim')).body.engine, { name: 'Uranus', version: '3.0.0', ruleset: RULESET_DIGEST },
++  assert.deepEqual(plain.calls.find(call => call.path.endsWith('/claim')).body.engine, { name: 'Uranus', version: '3.0.1', ruleset: RULESET_DIGEST },
+     'the claim declares the engine and ruleset the broker binds the scan to');
+   assert(published.findings.some(finding => finding.path === 'src/server.js' && ['critical', 'serious'].includes(finding.severity)),
+     `a command built from the request is found: ${JSON.stringify(published.findings.map(f => [f.ruleId, f.severity, f.path]))}`);
+diff --git a/test/uranus-cfamily.test.js b/test/uranus-cfamily.test.js
+index 6af2c40b..ff7b6342 100644
+--- a/test/uranus-cfamily.test.js
++++ b/test/uranus-cfamily.test.js
+@@ -696,7 +696,7 @@ func user(w http.ResponseWriter, r *http.Request) {
+     { path: 'go.mod', text: 'module example.com/app\n\ngo 1.22\n' }
+   ];
+   const result = audit.analyse({ files, paths: files.map(file => file.path) });
+-  assert.strictEqual(result.engine.version, '3.0.0');
++  assert.strictEqual(result.engine.version, '3.0.1');
+   assert.strictEqual(result.engine.traced.go, 1);
+   assert.strictEqual(result.engine.traced.java, 1);
+   assert.strictEqual(result.engine.traced.php, 1);

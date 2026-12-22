@@ -1,0 +1,10 @@
+{
+  "version": "3.0.1",
+  "ruleset": "22b44aec253ba0f036e9397c16c06e2658a953f68b9811fdc002d91627c97ee0",
+  "patchSha256": "df380ac5a3ca85bcf13b34b6fbe673c7d59d92beed44e58b5b165e4400732401",
+  "base": {
+    "commit": "1cdddc939747d559f079c218dabef9bea24b4181",
+    "version": "3.0.0",
+    "ruleset": "5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a"
+  }
+}

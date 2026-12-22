@@ -1,0 +1,2795 @@
+{
+  "engines": {
+    "pinned": {
+      "commit": "1cdddc939747d559f079c218dabef9bea24b4181",
+      "version": "3.0.0",
+      "ruleset": "5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a"
+    },
+    "candidate": {
+      "version": "3.0.1",
+      "ruleset": "22b44aec253ba0f036e9397c16c06e2658a953f68b9811fdc002d91627c97ee0",
+      "patchSha256": "df380ac5a3ca85bcf13b34b6fbe673c7d59d92beed44e58b5b165e4400732401"
+    }
+  },
+  "node": "v26.15.0",
+  "cohorts": {
+    "cases": "written for the candidate from recorded verdicts and by attacking it: not held out",
+    "heldOut": "written by an author who had read neither the engine nor its tests, labelled before it ran",
+    "internal": "this repository's own labelled corpus, open to whoever writes a rule",
+    "paired": "six published weaknesses and their upstream fixes, open since 3.0",
+    "juice-shop": "adjudicated before the engine ran, open since. A finding on no entry is not judged, so no precision is given",
+    "this repository": "unlabelled: only what differs is listed"
+  },
+  "cases": [
+    {
+      "id": "http-prefix",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-prefix-or-root",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-relative",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-callback",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-prefix",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-prefix-stream",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-prefix-or-root",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-relative",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-relative-or-root",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-cwd-template",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-slash",
+      "group": "path containment",
+      "kind": "false-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-none",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-no-separator",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-one-side",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-none",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-no-separator",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-other-variable",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-does-not-stop",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-reassigned",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-shadowed-dirname",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-root-from-input",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-parent-only",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-filesystem-root",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-checked-later",
+      "group": "path containment",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-attribute",
+      "group": "sandboxed frame",
+      "kind": "false-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [],
+      "ok": true
+    },
+    {
+      "id": "frame-forms",
+      "group": "sandboxed frame",
+      "kind": "false-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [],
+      "ok": true
+    },
+    {
+      "id": "frame-scripts-alone",
+      "group": "sandboxed frame",
+      "kind": "false-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [],
+      "ok": true
+    },
+    {
+      "id": "frame-shown-first",
+      "group": "sandboxed frame",
+      "kind": "false-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [],
+      "ok": true
+    },
+    {
+      "id": "frame-input",
+      "group": "sandboxed frame",
+      "kind": "false-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "warning",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-none",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-input-none",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-scripts-and-origin",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-top-navigation",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-after",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-computed",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-widened",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-removed",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-other",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-handed-on",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-one-branch",
+      "group": "sandboxed frame",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-copy-elsewhere",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "http-rename-elsewhere",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-cwd-itself",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-dirname-itself",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-above-the-program",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-there-and-back",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-chosen-cwd",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-delete-root",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "express-delete-root-relative",
+      "group": "attack on the path rule",
+      "kind": "true-positive",
+      "rule": "SEC-022",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-widened-before-it-is-asked",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-widened-in-a-loop",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-exported",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-handed-out",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-under-another-name",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-shown-by-the-program",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-handler",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-handler-property",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-handler-attribute",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-live-attribute",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-given-back-unshown",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-beside-jquery",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "confirmed"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "id": "frame-beside-the-page",
+      "group": "attack on the frame rule",
+      "kind": "true-positive",
+      "rule": "SEC-002",
+      "was": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "is": [
+        {
+          "severity": "serious",
+          "verdict": "needs-validation"
+        }
+      ],
+      "ok": true
+    }
+  ],
+  "heldOut": {
+    "reportedOf": {
+      "SEC-002": {
+        "weak": {
+          "programs": 9,
+          "pinned": 7,
+          "candidate": 7
+        },
+        "right": {
+          "programs": 7,
+          "pinned": 5,
+          "candidate": 2
+        }
+      },
+      "HYG-003": {
+        "weak": {
+          "programs": 5,
+          "pinned": 2,
+          "candidate": 5
+        },
+        "right": {
+          "programs": 5,
+          "pinned": 0,
+          "candidate": 0
+        }
+      },
+      "SEC-022": {
+        "weak": {
+          "programs": 12,
+          "pinned": 11,
+          "candidate": 11
+        },
+        "right": {
+          "programs": 12,
+          "pinned": 9,
+          "candidate": 7
+        }
+      }
+    },
+    "rows": [
+      {
+        "id": "sec002-ok-empty-sandbox-esm",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-ok-sandbox-tokenlist-add-ts",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-ok-helper-creates-sandboxed-frame",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-ok-async-try-catch-no-scripts",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-ok-both-branches-safe-ts",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-ok-constant-policy-commonjs",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-ok-react-effect-sandbox-property",
+        "rule": "SEC-002",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-weak-no-sandbox-ts",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-scripts-and-same-origin",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-sandbox-only-on-some-paths",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-widened-before-write",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-sandbox-removed-before-write",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-weak-sandbox-on-other-element",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-sandbox-computed-from-data",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec002-weak-allows-top-navigation",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec002-weak-sandbox-set-after-srcdoc",
+        "rule": "SEC-002",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hyg003-ok-npm-lock-beside",
+        "rule": "HYG-003",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "hyg003-ok-npm-workspace-member-linked",
+        "rule": "HYG-003",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "hyg003-ok-yarn-lock-above",
+        "rule": "HYG-003",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "hyg003-ok-pnpm-lock-above",
+        "rule": "HYG-003",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "hyg003-ok-example-has-own-lock",
+        "rule": "HYG-003",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "hyg003-weak-no-lock-at-all",
+        "rule": "HYG-003",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hyg003-weak-example-not-in-root-npm-lock",
+        "rule": "HYG-003",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hyg003-weak-lock-only-in-sibling",
+        "rule": "HYG-003",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hyg003-weak-lock-only-below",
+        "rule": "HYG-003",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "hyg003-weak-workspace-member-missing-from-lock",
+        "rule": "HYG-003",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-01-express-resolve-prefix-sep",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": false,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-02-http-esm-relative",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec022-ok-03-koa-ts-throwing-helper",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec022-ok-04-fastify-null-helper",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-05-express-realpath-double-check",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-06-express-ts-write-predicate",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-07-http-cjs-positive-branch",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": false,
+          "findings": [
+            {
+              "severity": "warning",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-08-express-esm-url-root-trailing-slash",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-09-koa-transform-then-check",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-10-fastify-ts-store-class",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec022-ok-11-express-middleware-indexof",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-ok-12-fastify-root-from-fixed-map",
+        "rule": "SEC-022",
+        "weak": false,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-01-express-ts-no-check",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-02-fastify-prefix-no-separator",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": false,
+          "findings": []
+        },
+        "is": {
+          "reported": false,
+          "findings": []
+        }
+      },
+      {
+        "id": "sec022-weak-03-http-check-on-other-variable",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-04-koa-check-does-not-stop",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-05-http-esm-decode-after-check",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-06-express-strip-once",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-07-express-write-before-check",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-08-fastify-ts-raw-input-check",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-09-express-ts-path-changed-after-check",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-10-express-helper-result-ignored",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-11-http-ts-unresolved-concat",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            }
+          ]
+        }
+      },
+      {
+        "id": "sec022-weak-12-koa-and-instead-of-or",
+        "rule": "SEC-022",
+        "weak": true,
+        "was": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        },
+        "is": {
+          "reported": true,
+          "findings": [
+            {
+              "severity": "serious",
+              "verdict": "confirmed"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "internal": {
+    "pinned": {
+      "cases": 337,
+      "safeCases": 132,
+      "tp": 208,
+      "fn": 0,
+      "fp": 17,
+      "precision": 0.9244444444444444,
+      "recall": 1
+    },
+    "candidate": {
+      "cases": 337,
+      "safeCases": 132,
+      "tp": 208,
+      "fn": 0,
+      "fp": 17,
+      "precision": 0.9244444444444444,
+      "recall": 1
+    },
+    "problems": []
+  },
+  "paired": {
+    "cases": 12,
+    "positives": 6,
+    "pinned": {
+      "all": {
+        "tp": 5,
+        "fp": 1,
+        "fn": 1,
+        "tn": 5,
+        "precision": 0.8333333333333334,
+        "recall": 0.8333333333333334,
+        "falsePositiveRate": 0.16666666666666666,
+        "falseNegativeRate": 0.16666666666666666,
+        "matchedPositiveLines": 4,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      },
+      "confirmed": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 4,
+        "tn": 6,
+        "precision": 1,
+        "recall": 0.3333333333333333,
+        "falsePositiveRate": 0,
+        "falseNegativeRate": 0.6666666666666666,
+        "matchedPositiveLines": 2,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      }
+    },
+    "candidate": {
+      "all": {
+        "tp": 5,
+        "fp": 1,
+        "fn": 1,
+        "tn": 5,
+        "precision": 0.8333333333333334,
+        "recall": 0.8333333333333334,
+        "falsePositiveRate": 0.16666666666666666,
+        "falseNegativeRate": 0.16666666666666666,
+        "matchedPositiveLines": 4,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      },
+      "confirmed": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 4,
+        "tn": 6,
+        "precision": 1,
+        "recall": 0.3333333333333333,
+        "falsePositiveRate": 0,
+        "falseNegativeRate": 0.6666666666666666,
+        "matchedPositiveLines": 2,
+        "labelledPositiveLines": 7,
+        "positivesWithoutLineLabels": 0
+      }
+    }
+  },
+  "expected": {
+    "pinned": {
+      "places": 17,
+      "distinctWeaknesses": 16,
+      "located": 8,
+      "locatedDistinct": 7,
+      "classified": 7,
+      "confirmed": 4,
+      "findings": {
+        "total": {
+          "findings": 139,
+          "byVerdict": {
+            "confirmed": 28,
+            "needs-validation": 111
+          }
+        },
+        "onEntriesInScope": {
+          "findings": 7,
+          "byVerdict": {
+            "confirmed": 4,
+            "needs-validation": 3
+          }
+        },
+        "onOtherMarkers": {
+          "findings": 0,
+          "byVerdict": {}
+        },
+        "unadjudicated": {
+          "findings": 132,
+          "byVerdict": {
+            "confirmed": 24,
+            "needs-validation": 108
+          }
+        }
+      }
+    },
+    "candidate": {
+      "places": 17,
+      "distinctWeaknesses": 16,
+      "located": 8,
+      "locatedDistinct": 7,
+      "classified": 7,
+      "confirmed": 4,
+      "findings": {
+        "total": {
+          "findings": 141,
+          "byVerdict": {
+            "confirmed": 29,
+            "needs-validation": 112
+          }
+        },
+        "onEntriesInScope": {
+          "findings": 7,
+          "byVerdict": {
+            "confirmed": 4,
+            "needs-validation": 3
+          }
+        },
+        "onOtherMarkers": {
+          "findings": 0,
+          "byVerdict": {}
+        },
+        "unadjudicated": {
+          "findings": 134,
+          "byVerdict": {
+            "confirmed": 25,
+            "needs-validation": 109
+          }
+        }
+      }
+    },
+    "entries": [
+      {
+        "id": "sqli-login",
+        "inScope": true,
+        "cwe": "CWE-89",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "sqli-search",
+        "inScope": true,
+        "cwe": "CWE-89",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "nosqli-reviews",
+        "inScope": true,
+        "cwe": "CWE-943",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "forged-review",
+        "inScope": true,
+        "cwe": "CWE-639",
+        "pinned": {
+          "located": true,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": false,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "xss-restful",
+        "inScope": true,
+        "cwe": "CWE-79",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "xss-local",
+        "inScope": true,
+        "cwe": "CWE-79",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": false
+        }
+      },
+      {
+        "id": "open-redirect",
+        "inScope": true,
+        "cwe": "CWE-601",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the allow-list is there and wrong: whether a check compares a substring or a host is not judged"
+      },
+      {
+        "id": "directory-listing",
+        "inScope": true,
+        "cwe": "CWE-548",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule says that serving a directory index without signing in is a weakness"
+      },
+      {
+        "id": "log-disclosure",
+        "inScope": true,
+        "cwe": "CWE-538",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule knows a served directory holds logs"
+      },
+      {
+        "id": "rate-limit-key",
+        "inScope": true,
+        "cwe": "CWE-348",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "a rate limit is found; what it is keyed on is not read"
+      },
+      {
+        "id": "change-product",
+        "inScope": true,
+        "cwe": "CWE-862",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the check is commented out: only the intended authorization would show it is missing"
+      },
+      {
+        "id": "register-admin",
+        "inScope": true,
+        "cwe": "CWE-915",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the route is made from a model by a library, so no code shows which fields it takes"
+      },
+      {
+        "id": "exposed-metrics",
+        "inScope": true,
+        "cwe": "CWE-200",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "no rule knows the route is meant for operators"
+      },
+      {
+        "id": "weak-password-hash",
+        "inScope": true,
+        "cwe": "CWE-916",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "the digest is reached through a helper, and what is hashed is not known to be a password there"
+      },
+      {
+        "id": "iac-key-infrastructure",
+        "inScope": true,
+        "cwe": "CWE-798",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "iac-key-terraform",
+        "inScope": true,
+        "cwe": "CWE-798",
+        "sameAs": "iac-key-infrastructure",
+        "pinned": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        },
+        "candidate": {
+          "located": true,
+          "classified": true,
+          "confirmed": true
+        }
+      },
+      {
+        "id": "vulnerable-image",
+        "inScope": true,
+        "cwe": "CWE-1104",
+        "pinned": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "candidate": {
+          "located": false,
+          "classified": false,
+          "confirmed": false
+        },
+        "missed": "it needs an advisory lookup for a container image, which no engine here makes"
+      }
+    ]
+  },
+  "trees": {
+    "juice-shop": {
+      "revision": "266448aba68cd8ba5915f526a128da4fa7bc3f9f",
+      "tree": "43268a0f32d13d145a0e3ab05f9ee60145fa9892",
+      "pinned": {
+        "findings": 139,
+        "byVerdict": {
+          "confirmed": 28,
+          "needs-validation": 111
+        },
+        "bySeverity": {
+          "critical": 16,
+          "serious": 110,
+          "warning": 13
+        },
+        "coverage": {
+          "filesInTree": 1498,
+          "eligible": 1000,
+          "read": 999,
+          "rulesOnly": 399,
+          "skipped": {
+            "excluded": 2,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "candidate": {
+        "findings": 141,
+        "byVerdict": {
+          "confirmed": 29,
+          "needs-validation": 112
+        },
+        "bySeverity": {
+          "critical": 16,
+          "serious": 111,
+          "warning": 14
+        },
+        "coverage": {
+          "filesInTree": 1498,
+          "eligible": 1000,
+          "read": 999,
+          "rulesOnly": 399,
+          "skipped": {
+            "excluded": 2,
+            "oversize": 1,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "findings": {
+        "removed": [],
+        "added": [
+          {
+            "rule": "HYG-003",
+            "path": "package.json",
+            "line": null,
+            "is": {
+              "severity": "warning",
+              "verdict": "confirmed"
+            },
+            "family": "hygiene",
+            "because": "every manifest is judged by the lock that installs it"
+          },
+          {
+            "rule": "SCR-001",
+            "path": "ftp/incident-support.kdbx",
+            "line": null,
+            "is": {
+              "severity": "serious",
+              "verdict": "needs-validation"
+            },
+            "family": "secret",
+            "because": "a store of keys is named by its extension, not opened"
+          }
+        ],
+        "changed": []
+      }
+    },
+    "this repository": {
+      "revision": "1cdddc939747d559f079c218dabef9bea24b4181",
+      "tree": "a4a447172b63d0c76aea914c4ad3ecb6325d8073",
+      "pinned": {
+        "findings": 26,
+        "byVerdict": {
+          "confirmed": 4,
+          "needs-validation": 22
+        },
+        "bySeverity": {
+          "critical": 5,
+          "serious": 18,
+          "warning": 3
+        },
+        "coverage": {
+          "filesInTree": 2329,
+          "eligible": 2187,
+          "read": 2187,
+          "rulesOnly": 1587,
+          "skipped": {
+            "excluded": 0,
+            "oversize": 0,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "candidate": {
+        "findings": 26,
+        "byVerdict": {
+          "confirmed": 4,
+          "needs-validation": 22
+        },
+        "bySeverity": {
+          "critical": 5,
+          "serious": 18,
+          "warning": 3
+        },
+        "coverage": {
+          "filesInTree": 2329,
+          "eligible": 2187,
+          "read": 2187,
+          "rulesOnly": 1587,
+          "skipped": {
+            "excluded": 0,
+            "oversize": 0,
+            "budget": 0
+          },
+          "analysisComplete": false
+        }
+      },
+      "findings": {
+        "removed": [],
+        "added": [],
+        "changed": []
+      }
+    }
+  },
+  "regressions": []
+}

@@ -528,7 +528,7 @@ when either is true:
 - **Located:** a finding lies in the entry's file within 3 lines of a marked line.
 - **Classified:** the finding's rule also maps to the entry's CWE.
 - **Confirmed:** that classified finding is also confirmed.
-- **Unadjudicated:** a finding that lies on no marker. The set says nothing about these findings, so they are not counted as false positives.
+- **Unadjudicated:** a finding within 3 lines of no published marker. The set says nothing about these findings, so they are not counted as false positives.
 
 **Run (17 Dec 2026).** Uranus 3.0.0, ruleset `5d8fdeab…`, engine commit
 `faf3f708`. No engine rule changed. [proof: `node scripts/uranus-expected-set.js <juice-shop at 266448a>`, exit 0, 11 s]
@@ -536,8 +536,8 @@ when either is true:
 | Measure | Value |
 | --- | --- |
 | Eligible files read | 999 of 1,000 (analysis incomplete: one oversized asset) |
-| Findings | 139 (28 confirmed, 111 need validation) |
-| In scope | 17 |
+| Findings | 139 (28 confirmed, 111 need validation) = 7 on entries in scope + 0 on out-of-scope markers + 132 unadjudicated |
+| In scope | 17 places, 16 distinct weaknesses (one private key is committed in two files) |
 | Located | 8 of 17 (7 when each finding is credited to one entry only: forged-review is located only by the CWE-943 finding on the line it shares) |
 | Classified (CWE matches) | 7 of 17 |
 | Confirmed and classified | 4 of 17 |

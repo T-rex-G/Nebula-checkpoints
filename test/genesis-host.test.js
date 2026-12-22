@@ -191,6 +191,50 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       assert(!Object.keys(server).some(name => name.endsWith('_FILE')), 'the server is given no secret file');
       assert(!Object.keys(worker).some(name => name.startsWith('NV_GITHUB_')), 'nor is the worker the GitHub App\'s');
 
+      /*
+       * A worker that ends, however it ends, is started again alone, waiting twice as long each time, with the same
+       * secret and as its own user. The plane and the server are not touched. Either of those ending ends the host.
+       */
+      {
+        const made = [];
+        const starts = [];
+        const running = fake(starts);
+        const lines = [];
+        const { write } = process.stdout;
+        const { exit } = process;
+        process.stdout.write = chunk => { lines.push(String(chunk)); return true; };
+        const exited = new Promise(resolve => { process.exit = resolve; });
+        const until = async (what, met) => {
+          for (let turn = 0; turn < 400 && !met(); turn += 1) await new Promise(resolve => setTimeout(resolve, 5));
+          assert(met(), what);
+        };
+        try {
+          await main(await env(), { root: true, run: (...given) => { const child = running(...given); made.push(child); return child; }, chown: () => {}, restartMs: 5 });
+          const end = (child, code, signal) => { child.exitCode = code; child.signalCode = signal; child.emit('exit', code, signal); };
+          end(made[2], null, 'SIGKILL');
+          await until('the worker is started again', () => made.length === 4);
+          end(made[3], 1, null);
+          await until('and again', () => made.length === 5);
+          made[4].emit('error', Object.assign(new Error('spawn ENOMEM'), { code: 'ENOMEM' }));
+          await until('one that could not be started is tried again', () => made.length === 6);
+          assert.deepEqual(starts.slice(3).map(options => [options.uid, options.env.NV_SCAN_WORKER_SECRET_FILE]),
+            [3, 4, 5].map(() => [USERS.worker, starts[2].env.NV_SCAN_WORKER_SECRET_FILE]));
+          const events = () => lines.filter(line => line.startsWith('{"component":"host"')).map(line => JSON.parse(line));
+          assert.deepEqual(events().filter(entry => entry.event === 'host-worker-restarts').map(entry => entry.inMs), [5, 10, 20]);
+          assert.deepEqual(events().filter(entry => entry.event === 'host-process-exited').map(({ process: name, code, signal }) => [name, code, signal]),
+            [['worker', null, 'SIGKILL'], ['worker', 1, null], ['worker', 'ENOMEM', null]]);
+          /* The server ends: the plane and the worker are stopped, and the host with them. */
+          for (const child of [made[0], made[5]]) child.kill = () => { setImmediate(() => end(child, 0, null)); };
+          end(made[1], 1, null);
+          assert.equal(await exited, 1);
+          await new Promise(resolve => setTimeout(resolve, 60));
+          assert.equal(made.length, 6, 'a worker the host stops is not started again');
+        } finally {
+          process.stdout.write = write;
+          process.exit = exit;
+        }
+      }
+
       /* Not root: the processes run as the host, no copy changes hands; in production, connected assets are refused. */
       const mine = [];
       await assert.rejects(main(await env(), { root: false, run: fake(mine), chown: () => assert.fail('no chown') }), /root host/);

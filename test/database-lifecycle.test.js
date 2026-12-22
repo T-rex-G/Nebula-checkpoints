@@ -11,6 +11,7 @@
 const assert = require('assert');
 const path = require('path');
 const { createDatabaseLifecycle } = require('../apps/api/src/platform/persistence/database-lifecycle.ts');
+const { MigrationMismatchError } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { createDatabasePool, DATABASE_BUDGETS, BACKGROUND_BUDGETS, CONNECTIONS_AN_INSTANCE } = require('../apps/api/src/platform/persistence/database-pool.ts');
 const { retentionRules, sweep, RETENTION_BATCH } = require('../apps/api/src/platform/persistence/retention.ts');
 const { RUNTIME_ROLE_SETTINGS, roleSettingStatements, readSessionSettings, settingDifferences } = require('../apps/api/src/platform/persistence/role-settings.ts');
@@ -153,7 +154,7 @@ async function main() {
       assert.deepStrictEqual(swept().slice(4), [['nv_single_use_guards', [RETENTION_BATCH]]]);
       await h.settle('query', nothing);
       assert.strictEqual(swept().length, 5, 'events and sessions past retention, idempotency keys past their day, and account sessions and guards past their end');
-      assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true]]);
+      assert.deepStrictEqual(world.timers.map(timer => [timer.ms, timer.unrefed]), [[12 * 60 * 60 * 1000, true], [60 * 1000, true]], 'the sweep and the look at a ready store');
       assert.strictEqual(h.readyCalls(), 1);
       assert.strictEqual(lifecycle.ready(), first, 'a ready store is not initialized again');
       assert.strictEqual(world.logs.filter(entry => entry[0] === 'log').length, 2, 'a round with no backlog says nothing');
@@ -261,7 +262,7 @@ async function main() {
       assert.strictEqual(await third, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
       assert.strictEqual(h.readyCalls(), 1);
-      assert.strictEqual(world.timers.length, 1, 'upkeep starts with readiness');
+      assert.strictEqual(world.timers.length, 2, 'upkeep starts with readiness');
       assert.strictEqual(h.lifecycle.ready(), third, 'a ready store is not asked again');
       assert.deepStrictEqual(h.calls.filter(call => call[0] === 'release'), [['release', 1], ['release', 2], ['release', 3]], 'each look gives its client back');
       assert(!h.calls.some(call => call[0] === 'run'), 'looking again never migrates');
@@ -306,7 +307,7 @@ async function main() {
       assert.strictEqual(await second, true);
       assert.strictEqual(state(h.lifecycle), 'connected');
       assert.deepStrictEqual(said().at(-1), { t: undefined, event: 'database-role-privileges', ok: false, enforced: true, excess: [], missing: ['UPDATE on nv_sessions'] });
-      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 1]);
+      assert.deepStrictEqual([h.readyCalls(), world.timers.length], [1, 2]);
 
       /* A development or test server, which may run as the owner, says the excess and is ready: only production refuses it. */
       reset();
@@ -529,7 +530,7 @@ async function main() {
         h.lifecycle.invalidate();
         world.now += 15000;
       }
-      assert.strictEqual(world.timers.length, 1);
+      assert.strictEqual(world.timers.length, 2);
       assert.strictEqual(h.calls.filter(call => call[0] === 'query').length, 1, 'one sweep, on its first statement');
       assert.strictEqual(h.readyCalls(), 2, 'the ready hook is told each time; what it starts, it starts once');
       assert.strictEqual(h.lifecycle.pool(), h.lifecycle.pool());
@@ -540,6 +541,84 @@ async function main() {
       assert.strictEqual(h.calls.filter(call => call[0] === 'open-background').length, 1, 'and one for background work');
       await h.lifecycle.close();
       assert.deepStrictEqual(h.calls.slice(-2).map(call => call[0]).sort(), ['end', 'end-background'], 'closing ends both');
+    }
+
+    /*
+     * A ready store is looked at again every minute, on the background pool.
+     * One migrated by another release, or whose role was widened, is no
+     * longer ready, and is ready again once it matches. A look that fails, or
+     * one overtaken by a loss, decides nothing.
+     */
+    for (const mode of ['verify', 'apply']) {
+      reset();
+      const matching = { ok: true, expectedLatest: '023_exposure_verifications', missing: [], changed: [], unknown: [] };
+      let role = { excess: [], missing: [] };
+      const h = harness({ mode, privilegeDifferences: async () => role });
+      const become = async () => {
+        const ready = h.lifecycle.ready();
+        await h.settle('connect');
+        await (mode === 'verify' ? h.settle('verify', matching) : h.settle('run', { applied: [], total: 23 }));
+        return ready;
+      };
+      const look = async (label, answer, fail) => {
+        world.timers.find(timer => timer.ms === 60 * 1000).callback();
+        if (label === 'background-connect') { await h.settle(label, answer, fail); return; }
+        await h.settle('background-connect', { id: 'again', release() {} });
+        await h.settle(label, answer, fail);
+      };
+      const looks = () => h.calls.filter(call => call[0] === 'background-connect').length;
+      assert.strictEqual(await become(), true);
+      await look('verify', matching);
+      assert.strictEqual(state(h.lifecycle), 'connected', 'a store that still matches stays ready');
+      await look('background-connect', new Error('timeout exceeded when trying to connect'), true);
+      await look('verify', new Error('canceling statement due to statement timeout'), true);
+      assert.strictEqual(state(h.lifecycle), 'connected', 'a look that fails is no mismatch');
+      assert.strictEqual(await h.lifecycle.ready(), true);
+
+      world.timers[1].callback();
+      world.timers[1].callback();
+      assert.strictEqual(looks(), 4, 'one look at a time');
+      h.lifecycle.invalidate('unavailable');
+      await h.settle('background-connect', { id: 'late', release() {} });
+      await h.settle('verify', { ...matching, ok: false, unknown: ['024_next'] });
+      assert.strictEqual(state(h.lifecycle), 'unavailable', 'a store lost meanwhile is not judged by it');
+      world.timers[1].callback();
+      assert.strictEqual(looks(), 4, 'a store that is not ready is for ready() to look at');
+
+      world.now += 15000;
+      assert.strictEqual(await become(), true);
+      world.logs = [];
+      await look('verify', { ...matching, ok: false, unknown: ['024_next'] });
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch', 'another release migrated it');
+      assert.deepStrictEqual(world.logs.map(entry => ({ ...json(entry), t: undefined })).filter(entry => entry.event === 'database-moved'), [{ t: undefined, event: 'database-moved', migrationMatch: false, excess: [] }]);
+      assert.strictEqual(await h.lifecycle.ready(), false);
+      world.now += 15000;
+      assert.strictEqual(await become(), true, 'and it is ready again once it matches');
+      assert.strictEqual(state(h.lifecycle), 'connected');
+
+      role = { excess: ['the role is CREATEROLE'], missing: [] };
+      await look('verify', matching);
+      assert.strictEqual(state(h.lifecycle), mode === 'verify' ? 'role-excess' : 'connected', 'the owner a server applies as is held to no role');
+      assert.strictEqual(world.timers.length, 2, 'the timers are started once');
+    }
+
+    /* In apply mode a store another build migrated is a mismatch, asked again on its cadence, and not a store that is down. */
+    {
+      reset();
+      const h = harness();
+      const ready = h.lifecycle.ready();
+      await h.settle('connect');
+      await h.settle('run', new MigrationMismatchError('The database holds migrations this build does not have (024_next)'), true);
+      assert.strictEqual(await ready, false);
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
+      assert.match(world.logs.at(-1).join(' '), /DB migrations refused.*024_next/);
+      world.now += 15000;
+      const again = h.lifecycle.ready();
+      assert.strictEqual(state(h.lifecycle), 'migration-mismatch');
+      await h.settle('connect');
+      await h.settle('run', { applied: [], total: 23 });
+      assert.strictEqual(await again, true);
+      assert.strictEqual(state(h.lifecycle), 'connected');
     }
 
     /* The background pool is opened by its first use and not before: a server that does no background work holds no connection for it. */

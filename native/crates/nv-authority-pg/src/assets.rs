@@ -14,15 +14,18 @@
 //! provider first and hands this store what it said.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use nv_authority::connection::{ConnectionState, GrantRow, Revoke, proof_fresh};
 use nv_authority::session::Instant;
 use nv_authority::site;
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgRow};
+use tokio::sync::watch;
 
 use crate::role::{RoleProfile, TableGrant, Write};
-use crate::scans::standing;
+use crate::scans::{QueueSeen, standing};
+use crate::schema::{self, Gate};
 use crate::{Custody, Limits, StoreError, classify, pool, verify};
 
 const READ: &[Write] = &[];
@@ -168,7 +171,7 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
             row_security: true,
         },
         TableGrant {
-            // Read only: which migration the schema is at ([`AssetStore::verify_schema`]).
+            // Read only: the record every write holds the schema to (`schema.rs`).
             table: "nv_schema_migrations",
             writes: READ,
             row_security: false,
@@ -176,38 +179,25 @@ pub const ASSET_WRITER: RoleProfile = RoleProfile {
     ],
 };
 
-/// The schema this build reads and writes: the newest file in `db/migrations`
-/// when it was built. Any other newest migration, older or newer, is refused,
-/// as the server's own verification refuses one it does not know.
-pub const SCHEMA: &str = "051_dependency_provenance";
-
-/// The lock the migration runner holds while it applies migrations
-/// (`ADVISORY_LOCK_ID` in `apps/api/src/platform/persistence/migrations.ts`).
-const MIGRATION_LOCK: i64 = 562_935_221;
-
-/// Why the schema is not this build's to work on, if it is not: a migration
-/// running, or a newest migration other than [`SCHEMA`]. The runner holds its
-/// lock exclusively, so this transaction's shared hold is refused while a
-/// migration runs, and holds the next one off until this transaction ends.
-pub(crate) async fn schema_problem(
-    connection: &mut sqlx::PgConnection,
-) -> Result<Option<StoreError>, sqlx::Error> {
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
-        .bind(MIGRATION_LOCK)
-        .fetch_one(&mut *connection)
-        .await?;
-    if !free {
-        return Ok(Some(StoreError::Migrating));
-    }
-    let newest: Option<String> =
-        sqlx::query_scalar("SELECT max(migration_id) FROM nv_schema_migrations")
-            .fetch_one(&mut *connection)
-            .await?;
-    Ok((newest.as_deref() != Some(SCHEMA)).then_some(StoreError::Schema(newest)))
+/// What a transaction may do, and so what it is held to first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Writes, once the schema is found to be this build's (`schema.rs`): it
+    /// holds the migration runner off until it ends.
+    Write(Gate),
+    /// Reads only, in one snapshot, whatever the schema. A plane whose schema
+    /// moved is stopped by its next write or its own watch, not by its reads.
+    Read,
 }
 
-/// How a transaction that may write begins.
-const READ_WRITE: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+impl Mode {
+    const fn begin(self) -> &'static str {
+        match self {
+            Self::Write(_) => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::Read => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        }
+    }
+}
 
 /// Who a transaction acts for.
 #[derive(Debug, Clone, Copy)]
@@ -437,6 +427,10 @@ pub struct AssetStore {
     options: PgConnectOptions,
     schema: String,
     limits: Limits,
+    /// Set once a write finds the schema is not this build's.
+    moved: Arc<watch::Sender<bool>>,
+    /// What the last claim of a scan found, in this process alone.
+    pub(crate) queue: Arc<Mutex<QueueSeen>>,
 }
 
 impl AssetStore {
@@ -456,6 +450,8 @@ impl AssetStore {
             options,
             schema: schema.to_owned(),
             limits,
+            moved: Arc::new(watch::Sender::new(false)),
+            queue: Arc::default(),
         })
     }
 
@@ -468,24 +464,31 @@ impl AssetStore {
         verify(&self.options, &ASSET_WRITER, &self.schema).await
     }
 
-    /// Whether the database is at [`SCHEMA`], with no migration running.
+    /// Whether the database holds exactly the migrations this build was made
+    /// with ([`crate::schema::SCHEMA_DIGEST`]), with none running.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Migrating`] or [`StoreError::Schema`]; any other
-    /// [`StoreError`] when it could not be read.
+    /// [`StoreError::Migrating`], [`StoreError::Schema`] or
+    /// [`StoreError::SchemaRecord`]; any other [`StoreError`] when it could
+    /// not be read.
     pub async fn verify_schema(&self) -> Result<(), StoreError> {
-        let problem = self
-            .transact(Scope::System, |c| {
-                Box::pin(async move { Ok(Ok(schema_problem(c).await?)) })
-            })
+        self.transact(Scope::System, |_| Box::pin(async { Ok(Ok(())) }))
             .await?
-            .map_err(|_| StoreError::Unavailable)?;
-        problem.map_or(Ok(()), Err)
+            .map_err(|_| StoreError::Unavailable)
     }
 
-    /// Runs `work` in one transaction for `scope`, under the store's bounds.
-    /// An owner's is held to the owner's standing again before it commits.
+    /// Whether a write has found that the schema is not this build's: the
+    /// plane is then to stop, and not start again on it.
+    #[must_use]
+    pub fn schema_moved(&self) -> watch::Receiver<bool> {
+        self.moved.subscribe()
+    }
+
+    /// Runs `work` in one transaction for `scope`, under the store's bounds,
+    /// once the schema is found to be this build's; while a migration runs it
+    /// is refused at once. An owner's is held to the owner's standing again
+    /// before it commits.
     pub(crate) async fn transact<T, F>(&self, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(
@@ -494,7 +497,8 @@ impl AssetStore {
             Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
         >,
     {
-        self.transact_as(READ_WRITE, scope, work).await
+        self.transact_as(Mode::Write(Gate::Refuse), scope, work)
+            .await
     }
 
     /// [`Self::transact`], read only and in one snapshot: every statement of
@@ -508,15 +512,10 @@ impl AssetStore {
             Box<dyn Future<Output = Result<Result<T, Refused>, sqlx::Error>> + Send + 'c>,
         >,
     {
-        self.transact_as(
-            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
-            scope,
-            work,
-        )
-        .await
+        self.transact_as(Mode::Read, scope, work).await
     }
 
-    async fn transact_as<T, F>(&self, begin: &'static str, scope: Scope<'_>, work: F) -> Outcome<T>
+    async fn transact_as<T, F>(&self, mode: Mode, scope: Scope<'_>, work: F) -> Outcome<T>
     where
         F: for<'c> FnOnce(
             &'c mut sqlx::PgConnection,
@@ -530,8 +529,29 @@ impl AssetStore {
                 settled: false,
             };
             let connection: &mut sqlx::PgConnection = &mut custody.connection;
+            let problem = async {
+                sqlx::raw_sql(mode.begin())
+                    .execute(&mut *connection)
+                    .await?;
+                let problem = match mode {
+                    Mode::Write(gate) => schema::problem(connection, gate).await?,
+                    Mode::Read => None,
+                };
+                if problem.is_some() {
+                    sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
+                }
+                Ok(problem)
+            }
+            .await
+            .map_err(|e: sqlx::Error| classify(&e))?;
+            if let Some(problem) = problem {
+                custody.settle();
+                if problem != StoreError::Migrating {
+                    self.moved.send_replace(true);
+                }
+                return Err(problem);
+            }
             let result = async {
-                sqlx::raw_sql(begin).execute(&mut *connection).await?;
                 if let Some(refused) = Self::enter(connection, scope).await? {
                     sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
                     return Ok(Err(refused));
@@ -546,7 +566,7 @@ impl AssetStore {
                     principal,
                     workspace,
                 } = scope
-                    && begin == READ_WRITE
+                    && mode != Mode::Read
                     && answer.is_ok()
                     && standing(connection, workspace, principal).await?.as_deref() != Some("owner")
                 {
@@ -1010,7 +1030,7 @@ impl AssetStore {
     /// Any [`StoreError`].
     pub async fn overview(&self, principal: &str, workspace: &str) -> Outcome<Overview> {
         let w = workspace.to_owned();
-        self.transact(Scope::Owner { principal, workspace }, move |c| {
+        self.snapshot(Scope::Owner { principal, workspace }, move |c| {
             Box::pin(async move {
                 let now = Instant::from_micros(sqlx::query_scalar::<_, i64>("SELECT (extract(epoch FROM now()) * 1000000)::int8").fetch_one(&mut *c).await?);
                 let mut connections = Vec::new();
@@ -1309,7 +1329,10 @@ impl AssetStore {
 
     /// Applies a verified provider event once: the delivery is recorded (a
     /// second delivery of the same id changes nothing), and its effect lands
-    /// on the connection that holds the installation.
+    /// on the connection that holds the installation. It waits for a migration
+    /// to end, within the store's bound on a lock, where other writes are
+    /// refused: the provider does not deliver a refused event again by itself,
+    /// and an event only ever narrows an authority.
     ///
     /// # Errors
     ///
@@ -1338,7 +1361,7 @@ impl AssetStore {
             .map(as_i64)
             .transpose()
             .map_err(|_| StoreError::Configuration)?;
-        self.transact(Scope::System, move |c| {
+        self.transact_as(Mode::Write(Gate::Wait), Scope::System, move |c| {
             Box::pin(async move {
                 let target = match installation {
                     Some(id) => sqlx::query(

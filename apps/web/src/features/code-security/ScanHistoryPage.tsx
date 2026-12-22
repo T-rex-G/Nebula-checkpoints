@@ -24,7 +24,7 @@ import { CHANGE_KINDS, changesPath, kindLabel, kindMeaning, moreText, readChange
 import type { Changes, Side } from './changes-model.ts';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
-  SCANS_PATH, aheadText, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
+  SCANS_PATH, aheadText, attemptText, cancelPath, earlierAttemptText, isActive, lapseOf, nextPoll, queueText, queuedFor, ranFor, readScans, readStarted, recoveryText, requestKey, retryText,
   scanLook, scanReasonText, scansPath, settles, shortCommit, stageText, stageTimeline, stageTitle, stateLabel, scanSentence, stoppedText, timelineWord
 } from './scan-model.ts';
 import type { HeldRequest, Scan, TimelineState } from './scan-model.ts';
@@ -87,6 +87,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
   const recovery = recoveryText(scan);
   const retry = retryText(scan);
   const earlier = earlierAttemptText(scan);
+  const held = queueText(scan);
   const active = isActive(scan.state);
   /* Open while it runs, as it is first read; from then on the reader opens and closes it, and a poll that finds it ended leaves it be. */
   const [startsOpen] = useState(active);
@@ -110,6 +111,7 @@ function ScanEntry({ scan, link, cancelling, onCancel }: {
           <p className="ws-text">{scanSentence(scan, formatInstant)}{why ? ` ${why}` : ''}{stopped ? ` ${stopped}` : ''}</p>
           {retry ? <Callout tone={lapseOf(scan) === 'ending' ? 'serious' : 'info'}><p className="ws-text">{retry}</p></Callout> : null}
           {earlier ? <p className="ws-text ws-muted">{earlier}</p> : null}
+          {held ? <Callout tone="info"><p className="ws-text">{held}</p></Callout> : null}
           <StageTimeline scan={scan} />
           <dl className="ws-facts ws-scan-times">
             <div className="ws-fact"><dt className="ws-fact-label">Queued for</dt><dd className="ws-fact-value">{waited ?? (scan.startedAt || active ? 'Not recorded' : 'It never started')}</dd></div>

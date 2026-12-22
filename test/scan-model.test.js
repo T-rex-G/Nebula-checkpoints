@@ -402,4 +402,25 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(model.aheadText({ state: 'succeeded', queuedAhead: NONE_AHEAD }), null);
 }
 
+/* Why a queued scan is not taken up: said from what the service last saw of its scanners, and only then (ADR-113 §2). */
+{
+  const queue = over => ({ workers: true, workerAskedAt: '2026-12-22T10:00:00Z', full: false, atOnce: 4, ...over });
+  const answer = (state, over, observedAt = '2026-12-22T10:00:05Z') => ({ scan: scan({ state, observedAt }), ...(over ? { queue: queue(over) } : {}) });
+  const said = (over, observedAt) => model.queueText(readScanDetail(answer('queued', over, observedAt)).scan);
+  assert.equal(said({}), null, 'a scan only waiting its turn has nothing more to say');
+  assert.equal(said(null), null, 'nor has one from a service that does not say');
+  assert.match(said({ workers: false, workerAskedAt: null }), /^No scanner is set up for this service/);
+  assert.match(said({ workerAskedAt: null }), /^No scanner has asked for work since the service last started/);
+  assert.match(said({ full: true }), /^All 4 places for running scans are taken/);
+  assert.equal(said({}, '2026-12-22T10:01:00Z'), null, 'a minute is not a silence');
+  assert.match(said({ full: true }, '2026-12-22T10:05:00Z'), /^No scanner has asked for work for 5 min: every scanner is busy with another scan, or has stopped\.$/, 'a silence is said before what was last seen');
+  const listed = readScans({ scans: [scan({ state: 'queued' }), scan({ scanId: 's2', state: 'running' })], queue: queue({ workers: false }) });
+  assert.match(model.queueText(listed[0]), /^No scanner is set up/, 'a list says it of the scan that waits');
+  assert.equal(listed[1].queue, undefined, 'and keeps it from one that does not');
+  for (const bad of [{ workers: 'yes' }, { full: null }, { atOnce: -1 }, { workerAskedAt: 5 }]) {
+    assert.equal(readScanDetail(answer('queued', bad)), null, `${JSON.stringify(bad)} is not a queue`);
+    assert.equal(readScans({ scans: [], queue: queue(bad) }), null);
+  }
+}
+
 console.log(`scan model tests passed (${malformedDetails.length} malformed scans refused, ${incomplete.length} incomplete coverages never clean)`);

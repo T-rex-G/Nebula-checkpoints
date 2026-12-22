@@ -21,7 +21,7 @@ import { SeverityMark } from './FindingsPage.tsx';
 import {
   SCANS_PATH, cancelPath, categoryLabel, classLabel, coverageLook, coverageStatement, elapsedText, ineligibleLine, groupFindings, isActive, locationOf, meterOf, nextPoll,
   lapseOf, readScanDetail, readScans, readStarted, requestKey, brokerLines, resultSummary, scanLook, scanPath, scanReasonText, scanSteps, scansPath, settles, shortCommit, shortDigest,
-  stateLabel, scanSentence, verdictLabel, aheadText, attemptText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
+  stateLabel, scanSentence, verdictLabel, aheadText, attemptText, queueText, queuedFor, ranFor, recoveryText, retryText, stageText, stoppedText
 } from './scan-model.ts';
 import type { Finding, HeldRequest, Scan, ScanDetail, ScanState } from './scan-model.ts';
 import { limitShort } from './scan-model.ts';
@@ -108,6 +108,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
   const waited = queuedFor(scan);
   const ran = ranFor(scan);
   const ahead = aheadText(scan);
+  const held = queueText(scan);
   return (
     <>
       <section className="ws-block" aria-labelledby="wsScanTitle">
@@ -121,6 +122,7 @@ function ScanView({ detail, visible, cancelling, cancelError, onCancel }: {
         </div>
         <ScanSteps scan={scan} />
         {where ? <p className="ws-text">{where}</p> : null}
+        {held ? <Callout tone="info"><p className="ws-text">{held}</p></Callout> : null}
         {summary ? <p className="ws-summary">{summary}</p> : null}
         <dl className="ws-stats">
           <Stat label="Commit"><Commit commit={scan.commit} /></Stat>

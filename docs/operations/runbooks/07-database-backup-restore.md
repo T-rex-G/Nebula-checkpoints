@@ -67,6 +67,21 @@ Where the service runs as a role that owns nothing, a restore leaves that
 role the privileges of a new table on every table, because a backup carries
 none. Run the role's statements and its check again on the restored database
 ([the role the service runs as](../DEPLOY_RENDER_NEON.md#the-role-the-service-runs-as)).
+A native plane's reader and writer need theirs again too
+([NX0 12.6](../../architecture/mission/NX0_RECONCILIATION.md) item 4).
+
+What a backup and a restore hold to:
+
+- A backup waits for a migration under way, and no migration starts while it
+  dumps, so it is of the one schema version its manifest names. If the
+  connection that holds the lock is lost, the backup fails: take it again.
+- A restore brings back the version the backup is of, checks the restored
+  record of migrations against it, checksum by checksum, and prints it as
+  `migration`. It does not migrate. A backup taken before an upgrade is
+  therefore served by the release before it, or migrated again.
+- Restore into a new branch or an empty database. A restore replaces the
+  tables the backup holds and leaves any other, so over a newer schema the
+  newer tables stay.
 
 ## Recovery
 

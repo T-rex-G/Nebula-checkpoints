@@ -9,11 +9,15 @@
  * owner's decisions, and the native plane may be at work on it. This upgrades
  * such a database from 042, as the release before 043 left it:
  *
- *  - while a scan holds a live lease, the runner refuses the pending
- *    migrations and applies nothing;
- *  - once the lease has lapsed it applies them, and every row the database
- *    held is still there and still says what it said; 043 gives each scan
- *    the stage its state implies;
+ *  - with real roles, the runner refuses the pending migrations and applies
+ *    nothing while a default privilege would give another role the tables
+ *    they make, while a writer's role is not fenced from a plane built
+ *    before the schema gate, while a plane is connected, and while a scan
+ *    holds a live lease;
+ *  - once none of that stands it applies them. Cut off half way, it goes on
+ *    from there when it is run again, and no role holds anything on what it
+ *    made. Every row the database held is still there and still says what it
+ *    said; 043 gives each scan the stage its state implies;
  *  - a scan end written as a plane built before 043 writes it, with no stage,
  *    is refused by the check that ties the stage to the state: the reason the
  *    plane is stopped before the upgrade;
@@ -33,10 +37,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Client } = require('pg');
-const { loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { MigrationMismatchError, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const DIRECTORY = path.join(__dirname, '..', 'db', 'migrations');
 const BASELINE = '042_finding_decisions';
+const CUT_OFF_IN = '047_finding_advisory_binding';
 const ADMIN_URL = String(process.env.NV_TEST_DATABASE_URL || '').trim();
 const quiet = { info() {} };
 
@@ -53,6 +58,8 @@ function urlForDatabase(base, databaseName) {
 
 async function withClient(connectionString, run) {
   const client = new Client({ connectionString });
+  /* A connection the test cuts off says so to whoever asked something of it. */
+  client.on('error', () => {});
   await client.connect();
   try {
     return await run(client);
@@ -178,6 +185,14 @@ async function main() {
     'SELECT 1 / 0;',
     ''
   ].join('\n'));
+  /* This release's, with one in the middle that waits long enough to be cut off in. */
+  const cutOff = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-cut-off-migrations-'));
+  for (const migration of expected) {
+    fs.writeFileSync(path.join(cutOff, migration.file), migration.id === CUT_OFF_IN ? `${migration.sql}\nSELECT pg_sleep(120);\n` : migration.sql);
+  }
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const roles = { writer: `nvx_writer_${suffix}`, reader: `nvx_reader_${suffix}`, runtime: `nvx_runtime_${suffix}` };
+  const password = crypto.randomBytes(16).toString('hex');
 
   const scratch = `nvx_migration_upgrade_${crypto.randomBytes(6).toString('hex')}`;
   await withClient(ADMIN_URL, client => client.query(`CREATE DATABASE ${scratch}`));
@@ -192,6 +207,7 @@ async function main() {
     /* The database as the release before 043 left it, holding a working day's rows. */
     assert.deepStrictEqual((await migrate(previous)).applied, baseline.map(migration => migration.id));
     await withClient(url, client => seed(client, f));
+    const tablesAt042 = await withClient(url, async client => (await client.query(`SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace`)).rows.map(row => row.relname));
     const at042 = await applied();
     const seeded = await withClient(url, snapshot);
     assert.deepStrictEqual(Object.fromEntries(Object.entries(seeded).map(([table, rows]) => [table, rows.length])), {
@@ -200,15 +216,89 @@ async function main() {
       nv_code_scan_findings: 2, nv_code_finding_decisions: 1
     });
 
-    /* 1. A worker holds a scan under a live lease: the upgrade is refused before it applies anything. */
-    await assert.rejects(migrate(DIRECTORY), /Native writers are active \(1 leased scans, 0 plane sessions\)/);
-    assert.deepStrictEqual(await applied(), at042, 'a refused upgrade applies nothing');
+    /*
+     * 1. Everything that would let another role write while the schema changes, or write what the upgrade is about to make,
+     * refuses the upgrade before it applies anything, each in its turn: the default privileges an earlier release gave the
+     * runtime role; a writer's role that a plane built before the schema gate could still connect as; a plane that is
+     * connected; and a worker's live lease. The first two name the statement that ends them, which is what is run here.
+     */
+    await withClient(url, async client => {
+      for (const name of Object.values(roles)) await client.query(`CREATE ROLE ${name} LOGIN PASSWORD '${password}'`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE ON nv_code_scans TO ${roles.writer}`);
+      await client.query(`GRANT SELECT ON nv_account_sessions TO ${roles.reader}`);
+      await client.query(`GRANT SELECT ON nv_schema_migrations TO ${roles.runtime}`);
+      await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${roles.runtime}`);
+      await client.query(`ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO ${roles.reader}`);
+    });
+    const refused = async (pattern, options = {}) => {
+      let said;
+      await assert.rejects(withClient(url, client => runMigrations(client, { directory: DIRECTORY, logger: quiet, ...options })), error => {
+        said = error.message;
+        assert.match(said, pattern);
+        return true;
+      });
+      assert.deepStrictEqual(await applied(), at042, 'a refused upgrade applies nothing');
+      return said;
+    };
+    const defaults = await refused(/default privileges let another role write every table/, { allowActiveWriters: true });
+    const revokes = defaults.match(/ALTER DEFAULT PRIVILEGES[^;.]*/g);
+    assert.deepStrictEqual(revokes, [`ALTER DEFAULT PRIVILEGES REVOKE ALL ON SEQUENCES FROM ${roles.reader}`,
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM ${roles.runtime}`]);
+    await withClient(url, async client => { for (const statement of revokes) await client.query(statement); });
+    const unfenced = await refused(/may write scans and may not read the migration record/, { allowActiveWriters: true });
+    const [fence] = unfenced.match(/GRANT SELECT ON nv_schema_migrations TO [^,]*/);
+    assert.strictEqual(fence, `GRANT SELECT ON nv_schema_migrations TO ${roles.writer}`);
+    await withClient(url, client => client.query(fence));
+    const asWriter = new URL(url);
+    asWriter.username = roles.writer;
+    asWriter.password = password;
+    const plane = new Client({ connectionString: asWriter.toString(), application_name: 'nv-native-authority' });
+    await plane.connect();
+    try { await refused(/Native writers are active \(1 leased scans, 1 plane sessions\): stop the native plane/); } finally { await plane.end(); }
+    for (let turn = 0; turn < 100 && await withClient(url, async client =>
+      (await client.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'nv-native-authority'`)).rows[0].n) > 0; turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await refused(/Native writers are active \(1 leased scans, 0 plane sessions\): no plane is connected/);
     assert.deepStrictEqual(await withClient(url, snapshot), seeded, 'a refused upgrade changes no row');
 
-    /* 2. The plane is stopped and the lease lapses: the upgrade applies what 042 lacks, and keeps every row as it was. */
+    /*
+     * 2. The plane is stopped and the lease lapses. The run is cut off half way, as by a server that restarts: what it had
+     * applied is recorded, the migration it was in left nothing, and no lock is held. Neither release serves the store
+     * then: the one before finds migrations it does not know, and this one finds some missing. Run again, it goes on from
+     * there, and every row is as it was.
+     */
     await withClient(url, client => client.query(`UPDATE nv_code_scans SET lease_expires_at = now() - interval '1 minute' WHERE scan_id = $1`, [f.leased]));
     const lapsed = await withClient(url, snapshot);
-    assert.deepStrictEqual((await migrate(DIRECTORY)).applied, later);
+    const running = migrate(cutOff).then(() => assert.fail('the run was cut off'), error => error);
+    await withClient(ADMIN_URL, async client => {
+      const sleeping = async () => (await client.query(`SELECT pid FROM pg_stat_activity WHERE datname = $1 AND wait_event = 'PgSleep'`, [scratch])).rows[0]?.pid;
+      let pid = await sleeping();
+      for (let turn = 0; turn < 200 && !pid; turn += 1) { await new Promise(resolve => setTimeout(resolve, 50)); pid = await sleeping(); }
+      assert(pid, 'the run reached the migration it is cut off in');
+      await client.query('SELECT pg_terminate_backend($1)', [pid]);
+    });
+    assert.match((await running).message, /terminat/);
+    const half = later.slice(0, later.indexOf(CUT_OFF_IN));
+    const rest = later.slice(later.indexOf(CUT_OFF_IN));
+    assert.deepStrictEqual(await applied(), [...at042, ...half], 'what was applied before the cut is kept, and nothing of the migration it was in');
+    assert.deepStrictEqual((await verify(previous)).unknown, half);
+    assert.deepStrictEqual((await verify(DIRECTORY)).missing, rest);
+    await assert.rejects(migrate(previous), error => error instanceof MigrationMismatchError, 'the release before may not go on with it');
+    assert.deepStrictEqual((await migrate(DIRECTORY)).applied, rest);
+
+    /* What the upgrade made is nobody's yet but its owner's: no role, and not PUBLIC, holds anything on a table 042 did not have. */
+    await withClient(url, async client => {
+      const made = (await client.query(`SELECT c.relname AS name, coalesce(c.relacl::text, '') AS given FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v') AND c.relname <> ALL ($1) ORDER BY 1`, [tablesAt042])).rows;
+      assert(made.some(({ name }) => name === 'nv_code_scan_manifests') && made.some(({ name }) => name === 'nv_asset_sites'), made.map(({ name }) => name).join());
+      for (const { name, given } of made) {
+        assert.strictEqual(given, '', `${name} is given to others: ${given}`);
+        for (const role of Object.values(roles)) {
+          assert.strictEqual((await client.query(`SELECT has_table_privilege($1, $2, 'SELECT, INSERT, UPDATE, DELETE') AS held`, [role, name])).rows[0].held, false, `${role} holds something on ${name}`);
+        }
+      }
+    });
     const upgraded = await withClient(url, snapshot);
     for (const [table, rows] of Object.entries(lapsed)) {
       assert.strictEqual(upgraded[table].length, rows.length, `the upgrade keeps every row of ${table}`);
@@ -278,7 +368,11 @@ async function main() {
     assert.deepStrictEqual((await migrate(DIRECTORY)).applied, []);
     assert.strictEqual((await verify(DIRECTORY)).ok, true);
   } finally {
-    await withClient(ADMIN_URL, client => client.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`)).catch(() => {});
+    await withClient(ADMIN_URL, async client => {
+      await client.query(`DROP DATABASE IF EXISTS ${scratch} WITH (FORCE)`);
+      await client.query(`DROP ROLE IF EXISTS ${Object.values(roles).join(', ')}`);
+    }).catch(() => {});
+    fs.rmSync(cutOff, { recursive: true, force: true });
     fs.rmSync(previous, { recursive: true, force: true });
     fs.rmSync(interrupted, { recursive: true, force: true });
   }

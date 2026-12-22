@@ -250,9 +250,12 @@ GitHub App's secret files and its two database roles. The worker gets its
 name, `NODE_ENV`, the broker's address and its secret's file, and nothing
 else (`workerEnvironment`, checked key by key in
 `test/genesis-host.test.js`). The host starts them in
-order, each waiting for the one before to listen. If any one exits, the
-host stops the others and exits non-zero. SIGTERM stops them in reverse
-order.
+order, each waiting for the one before to listen. If the plane or the
+server exits, the host stops the others and exits non-zero. A worker that
+exits is started again alone, after a second at first and at most a minute,
+because the workspace needs the other two and a scan waits in the queue
+(NX-6 completion; before it, a worker's exit stopped everything). SIGTERM
+stops them in reverse order.
 
 A host that runs as root, as the image's does, runs the three as three
 system users (`nv-plane` 10001, `nv-server` 10002, `nv-worker` 10003). None

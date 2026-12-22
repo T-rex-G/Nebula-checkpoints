@@ -563,7 +563,7 @@ impl AssetStore {
             principal.to_owned(),
             asset_id.to_owned(),
         );
-        self.transact(
+        self.snapshot(
             Scope::Owner {
                 principal,
                 workspace,

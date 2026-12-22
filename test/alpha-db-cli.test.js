@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('assert');
+const path = require('path');
+const { loadMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const {
   DATABASE_VERIFICATION_OPTIONS,
   parseArgs,
@@ -240,12 +242,16 @@ function ownershipDependencies(overrides = {}) {
       calls.push('dump'); return version;
     }, dependencies);
     assert.strictEqual(observed, migration, 'backup metadata must describe the database being dumped, not the code version');
-    assert(calls[0].includes('pg_advisory_lock'));
+    assert.strictEqual(calls[0], 'SELECT pg_advisory_lock_shared($1)', 'held shared: no migration runs under a backup, and the native plane goes on writing');
     assert(calls[1].includes('nv_schema_migrations'));
-    assert.deepStrictEqual(calls.slice(-3), ['dump', 'SELECT pg_advisory_unlock($1)', 'end']);
+    assert.deepStrictEqual(calls.slice(-4), ['dump', 'SELECT 1', 'SELECT pg_advisory_unlock_shared($1)', 'end']);
     calls.length = 0;
+    await assert.rejects(() => withBackupSchema(sourceDatabaseUrl, {}, async () => 'dumped', { connectDatabaseImpl: async () => ({
+      async query(sql) { if (sql === 'SELECT 1') throw new Error('Client has encountered a connection error and is not queryable'); return { rows: [{ migration_id: migration }] }; },
+      async end() {}
+    }) }), /lost during the backup: take it again/, 'a dump the lock did not cover to its end is no backup');
     await assert.rejects(() => withBackupSchema(sourceDatabaseUrl, {}, async () => { throw new Error('dump interrupted'); }, dependencies), /dump interrupted/);
-    assert.deepStrictEqual(calls.slice(-2), ['SELECT pg_advisory_unlock($1)', 'end']);
+    assert.deepStrictEqual(calls.slice(-2), ['SELECT pg_advisory_unlock_shared($1)', 'end']);
   }
   /* A first install's database is empty, or holds the record of migrations with nothing in it; relations nobody recorded are refused. */
   const observing = (state, rows = []) => withBackupSchema(sourceDatabaseUrl, {}, async version => version, { connectDatabaseImpl: async () => ({
@@ -258,7 +264,7 @@ function ownershipDependencies(overrides = {}) {
   }) });
   assert.strictEqual(await observing({ versioned: false, others: 0 }), '000_empty');
   assert.strictEqual(await observing({ versioned: true, others: 0 }), '000_empty', 'a first migration that failed left the record alone');
-  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '049_scan_claim_order' }]), '049_scan_claim_order');
+  assert.strictEqual(await observing({ versioned: true, others: 60 }, [{ migration_id: '052_scan_claims' }]), '052_scan_claims');
   for (const state of [{ versioned: false, others: 3 }, { versioned: true, others: 60 }, {}]) await assert.rejects(observing(state), /versioned database, or an empty one/);
   const observedVerificationOptions = [];
   const fakeClient = {
@@ -296,7 +302,16 @@ function ownershipDependencies(overrides = {}) {
     false, { command: 'migrate', applied: [], migration: '015_alpha_privacy' },
     true, { command: 'migrate', applied: [], migration: '015_alpha_privacy', activeWriterCheck: 'overridden' }
   ]);
-  await restoreCommand({
+  /*
+   * A restored database is held to its backup's version, not to this
+   * release's: one taken before an upgrade comes back as it was. A record
+   * short of that version, past it, changed or unknown is refused.
+   */
+  const ids = loadMigrations(path.join(__dirname, '..', 'db', 'migrations')).map(migration => migration.id);
+  const from = id => ids.slice(ids.indexOf(id));
+  const restoredAt = '042_finding_decisions';
+  const restored = [];
+  const restoring = verification => restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
     manifest: '/tmp/nvx-backups/backup.nvxbackup.json'
   }, {
@@ -313,13 +328,23 @@ function ownershipDependencies(overrides = {}) {
   }, {
     assertIsolatedRestoreTargetImpl: async () => true,
     decodeBackupKeyImpl: () => Buffer.alloc(32),
-    readBackupRecordImpl: async () => ({ manifest: {} }),
+    readBackupRecordImpl: async () => ({ manifest: { metadata: { schemaVersion: restoredAt } } }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
     spawnCheckedImpl: async () => true,
     connectDatabaseImpl,
-    verifyMigrationsImpl: async () => ({ ok: true, expectedLatest: '015_alpha_privacy' }),
-    printResultImpl() {}
+    verifyMigrationsImpl: async () => ({ ok: false, expectedLatest: ids.at(-1), missing: [], changed: [], unknown: [], ...verification }),
+    printResultImpl(result) { restored.push(result); }
   });
+  const behind = from('043_scan_progress');
+  await restoring({ missing: behind });
+  assert.deepStrictEqual(restored.map(({ command, migration }) => [command, migration]), [['restore', restoredAt]], 'it says the version restored');
+  assert.strictEqual(observedVerificationOptions.length, 3);
+  for (const record of [{ missing: from(restoredAt) }, { missing: behind.slice(1) }, { missing: [] }, { missing: ['041_asset_connections', ...behind] },
+    { missing: behind, changed: ['003_intelligence'] }, { missing: behind, unknown: ['043_other'] }]) {
+    await assert.rejects(restoring(record), /its record is not the backup's \(042_finding_decisions\)/);
+  }
+  observedVerificationOptions.length = 3;
+  assert.strictEqual(restored.length, 1);
   assert.strictEqual(observedVerificationOptions.length, 3);
   for (const options of observedVerificationOptions) {
     assert.deepStrictEqual(options, DATABASE_VERIFICATION_OPTIONS,

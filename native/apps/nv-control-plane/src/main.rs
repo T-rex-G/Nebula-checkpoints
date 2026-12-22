@@ -35,17 +35,20 @@
 //! `127.0.0.1:NV_SITE_PROBE_LOOPBACK_PORT`) serve a local lab, and production
 //! refuses them, and either variable, at start.
 //!
-//! The asset store's database must be at the schema this build was made for
-//! (`nv_authority_pg::assets::SCHEMA`, the newest migration applied), with no
-//! migration running, or the service refuses to start. A claim that finds the
-//! schema moved since stops the service, which then exits failed.
+//! The database must hold exactly the migrations this build was made with, by
+//! name and checksum (`nv_authority_pg::schema`), with none running, or the
+//! service refuses to start. Every write of the asset store holds it to that
+//! again, and so does a check every half minute: the one that finds the
+//! schema moved stops the service, which then exits failed.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
-
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nv_authority_pg::assets::AssetStore;
+use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
 use nv_control_plane::assets::Assets;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
@@ -123,7 +126,28 @@ async fn authority() -> Result<Option<AuthorityStore>, String> {
         .verify_role()
         .await
         .map_err(|error| format!("the authority store's role is refused: {error:?}"))?;
+    store.verify_schema().await.map_err(|e| unfit(&e))?;
     Ok(Some(store))
+}
+
+/// How often a running plane holds the database's schema to its own again.
+const SCHEMA_CHECK: Duration = Duration::from_secs(30);
+
+/// Why a database is not this build's to serve.
+fn unfit(error: &StoreError) -> String {
+    match error {
+        StoreError::Migrating => {
+            "a migration is running: start the plane once it has ended".to_owned()
+        }
+        StoreError::Schema(newest) => format!(
+            "the database is at migration {}, and this build is for {SCHEMA}",
+            newest.as_deref().unwrap_or("none")
+        ),
+        StoreError::SchemaRecord => format!(
+            "the database is at migration {SCHEMA}, as this build is, but an earlier migration is missing from its record or was applied with another checksum"
+        ),
+        other => format!("the database's schema could not be read: {other:?}"),
+    }
 }
 
 /// The probe the site routes read through: production names none (mission §6).
@@ -149,12 +173,7 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         .verify_role()
         .await
         .map_err(|error| format!("the asset store's role is refused: {error:?}"))?;
-    store.verify_schema().await.map_err(|error| {
-        format!(
-            "the database's schema is not this build's ({}): {error:?}",
-            nv_authority_pg::assets::SCHEMA
-        )
-    })?;
+    store.verify_schema().await.map_err(|e| unfit(&e))?;
     let loopback = variable("NV_GITHUB_ALLOW_LOOPBACK_HTTP")?.as_deref() == Some("1");
     if loopback && production() {
         return Err("NV_GITHUB_ALLOW_LOOPBACK_HTTP is refused in production".to_owned());
@@ -282,7 +301,22 @@ async fn main() -> ExitCode {
     };
     let reads_database = sessions.is_some();
     let connects_assets = assets.is_some();
-    let schema_moved = assets.as_ref().map(Assets::schema_moved);
+    // Which of the two stopped the service is the exit code's to say.
+    let moved = Arc::new(AtomicBool::new(false));
+    let stop = {
+        let found = nv_control_plane::schema_moved(
+            sessions.clone(),
+            assets.as_ref().map(Assets::schema_moved),
+            SCHEMA_CHECK,
+        );
+        let moved = Arc::clone(&moved);
+        async move {
+            tokio::select! {
+                () = shutdown_signal() => {},
+                () = found => moved.store(true, Ordering::Relaxed),
+            }
+        }
+    };
     let authority = sessions.map(|store| Authority::new(store, production()));
     let listener = match nv_control_plane::listen(address, &nv_control_plane::Limits::DEFAULT) {
         Ok(listener) => listener,
@@ -292,35 +326,22 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(%address, reads_database, connects_assets, "nv-control-plane listening");
-    nv_control_plane::serve(
+    Box::pin(nv_control_plane::serve(
         listener,
         nv_control_plane::router_for(authority, assets),
         &nv_control_plane::Limits::DEFAULT,
-        stop(schema_moved.clone()),
-    )
+        stop,
+    ))
     .await;
-    // A claim found the schema moved: exit failed, so the orchestrator starts
-    // the plane again into the start's refusal rather than serving on.
-    if schema_moved.is_some_and(|moved| *moved.borrow()) {
-        tracing::error!("nv-control-plane stopped: the database's schema is not this build's");
+    // Exit failed, so the orchestrator starts the plane again into the
+    // start's refusal, which says how the schema differs.
+    if moved.load(Ordering::Relaxed) {
+        tracing::error!(
+            expected = SCHEMA,
+            "nv-control-plane stopped: the database's schema is not this build's"
+        );
         return ExitCode::FAILURE;
     }
     tracing::info!("nv-control-plane stopped");
     ExitCode::SUCCESS
-}
-
-/// Stops on a signal, or once a claim finds the schema moved.
-async fn stop(schema_moved: Option<tokio::sync::watch::Receiver<bool>>) {
-    let moved = async {
-        if let Some(mut moved) = schema_moved
-            && moved.wait_for(|moved| *moved).await.is_ok()
-        {
-            return;
-        }
-        std::future::pending::<()>().await;
-    };
-    tokio::select! {
-        () = shutdown_signal() => {},
-        () = moved => {},
-    }
 }

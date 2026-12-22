@@ -72,7 +72,8 @@ are; a package of their own waits until build or ownership isolation needs it
 | Contracts | `native/crates/nv-contracts/` | no driver, runtime, network or HTTP crate; no other workspace crate |
 | CODEOWNERS | `native/crates/nv-codeowners/` | the same |
 | Authority | `native/crates/nv-authority/` | the same: decisions over facts handed in |
-| Authority store | `native/crates/nv-authority-pg/` | the authority and sqlx (PostgreSQL over tokio, no defaults); no HTTP crate. Holds the authority's reads and the asset store (038's only writer) |
+| Manifest reader | `native/crates/nv-manifests/` | no driver, runtime, network or HTTP crate; no other workspace crate: what a manifest's text states, read as Uranus reads it |
+| Authority store | `native/crates/nv-authority-pg/` | the authority and sqlx (PostgreSQL over tokio, no defaults); no HTTP crate. Holds the authority's reads and the asset store, the only writer of the tables of 038, 039, 042, 044, 048 and 051 |
 | GitHub adapter | `native/crates/nv-github/` | HTTP over rustls (ring) and tokio; no database driver, no server, no other workspace crate |
 | GitHub simulator | `native/apps/nv-github-sim/` | the adapter's codec and an axum server; a loopback development tool, never deployed |
 | Control plane | `native/apps/nv-control-plane/` | everything above but the simulator; nothing depends on it |

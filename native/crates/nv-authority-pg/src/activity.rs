@@ -161,7 +161,7 @@ impl AssetStore {
     ) -> Outcome<Activity> {
         let (w, p) = (workspace.to_owned(), principal.to_owned());
         let limit = page.limit.unwrap_or(MAX_EVENTS).clamp(1, MAX_EVENTS);
-        self.transact(
+        self.snapshot(
             Scope::Owner {
                 principal,
                 workspace,

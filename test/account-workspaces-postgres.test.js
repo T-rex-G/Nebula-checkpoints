@@ -30,7 +30,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Client, Pool } = require('pg');
-const { runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { loadMigrations, runMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 const { readRuntimeStanding, runtimeDifferences } = require('../apps/api/src/platform/persistence/role-grants.ts');
 const { SingleUseStore } = require('../apps/api/src/platform/rate-limit/single-use-store.ts');
 const { createIdentityDirectory, createAccountSessions, accountScopeKey, accountSubject } = require('../apps/api/src/modules/identity-access/index.ts');
@@ -93,7 +93,7 @@ async function main() {
       VALUES ($1, $3, $4, $5, 'clerk', $6, 'sess_earlier1', now() + interval '10 minutes', now() + interval '1 hour'),
              ($2, $3, $4, $5, 'clerk', $6, 'sess_earlier1', '-infinity', now() + interval '1 hour')`,
     [hashOf(earlierLive), hashOf(earlierReplaced), seeded.principalId, seeded.sessionEpoch, earlierWorkspace, AUTHORITY]);
-    assert.deepEqual((await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null })).applied, ['037_account_session_lineage', '038_asset_connections', '039_code_scans', '040_scan_linearisation', '041_scan_evidence', '042_finding_decisions', '043_scan_progress', '044_dependency_intelligence', '045_audit_finding', '046_lookup_attempts', '047_finding_advisory_binding', '048_site_assets', '049_scan_claim_order']);
+    assert.deepEqual((await runMigrations(migrator, { directory: path.join(root, 'db/migrations'), logger: null })).applied, loadMigrations(path.join(root, 'db/migrations')).map(({ id }) => id).filter(id => id >= '037'));
     migrator.release();
     const lineages = (await owner.query(`SELECT lineage FROM nv_account_sessions WHERE principal_id = $1`, [seeded.principalId])).rows.map(row => row.lineage);
     assert.equal(lineages.length, 2);

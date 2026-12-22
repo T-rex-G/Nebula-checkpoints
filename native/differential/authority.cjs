@@ -183,9 +183,9 @@ async function main() {
     migrator.release();
     await owner.query(`CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimeSecret}'`);
     for (const statement of (await grantsTool.main(['statements', RUNTIME, OWNER, DATABASE])).statements) await owner.query(statement);
-    /* The native reader: the four tables, read, and nothing else. */
+    /* The native reader: its four tables and the migration record, read, and nothing else. */
     await owner.query(`CREATE ROLE ${READER} LOGIN PASSWORD '${readerSecret}'`);
-    await owner.query(`GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ${READER}`);
+    await owner.query(`GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ${READER}`);
 
     /* The control plane refuses a role that may write what it reads. */
     for (const [who, address] of [['the server runtime role', urlAs(RUNTIME, runtimeSecret)], ['the owner', urlAs(OWNER, ownerSecret)]]) {

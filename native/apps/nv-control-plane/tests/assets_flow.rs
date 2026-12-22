@@ -3127,10 +3127,19 @@ async fn an_overreaching_token_serves_nothing() -> Outcome {
 
 /// A claim while a migration runs is refused and the plane serves on; a
 /// claim that finds the schema moved from this build's is refused and stops
-/// the plane, which then exits failed (`main`).
+/// the plane, which then exits failed (`main`). A plane nobody writes to
+/// finds it by asking, and a migration still running does not stop it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_moved_schema_stops_the_plane() -> Outcome {
-    let (gate, ..) = start().await?;
+    let (mut gate, ..) = start().await?;
+    let reader = gate.scratch.reader().await?;
+    let sessions = AuthorityStore::connect_lazy(&reader, StoreLimits::DEFAULT)
+        .map_err(|e| format!("{e:?}"))?;
+    let asked = |within: Duration| {
+        let every = Duration::from_millis(20);
+        let found = nv_control_plane::schema_moved(Some(sessions.clone()), None, every);
+        async move { tokio::time::timeout(within, found).await.is_ok() }
+    };
     let body = claim_body();
     let claim = || gate.worker("POST", "/internal/scans/v1/claim", None, &body);
     assert_eq!(claim().await?.status, 204, "nothing queued");
@@ -3147,6 +3156,10 @@ async fn a_moved_schema_stops_the_plane() -> Outcome {
         !*gate.schema_moved.borrow(),
         "a migration running stops nothing"
     );
+    assert!(
+        !asked(Duration::from_millis(300)).await,
+        "nor does asking while it runs"
+    );
     sqlx::query("SELECT pg_advisory_unlock(562935221)")
         .execute(&mut owner)
         .await?;
@@ -3156,11 +3169,21 @@ async fn a_moved_schema_stops_the_plane() -> Outcome {
     .execute(&mut owner)
     .await?;
     owner.close().await?;
+    assert!(
+        asked(Duration::from_secs(5)).await && !*gate.schema_moved.borrow(),
+        "found by asking, before any write"
+    );
     let moved = claim().await?;
     assert_eq!(
         (moved.status, at(&moved.body, &["code"])),
         (503, &json!("ASSETS_UNAVAILABLE"))
     );
     assert!(*gate.schema_moved.borrow(), "the plane is told to stop");
+    let told = nv_control_plane::schema_moved(
+        None,
+        Some(gate.schema_moved.clone()),
+        Duration::from_secs(60),
+    );
+    tokio::time::timeout(Duration::from_secs(5), told).await?;
     gate.scratch.drop().await
 }

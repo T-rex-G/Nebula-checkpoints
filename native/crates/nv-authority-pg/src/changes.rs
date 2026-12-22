@@ -198,7 +198,7 @@ impl AssetStore {
         asset_id: &str,
     ) -> Outcome<TreeChanges> {
         let (w, a) = (workspace.to_owned(), asset_id.to_owned());
-        self.transact(
+        self.snapshot(
             Scope::Owner {
                 principal,
                 workspace,

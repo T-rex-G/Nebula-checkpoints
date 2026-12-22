@@ -36,9 +36,13 @@
  * it offers no asset page and registers no asset route), and no worker runs.
  *
  * Start-up is in order (plane, server, worker), each waiting for the one
- * before to listen. If any process exits, the others are stopped and the
- * host exits non-zero, so the platform restarts the whole. SIGTERM and
- * SIGINT stop them in reverse order, each given ten seconds.
+ * before to listen. If the plane or the server exits, the others are stopped
+ * and the host exits non-zero, so the platform restarts the whole. The worker
+ * reads untrusted code within a bounded heap, so one repository may end it:
+ * it alone is started again, a second later and then twice as long each time
+ * up to a minute, and accounts, findings and sites stay served meanwhile. A
+ * worker that ran ten minutes starts from a second again. SIGTERM and SIGINT
+ * stop them in reverse order, each given ten seconds.
  *
  * NV_HOST_MEASURE_MS, when set, logs each process's resident memory at that
  * interval, and the peaks when the host stops: the numbers a 512 MB
@@ -54,6 +58,10 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const GRACE_MS = 10_000;
+/* Before a worker that ended is started again: the first wait, the longest, and how long a worker runs to be counted steady. */
+const WORKER_RESTART_MS = 1_000;
+const WORKER_RESTART_MAX_MS = 60_000;
+const WORKER_STEADY_MS = 600_000;
 const READY_MS = 60_000;
 const POLL_MS = 200;
 const SECRET_BYTES = 48;
@@ -227,7 +235,7 @@ function memoryOf(pid) {
   }
 }
 
-async function main(env = process.env, { root = process.getuid() === 0, run = spawn, chown = fs.chownSync } = {}) {
+async function main(env = process.env, { root = process.getuid() === 0, run = spawn, chown = fs.chownSync, restartMs = WORKER_RESTART_MS } = {}) {
   const port = env.PORT;
   /* A TCP port as decimal digits, 1 to 65535: "10000" is one, "0", "65536" and "ten" are not. */
   if (!/^\d{1,5}$/.test(String(port ?? '')) || Number(port) < 1 || Number(port) > 65535) {
@@ -292,13 +300,19 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
     if (peaks.size) log('host-memory-peak', { kib: Object.fromEntries(peaks) });
     process.exit(code);
   };
-  const watch = (name, child) => {
-    children.push({ name, child });
-    child.once('exit', (code, signal) => {
+  /* A process that ends, or never started, ends the host, unless `then` says what follows instead. */
+  const watch = (name, child, then = () => { void stop(1); }) => {
+    const entry = { name, child };
+    children.push(entry);
+    const ended = facts => {
+      if (!children.includes(entry)) return;
       if (stopping) return;
-      log('host-process-exited', { process: name, code, signal });
-      void stop(1);
-    });
+      children.splice(children.indexOf(entry), 1);
+      log('host-process-exited', { process: name, ...facts });
+      then();
+    };
+    child.once('exit', (code, signal) => ended({ code, signal }));
+    child.once('error', error => ended({ code: error.code ?? null, signal: null }));
   };
   process.once('SIGTERM', () => { log('host-stopping', { signal: 'SIGTERM' }); void stop(0); });
   process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
@@ -313,10 +327,16 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
-  if (assets) {
+  const work = wait => {
+    const began = Date.now();
     const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()), run, as('worker'));
-    watch('worker', workerProcess);
-  }
+    watch('worker', workerProcess, () => {
+      const next = Date.now() - began >= WORKER_STEADY_MS ? restartMs : wait;
+      log('host-worker-restarts', { inMs: next });
+      setTimeout(() => { if (!stopping) work(Math.min(next * 2, WORKER_RESTART_MAX_MS)); }, next);
+    });
+  };
+  if (assets) work(restartMs);
   log('host-ready', { port: Number(port), plane: planePort, assets });
 
   const every = Number(env.NV_HOST_MEASURE_MS);

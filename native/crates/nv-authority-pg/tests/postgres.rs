@@ -411,9 +411,10 @@ async fn the_role_is_held_to_reading() -> Outcome {
         .await?;
     assert_eq!(
         store(&partial, Limits::DEFAULT)?.verify_role().await,
-        Err(StoreError::Role(vec![RoleProblem::CannotRead(
-            "nv_account_workspace_members"
-        )]))
+        Err(StoreError::Role(vec![
+            RoleProblem::CannotRead("nv_account_workspace_members"),
+            RoleProblem::CannotRead("nv_schema_migrations")
+        ]))
     );
     let creator = scratch
         .role(&[READS, "GRANT CREATE ON SCHEMA public TO "])
@@ -498,7 +499,7 @@ async fn the_role_reaches_nothing_beyond_its_tables() -> Outcome {
     let create_on_database = format!("GRANT CREATE ON DATABASE {} TO ", scratch.database);
     let cases: [(Vec<&str>, Vec<RoleProblem>); 6] = [
         (
-            vec!["GRANT SELECT ON nv_schema_migrations TO "],
+            vec!["GRANT SELECT ON nv_code_scans TO "],
             vec![RoleProblem::ReachesOtherRelations(1)],
         ),
         (

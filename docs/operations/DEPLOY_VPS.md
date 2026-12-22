@@ -291,11 +291,21 @@ the service runs as").
 3. **Back up.** `node scripts/alpha-db.js backup --output-dir <dir>`, then `verify`, as in
    [runbook 07](runbooks/07-database-backup-restore.md). Copy the encrypted backup off the
    host too.
-4. **Migrate with the gate.**
-   `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"` refuses
-   without a fresh backup that decrypts, and while the plane is at work: a scan's lease
-   outlives a stopped plane by up to a minute, and then it says to run it again. It applies
-   the migrations and verifies them, and prints what it applied and the latest migration.
+4. **Migrate with the gate.** First, as the owner,
+   `GRANT SELECT ON nv_schema_migrations TO <reader>, <writer>;`: a plane built before the
+   schema gate cannot connect while they hold it. Then
+   `node scripts/alpha-db.js migrate --backup-manifest "$NV_BACKUP_MANIFEST"`. It refuses,
+   and applies nothing:
+   - without a fresh backup that decrypts;
+   - when the database's record of migrations is not this release's own;
+   - when a default privilege would give another role the tables it is about to make: run
+     the statements it prints;
+   - when a role that writes scans lacks the grant above;
+   - while the plane is at work. A scan's lease outlives a stopped plane by up to a
+     minute, and then it says to run it again.
+
+   It applies the migrations and verifies them, and prints what it applied and the latest
+   migration. If it is cut off, run it again: it goes on from the last one it finished.
 5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
    `node scripts/db-role-grants.js sql <runtime> <owner> nebulavisory > grants.sql`. Read
    the file: it holds statements and no secret. Its last statements set the runtime role's

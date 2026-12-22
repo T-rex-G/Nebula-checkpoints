@@ -47,7 +47,7 @@ const serviceTables = Object.keys(RUNTIME_TABLES).slice(10);
    * is the service's or the native store's and never both, the service's
    * are each read or written by apps/api/src, and nothing stale is named.
    */
-  assert.equal(NATIVE.length, 22, 'the asset store writes 22 tables');
+  assert.equal(NATIVE.length, 23, 'the asset store writes 23 tables');
   for (const table of live) assert.equal(Object.hasOwn(RUNTIME_TABLES, table) + NATIVE.includes(table), 1, `${table} is the service's or the native store's, and not both`);
   for (const table of [...Object.keys(RUNTIME_TABLES), ...NATIVE]) assert(live.has(table), `${table} is no relation of the schema`);
   for (const table of Object.keys(RUNTIME_TABLES).filter(name => name !== 'nv_identity_actor_keys')) assert(new RegExp(`\\b${table}\\b`).test(serverSql), `the server never names ${table}`);

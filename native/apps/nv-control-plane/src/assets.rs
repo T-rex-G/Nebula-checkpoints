@@ -71,8 +71,6 @@ pub struct Assets {
     pub(crate) ruleset_pin: Option<Arc<str>>,
     /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
     pub(crate) lookups: Option<crate::lookups::Lookups>,
-    /// Set once a claim finds the schema is not this build's: the plane stops.
-    pub(crate) schema_moved: Arc<tokio::sync::watch::Sender<bool>>,
     /// The sites' verification capability and accepted names (mission §6): none read unless the deployment names one.
     pub(crate) sites: crate::sites::Sites,
 }
@@ -98,16 +96,15 @@ impl Assets {
             worker_digest: None,
             ruleset_pin: None,
             lookups: None,
-            schema_moved: Arc::new(tokio::sync::watch::Sender::new(false)),
             sites: crate::sites::Sites::default(),
         }
     }
 
-    /// Whether a claim found the schema moved from this build's: the plane
+    /// Whether a write found the schema moved from this build's: the plane
     /// serving these routes is to stop, and not start again on it.
     #[must_use]
     pub fn schema_moved(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.schema_moved.subscribe()
+        self.store.schema_moved()
     }
 
     /// Lets the plane ask the dependency sources the owner consents to (ADR-114).

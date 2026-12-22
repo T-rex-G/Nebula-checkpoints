@@ -14,7 +14,8 @@
 //! a request principal, left behind: the native counterpart of the TypeScript
 //! server's quarantine (`apps/api/src/platform/persistence/transactions.ts`).
 //!
-//! The role the store connects as must read the four tables and do no more
+//! The role the store connects as must read the four tables, and the record of
+//! migrations the schema is held to (`schema.rs`), and do no more
 //! (`role::READER` is checked at start and on every connection the pool opens):
 //! [`AuthorityStore::verify_role`] refuses a role that could write them (by a
 //! table or a column grant), owns them, creates in the schema, passes row
@@ -50,6 +51,7 @@ pub mod lookups;
 pub mod relationships;
 pub mod role;
 pub mod scans;
+pub mod schema;
 pub mod site_findings;
 pub mod sites;
 
@@ -104,16 +106,29 @@ pub enum StoreError {
     TimedOut,
     /// The role may do more than read what the authority reads.
     Role(Vec<RoleProblem>),
-    /// A migration holds the migration runner's lock: the asset store neither
-    /// starts nor claims a scan until it ends.
+    /// A migration holds the migration runner's lock: the asset store writes
+    /// nothing, and neither store starts, until it ends.
     Migrating,
     /// The newest migration the database records (if any) is not the one
-    /// this build was made for, [`assets::SCHEMA`].
+    /// this build was made for, [`schema::SCHEMA`].
     Schema(Option<String>),
+    /// The newest migration is this build's, and the record beneath it is
+    /// not: one is missing, or was applied with another checksum
+    /// ([`schema::SCHEMA_DIGEST`]).
+    SchemaRecord,
+}
+
+impl StoreError {
+    /// Whether the database is another build's, as it stays until it is
+    /// migrated or the plane is replaced: not a migration still running.
+    #[must_use]
+    pub const fn schema_moved(&self) -> bool {
+        matches!(self, Self::Schema(_) | Self::SchemaRecord)
+    }
 }
 
 /// The authority's reads: the four tables, read only, the workspace tables
-/// under row security.
+/// under row security, and the record of migrations it holds the schema to.
 pub const READER: RoleProfile = RoleProfile {
     tables: &[
         TableGrant {
@@ -135,6 +150,11 @@ pub const READER: RoleProfile = RoleProfile {
             table: "nv_account_workspace_members",
             writes: &[],
             row_security: true,
+        },
+        TableGrant {
+            table: "nv_schema_migrations",
+            writes: &[],
+            row_security: false,
         },
     ],
 };
@@ -416,6 +436,43 @@ impl AuthorityStore {
     /// [`StoreError`] when the check could not be made.
     pub async fn verify_role(&self) -> Result<(), StoreError> {
         verify(&self.options, &READER, &self.schema).await
+    }
+
+    /// Whether the database holds exactly the migrations this build was made
+    /// with ([`schema::SCHEMA_DIGEST`]), with none running. Called before the
+    /// store serves, and again while it does: a decision reads four tables
+    /// whose meaning a later migration may change.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Migrating`], [`StoreError::Schema`] or
+    /// [`StoreError::SchemaRecord`]; any other [`StoreError`] when it could
+    /// not be read.
+    pub async fn verify_schema(&self) -> Result<(), StoreError> {
+        let check = async {
+            let mut custody = Custody {
+                connection: self.pool.acquire().await.map_err(|e| classify(&e))?,
+                settled: false,
+            };
+            let found = async {
+                // Not a snapshot: the record is read after the lock is held.
+                sqlx::raw_sql("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY")
+                    .execute(&mut *custody.connection)
+                    .await?;
+                let found = schema::problem(&mut custody.connection, schema::Gate::Refuse).await?;
+                sqlx::raw_sql("COMMIT")
+                    .execute(&mut *custody.connection)
+                    .await?;
+                Ok(found)
+            }
+            .await
+            .map_err(|e: sqlx::Error| classify(&e))?;
+            custody.settle();
+            found.map_or(Ok(()), Err)
+        };
+        tokio::time::timeout(self.limits.read, check)
+            .await
+            .unwrap_or(Err(StoreError::TimedOut))
     }
 
     /// The decision for a request that presented `value` (the session

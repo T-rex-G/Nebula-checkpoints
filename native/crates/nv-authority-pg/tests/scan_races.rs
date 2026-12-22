@@ -17,16 +17,18 @@ use nv_authority::asset::{Action, Stage};
 use nv_authority::connection::{
     ConnectionState, ProviderEvent, ScanFacts, ScanVerdict, effect, issuer_id, judge_scan,
 };
-use nv_authority_pg::assets::{
-    AssetStore, Authorised, Observation, Refused, RepositoryFacts, SCHEMA,
-};
+use nv_authority::site::{Policy, SiteKind};
+use nv_authority_pg::assets::{AssetStore, Authorised, Observation, Refused, RepositoryFacts};
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried};
 use nv_authority_pg::scans::{
     Admitted, Batch, Budget, Counted, Delivered, Ending, Finding, LIVE_SCANS_PER_WORKSPACE,
-    Listing, Progress, RETRY_BACKOFF_SECONDS, Reserve, ScanView, Step, TreeFile, Verdict,
+    Listing, Progress, RETRY_BACKOFF_SECONDS, RUNNING_SCANS, Reserve, ScanView, Step, TreeFile,
+    Verdict,
 };
-use nv_authority_pg::{Limits, StoreError};
+use nv_authority_pg::schema::{SCHEMA, SCHEMA_DIGEST};
+use nv_authority_pg::{AuthorityStore, Limits, StoreError};
+use sha2::{Digest, Sha256};
 use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 
@@ -1579,6 +1581,18 @@ async fn lapse(scratch: &Scratch, scan: &str, ago: u32) -> Outcome {
     Ok(())
 }
 
+/// The scan's latest attempt, claimed `seconds` before its lease ends.
+async fn held_for(scratch: &Scratch, scan: &str, seconds: u32) -> Outcome {
+    let mut owner = scratch.owner().await?;
+    sqlx::query("UPDATE nv_code_scans SET claimed_at = lease_expires_at - make_interval(secs => $2) WHERE scan_id = $1::uuid")
+        .bind(scan)
+        .bind(f64::from(seconds))
+        .execute(&mut owner)
+        .await?;
+    owner.close().await?;
+    Ok(())
+}
+
 /// The scan's attempts, lapses and endings in the audit, oldest first, each
 /// with the stage the scan had reached.
 async fn trail(scratch: &Scratch, scan: &str) -> Result<Vec<(String, Option<String>)>, Failure> {
@@ -1839,7 +1853,7 @@ async fn a_lapsed_scan_without_attempts_fails_and_publishes_nothing() -> Outcome
 /// A lapsed attempt is claimed again only once its backoff has passed:
 /// [`RETRY_BACKOFF_SECONDS`] per attempt made, after its lease ended. The
 /// scan says when, by the claim's own test. The claim gives what is left of
-/// the time all attempts share, from the first one's start.
+/// the time all attempts share.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
     let mut scratch = Scratch::new().await?;
@@ -1906,14 +1920,9 @@ async fn a_lapsed_attempt_waits_out_its_backoff() -> Outcome {
             .is_none(),
         "a longer backoff the second time"
     );
-    // The time is the scan's: an attempt starting 595 s after the first has what is left.
-    let mut owner = scratch.owner().await?;
-    sqlx::query("UPDATE nv_code_scans SET started_at = clock_timestamp() - interval '595 seconds' WHERE scan_id = $1::uuid")
-        .bind(&first.scan)
-        .execute(&mut owner)
-        .await?;
-    owner.close().await?;
+    // The time is the scan's: after an attempt that held its lease for 595 s, the next has what is left.
     lapse(&scratch, &first.scan, 2 * RETRY_BACKOFF_SECONDS + 1).await?;
+    held_for(&scratch, &first.scan, 595).await?;
     let third = claim("lease-backoff-e-0123456789abcdef0123456789")
         .await?
         .ok_or("claimed once the longer backoff passed")?;
@@ -5466,32 +5475,56 @@ async fn a_selection_without_a_current_authority_says_so_in_every_read() -> Outc
     scratch.drop().await
 }
 
-/// The build's schema is the newest migration in `db/migrations`: a
-/// migration added without moving it fails here, before any plane ships.
+fn sha256(text: &str) -> String {
+    use std::fmt::Write;
+    Sha256::digest(text)
+        .iter()
+        .fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The build's schema is every migration in `db/migrations`, in order, each
+/// with its checksum: one added, or one changed, without moving the build's
+/// constants fails here, before any plane ships.
 #[test]
-fn the_schema_is_the_newest_migration() -> Outcome {
+fn the_schema_is_the_migrations() -> Outcome {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../db/migrations");
-    let newest = std::fs::read_dir(directory)?
+    let mut files: Vec<_> = std::fs::read_dir(directory)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
-        .filter_map(|path| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-        })
-        .max();
+        .collect();
+    files.sort();
+    let mut newest = None;
+    let mut lines = Vec::new();
+    for file in files {
+        let id = file
+            .file_stem()
+            .ok_or("a migration has a name")?
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(&file)?.replace("\r\n", "\n");
+        lines.push(format!("{id}:{}", sha256(&text)));
+        newest = Some(id);
+    }
     assert_eq!(newest.as_deref(), Some(SCHEMA));
+    assert_eq!(sha256(&lines.join("\n")), SCHEMA_DIGEST);
     Ok(())
 }
 
 /// The plane works only on the schema it was built for: a newer or an older
-/// newest migration, or a migration running (the runner's lock held), and it
-/// neither starts nor claims, and a claim sweeps nothing. Back at its schema,
-/// it claims again.
+/// newest migration, one missing beneath the newest, one applied with
+/// another checksum, or a migration running (the runner's lock held), and it
+/// neither starts nor claims, and a claim sweeps nothing. Both stores hold
+/// to it. Back at its schema, it claims again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_plane_holds_to_its_schema() -> Outcome {
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
+    let reader = scratch.reader().await?;
+    let sessions = AuthorityStore::connect_lazy(&reader, PATIENT).map_err(fail)?;
     let ready = ready(&store, &scratch, 7).await?;
     let mut owner = scratch.owner().await?;
     // Its worker gone and the backoff past: the scan is claimable again.
@@ -5514,55 +5547,299 @@ async fn the_plane_holds_to_its_schema() -> Outcome {
         .fetch_one(&mut owner)
         .await?;
     assert_eq!(store.verify_schema().await, Ok(()));
-
-    sqlx::query(
-        "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
-    )
-    .execute(&mut owner)
-    .await?;
-    let newer = Err(StoreError::Schema(Some("999_newer".to_owned())));
-    assert_eq!(store.verify_schema().await, newer);
-    assert_eq!(claim().await.map(|_| ()), newer);
-
-    sqlx::query("DELETE FROM nv_schema_migrations WHERE migration_id IN ('999_newer', $1)")
-        .bind(SCHEMA)
-        .execute(&mut owner)
-        .await?;
-    let older: Option<String> =
-        sqlx::query_scalar("SELECT max(migration_id) FROM nv_schema_migrations")
-            .fetch_one(&mut owner)
-            .await?;
-    assert!(
-        older.as_deref().is_some_and(|older| older < SCHEMA),
-        "{older:?}"
-    );
-    let older = Err(StoreError::Schema(older));
-    assert_eq!(store.verify_schema().await, older);
-    assert_eq!(claim().await.map(|_| ()), older);
-    sqlx::query("INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, 'fixture')")
-        .bind(SCHEMA)
-        .execute(&mut owner)
-        .await?;
+    assert_eq!(sessions.verify_schema().await, Ok(()));
+    assert!(!*store.schema_moved().borrow());
 
     // The migration runner's lock, held as it holds it while it applies.
     sqlx::query("SELECT pg_advisory_lock(562935221)")
         .execute(&mut owner)
         .await?;
     assert_eq!(store.verify_schema().await, Err(StoreError::Migrating));
+    assert_eq!(sessions.verify_schema().await, Err(StoreError::Migrating));
     assert_eq!(claim().await.map(|_| ()), Err(StoreError::Migrating));
+    assert!(
+        !*store.schema_moved().borrow(),
+        "a migration running is not a schema moved"
+    );
+    sqlx::query("SELECT pg_advisory_unlock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    // A backup holds the lock shared: it keeps the runner out, and no plane.
+    sqlx::query("SELECT pg_advisory_lock_shared(562935221)")
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(store.verify_schema().await, Ok(()));
+    sqlx::query("SELECT pg_advisory_unlock_shared(562935221)")
+        .execute(&mut owner)
+        .await?;
+
+    // Each case is made in the record itself and undone after it.
+    let older: Option<String> = sqlx::query_scalar(
+        "SELECT max(migration_id) FROM nv_schema_migrations WHERE migration_id <> $1",
+    )
+    .bind(SCHEMA)
+    .fetch_one(&mut owner)
+    .await?;
+    let newest = format!("DELETE FROM nv_schema_migrations WHERE migration_id = '{SCHEMA}'");
+    let cases = [
+        (
+            "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
+            StoreError::Schema(Some("999_newer".to_owned())),
+        ),
+        (newest.as_str(), StoreError::Schema(older)),
+        (
+            "DELETE FROM nv_schema_migrations WHERE migration_id LIKE '044%'",
+            StoreError::SchemaRecord,
+        ),
+        (
+            "UPDATE nv_schema_migrations SET checksum = repeat('0', 64) WHERE migration_id LIKE '043%'",
+            StoreError::SchemaRecord,
+        ),
+        (
+            "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('044_another', 'fixture')",
+            StoreError::SchemaRecord,
+        ),
+        ("DELETE FROM nv_schema_migrations", StoreError::Schema(None)),
+    ];
+    sqlx::raw_sql("CREATE TEMPORARY TABLE kept AS SELECT * FROM nv_schema_migrations")
+        .execute(&mut owner)
+        .await?;
+    for (change, problem) in cases {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(change))
+            .execute(&mut owner)
+            .await?;
+        assert_eq!(
+            (
+                store.verify_schema().await,
+                sessions.verify_schema().await,
+                claim().await.map(|_| ())
+            ),
+            (
+                Err(problem.clone()),
+                Err(problem.clone()),
+                Err(problem.clone())
+            ),
+            "{change}"
+        );
+        assert!(problem.schema_moved(), "{change}");
+        sqlx::raw_sql(
+            "TRUNCATE nv_schema_migrations; INSERT INTO nv_schema_migrations SELECT * FROM kept",
+        )
+        .execute(&mut owner)
+        .await?;
+    }
+    assert!(*store.schema_moved().borrow(), "the plane is told to stop");
     let after: String = sqlx::query_scalar(held)
         .bind(&ready.scan)
         .fetch_one(&mut owner)
         .await?;
     assert_eq!(after, before, "a refused claim swept and claimed nothing");
-    sqlx::query("SELECT pg_advisory_unlock(562935221)")
-        .execute(&mut owner)
-        .await?;
 
     assert_eq!(store.verify_schema().await, Ok(()));
     let claimed = claim().await.map_err(fail)?.ok_or("a claim")?;
     assert_eq!(claimed.scan_id, ready.scan);
     owner.close().await?;
+    scratch.drop().await
+}
+
+/// Not the claim alone: a worker's steps, an owner's changes and a site's
+/// are refused while a migration runs or once the schema moved, and write
+/// nothing. An owner's reads go on. A provider's event waits for the
+/// migration instead, and is applied when it ends at this build's schema.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_write_holds_to_its_schema_and_no_read_does() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 1300).await?;
+    let (p, w) = (ready.owner.principal.clone(), ready.owner.workspace.clone());
+    let other = selected(&store, &ready.owner, 1300, 102).await?;
+    let mut owner = scratch.owner().await?;
+    let counted = "SELECT (SELECT string_agg(state || cancel_requested || lease_expires_at::text, ',') FROM nv_code_scans)
+                          || ':' || (SELECT count(*) FROM nv_asset_audit) || ':' || (SELECT count(*) FROM nv_asset_sites)";
+    let before: String = sqlx::query_scalar(counted).fetch_one(&mut owner).await?;
+    let refused_with = || async {
+        let mut answers = vec![
+            store
+                .heartbeat(&ready.scan, &ready.lease, 60, None, running, CORRELATION)
+                .await
+                .map(|_| ()),
+            store
+                .publish_scan(
+                    &ready.scan,
+                    &ready.lease,
+                    RULESET,
+                    Vec::new(),
+                    coverage(),
+                    publishing,
+                    CORRELATION,
+                )
+                .await
+                .map(|_| ()),
+            store
+                .cancel_scan(&p, &w, &ready.scan, CORRELATION)
+                .await
+                .map(|_| ()),
+            store
+                .deselect(&p, &w, &other.0, CORRELATION)
+                .await
+                .map(|_| ()),
+            store
+                .register_site(
+                    &p,
+                    &w,
+                    SiteKind::Domain,
+                    "example.com",
+                    Policy::Customer,
+                    CORRELATION,
+                )
+                .await
+                .map(|_| ()),
+        ];
+        answers.dedup();
+        answers
+    };
+    let owner_sees = || async {
+        let scans = store.scans(&p, &w, &ready.asset).await.map(|a| a.is_ok());
+        let one = store.scan(&p, &w, &ready.scan).await.map(|a| a.is_ok());
+        let held = store.overview(&p, &w).await.map(|a| a.is_ok());
+        let found = store.findings(&p, &w, None).await.map(|a| a.is_ok());
+        [scans, one, held, found]
+    };
+
+    sqlx::raw_sql("SELECT pg_advisory_lock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    assert_eq!(refused_with().await, [Err(StoreError::Migrating)]);
+    assert_eq!(owner_sees().await, [Ok(true), Ok(true), Ok(true), Ok(true)]);
+    let removed = {
+        let (store, installation) = (store.clone(), ready.installation);
+        tokio::spawn(async move {
+            store
+                .apply_event(
+                    "gate-delivery",
+                    &issuer_id(APP),
+                    "installation_repositories",
+                    "removed",
+                    Some(installation),
+                    &"0".repeat(64),
+                    effect(
+                        ConnectionState::Verified,
+                        &ProviderEvent::RepositoriesRemoved(vec![102]),
+                    ),
+                    CORRELATION,
+                )
+                .await
+        })
+    };
+    let waited = someone_waits(&scratch).await?;
+    let during: String = sqlx::query_scalar(counted).fetch_one(&mut owner).await?;
+    sqlx::raw_sql("SELECT pg_advisory_unlock(562935221)")
+        .execute(&mut owner)
+        .await?;
+    assert!(waited, "the event waits for the migration");
+    assert_eq!(during, before, "and nothing is written while it runs");
+    let applied = removed.await.map_err(fail)?.map_err(fail)?;
+    assert!(
+        matches!(
+            applied,
+            nv_authority_pg::assets::EventOutcome::Applied { .. }
+        ),
+        "{applied:?}"
+    );
+
+    let settled: String = sqlx::query_scalar(counted).fetch_one(&mut owner).await?;
+    sqlx::raw_sql(
+        "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ('999_newer', 'fixture')",
+    )
+    .execute(&mut owner)
+    .await?;
+    let moved = StoreError::Schema(Some("999_newer".to_owned()));
+    assert_eq!(refused_with().await, [Err(moved)]);
+    assert_eq!(owner_sees().await, [Ok(true), Ok(true), Ok(true), Ok(true)]);
+    let after: String = sqlx::query_scalar(counted).fetch_one(&mut owner).await?;
+    assert_eq!(after, settled, "a refused write leaves nothing");
+    owner.close().await?;
+    scratch.drop().await
+}
+
+/// Under the store's own bounds (a statement two seconds, a call three), a
+/// claim, a request and a list are answered with ten thousand scans waiting in
+/// a thousand workspaces and a hundred thousand ended ones kept. The rows are
+/// copies of real scans, of workspaces and assets that only they name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deep_queue_and_a_long_history_are_answered_in_time() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, Limits::DEFAULT).await?;
+    let (alice, _) = bound(&store, &scratch, 1900, &[1, 2]).await?;
+    let asset = selected(&store, &alice, 1900, 1).await?;
+    let first = ask(&store, &alice, &asset, "deep-key-01")
+        .await?
+        .map_err(fail)?;
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql(
+        "SET session_replication_role = replica;
+         SET jit = off;
+         CREATE TEMP TABLE places AS SELECT n, gen_random_uuid() AS workspace FROM generate_series(1, 1000) n;
+         INSERT INTO nv_account_workspaces(workspace_id, kind, owner_principal_id) SELECT workspace, 'personal', gen_random_uuid() FROM places;
+         INSERT INTO nv_code_scans
+         SELECT r.* FROM nv_code_scans s, places p, generate_series(1, 10) q,
+           LATERAL jsonb_populate_record(s, jsonb_build_object('scan_id', gen_random_uuid(), 'workspace_id', p.workspace, 'asset_id', gen_random_uuid(),
+             'idempotency_key', 'deep-' || p.n || '-' || q, 'requested_at', now() - make_interval(secs => 20000 - p.n * 10 - q))) r;
+         INSERT INTO nv_code_scans
+         SELECT r.* FROM nv_code_scans s, places p, generate_series(1, 100) q,
+           LATERAL (SELECT now() - make_interval(hours => q, secs => p.n) AS at) t,
+           LATERAL jsonb_populate_record(s, jsonb_build_object('scan_id', gen_random_uuid(), 'workspace_id', p.workspace, 'asset_id', gen_random_uuid(),
+             'idempotency_key', 'past-' || p.n || '-' || q, 'state', 'failed', 'reason', 'engine_error', 'stage', 'finished', 'failed_stage', 'analysing',
+             'attempts', 1, 'requested_at', t.at, 'started_at', t.at, 'claimed_at', t.at, 'finished_at', t.at)) r
+          WHERE s.idempotency_key = 'deep-key-01';
+         SET session_replication_role = DEFAULT;
+         ANALYZE nv_code_scans;",
+    )
+    .execute(&mut owner)
+    .await?;
+    let kept: Vec<(String, i64)> =
+        sqlx::query_as("SELECT state, count(*) FROM nv_code_scans GROUP BY state ORDER BY state")
+            .fetch_all(&mut owner)
+            .await?;
+    assert_eq!(
+        kept,
+        [
+            ("failed".to_owned(), 100_000),
+            ("queued".to_owned(), 10_001)
+        ]
+    );
+    owner.close().await?;
+
+    let mut slowest = Duration::ZERO;
+    let mut timed = |at: std::time::Instant| slowest = slowest.max(at.elapsed());
+    for n in 0..RUNNING_SCANS {
+        let at = std::time::Instant::now();
+        let lease = format!("lease-deep-{n}-0123456789abcdef0123456789");
+        store
+            .claim_scan("deep-test", &lease, 60, RULESET, CORRELATION)
+            .await
+            .map_err(fail)?
+            .ok_or("a claim")?;
+        timed(at);
+    }
+    let at = std::time::Instant::now();
+    let other = selected(&store, &alice, 1900, 2).await?;
+    ask(&store, &alice, &other, "deep-key-02")
+        .await?
+        .map_err(fail)?;
+    timed(at);
+    let at = std::time::Instant::now();
+    let listed = store
+        .scans(&alice.principal, &alice.workspace, &asset.0)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    timed(at);
+    assert_eq!(
+        listed.first().map(|one| one.scan_id.as_str()),
+        Some(first.scan_id.as_str())
+    );
+    assert!(slowest < Limits::DEFAULT.read, "{slowest:?}");
     scratch.drop().await
 }
 
@@ -5756,7 +6033,8 @@ async fn a_request_past_the_workspace_bound_records_nothing() -> Outcome {
 /// The claim is fair between workspaces: a workspace with a backlog has its
 /// oldest scan taken, then another workspace's, requested after the whole
 /// backlog, is taken before the rest of it; with a lease each, the older
-/// request goes first again.
+/// request goes first again. With [`RUNNING_SCANS`] running, a worker is
+/// given nothing and the plane knows why, until one ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workspace_backlog_does_not_starve_another() -> Outcome {
     let mut scratch = Scratch::new().await?;
@@ -5785,16 +6063,44 @@ async fn a_workspace_backlog_does_not_starve_another() -> Outcome {
         .map_err(fail)?;
         others.push(scan.scan_id);
     }
+    let lease = |n: u32| format!("lease-fair-{n}-0123456789abcdef0123456789");
     let mut claimed = Vec::new();
-    for n in 0..5 {
-        let lease = format!("lease-fair-{n}-0123456789abcdef0123456789");
+    assert_eq!(
+        store.queue().worker_asked_at,
+        None,
+        "no worker has asked yet"
+    );
+    for n in 0..RUNNING_SCANS {
         let one = store
-            .claim_scan("fair-test", &lease, 60, RULESET, CORRELATION)
+            .claim_scan("fair-test", &lease(n), 60, RULESET, CORRELATION)
             .await
             .map_err(fail)?
             .ok_or("a claim")?;
         claimed.push(one.scan_id);
+        assert!(!store.queue().full && store.queue().worker_asked_at.is_some());
     }
+    let past = store
+        .claim_scan("fair-test", &lease(8), 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?;
+    assert!(past.is_none() && store.queue().full, "every place is taken");
+    store
+        .end_scan(
+            claimed.first().ok_or("a claim")?,
+            &lease(0),
+            Ending::Failed,
+            "engine_error",
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let next = store
+        .claim_scan("fair-test", &lease(9), 60, RULESET, CORRELATION)
+        .await
+        .map_err(fail)?
+        .ok_or("a place came free")?;
+    claimed.push(next.scan_id);
     let expected: Vec<String> = [
         waiting.first(),
         others.first(),
@@ -5869,6 +6175,309 @@ async fn one_worker_serves_workspaces_in_turn() -> Outcome {
         ],
         "in turn, each workspace's own in the order asked"
     );
+    scratch.drop().await
+}
+
+/// Two claims at once do not both take from one workspace: while the first
+/// has chosen and not committed, a second is given nothing, at once, and
+/// when it asks again it reads what the first took and serves the other
+/// workspace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claims_at_once_are_fair_between_workspaces() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (busy, _) = bound(&store, &scratch, 1740, &[1, 2]).await?;
+    let (quiet, _) = bound(&store, &scratch, 1750, &[1]).await?;
+    let mut asked = Vec::new();
+    for (who, installation, repository) in [(&busy, 1740, 1), (&busy, 1740, 2), (&quiet, 1750, 1)] {
+        let asset = selected(&store, who, installation, repository).await?;
+        let key = format!("at-once-{installation}-{repository}");
+        asked.push(ask(&store, who, &asset, &key).await?.map_err(fail)?.scan_id);
+    }
+    // The first claim waits where it records what it took: that row names the workspace.
+    let mut owner = scratch.owner().await?;
+    sqlx::raw_sql("BEGIN").execute(&mut owner).await?;
+    sqlx::query("SELECT 1 FROM nv_account_workspaces WHERE workspace_id = $1::uuid FOR UPDATE")
+        .bind(&busy.workspace)
+        .execute(&mut owner)
+        .await?;
+    let claim = |n: u32| {
+        let store = store.clone();
+        async move {
+            let lease = format!("lease-at-once-{n}-0123456789abcdef0123456789");
+            store
+                .claim_scan("at-once", &lease, 60, RULESET, CORRELATION)
+                .await
+                .map(|found| found.map(|one| one.scan_id))
+                .map_err(fail)
+        }
+    };
+    let first = tokio::spawn(claim(1));
+    let waited = someone_waits(&scratch).await?;
+    let second = claim(2).await?;
+    sqlx::raw_sql("COMMIT").execute(&mut owner).await?;
+    owner.close().await?;
+    assert!(waited, "the first claim has chosen and not committed");
+    assert_eq!(second, None, "the second is not kept waiting");
+    let first = first.await.map_err(fail)??;
+    let again = claim(3).await?;
+    assert_eq!(
+        (first.as_ref(), again.as_ref()),
+        (asked.first(), asked.get(2)),
+        "one of each workspace's"
+    );
+    scratch.drop().await
+}
+
+/// Many workers at once hold [`RUNNING_SCANS`] between them, no more: the
+/// scans past it stay queued, and the next is given out once one ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn claims_at_once_hold_the_running_bound() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let past = u64::from(RUNNING_SCANS).saturating_add(3);
+    let repositories: Vec<u64> = (1..=past).collect();
+    for installation in [1760, 1770] {
+        let (who, _) = bound(&store, &scratch, installation, &repositories).await?;
+        for repository in &repositories {
+            let asset = selected(&store, &who, installation, *repository).await?;
+            let key = format!("cap-{installation}-{repository}-key");
+            ask(&store, &who, &asset, &key).await?.map_err(fail)?;
+        }
+    }
+    let workers: Vec<_> = (0..past.saturating_mul(2))
+        .map(|n| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let lease = format!("lease-cap-{n:02}-0123456789abcdef0123456789");
+                // As a worker does: asked again when given nothing, until the plane is full.
+                for _ in 0..200 {
+                    let found = store
+                        .claim_scan("cap-test", &lease, 60, RULESET, CORRELATION)
+                        .await
+                        .map_err(|e| format!("{e:?}"))?;
+                    if let Some(one) = found {
+                        return Ok(Some((one.scan_id, lease)));
+                    }
+                    if store.queue().full {
+                        return Ok(None);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err("neither a scan nor a full plane".to_owned())
+            })
+        })
+        .collect();
+    let mut taken = Vec::new();
+    for worker in workers {
+        taken.extend(worker.await.map_err(fail)??);
+    }
+    let mut owner = scratch.owner().await?;
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nv_code_scans WHERE state = 'running' AND lease_expires_at > now()",
+    )
+    .fetch_one(&mut owner)
+    .await?;
+    owner.close().await?;
+    assert_eq!(
+        (taken.len(), live),
+        (usize::try_from(RUNNING_SCANS)?, i64::from(RUNNING_SCANS))
+    );
+    let (scan, lease) = taken.first().ok_or("a scan")?;
+    store
+        .end_scan(scan, lease, Ending::Failed, "engine_error", CORRELATION)
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+    let next = store
+        .claim_scan(
+            "cap-test",
+            "lease-cap-next-0123456789abcdef0123456789",
+            60,
+            RULESET,
+            CORRELATION,
+        )
+        .await
+        .map_err(fail)?;
+    assert!(next.is_some(), "a place that came free is given out");
+    scratch.drop().await
+}
+
+/// A retry is a turn like a first attempt: a workspace whose workers died
+/// does not have all its retries served before another workspace's scan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspaces_retries_take_their_turn() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let (unlucky, _) = bound(&store, &scratch, 1780, &[1, 2, 3]).await?;
+    let (other, _) = bound(&store, &scratch, 1790, &[1, 2]).await?;
+    let request = |who: Account, installation: u64, repository: u64| {
+        let store = store.clone();
+        async move {
+            let asset = selected(&store, &who, installation, repository).await?;
+            let key = format!("retry-{installation}-{repository}-key");
+            Ok::<_, Failure>(
+                ask(&store, &who, &asset, &key)
+                    .await?
+                    .map_err(fail)?
+                    .scan_id,
+            )
+        }
+    };
+    let claim = |n: usize| {
+        let store = store.clone();
+        async move {
+            let lease = format!("lease-retry-{n}-0123456789abcdef0123456789");
+            let one = store
+                .claim_scan("retry-test", &lease, 60, RULESET, CORRELATION)
+                .await
+                .map_err(fail)?
+                .ok_or("a claim")?;
+            Ok::<_, Failure>((one.scan_id, lease))
+        }
+    };
+    let finish = |(scan, lease): (String, String)| {
+        let store = store.clone();
+        async move {
+            store
+                .end_scan(&scan, &lease, Ending::Failed, "engine_error", CORRELATION)
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+            Ok::<_, Failure>(scan)
+        }
+    };
+    let mut lost = Vec::new();
+    for repository in [1, 2, 3] {
+        let scan = request(unlucky.clone(), 1780, repository).await?;
+        assert_eq!(claim(lost.len()).await?.0, scan);
+        lost.push(scan);
+    }
+    let first = request(other.clone(), 1790, 1).await?;
+    assert_eq!(finish(claim(3).await?).await?, first);
+    // Its three workers are gone and the backoff is past; the other workspace asks again.
+    for scan in &lost {
+        lapse(&scratch, scan, RETRY_BACKOFF_SECONDS + 1).await?;
+    }
+    let second = request(other, 1790, 2).await?;
+    let mut served = Vec::new();
+    for n in 4..8 {
+        served.push(finish(claim(n).await?).await?);
+    }
+    let turn = served
+        .iter()
+        .position(|scan| *scan == second)
+        .ok_or("the other workspace's scan is served")?;
+    assert_eq!(turn, 1, "after one retry, not after all three: {served:?}");
+    scratch.drop().await
+}
+
+/// Only time under a lease is charged to a scan: an hour with no worker
+/// leaves the retry its budget, less what the first attempt held. A scan
+/// whose attempts used it all is ended by the next claim, says it will not
+/// be tried again meanwhile, and is not given out for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn time_without_a_worker_is_not_charged() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 1810).await?;
+    let claim = |n: u32| {
+        let store = store.clone();
+        async move {
+            let lease = format!("lease-outage-{n}-0123456789abcdef0123456789");
+            store
+                .claim_scan("outage-test", &lease, 60, RULESET, CORRELATION)
+                .await
+                .map(|found| found.map(|one| one.remaining_seconds))
+                .map_err(fail)
+        }
+    };
+    lapse(&scratch, &ready.scan, 3_600).await?;
+    held_for(&scratch, &ready.scan, 60).await?;
+    assert_eq!(claim(1).await?, Some(540), "the outage is not charged");
+    // The second attempt holds the rest of it.
+    lapse(&scratch, &ready.scan, 1).await?;
+    held_for(&scratch, &ready.scan, 540).await?;
+    let waiting = view_of(&store, &ready).await?;
+    assert_eq!(
+        (waiting.state.as_str(), waiting.retry_at),
+        ("running", None),
+        "no retry is promised"
+    );
+    assert_eq!(claim(2).await?, None);
+    let ended = view_of(&store, &ready).await?;
+    assert_eq!(
+        (ended.state.as_str(), ended.reason.as_str(), ended.attempts),
+        ("failed", "time_budget", 2)
+    );
+    scratch.drop().await
+}
+
+/// With no worker at all, an owner still ends a scan whose worker is gone:
+/// its place and its repository's are free at once, the record says where it
+/// stood, and no result of it can land after. A scan whose lease holds is
+/// asked to stop, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_ends_a_lapsed_scan_with_no_worker() -> Outcome {
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let ready = ready(&store, &scratch, 1820).await?;
+    let cancel = || async {
+        store
+            .cancel_scan(
+                &ready.owner.principal,
+                &ready.owner.workspace,
+                &ready.scan,
+                CORRELATION,
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)
+    };
+    assert_eq!(cancel().await?, "running", "its worker is asked to stop");
+    lapse(&scratch, &ready.scan, 1).await?;
+    assert_eq!(cancel().await?, "cancelled", "its worker is gone");
+    let ended = view_of(&store, &ready).await?;
+    assert_eq!(
+        (
+            ended.state.as_str(),
+            ended.reason.as_str(),
+            ended.failed_stage.as_deref(),
+            ended.stage.as_str(),
+            ended.finished_at.is_some()
+        ),
+        ("cancelled", "cancelled", Some("listing"), "finished", true)
+    );
+    assert_eq!(
+        trail(&scratch, &ready.scan).await?,
+        said(&[("attempt_started", "claimed"), ("cancelled", "listing")])
+    );
+    assert_eq!(
+        publish(&store, &ready, publishing)
+            .await
+            .map_err(|e| e.to_string()),
+        Err("Unknown".to_owned()),
+        "a worker that comes back holds nothing and publishes nothing"
+    );
+    let found = store
+        .authority(
+            Some((&ready.owner.principal, &ready.owner.workspace)),
+            &ready.owner.workspace,
+            &ready.asset,
+        )
+        .await
+        .map_err(fail)?
+        .map_err(fail)?
+        .ok_or("an authority")?;
+    let asset = (
+        ready.asset.clone(),
+        found.grant.authority_id.clone(),
+        found.grant.epoch,
+    );
+    let again = ask(&store, &ready.owner, &asset, "after-the-lapse-key")
+        .await?
+        .map_err(fail)?;
+    assert_ne!(again.scan_id, ready.scan, "the repository can be scanned");
     scratch.drop().await
 }
 

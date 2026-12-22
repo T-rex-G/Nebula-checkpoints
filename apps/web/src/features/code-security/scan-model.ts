@@ -29,6 +29,17 @@ export interface ScanProgress {
   readonly total: number;
 }
 
+/*
+ * What the service last saw of its scanners: whether it takes any, when one last asked it for a scan (null: none since
+ * it started), and whether every one of its places for running scans was then taken.
+ */
+export interface Queue {
+  readonly workers: boolean;
+  readonly workerAskedAt: string | null;
+  readonly full: boolean;
+  readonly atOnce: number;
+}
+
 export interface Scan {
   readonly scanId: string;
   readonly assetId: string;
@@ -59,6 +70,8 @@ export interface Scan {
   readonly lapsedAt: string | null;
   /* For a queued scan: how many of its workspace's queued scans a worker takes before it. Absent once it has left the queue, or from a service that does not say. */
   readonly queuedAhead?: number;
+  /* For a queued scan: what the service last saw of its scanners. Absent once it has left the queue, or from a service that does not say. */
+  readonly queue?: Queue;
   /* The service's clock when it answered, which times are measured against. */
   readonly observedAt: string | null;
 }
@@ -216,10 +229,19 @@ function readBroker(one: unknown): BrokerRecord | null {
 }
 
 /* A repository's scans, newest first as the service lists them, or null when the answer is not a list of scans. */
+/* The queue an answer names, kept with each scan of it that is still queued; an answer whose queue is malformed is refused, as any malformed part refuses it. */
+function readQueue(value: unknown): Queue | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value) || typeof value.workers !== 'boolean' || typeof value.full !== 'boolean' || !isCount(value.atOnce) || !textOrNull(value.workerAskedAt)) return undefined;
+  return { workers: value.workers, workerAskedAt: value.workerAskedAt, full: value.full, atOnce: value.atOnce };
+}
+const waitingIn = (queue: Queue | null, scan: Scan): Scan => (queue && scan.state === 'queued' ? { ...scan, queue } : scan);
+
 export function readScans(body: unknown): readonly Scan[] | null {
   if (!isRecord(body) || !Array.isArray(body.scans)) return null;
+  const queue = readQueue(body.queue);
   const scans = body.scans.map(readScan);
-  return scans.every((one): one is Scan => one !== null) ? scans : null;
+  return queue !== undefined && scans.every((one): one is Scan => one !== null) ? scans.map(one => waitingIn(queue, one)) : null;
 }
 
 /* One scan with its findings and coverage, or null when any part is not what the service writes. */
@@ -228,14 +250,15 @@ export function readScanDetail(body: unknown): ScanDetail | null {
   const scan = readScan(body.scan);
   const findings = ((body.findings ?? []) as unknown[]).map(readFinding);
   const coverage = body.coverage === undefined || body.coverage === null ? null : readCoverage(body.coverage);
-  if (!scan || !findings.every((one): one is Finding => one !== null)) return null;
+  const queue = readQueue(body.queue);
+  if (!scan || queue === undefined || !findings.every((one): one is Finding => one !== null)) return null;
   if (coverage === null && body.coverage !== undefined && body.coverage !== null) return null;
   const kept = isRecord(body.coverage) ? body.coverage.broker : undefined;
   /* A scan published before the broker told reserved from released kept `filesServed`: it has no release record to show. */
   const before = isRecord(kept) && 'filesServed' in kept && !('filesReleased' in kept);
   const broker = kept === undefined || before ? null : readBroker(kept);
   if (kept !== undefined && !before && broker === null) return null;
-  return { scan, findings, coverage, broker };
+  return { scan: waitingIn(queue, scan), findings, coverage, broker };
 }
 
 /* The scan a request started, or null. */
@@ -370,6 +393,22 @@ export function stageText(scan: Scan): string | null {
 export function aheadText(scan: Pick<Scan, 'state' | 'queuedAhead'>): string | null {
   if (scan.state !== 'queued' || scan.queuedAhead === undefined) return null;
   return scan.queuedAhead === 0 ? 'first of this workspace\'s queued scans' : `${scan.queuedAhead} ahead`;
+}
+
+/*
+ * Why a queued scan is not being taken up, when the service knows: it takes no scanner, none has asked it for work for a
+ * while, or every place is taken. A scanner asks every few seconds while it is free, and not while it scans, so a long
+ * silence is said as both things it can be. Null when a scan is only waiting its turn, and for any scan not queued.
+ */
+const QUIET_MS = 60_000;
+export function queueText(scan: Pick<Scan, 'state' | 'queue' | 'observedAt'>): string | null {
+  const { queue } = scan;
+  if (scan.state !== 'queued' || !queue) return null;
+  if (!queue.workers) return 'No scanner is set up for this service, so a queued scan stays queued until its operator sets one up.';
+  if (queue.workerAskedAt === null) return 'No scanner has asked for work since the service last started. The scan starts once one does.';
+  const quiet = scan.observedAt ? Date.parse(scan.observedAt) - Date.parse(queue.workerAskedAt) : 0;
+  if (quiet > QUIET_MS) return `No scanner has asked for work for ${elapsedText(queue.workerAskedAt, scan.observedAt)}: every scanner is busy with another scan, or has stopped.`;
+  return queue.full ? `All ${queue.atOnce} places for running scans are taken. A queued scan starts when one is free, and workspaces take turns.` : null;
 }
 
 /* "Attempt 2 of 3", once a worker has taken the scan; null before, or from a service that does not say. */

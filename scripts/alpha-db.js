@@ -12,7 +12,7 @@ const {
   decryptBackupFile,
   validateBackupManifest
 } = require('../apps/api/src/platform/persistence/backup-format.ts');
-const { ADVISORY_LOCK_ID, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
+const { ADVISORY_LOCK_ID, loadMigrations, runMigrations, verifyMigrations } = require('../apps/api/src/platform/persistence/migrations.ts');
 
 const COMMANDS = Object.freeze({
   backup: Object.freeze({ '--output-dir': 'outputDir' }),
@@ -597,11 +597,15 @@ async function verifyCommand(args, env) {
 async function connectDatabase(databaseUrl, options = {}, env = process.env) {
   const { Client } = require('pg');
   const client = new Client({ ...options, connectionString: databaseConnectionString(databaseUrl, env) });
+  /* A connection lost between queries is an event, and one nobody hears ends the process before it removes the plaintext dump it made. The next query says it was lost. */
+  client.on('error', () => {});
   await client.connect();
   return client;
 }
 
-// Hold the same lock as the migration runner until the dump is complete. The
+// Hold the migration runner's lock, shared, until the dump is complete: no
+// migration runs under it, and the native plane, which refuses its writes
+// while the lock is held alone, goes on working through a backup. The
 // manifest describes the source DB (including a pre-upgrade 015 backup), not
 // whichever migration happens to be bundled with this CLI. A first install's
 // database holds nothing, or the record of migrations with nothing in it: the
@@ -610,20 +614,36 @@ async function connectDatabase(databaseUrl, options = {}, env = process.env) {
 async function withBackupSchema(databaseUrl, env, operation, dependencies = {}) {
   const client = await (dependencies.connectDatabaseImpl || connectDatabase)(databaseUrl, DATABASE_VERIFICATION_OPTIONS, env);
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [ADVISORY_LOCK_ID]);
+    await client.query('SELECT pg_advisory_lock_shared($1)', [ADVISORY_LOCK_ID]);
     const { versioned, others } = (await client.query(`SELECT to_regclass('nv_schema_migrations') IS NOT NULL AS versioned,
       (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relkind IN ('r','p','v','m','S','f')
           AND c.relname <> 'nv_schema_migrations') AS others`)).rows[0] || {};
     const version = versioned === false ? undefined
       : (await client.query('SELECT migration_id FROM nv_schema_migrations ORDER BY migration_id DESC LIMIT 1')).rows[0]?.migration_id;
-    if (version === undefined && others === 0) return await operation('000_empty');
-    if (!/^\d{3}_[a-z0-9_-]+$/.test(String(version || ''))) throw new Error('Backup requires a versioned database, or an empty one');
-    return await operation(version);
+    const at = version === undefined && others === 0 ? '000_empty' : String(version || '');
+    if (!/^\d{3}_[a-z0-9_-]+$/.test(at)) throw new Error('Backup requires a versioned database, or an empty one');
+    const result = await operation(at);
+    /* The lock goes with its connection: one lost meanwhile let a migration run under the dump, which is then no backup of the version it names. */
+    await client.query('SELECT 1').catch(() => { throw new Error('The connection holding the migration lock was lost during the backup: take it again'); });
+    return result;
   } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_LOCK_ID]).catch(() => {});
+    await client.query('SELECT pg_advisory_unlock_shared($1)', [ADVISORY_LOCK_ID]).catch(() => {});
     await client.end().catch(() => {});
   }
+}
+
+/*
+ * Whether a database's record is the one its backup was taken at: every
+ * migration this release has up to that version, each as this release has
+ * it, and none after. A backup taken before an upgrade is restored to go
+ * back to, so it is behind this release and is not refused for that.
+ */
+function recordIsAt(verification, version, directory) {
+  const ids = loadMigrations(directory).map(migration => migration.id);
+  const at = ids.indexOf(version);
+  return at >= 0 && !verification.changed.length && !verification.unknown.length
+    && verification.missing.join() === ids.slice(at + 1).join();
 }
 
 async function migrateCommand(args, env, dependencies = {}) {
@@ -699,10 +719,12 @@ async function restoreCommand(args, env, dependencies = {}) {
     env
   );
   try {
-    const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, {
-      directory: path.join(__dirname, '..', 'db', 'migrations')
-    });
-    if (!verification.ok) throw new Error('Restored database migration verification failed');
+    const directory = path.join(__dirname, '..', 'db', 'migrations');
+    const { schemaVersion } = manifest.metadata;
+    const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, { directory });
+    if (!recordIsAt(verification, schemaVersion, directory)) {
+      throw new Error(`Restored database migration verification failed: its record is not the backup's (${schemaVersion})`);
+    }
     const counts = await client.query(`SELECT
       (SELECT count(*)::bigint FROM nv_alpha_testers) AS testers,
       (SELECT count(*)::bigint FROM nv_alpha_invites) AS invites,
@@ -711,7 +733,7 @@ async function restoreCommand(args, env, dependencies = {}) {
       (SELECT count(*)::bigint FROM nv_alpha_deletion_requests) AS deletion_requests`);
     (dependencies.printResultImpl || printResult)({
       command: 'restore',
-      migration: verification.expectedLatest,
+      migration: schemaVersion,
       counts: counts.rows[0]
     });
   } finally {

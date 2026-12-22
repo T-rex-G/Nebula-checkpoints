@@ -27,16 +27,14 @@ use nv_authority::connection::{
     PinnedRevision, ProviderFailure, ScanFacts, ScanVerdict, judge_scan,
 };
 use nv_authority::session::is_lower_uuid;
-use nv_authority_pg::StoreError;
 use nv_authority_pg::assets::Authorised;
 use nv_authority_pg::assets::Refused;
-use nv_authority_pg::assets::SCHEMA;
 use nv_authority_pg::findings::Decide;
 use nv_authority_pg::inventory::{Component, Inventoried, MAX_COMPONENTS};
 use nv_authority_pg::lookups::ADVISORY_RULES;
 use nv_authority_pg::scans::{
     ANALYSIS_LIMITS, Admitted, Batch, Budget, Counted, Delivered, Ending, Evidence, Finding,
-    Listing, Progress, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
+    Listing, Progress, RUNNING_SCANS, Reserve, Step, TRACED_LANGUAGES, TreeFile, Verdict,
 };
 use nv_github::codec;
 use serde_json::{Value, json};
@@ -396,6 +394,20 @@ async fn request_scan(State(assets): State<Assets>, headers: HeaderMap, body: By
     }
 }
 
+/// What a queued scan waits for beyond its own workspace: whether this
+/// deployment takes scan workers at all, when one last asked this plane for a
+/// scan, and whether every place was then taken. It names no other
+/// workspace and counts nothing of theirs.
+fn queue(assets: &Assets) -> Value {
+    let seen = assets.store.queue();
+    json!({
+        "workers": assets.worker_digest.is_some(),
+        "workerAskedAt": seen.worker_asked_at,
+        "full": seen.full,
+        "atOnce": RUNNING_SCANS,
+    })
+}
+
 async fn list_scans(
     State(assets): State<Assets>,
     headers: HeaderMap,
@@ -424,7 +436,7 @@ async fn list_scans(
         .await
     {
         Ok(Ok(scans)) => finish(
-            Json(json!({ "scans": scans })).into_response(),
+            Json(json!({ "scans": scans, "queue": queue(&assets) })).into_response(),
             &correlation,
         ),
         Ok(Err(refusal)) => refused(refusal, &correlation),
@@ -451,7 +463,7 @@ async fn read_scan(
         .await
     {
         Ok(Ok((scan, findings, coverage))) => finish(
-            Json(json!({ "scan": scan, "findings": findings, "coverage": coverage }))
+            Json(json!({ "scan": scan, "findings": findings, "coverage": coverage, "queue": queue(&assets) }))
                 .into_response(),
             &correlation,
         ),
@@ -821,15 +833,6 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
             &correlation,
         ),
         Ok(None) => finish(StatusCode::NO_CONTENT.into_response(), &correlation),
-        Err(StoreError::Schema(found)) => {
-            tracing::error!(
-                ?found,
-                expected = SCHEMA,
-                "the schema moved from this build's: the plane stops"
-            );
-            assets.schema_moved.send_replace(true);
-            unavailable(&correlation)
-        }
         Err(_) => unavailable(&correlation),
     }
 }

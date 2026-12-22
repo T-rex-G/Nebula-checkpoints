@@ -339,6 +339,44 @@ pub fn router_for(
     bounded(routes, &Limits::DEFAULT)
 }
 
+/// Returns once the database is found at another build's schema, so the plane
+/// stops rather than serve on it: when a write of the asset store found it
+/// (`assets`), or when the authority store, asked again `every` so often,
+/// does. A plane that writes nothing learns of a migration only by asking. A
+/// migration still running, or a database that does not answer, decides
+/// nothing here: each request is refused on its own.
+pub async fn schema_moved(
+    sessions: Option<nv_authority_pg::AuthorityStore>,
+    assets: Option<watch::Receiver<bool>>,
+    every: Duration,
+) {
+    let written = async {
+        if let Some(mut moved) = assets
+            && moved.wait_for(|moved| *moved).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    let asked = async {
+        let Some(sessions) = sessions else {
+            return std::future::pending::<()>().await;
+        };
+        loop {
+            tokio::time::sleep(every).await;
+            if let Err(error) = sessions.verify_schema().await
+                && error.schema_moved()
+            {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = written => {},
+        () = asked => {},
+    }
+}
+
 /// Binds `address` for [`serve`], with the listen backlog `limits` names, so
 /// the connections waiting to be taken are bounded too.
 ///

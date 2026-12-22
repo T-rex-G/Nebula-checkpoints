@@ -132,8 +132,47 @@ async function main() {
     await target.connect();
     try { assert.deepEqual((await target.query('SELECT * FROM restore_probe')).rows, [{ id: 7, value: 'Restored through encryption Ω' }]); }
     finally { await target.end(); }
+
+    /*
+     * A backup taken before an upgrade is of the release before it. Restored, it is that release's store, which is what
+     * abandoning an upgrade needs: its record says so, whatever this release would add, and this release's runner takes
+     * it forward from there with its rows kept.
+     */
+    const earlier = '042_finding_decisions';
+    const migrations = loadMigrations(path.join(root, 'db/migrations'));
+    const earlierDirectory = path.join(directory, 'earlier-migrations');
+    fs.mkdirSync(earlierDirectory);
+    for (const migration of migrations.filter(({ id }) => id <= earlier)) fs.writeFileSync(path.join(earlierDirectory, migration.file), migration.sql);
+    const [earlierSource, earlierTarget] = [`nv_backup_${crypto.randomBytes(8).toString('hex')}`, `nv_restore_${crypto.randomBytes(8).toString('hex')}`];
+    for (const name of [earlierSource, earlierTarget]) { await admin.query(`CREATE DATABASE ${name}`); created.push(name); }
+    const onDatabase = async (name, work) => {
+      const client = new Client({ connectionString: urlFor(name) });
+      await client.connect();
+      try { return await work(client); } finally { await client.end(); }
+    };
+    await onDatabase(earlierSource, async client => {
+      await runMigrations(client, { directory: earlierDirectory, logger: { info() {} } });
+      await client.query(`INSERT INTO nv_identity_principals(principal_id, status) VALUES ('00000000-0000-4000-8000-000000000042', 'active')`);
+    });
+    env.DATABASE_URL = secured(earlierSource);
+    env.NV_RESTORE_DATABASE_URL = secured(earlierTarget);
+    const earlierBackup = validateBackupResult(await command(['backup', '--output-dir', outputDir]), outputDir, earlier);
+    let earlierRestored;
+    await restoreCommand({ backup: earlierBackup.backupPath, manifest: earlierBackup.manifestPath }, env, {
+      async assertIsolatedRestoreTargetImpl(sourceUrl, targetUrl) { assert.deepEqual([sourceUrl, targetUrl], [secured(earlierSource), secured(earlierTarget)]); },
+      printResultImpl(result) { earlierRestored = result; }
+    });
+    assert.equal(earlierRestored.migration, earlier, 'the version restored is the backup\'s, not this release\'s');
+    const forward = await onDatabase(earlierTarget, async client => {
+      const { applied } = await runMigrations(client, { directory: path.join(root, 'db/migrations'), logger: { info() {} } });
+      const kept = await client.query('SELECT principal_id, status FROM nv_identity_principals');
+      assert.deepEqual(kept.rows, [{ principal_id: '00000000-0000-4000-8000-000000000042', status: 'active' }]);
+      return applied;
+    });
+    assert.deepEqual(forward, migrations.map(({ id }) => id).filter(id => id > earlier));
+
     console.log(JSON.stringify({ ok: true, migration: latest, backupCli: true, verifyCli: true,
-      encryptedRoundTrip: true, realPgRestore: true, restoredRowVerified: true, liveNeonQualification: false }));
+      encryptedRoundTrip: true, realPgRestore: true, restoredRowVerified: true, earlierReleaseRestored: earlier, liveNeonQualification: false }));
   } finally {
     if (bridge) await bridge.close();
     for (const name of created.reverse()) await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);

@@ -33,7 +33,7 @@ pub(crate) fn unique() -> String {
     )
 }
 
-pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members TO ";
+pub(crate) const READS: &str = "GRANT SELECT ON nv_account_sessions, nv_identity_principals, nv_account_workspaces, nv_account_workspace_members, nv_schema_migrations TO ";
 
 /// A database of the test's own, and the roles made for it.
 pub(crate) struct Scratch {
@@ -108,18 +108,20 @@ impl Scratch {
         .execute(&mut connection)
         .await?;
         for file in files {
-            let migration = std::fs::read_to_string(&file)?;
+            // The checksum is of the file with Unix line ends, as the runner's.
+            let migration = std::fs::read_to_string(&file)?.replace("\r\n", "\n");
             let id = file
                 .file_stem()
                 .map_or_default(|stem| stem.to_string_lossy().into_owned());
             let mut transaction = connection.begin().await?;
-            sqlx::raw_sql(AssertSqlSafe(migration))
+            sqlx::raw_sql(AssertSqlSafe(migration.clone()))
                 .execute(&mut *transaction)
                 .await?;
             sqlx::query(
-                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, 'fixture')",
+                "INSERT INTO nv_schema_migrations(migration_id, checksum) VALUES ($1, encode(sha256(convert_to($2, 'UTF8')), 'hex'))",
             )
             .bind(id)
+            .bind(migration)
             .execute(&mut *transaction)
             .await?;
             transaction.commit().await?;

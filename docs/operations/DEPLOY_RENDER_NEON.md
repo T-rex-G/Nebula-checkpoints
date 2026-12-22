@@ -169,13 +169,19 @@ The order is:
 1. Take an encrypted backup and a database branch
    ([runbook 07](runbooks/07-database-backup-restore.md)).
 2. Apply the migration with `node scripts/alpha-db.js migrate`, on the direct
-   host.
-3. Deploy the release at once, if it is not deployed already.
-4. Read `/readyz`: 200, `connected`, and the new migration's name.
+   host. It applies nothing while something could write meanwhile, and says
+   what to do: with a native plane, its order is
+   [NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md) item 4's.
+3. Run the runtime role's statements again and its check
+   ([below](#the-role-the-service-runs-as)). A new table gives a role nothing
+   until they run.
+4. Deploy the release at once, if it is not deployed already.
+5. Read `/readyz`: 200, `connected`, and the new migration's name.
 
 A release with ADR-103 that was running before step 2 refuses its API in the
-same way once it next verifies (a reconnect, or a restart); an earlier release
-does not, and is suspended or replaced before step 2. An application therefore
+same way once it next verifies: this release looks once a minute, an earlier
+one on a reconnect or a restart. A release before ADR-103 does not, and is
+suspended or replaced before step 2. An application therefore
 cannot be rolled back across a migration
 ([runbook 06](runbooks/06-failed-deploy-rollback.md)).
 `test/migrations-postgres.test.js` holds all of this on a real server.

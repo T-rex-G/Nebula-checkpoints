@@ -11,7 +11,7 @@
 const assert = require('assert');
 const { violations } = require('../ci/native-dependency-policy');
 
-const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github', 'nv-github-sim', 'nv-control-plane'];
+const WORKSPACE = ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github', 'nv-github-sim', 'nv-control-plane', 'nv-site-probe'];
 
 /* Normal dependencies of each crate, shaped like the resolved workspace. */
 const BASE = Object.freeze({
@@ -23,6 +23,7 @@ const BASE = Object.freeze({
   'nv-github': ['hyper', 'rustls', 'tokio'],
   'nv-github-sim': ['nv-github', 'axum', 'tokio'],
   'nv-control-plane': ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-github', 'axum', 'tokio'],
+  'nv-site-probe': ['nv-authority', 'axum', 'hyper', 'rustls', 'rustls-native-certs', 'tokio'],
   rustls: [],
   'rustls-native-certs': ['openssl-probe'],
   'openssl-probe': [],
@@ -106,6 +107,8 @@ const weakenings = [
   ['the adapter leans on the authority', withEdges({ 'nv-github': ['nv-authority'] }), ['nv-github reaches nv-authority']],
   ['the store reaches the provider adapter', withEdges({ 'nv-authority-pg': ['nv-github'] }), ['nv-authority-pg reaches nv-github', 'nv-authority-pg reaches hyper (hyper)']],
   ['something ships the simulator', withEdges({ 'nv-control-plane': ['nv-github-sim'] }), ['nv-control-plane reaches nv-github-sim', 'nv-control-plane depends on nv-github-sim, which is a leaf']],
+  ['the prober reaches the database', withEdges({ 'nv-site-probe': ['nv-authority-pg'] }), ['nv-site-probe reaches nv-authority-pg', 'nv-site-probe reaches sqlx (sqlx)']],
+  ['the control plane contains the prober', withEdges({ 'nv-control-plane': ['nv-site-probe'] }), ['nv-control-plane reaches nv-site-probe', 'nv-control-plane depends on nv-site-probe, which is a leaf']],
   ['the control plane takes sqlx itself', withEdges({ 'nv-control-plane': ['sqlx'] }), ['nv-control-plane depends on sqlx']],
   ['a crate the policy does not place', withEdges({ 'nv-extra': ['serde'] }, { members: [...WORKSPACE, 'nv-extra'] }), ['nv-extra is a workspace crate the policy does not place']],
   ['a placed crate leaves the workspace', metadata(BASE, { members: WORKSPACE.filter(name => name !== 'nv-codeowners') }), ['nv-codeowners is placed by the policy but is not in the workspace']]

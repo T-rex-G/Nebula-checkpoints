@@ -50,7 +50,9 @@ const CRATES = Object.freeze({
   'nv-github': { workspace: [], forbidden: STORING_OR_SERVING },
   /* The local simulator: the adapter's codec behind a server; nothing ships it. */
   'nv-github-sim': { workspace: ['nv-github'], forbidden: STORING, leaf: true },
-  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true }
+  'nv-control-plane': { workspace: ['nv-contracts', 'nv-codeowners', 'nv-manifests', 'nv-authority', 'nv-authority-pg', 'nv-github'], forbidden: [], leaf: true },
+  /* The public site prober (ADR-121): it reads sites, and holds no database, provider or other authority. */
+  'nv-site-probe': { workspace: ['nv-authority'], forbidden: STORING, leaf: true }
 });
 const SQLX_USERS = Object.freeze(['nv-authority-pg']);
 const SQLX_FEATURES = Object.freeze(['postgres', 'runtime-tokio', 'tls-rustls-ring-native-roots']);

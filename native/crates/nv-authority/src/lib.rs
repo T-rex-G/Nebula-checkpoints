@@ -20,6 +20,8 @@
 //! A site, a domain or host a workspace registers without any provider
 //! ([`site`]), meets its own checks: its canonical name, the challenge that
 //! proves control of it, and the passive monitoring its owner authorised.
+//! What this deployment may read of a public one is an operator's to approve
+//! ([`public_read`]), and only at a public [`address`].
 //!
 //! A decision that admits carries a [`workspace::Stamp`] of the facts it
 //! rested on, and [`workspace::recheck`] holds a later step (a queued action,
@@ -30,8 +32,11 @@
 //! resolves, in the native CI job, and `test/native-dependency-policy.test.js`
 //! holds the policy to the weakenings it must refuse.
 
+pub mod address;
 pub mod asset;
+pub mod clock;
 pub mod connection;
+pub mod public_read;
 pub mod session;
 pub mod site;
 pub mod workspace;

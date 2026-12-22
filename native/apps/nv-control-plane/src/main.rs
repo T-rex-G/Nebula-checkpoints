@@ -39,11 +39,15 @@
 //! finding.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
-//! (mission §6): `disabled` (the default, and production's only choice) reads
-//! nothing; `fixture` (scenarios from the file `NV_SITE_PROBE_FIXTURES` names,
-//! or none) and `loopback` (a lab's fixture server on
-//! `127.0.0.1:NV_SITE_PROBE_LOOPBACK_PORT`) serve a local lab, and production
-//! refuses them, and either variable, at start.
+//! (mission §6): `disabled`, the default, reads nothing; `fixture` (scenarios
+//! from the file `NV_SITE_PROBE_FIXTURES` names, or none) and `loopback` (a
+//! lab's fixture server on `127.0.0.1:NV_SITE_PROBE_LOOPBACK_PORT`) serve a
+//! local lab, and production refuses them, and either variable, at start.
+//! `public` reads the public sites an operator's approval names, through the
+//! site prober (ADR-121), and starts only with all of
+//! `NV_SITE_PUBLIC_PORT` (the prober's, on loopback),
+//! `NV_SITE_PUBLIC_SECRET_FILE` (32+ characters, shared with it),
+//! `NV_SITE_PUBLIC_APPROVAL_FILE` and the `NV_PUBLIC_ORIGIN` the approval is for.
 //!
 //! The database must hold exactly the migrations this build was made with, by
 //! name and checksum (`nv_authority_pg::schema`), with none running, or the
@@ -62,7 +66,7 @@ use nv_authority_pg::schema::SCHEMA;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits, StoreError};
 use nv_control_plane::assets::{Assets, Core, Serves};
 use nv_control_plane::authority::{ACCOUNT_COOKIE, ACCOUNT_COOKIE_SECURE, Authority};
-use nv_control_plane::sites::SitePlane;
+use nv_control_plane::sites::{self, PublicSettings, SitePlane, Sites};
 use nv_github::{AppConfig, Base, Github};
 use tracing_subscriber::EnvFilter;
 
@@ -161,14 +165,45 @@ fn unfit(error: &StoreError) -> String {
     }
 }
 
-/// The probe the site routes read through: production names none (mission §6).
-fn sites() -> Result<nv_control_plane::sites::Sites, String> {
-    nv_control_plane::sites::configured(
-        variable("NV_SITE_PROBE")?.as_deref(),
-        variable("NV_SITE_PROBE_LOOPBACK_PORT")?.as_deref(),
-        variable("NV_SITE_PROBE_FIXTURES")?.as_deref(),
-        production(),
-    )
+/// The probe the site routes read through: none by default (mission §6), a
+/// lab's outside production, or the public site prober, which every one of its
+/// settings must name (ADR-121). A setting of one beside another is refused.
+fn sites() -> Result<Sites, String> {
+    let mode = variable("NV_SITE_PROBE")?;
+    let port = variable("NV_SITE_PROBE_LOOPBACK_PORT")?;
+    let fixtures = variable("NV_SITE_PROBE_FIXTURES")?;
+    let public = [
+        "NV_SITE_PUBLIC_PORT",
+        "NV_SITE_PUBLIC_SECRET_FILE",
+        "NV_SITE_PUBLIC_APPROVAL_FILE",
+    ];
+    if mode.as_deref() != Some("public") {
+        for name in public {
+            if variable(name)?.is_some() {
+                return Err(format!("{name} goes with NV_SITE_PROBE=public only"));
+            }
+        }
+        return sites::configured(
+            mode.as_deref(),
+            port.as_deref(),
+            fixtures.as_deref(),
+            production(),
+        );
+    }
+    if port.is_some() || fixtures.is_some() {
+        return Err("a lab's NV_SITE_PROBE settings are refused with NV_SITE_PROBE=public".into());
+    }
+    for name in public {
+        if variable(name)?.is_none_or(|value| value.is_empty()) {
+            return Err(format!("{name} is required with NV_SITE_PROBE=public"));
+        }
+    }
+    sites::public(PublicSettings {
+        port: variable("NV_SITE_PUBLIC_PORT")?.as_deref(),
+        secret: Some(&secret_file("NV_SITE_PUBLIC_SECRET_FILE")?),
+        approval: Some(&secret_file("NV_SITE_PUBLIC_APPROVAL_FILE")?),
+        origin: variable("NV_PUBLIC_ORIGIN")?.as_deref(),
+    })
 }
 
 /// What every connected-asset route needs, when the deployment names an asset

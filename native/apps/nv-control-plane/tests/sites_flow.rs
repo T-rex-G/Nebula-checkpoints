@@ -25,13 +25,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use nv_authority::clock::rfc3339_text;
+use nv_authority::public_read::Approval;
+use nv_authority::session::Instant;
 use nv_authority::site::Policy;
 use nv_authority_pg::assets::AssetStore;
 use nv_authority_pg::{AuthorityStore, Limits as StoreLimits};
 use nv_contracts::envelope::CORRELATION_HEADER;
 use nv_control_plane::assets::Core;
 use nv_control_plane::authority::{ACCOUNT_COOKIE, Authority};
-use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe};
+use nv_control_plane::probe::{Fetched, Fixture, Probe, Scenario, SiteProbe, now};
 use nv_control_plane::sites::{READS_AT_ONCE, SitePlane, Sites};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -175,6 +178,53 @@ impl SiteProbe for Held {
     }
 }
 
+/// The one name [`Approved`] may read.
+const APPROVED: &str = "shop.example.com";
+
+/// A probe with an operator's approval, over the fixture: proof of
+/// [`APPROVED`] and its headers, and nothing else.
+#[derive(Debug)]
+struct Approved {
+    inner: Fixture,
+    approval: Approval,
+}
+
+impl Approved {
+    fn over(inner: Fixture) -> Result<Self, Failure> {
+        let at = |hours: i64| {
+            let micros = now()
+                .micros()
+                .saturating_add(hours.saturating_mul(3_600_000_000));
+            rfc3339_text(Instant::from_micros(micros))
+        };
+        let approval = serde_json::from_value(json!({
+            "version": 1, "origin": "https://genesis.nebulavisory.com",
+            "targets": [APPROVED], "purposes": ["control_proof", "security_headers"],
+            "notBefore": at(-1), "notAfter": at(1), "dailyReads": 10,
+            "approvedBy": "The lab", "reference": "this test"
+        }))?;
+        Ok(Self { inner, approval })
+    }
+}
+
+impl SiteProbe for Approved {
+    fn approval(&self) -> Option<&Approval> {
+        Some(&self.approval)
+    }
+
+    fn txt<'a>(&'a self, host: &'a str, name: &'a str) -> Probe<'a, nv_authority::site::Answer> {
+        self.inner.txt(host, name)
+    }
+
+    fn get<'a>(&'a self, host: &'a str, path: &'a str) -> Probe<'a, Option<Fetched>> {
+        self.inner.get(host, path)
+    }
+
+    fn certificate<'a>(&'a self, host: &'a str) -> Probe<'a, Option<Value>> {
+        self.inner.certificate(host)
+    }
+}
+
 /// A signed-in account and its session cookie.
 struct Who {
     account: Account,
@@ -189,6 +239,8 @@ struct Gate {
     dark: SocketAddr,
     /// The held probe over the same fixture.
     held: SocketAddr,
+    /// The same fixture, read for one approved name only.
+    approved: SocketAddr,
     sites: Fixture,
     release: Arc<Notify>,
     /// How many reads the held probe was asked for.
@@ -265,12 +317,15 @@ async fn start() -> Result<(Gate, Who, Who), Failure> {
             Policy::LocalLab,
         ),
     )?;
+    let approved = Approved::over(sites.clone())?;
+    let approved = serve(&core, Sites::new(Arc::new(approved), Policy::Customer))?;
     Ok((
         Gate {
             scratch,
             plane,
             dark,
             held,
+            approved,
             sites,
             release,
             reads,
@@ -1503,6 +1558,85 @@ async fn the_default_plane_reads_nothing() -> Outcome {
     gate.scratch.drop().await
 }
 
+/// Where an operator's approval says which sites are read, an owner of another
+/// is told so before they are asked to publish anything, whatever they have
+/// proven; and what is approved is read for that purpose and no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_outside_the_approval_is_never_read() -> Outcome {
+    let (gate, alice, _bob) = start().await?;
+    let off = (409, "SITE_CHECKS_OFF".to_owned());
+    let ask = async |asset: &str, step: &str, body: Option<Value>| {
+        let target = format!("{SITES}/{asset}/{step}");
+        let cookie = Some(alice.cookie.as_str());
+        gate.on(gate.approved, "POST", &target, cookie, body.as_ref())
+            .await
+    };
+    let mut assets = Vec::new();
+    for name in [APPROVED, "other.example.com"] {
+        let asset = gate.register(&alice, "host", name).await?;
+        // Proven, and its checks approved by its owner, through the lab's plane.
+        gate.prove(&alice, &asset, name, "dns_txt").await?;
+        let terms = json!({ "classes": HOST_CLASSES, "intervalSeconds": 3600, "dailyBudget": 4, "lifetimeSeconds": 86400 });
+        assert_eq!(ask(&asset, "policy", Some(terms)).await?.status, 200);
+        gate.sites.set(name, site_scenario(name));
+        assets.push(asset);
+    }
+    let [named, other] = assets.as_slice() else {
+        return Err("two sites".into());
+    };
+    let method = json!({ "method": "dns_txt" });
+    let headers = json!({ "class": "security_headers" });
+    for (step, body) in [
+        ("challenge", Some(method.clone())),
+        ("verify", None),
+        ("observe", Some(headers.clone())),
+    ] {
+        assert_eq!(ask(other, step, body).await?.refusal(), off, "{step}");
+    }
+    assert_eq!(ask(named, "challenge", Some(method)).await?.status, 201);
+    assert_eq!(ask(named, "observe", Some(headers)).await?.status, 200);
+    let certificate = json!({ "class": "tls_certificate" });
+    let unapproved = ask(named, "observe", Some(certificate)).await?;
+    assert_eq!(unapproved.refusal(), off, "a class that was not approved");
+    // The view offers only what would be read.
+    let listed = gate
+        .on(
+            gate.approved,
+            "GET",
+            SITES,
+            Some(alice.cookie.as_str()),
+            None,
+        )
+        .await?;
+    let offered: Vec<(String, String)> = listed
+        .body
+        .get("sites")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|site| {
+            let target = site.get("target").and_then(Value::as_str);
+            let checks = site.get("checks").and_then(Value::as_array);
+            checks
+                .into_iter()
+                .flatten()
+                .filter(|check| {
+                    check.get("due") == Some(&json!(true))
+                        || check.get("nextDue").is_some_and(Value::is_string)
+                })
+                .filter_map(move |check| {
+                    let class = check.get("class").and_then(Value::as_str)?;
+                    Some((target?.to_owned(), class.to_owned()))
+                })
+        })
+        .collect();
+    assert_eq!(
+        offered,
+        [(APPROVED.to_owned(), "security_headers".to_owned())]
+    );
+    gate.scratch.drop().await
+}
+
 /// A finding's rule, class and severity, as the view says them.
 fn judged(site: &Value) -> Vec<(String, String, String)> {
     site.get("findings")
@@ -2283,6 +2417,35 @@ async fn a_deployment_without_a_github_app_serves_sites_and_says_so() -> Outcome
                 );
             }
         }
+        // Public sites are read only where every setting of it is there, in production or not.
+        let made = format!("/tmp/nv-sites-flow-{}", std::process::id());
+        std::fs::write(&made, "a-secret-of-the-lab-of-32-letters")?;
+        let whole = [
+            ("NV_SITE_PROBE", "public"),
+            ("NV_SITE_PUBLIC_PORT", "7820"),
+            ("NV_SITE_PUBLIC_SECRET_FILE", made.as_str()),
+            ("NV_SITE_PUBLIC_APPROVAL_FILE", made.as_str()),
+        ];
+        for mode in ["production", "development"] {
+            for (left_out, says) in [
+                (0, "NV_SITE_PUBLIC_PORT goes with NV_SITE_PROBE=public only"),
+                (1, "NV_SITE_PUBLIC_PORT is required"),
+                (2, "NV_SITE_PUBLIC_SECRET_FILE is required"),
+                (3, "NV_SITE_PUBLIC_APPROVAL_FILE is required"),
+                (4, "the approval of public site checks is refused"),
+            ] {
+                let mut settings = serving("sites").to_vec();
+                settings.push(("NODE_ENV", mode));
+                let kept = whole.iter().enumerate().filter(|(at, _)| *at != left_out);
+                settings.extend(kept.map(|(_, setting)| *setting));
+                let refused = started(&settings)?;
+                assert!(
+                    matches!(&refused, Err(problem) if problem.contains(says)),
+                    "{mode} without {left_out}: {refused:?}"
+                );
+            }
+        }
+        std::fs::remove_file(&made)?;
         Ok(())
     })?;
     scratch.drop().await

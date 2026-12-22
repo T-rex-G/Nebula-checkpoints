@@ -16,6 +16,7 @@ members = [
     "native/crates/nv-github",
     "native/apps/nv-github-sim",
     "native/apps/nv-control-plane",
+    "native/apps/nv-site-probe",
 ]
 
 [workspace.package]
@@ -45,6 +46,11 @@ hyper-util = { version = "=0.1.22", default-features = false, features = ["http1
 ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 hyper-rustls = { version = "=0.27.11", default-features = false, features = ["http1", "ring", "native-tokio", "tls12"] }
+# The site prober's TLS (ADR-121), used directly to keep what a certificate
+# says: the versions hyper-rustls and sqlx already build, on the same ring.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = { version = "=0.8.5", default-features = false }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["ring", "std"] }
 hmac = { version = "=0.13.0", default-features = false }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 form_urlencoded = { version = "=1.2.3", default-features = false, features = ["alloc"] }

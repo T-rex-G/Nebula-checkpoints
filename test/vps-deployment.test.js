@@ -238,6 +238,35 @@ assert(uids.length === 2 && uids.every(uid => uid === USERS.worker), `the rules 
 assert.equal(/ip daddr 127\.0\.0\.1 tcp dport (\d+) accept/.exec(rules)[1], environment.NV_HOST_PLANE_PORT, 'the rules allow the plane\'s port');
 assert.match(rules, /accept\n\s+meta skuid \d+ counter reject\n\s+\}/);
 
+/*
+ * The public site prober (ADR-121) is in no deployment: the image neither builds nor copies it, and no committed file
+ * here switches it on. Its rules hold the host's uid, refuse what they do not accept, and refuse the ranges the prober
+ * itself refuses, first and last address of each.
+ */
+{
+  const probing = /nv-site-probe|site-probe-egress|NV_SITE_PROBE=public|NV_SITE_PROBE: *["']?public/;
+  const image = fs.readFileSync(path.join(DIR, '..', 'genesis', 'Dockerfile'), 'utf8');
+  assert.match(image, /cargo build --locked --release -p nv-control-plane --bin nv-control-plane$/m, 'one program is built');
+  for (const [name, text] of [['Dockerfile', image], ...['compose.yaml', 'app-entrypoint.sh', 'app.env.example'].map(file => [file, read(file)])]) {
+    assert(!probing.test(text), `${name} has nothing of the prober`);
+  }
+  const egress = read('site-probe-egress.nft').replace(/^\s*#.*$/gm, '');
+  const users = [...egress.matchAll(/meta skuid (\d+)/g)].map(match => Number(match[1]));
+  assert(users.length === 5 && users.every(uid => uid === USERS.prober), `the rules name the prober as ${users}`);
+  assert.match(egress, /accept\n\s+meta skuid \d+ counter reject\n\s+\}/);
+  const source = fs.readFileSync(path.join(DIR, '..', '..', 'native', 'crates', 'nv-authority', 'src', 'address.rs'), 'utf8');
+  const list = name => new RegExp(`pub const ${name}[^=]*= \\[\\n([\\s\\S]*?)\\n\\];`).exec(source)[1];
+  const v4 = [...list('REFUSED_V4').matchAll(/\(v4\(([^)]+)\), v4\(([^)]+)\)\)/g)].map(match => match.slice(1).map(part => part.replaceAll(', ', '.')).join('-'));
+  const hex = part => part.split(', ').map(piece => Number(piece));
+  const groups = parts => { const [address] = new URL(`http://[${parts.map(part => part.toString(16)).join(':')}]`).host.slice(1).split(']'); return address; };
+  const v6 = [...list('REFUSED_V6').matchAll(/\(v6\(([^)]+)\), end\(([^)]+)\)\)/g)]
+    .map(([, first, last]) => `${groups([...hex(first), 0, 0, 0, 0, 0])}-${groups([...hex(last), ...Array(5).fill(0xffff)])}`);
+  const held = set => new RegExp(`set ${set} \\{[^=]*= \\{([^}]*)\\}`).exec(egress)[1].split(',').map(range => range.trim());
+  assert.deepEqual([v4.length, v6.length], [15, 4]);
+  assert.deepEqual(held('refused_v4'), v4);
+  assert.deepEqual(held('refused_v6'), v6);
+}
+
 /* compose.yaml as Docker Compose reads it, where the client is installed (it needs no daemon). */
 const docker = spawnSync('docker', ['compose', '-f', path.join(DIR, 'compose.yaml'), 'config', '-q'], { encoding: 'utf8' });
 if (docker.error || /not a docker command|unknown command/i.test(docker.stderr)) {

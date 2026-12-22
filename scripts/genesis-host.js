@@ -39,7 +39,13 @@
  * worker. Sites need neither: where they are served alone no worker runs, and
  * the App's files, if any are mounted, are neither read nor given to anyone.
  *
- * Start-up is in order (plane, server, worker), each waiting for the one
+ * Public sites are read by none of these. Where an operator has approved
+ * exact ones (NV_SITE_PROBE=public, ADR-121), a fourth process reads them, as
+ * a fourth user, for the plane alone; it holds nothing but its secret and the
+ * approval, and is started again like the worker if it ends. The images here
+ * do not contain it, so the setting alone stops the host.
+ *
+ * Start-up is in order (prober, plane, server, worker), each waiting for the one
  * before to listen. If the plane or the server exits, the others are stopped
  * and the host exits non-zero, so the platform restarts the whole. The worker
  * reads untrusted code within a bounded heap, so one repository may end it:
@@ -71,17 +77,17 @@ const READY_MS = 60_000;
 const POLL_MS = 200;
 const SECRET_BYTES = 48;
 /* Each process's user and group when the host is root: deploy/genesis/Dockerfile makes them. */
-const USERS = { plane: 10001, server: 10002, worker: 10003 };
+const USERS = { plane: 10001, server: 10002, worker: 10003, prober: 10004 };
 
 /*
  * The plane's own variables: its listener and databases, the GitHub App, its origin and ruleset, whether it may
  * look dependencies up (ADR-114: the deployment's opt-in, and a loopback base the plane itself refuses in
  * production, so a base set there by mistake stops the plane rather than being dropped unseen), and the probe its
  * site routes read through (mission section 6: a lab's fixture or loopback probe, which a production plane refuses
- * for the same reason). The push limit shares the NV_NATIVE_ prefix but is the server's (server-settings.ts), so it
- * stays with the server.
+ * for the same reason; or `public`, whose settings are the plane's and the prober's alone). The push limit shares the
+ * NV_NATIVE_ prefix but is the server's (server-settings.ts), so it stays with the server.
  */
-const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|SCAN_SECRET_KEY_FILE$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$)/;
+const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|SCAN_SECRET_KEY_FILE$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$|SITE_PUBLIC_(?:PORT|SECRET_FILE|APPROVAL_FILE)$|SITE_RESOLVER$)/;
 /* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
 const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
 
@@ -98,11 +104,36 @@ function serves(env) {
 
 /*
  * What the plane is given from the host's environment: its own variables and NODE_ENV, which decides its production
- * posture (secure cookie, https origin, no loopback GitHub). The GitHub App's only where repositories are served.
+ * posture (secure cookie, https origin, no loopback GitHub). The GitHub App's only where repositories are served, and
+ * never the resolver, which is the prober's to ask.
  */
 function planeEnvironment(env) {
   const { repositories } = serves(env);
-  return pick(env, name => (PLANE_ONLY.test(name) && (repositories || !name.startsWith('NV_GITHUB_'))) || name === 'NODE_ENV');
+  return pick(env, name => name !== 'NV_SITE_RESOLVER' && ((PLANE_ONLY.test(name) && (repositories || !name.startsWith('NV_GITHUB_'))) || name === 'NODE_ENV'));
+}
+
+/*
+ * What the site prober is given (native/apps/nv-site-probe, ADR-121): its port, its copies of the secret and of the
+ * approval, and the resolver the operator named. No database, provider, session or address of another process.
+ */
+function proberEnvironment(env, given) {
+  return { ...pick(env, () => false), NV_SITE_RESOLVER: env.NV_SITE_RESOLVER, ...given };
+}
+
+/*
+ * Why the public sites an operator approved may not be read here, or null. One setting never turns it on: the
+ * deployment serves sites, the host is root and gives the prober a user of its own, the image contains the prober
+ * (none here does), and the approval is a file only root may have written.
+ */
+function publicRefusal(env, { sites, root, binary }) {
+  if (!sites) return 'NV_SITE_PROBE=public reads sites, and this deployment serves none';
+  if (!root) return 'NV_SITE_PROBE=public needs a root host, to run the site prober as a user of its own';
+  if (!fs.existsSync(binary)) return 'NV_SITE_PROBE=public needs the site prober, which this image does not contain';
+  if (!env.NV_SITE_RESOLVER) return 'NV_SITE_PROBE=public needs the DNS resolver NV_SITE_RESOLVER names: it learns every name that is read';
+  const file = env.NV_SITE_PUBLIC_APPROVAL_FILE;
+  if (!file || !fs.existsSync(file)) return 'NV_SITE_PROBE=public needs an approval, the file NV_SITE_PUBLIC_APPROVAL_FILE names';
+  const { uid, mode } = fs.statSync(file);
+  return uid !== 0 || (mode & 0o022) ? 'NV_SITE_PUBLIC_APPROVAL_FILE may be written by others than root' : null;
 }
 
 /* What the worker is given: its name and NODE_ENV from the host's environment, the broker's loopback address and its secret's file. */
@@ -279,14 +310,31 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
     log('host-secret-exposed', { name });
     if (env.NODE_ENV === 'production') throw new Error(`${name} may be read by others, by a group other than root's, or by one of the host's own processes: make it root's, 0400 or 0600`);
   }
+  const probing = env.NV_SITE_PROBE === 'public';
+  const proberBinary = env.NV_HOST_PROBER_BINARY || path.join(ROOT, 'bin', 'nv-site-probe');
+  const refusal = probing ? publicRefusal(env, { sites, root, binary: proberBinary }) : null;
+  if (refusal) throw new Error(refusal);
   const planeFiles = {};
   let workerSecret = null;
-  if (repositories) {
+  let prober = null;
+  let keep = null;
+  if (repositories || probing) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nv-host-'));
     /* On stop, on a refusal, on any exit. */
     process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
     fs.chmodSync(dir, 0o711);
-    const keep = (owner, name, text) => custody(dir, owner, name, text, root ? chown : null);
+    keep = (owner, name, text) => custody(dir, owner, name, text, root ? chown : null);
+  }
+  if (probing) {
+    /* A secret of this start alone, whatever the host was given, and each side's own copy of it and of the approval. */
+    const secret = crypto.randomBytes(SECRET_BYTES).toString('hex');
+    const approval = fs.readFileSync(env.NV_SITE_PUBLIC_APPROVAL_FILE);
+    const given = owner => ({ NV_SITE_PUBLIC_SECRET_FILE: keep(owner, 'site-secret', secret), NV_SITE_PUBLIC_APPROVAL_FILE: keep(owner, 'site-approval', approval) });
+    const at = { NV_SITE_PUBLIC_PORT: String(await freePort()) };
+    prober = { ...at, ...given('prober') };
+    Object.assign(planeFiles, at, given('plane'));
+  }
+  if (repositories) {
     for (const name of github) planeFiles[name] = keep('plane', name, fs.readFileSync(env[name]));
     const secret = env.NV_SCAN_WORKER_SECRET_FILE ? fs.readFileSync(env.NV_SCAN_WORKER_SECRET_FILE) : crypto.randomBytes(SECRET_BYTES).toString('hex');
     planeFiles.NV_SCAN_WORKER_SECRET_FILE = keep('plane', 'worker-secret', secret);
@@ -329,6 +377,23 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   process.once('SIGTERM', () => { log('host-stopping', { signal: 'SIGTERM' }); void stop(0); });
   process.once('SIGINT', () => { log('host-stopping', { signal: 'SIGINT' }); void stop(0); });
 
+  /* A process the others do without: when it ends it alone is started again, a little later each time. */
+  const sustain = (name, launch, wait = restartMs) => {
+    const began = Date.now();
+    const child = launch();
+    watch(name, child, () => {
+      const next = Date.now() - began >= WORKER_STEADY_MS ? restartMs : wait;
+      log(`host-${name}-restarts`, { inMs: next });
+      setTimeout(() => { if (!stopping) sustain(name, launch, Math.min(next * 2, WORKER_RESTART_MAX_MS)); }, next);
+    });
+    return child;
+  };
+
+  if (prober) {
+    const proberProcess = sustain('prober', () => start('prober', proberBinary, [], proberEnvironment(env, prober), run, as('prober')));
+    await listening(Number(prober.NV_SITE_PUBLIC_PORT), proberProcess, 'the site prober');
+  }
+
   const planeProcess = start('plane', planeBinary, [], { ...planeEnvironment(env), ...planeFiles, NV_NATIVE_LISTEN: `127.0.0.1:${planePort}` }, run, as('plane'));
   watch('plane', planeProcess);
   await listening(planePort, planeProcess, 'the control plane');
@@ -339,17 +404,10 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
-  const work = wait => {
-    const began = Date.now();
-    const workerProcess = start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()), run, as('worker'));
-    watch('worker', workerProcess, () => {
-      const next = Date.now() - began >= WORKER_STEADY_MS ? restartMs : wait;
-      log('host-worker-restarts', { inMs: next });
-      setTimeout(() => { if (!stopping) work(Math.min(next * 2, WORKER_RESTART_MAX_MS)); }, next);
-    });
-  };
-  if (repositories) work(restartMs);
-  log('host-ready', { port: Number(port), plane: planePort, repositories, sites });
+  if (repositories) {
+    sustain('worker', () => start('worker', process.execPath, workerArguments(), workerEnvironment(env, plane, workerSecret, hostMemoryBytes()), run, as('worker')));
+  }
+  log('host-ready', { port: Number(port), plane: planePort, repositories, sites, publicSites: probing });
 
   const every = Number(env.NV_HOST_MEASURE_MS);
   if (every > 0) {
@@ -371,4 +429,4 @@ if (require.main === module) {
   main().catch(error => { log('host-refused', { reason: String(error && error.message) }); process.exit(1); });
 }
 
-module.exports = { main, USERS, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB };
+module.exports = { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB };

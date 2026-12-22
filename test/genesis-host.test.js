@@ -13,7 +13,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
-const { main, USERS, PLANE_ONLY, planeEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
+const { main, USERS, PLANE_ONLY, planeEnvironment, proberEnvironment, serverEnvironment, workerEnvironment, workerArguments, memoryLimitBytes, hostMemoryBytes, WORKER_HEAP_MB } = require('../scripts/genesis-host.js');
 
 /* The plane's own variables, kept from the server and the worker. */
 for (const name of ['NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL', 'NV_GITHUB_PRIVATE_KEY_FILE', 'NV_GITHUB_WEBHOOK_SECRET_FILE',
@@ -59,8 +59,17 @@ for (const [mode, port] of [['fixture', '9'], ['loopback', '65535'], ['disabled'
 }
 assert(!Object.keys(planeEnvironment({ NODE_ENV: 'production', PATH: '/usr/bin' })).some(name => name.startsWith('NV_SITE_')),
   'unset stays unset: the probe is disabled');
-for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXTURES_DIR', 'NV_SITE']) {
-  assert(!PLANE_ONLY.test(name), `${name} is not one of the three named settings`);
+for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXTURES_DIR', 'NV_SITE', 'NV_SITE_PUBLIC', 'NV_SITE_PUBLIC_PORTS', 'NV_SITE_RESOLVERS']) {
+  assert(!PLANE_ONLY.test(name), `${name} is not one of the named settings`);
+}
+/* The public site prober's settings go to the plane and the prober, each its own, and to nobody else. */
+{
+  const env = { PATH: '/usr/bin', NODE_ENV: 'production', DATABASE_URL: 'postgresql://r', SESSION_SECRET: 's', NV_NATIVE_AUTHORITY_DATABASE_URL: 'postgresql://a', NV_GITHUB_APP_ID: '1',
+    NV_SITE_PROBE: 'public', NV_SITE_PUBLIC_PORT: '1', NV_SITE_PUBLIC_SECRET_FILE: '/s', NV_SITE_PUBLIC_APPROVAL_FILE: '/a', NV_SITE_RESOLVER: '9.9.9.9' };
+  const named = given => Object.keys(given).filter(name => name.startsWith('NV_SITE_')).sort();
+  assert.deepEqual(named(planeEnvironment(env)), ['NV_SITE_PROBE', 'NV_SITE_PUBLIC_APPROVAL_FILE', 'NV_SITE_PUBLIC_PORT', 'NV_SITE_PUBLIC_SECRET_FILE']);
+  assert.deepEqual([...named(serverEnvironment(env, 'http://127.0.0.1:7810')), ...named(workerEnvironment(env, 'http://127.0.0.1:7810', '/s'))], []);
+  assert.deepEqual(proberEnvironment(env, { NV_SITE_PUBLIC_PORT: '7820' }), { PATH: '/usr/bin', NV_SITE_RESOLVER: '9.9.9.9', NV_SITE_PUBLIC_PORT: '7820' });
 }
 
 /*
@@ -172,7 +181,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
     const servers = [];
     const fake = calls => (command, args, options) => {
       calls.push(options);
-      const port = options.env.NV_NATIVE_LISTEN ? options.env.NV_NATIVE_LISTEN.split(':')[1] : options.env.PORT;
+      const port = options.env.NV_NATIVE_LISTEN ? options.env.NV_NATIVE_LISTEN.split(':')[1] : options.env.PORT ?? options.env.NV_SITE_PUBLIC_PORT;
       if (port) servers.push(net.createServer(socket => socket.end()).listen(Number(port), '127.0.0.1'));
       return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill() {} });
     };
@@ -186,7 +195,7 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       const owned = [];
       await main(await env(), { root: true, run: fake(calls), chown: (file, uid, gid) => owned.push([file, uid, gid]) });
       assert.deepEqual(calls.map(({ uid, gid }) => [uid, gid]), [[10001, 10001], [10002, 10002], [10003, 10003]], 'plane, server and worker, each its own user');
-      assert.deepEqual(USERS, { plane: 10001, server: 10002, worker: 10003 });
+      assert.deepEqual(USERS, { plane: 10001, server: 10002, worker: 10003, prober: 10004 });
       const [plane, server, worker] = calls.map(options => options.env);
       const copy = plane.NV_GITHUB_PRIVATE_KEY_FILE;
       assert.notEqual(copy, key, 'the plane reads a copy of the GitHub App\'s key, not the original');
@@ -217,6 +226,63 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
         for (const other of others) assert(!JSON.stringify(other).includes('SCAN_SECRET_KEY'), 'neither the server nor the worker is told of it');
         fs.chmodSync(master, 0o644);
         await assert.rejects(main({ ...(await env()), NV_SCAN_SECRET_KEY_FILE: master }, { root: true, run: fake([]), chown: () => {} }), /NV_SCAN_SECRET_KEY_FILE may be read/);
+      }
+
+      /*
+       * Public sites (ADR-121): the setting alone stops the host, whatever else is missing, in production or not. With
+       * an approval only root may have written and a prober in the image, a fourth process is started first, as a user
+       * of its own, with its own copies of a secret made at this start and of the approval, and nothing of the others'.
+       */
+      {
+        const approval = path.join(originals, 'approval.json');
+        const prober = path.join(originals, 'nv-site-probe');
+        const asked = async more => ({ ...(await env()), NV_NATIVE_ASSETS_SERVES: 'sites', NV_SITE_PROBE: 'public', NV_SITE_RESOLVER: '9.9.9.9', ...more });
+        const refused = async (more, says, root = true) => {
+          const nothing = [];
+          await assert.rejects(main(await asked(more), { root, run: fake(nothing), chown: () => {} }), says);
+          assert.equal(nothing.length, 0, 'nothing was started');
+        };
+        const whole = { NV_HOST_PROBER_BINARY: prober, NV_SITE_PUBLIC_APPROVAL_FILE: approval };
+        for (const mode of ['production', 'development']) {
+          await refused({ NODE_ENV: mode }, /does not contain/);
+          await refused({ NODE_ENV: mode, ...whole }, /does not contain/);
+        }
+        fs.writeFileSync(prober, '');
+        await refused({ NV_HOST_PROBER_BINARY: prober }, /needs an approval/);
+        await refused(whole, /needs an approval/);
+        await refused({ ...whole, NV_SITE_RESOLVER: '' }, /needs the DNS resolver/);
+        fs.writeFileSync(approval, '{"version":1}', { mode: 0o644 });
+        await refused({ ...whole, NODE_ENV: 'development' }, /needs a root host/, false);
+        await refused({ ...whole, NV_NATIVE_ASSETS_SERVES: 'repositories' }, /serves none/);
+        for (const mode of [0o664, 0o646, 0o666]) {
+          fs.chmodSync(approval, mode);
+          await refused(whole, /written by others/);
+        }
+        fs.chmodSync(approval, 0o644);
+        if (process.getuid() !== 0) {
+          await refused(whole, /written by others/);
+        } else {
+          const given = [];
+          const made = [];
+          const run = fake(given);
+          await main(await asked({ ...whole, NV_SITE_PUBLIC_SECRET_FILE: '/elsewhere', NV_SITE_PUBLIC_PORT: '1' }),
+            { root: true, run: (command, ...rest) => { made.push(command); return run(command, ...rest); }, chown: () => {} });
+          assert.deepEqual(given.map(options => options.uid), [USERS.prober, USERS.plane, USERS.server]);
+          assert.equal(made[0], prober);
+          const [first, second, third] = given.map(options => options.env);
+          assert.deepEqual(Object.keys(first).filter(name => name.startsWith('NV_') || name === 'DATABASE_URL').sort(),
+            ['NV_SITE_PUBLIC_APPROVAL_FILE', 'NV_SITE_PUBLIC_PORT', 'NV_SITE_PUBLIC_SECRET_FILE', 'NV_SITE_RESOLVER']);
+          assert.equal(first.NV_SITE_PUBLIC_PORT, second.NV_SITE_PUBLIC_PORT);
+          assert.notEqual(first.NV_SITE_PUBLIC_PORT, '1');
+          for (const name of ['NV_SITE_PUBLIC_SECRET_FILE', 'NV_SITE_PUBLIC_APPROVAL_FILE']) {
+            const copies = [first[name], second[name]];
+            assert.deepEqual(copies.map(file => path.basename(path.dirname(file))), ['prober', 'plane'], name);
+            assert.equal(fs.readFileSync(copies[0], 'utf8'), fs.readFileSync(copies[1], 'utf8'));
+            for (const file of copies) assert.equal(fs.statSync(file).mode & 0o777, 0o400);
+          }
+          assert.match(fs.readFileSync(first.NV_SITE_PUBLIC_SECRET_FILE, 'utf8'), /^[0-9a-f]{96}$/);
+          assert(!Object.keys(third).some(name => name.startsWith('NV_SITE_')), 'the server is told of none of it');
+        }
       }
 
       /*

@@ -16,9 +16,12 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use nv_authority::clock::rfc3339_text;
+use nv_authority::public_read::{READ_PATH, SECRET_HEADER};
 use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Answer, Class, Denial, Evidence, Method, Policy, Refusal, TargetRefusal,
@@ -28,9 +31,11 @@ use nv_authority_pg::sites::{MAX_RESULT_BYTES, ObservationView, Observed};
 use nv_control_plane::probe::{
     DEADLINE, Disabled, Fetched, Fixture, Loopback, MAX_FIXTURE_BYTES, MAX_READ_BYTES,
     MAX_TXT_RECORDS, Probe, SECURITY_HEADERS, Scenario, SiteProbe, bounded, certificate_facts,
-    challenge, email_policy, file_answer, observe, security_headers,
+    challenge, email_policy, file_answer, now, observe, security_headers,
 };
-use nv_control_plane::sites::{READS_AT_ONCE, Sites, configured, refusal_of};
+use nv_control_plane::sites::{
+    PublicSettings, READS_AT_ONCE, Sites, configured, public, refusal_of,
+};
 use serde_json::{Value, json};
 
 type Outcome = Result<(), Box<dyn Error + Send + Sync>>;
@@ -245,6 +250,231 @@ fn configured_refuses_a_lab_probe_in_production() {
             "{mode:?} {port:?} {fixtures:?}"
         );
     }
+}
+
+const SECRET: &str = "a-secret-of-the-lab-of-32-letters";
+const ORIGIN: &str = "https://genesis.nebulavisory.com";
+
+/// An approval of two names from an hour before now to an hour after, its
+/// purposes as given, moved by `hours`.
+fn approved(purposes: &[&str], hours: i64) -> String {
+    let at = |hour: i64| {
+        let micros = hours.saturating_add(hour).saturating_mul(3_600_000_000);
+        let at = now().micros().saturating_add(micros);
+        rfc3339_text(Instant::from_micros(at))
+    };
+    json!({
+        "version": 1, "origin": ORIGIN,
+        "targets": ["shop.com", "www.shop.com"], "purposes": purposes,
+        "notBefore": at(-1), "notAfter": at(1), "dailyReads": 10,
+        "approvedBy": "The lab", "reference": "this test"
+    })
+    .to_string()
+}
+
+/// Public sites are read only where every part is there: the prober's port,
+/// the secret, an approval, and the origin it is for. In no mode, in
+/// production or out of it, does one setting alone turn it on.
+#[test]
+fn public_reading_needs_every_part_of_it() {
+    let approval = approved(&["control_proof"], 0);
+    let whole = PublicSettings {
+        port: Some("7820"),
+        secret: Some(SECRET),
+        approval: Some(&approval),
+        origin: Some(ORIGIN),
+    };
+    let sites = public(whole);
+    assert!(
+        sites
+            .as_ref()
+            .is_ok_and(|sites| sites.policy == Policy::Customer && kind(sites).contains("Public")),
+        "{sites:?}"
+    );
+    assert!(
+        sites.is_ok_and(|sites| !kind(&sites).contains(SECRET)),
+        "the secret is not said"
+    );
+    let without = |change: fn(&mut PublicSettings<'_>)| {
+        let mut settings = whole;
+        change(&mut settings);
+        public(settings).is_err()
+    };
+    for refused in [
+        without(|s| s.port = None),
+        without(|s| s.port = Some("0")),
+        without(|s| s.port = Some("65536")),
+        without(|s| s.port = Some("+80")),
+        without(|s| s.secret = None),
+        without(|s| s.secret = Some("short")),
+        without(|s| s.secret = Some("a-secret-of-the-lab\nof-32-letters")),
+        without(|s| s.approval = None),
+        without(|s| s.approval = Some("")),
+        without(|s| s.approval = Some("{}")),
+        without(|s| s.origin = None),
+        without(|s| s.origin = Some("https://app.nebulavisory.com")),
+        without(|s| *s = PublicSettings::default()),
+    ] {
+        assert!(refused);
+    }
+    for production in [true, false] {
+        for mode in ["public", "Public", "dns"] {
+            assert!(configured(Some(mode), None, None, production).is_err());
+        }
+    }
+}
+
+type Asked = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+/// A stand-in for the prober: keeps what it is asked and answers `reply`.
+async fn prober(reply: (u16, Vec<u8>)) -> Result<(u16, Asked), Box<dyn Error + Send + Sync>> {
+    let asked = Asked::default();
+    let kept = Arc::clone(&asked);
+    let answer = move |headers: HeaderMap, body: Bytes| {
+        let secret = headers
+            .get(SECRET_HEADER)
+            .and_then(|sent| sent.to_str().ok())
+            .map(ToOwned::to_owned);
+        if let Ok(mut kept) = kept.lock() {
+            kept.push((secret, serde_json::from_slice(&body).unwrap_or_default()));
+        }
+        let status = StatusCode::from_u16(reply.0).unwrap_or_default();
+        std::future::ready((status, reply.1.clone()))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let routes = Router::new().route(READ_PATH, axum::routing::post(answer));
+    tokio::spawn(async move { axum::serve(listener, routes).await });
+    Ok((port, asked))
+}
+
+fn reading(port: u16, approval: &str) -> Result<Sites, String> {
+    public(PublicSettings {
+        port: Some(&port.to_string()),
+        secret: Some(SECRET),
+        approval: Some(approval),
+        origin: Some(ORIGIN),
+    })
+}
+
+#[tokio::test]
+async fn the_prober_is_asked_what_was_approved_and_nothing_else() -> Outcome {
+    let absent = (200, br#""absent""#.to_vec());
+    let (port, asked) = prober(absent).await?;
+    let all = [
+        "control_proof",
+        "tls_certificate",
+        "dns_email_policy",
+        "security_headers",
+    ];
+    let sites = reading(port, &approved(&all, 0))?;
+    let probe = sites.probe.as_ref();
+    let heard = || {
+        asked.lock().map_or_else(
+            |_| Vec::new(),
+            |mut heard| {
+                heard
+                    .drain(..)
+                    .map(|(secret, ask)| (secret.is_some_and(|sent| sent == SECRET), ask))
+                    .collect::<Vec<_>>()
+            },
+        )
+    };
+    let ask = |read: Value| (true, json!({ "host": "www.shop.com", "read": read }));
+    challenge(probe, Method::DnsTxt, "www.shop.com", ID).await;
+    assert_eq!(heard(), [ask(json!("dns_challenge"))]);
+    challenge(probe, Method::HttpsWellKnown, "www.shop.com", ID).await;
+    assert_eq!(heard(), [ask(json!({ "file_challenge": ID }))]);
+    observe(probe, Class::TlsCertificate, "www.shop.com").await;
+    assert_eq!(heard(), [ask(json!("certificate"))]);
+    observe(probe, Class::SecurityHeaders, "www.shop.com").await;
+    assert_eq!(heard(), [ask(json!("page"))]);
+    observe(probe, Class::DnsEmailPolicy, "www.shop.com").await;
+    let mut both = heard();
+    both.sort_by_key(|(_, ask)| ask.to_string());
+    assert_eq!(both, [ask(json!("dmarc")), ask(json!("spf"))]);
+
+    // Another name, another place on an approved one, and a site under it.
+    let elsewhere = [
+        probe.txt("www.shop.com", "secret.www.shop.com").await == Answer::Unavailable,
+        probe.get("www.shop.com", "/admin").await.is_none(),
+        probe.get("api.shop.com", "/").await.is_none(),
+        probe.certificate("127.0.0.1").await.is_none(),
+    ];
+    assert_eq!(elsewhere, [true; 4]);
+    // What was not approved, or not yet, or no longer.
+    for approval in [
+        approved(&["control_proof"], 0),
+        approved(&["tls_certificate"], 2),
+        approved(&["tls_certificate"], -2),
+    ] {
+        let sites = reading(port, &approval)?;
+        let observed = observe(sites.probe.as_ref(), Class::TlsCertificate, "shop.com").await;
+        assert_eq!(observed, Observed::Unavailable, "{approval}");
+    }
+    assert_eq!(heard(), [], "the prober was not asked");
+    Ok(())
+}
+
+/// What the prober says is held to the bounds of any probe, and what it does
+/// not say well is nothing read.
+#[tokio::test]
+async fn the_probers_answer_is_judged_like_any_other() -> Outcome {
+    let approval = approved(&["control_proof", "tls_certificate"], 0);
+    let records = |values: Vec<Vec<u8>>| json!({ "records": values }).to_string().into_bytes();
+    let many = vec![b"x".to_vec(); MAX_TXT_RECORDS.saturating_add(1)];
+    for (reply, expected) in [
+        ((200, records(vec![b"nv1=a".to_vec()])), found(&["nv1=a"])),
+        ((200, br#""absent""#.to_vec()), Answer::Absent),
+        (
+            (200, br#"{"unavailable":"refused_address"}"#.to_vec()),
+            Answer::Unavailable,
+        ),
+        ((200, records(many)), Answer::Unavailable),
+        ((200, vec![b' '; 200 * 1024]), Answer::Unavailable),
+        (
+            (
+                200,
+                br#"{"page":{"status":200,"headers":[],"body":null}}"#.to_vec(),
+            ),
+            Answer::Unavailable,
+        ),
+        ((200, b"nv1=a".to_vec()), Answer::Unavailable),
+        (
+            (200, br#"{"records":[[1]],"more":1}"#.to_vec()),
+            Answer::Unavailable,
+        ),
+        ((401, br#""absent""#.to_vec()), Answer::Unavailable),
+    ] {
+        let (port, _) = prober(reply.clone()).await?;
+        let sites = reading(port, &approval)?;
+        let read = challenge(sites.probe.as_ref(), Method::DnsTxt, "shop.com", ID).await;
+        assert_eq!(
+            read.answer,
+            expected,
+            "{:?}",
+            String::from_utf8_lossy(&reply.1).get(..40)
+        );
+    }
+    let shown = json!({ "certificate": {
+        "issuer": "CN=Lab", "notAfter": "2036-01-01T00:00:00Z", "names": ["shop.com"]
+    } });
+    let (port, _) = prober((200, shown.to_string().into_bytes())).await?;
+    let sites = reading(port, &approval)?;
+    assert_eq!(
+        observe(sites.probe.as_ref(), Class::TlsCertificate, "shop.com").await,
+        Observed::Recorded(json!({
+            "issuer": "CN=Lab", "notAfter": "2036-01-01T00:00:00Z", "names": ["shop.com"]
+        }))
+    );
+    // No prober there at all.
+    let nobody = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await?
+        .local_addr()?;
+    let sites = reading(nobody.port(), &approval)?;
+    let read = challenge(sites.probe.as_ref(), Method::DnsTxt, "shop.com", ID).await;
+    assert_eq!(read.answer, Answer::Unavailable);
+    Ok(())
 }
 
 #[tokio::test]

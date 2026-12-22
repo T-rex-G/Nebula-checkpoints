@@ -51,6 +51,7 @@
 //! admission on its site once it is [`ABANDONED_SECONDS`] old, and read back
 //! as abandoned. Past [`HISTORY_DAYS`] what no view needs is deleted.
 
+use nv_authority::clock::rfc3339_text;
 use nv_authority::session::Instant;
 use nv_authority::site::{
     self, Admission, Challenge, Class, Evidence, Evidenced, Instructions, LivePolicy, Method,
@@ -64,7 +65,7 @@ use crate::StoreError;
 use crate::activity::Cursor;
 use crate::assets::{AssetStore, Outcome, Refused, Scope, audit, micros_of};
 use crate::scans::standing;
-use crate::site_findings::{self, SiteFinding, Unjudged, rfc3339_text};
+use crate::site_findings::{self, SiteFinding, Unjudged};
 
 /// The stage every site decision is audited under.
 pub const STAGE: &str = "site";

@@ -35,6 +35,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use nv_authority::public_read::{Approval, MAX_APPROVAL_BYTES, Purpose};
 use nv_authority::session::is_lower_uuid;
 use nv_authority::site::{
     Class, Denial, Instructions, Method, Policy, Refusal, SiteKind, TargetRefusal, Terms, Verdict,
@@ -49,7 +50,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::assets::{Caller, Core, PREFIX, caller, finish, refuse, refused, unavailable};
 use crate::mint_correlation_id;
-use crate::probe::{self, Disabled, Fixture, Loopback, SiteProbe};
+use crate::probe::{self, Disabled, Fixture, Loopback, Public, SiteProbe};
 
 /// The largest request body a site route reads.
 pub const BODY_LIMIT_BYTES: usize = 4096;
@@ -109,12 +110,13 @@ impl Default for Sites {
     }
 }
 
-/// The deployment's sites from `NV_SITE_PROBE` (`disabled`, the default;
-/// `fixture`; or `loopback`), `NV_SITE_PROBE_LOOPBACK_PORT` (loopback's
-/// port, and only loopback's) and `NV_SITE_PROBE_FIXTURES` (fixture's file
-/// of scenarios, and only fixture's). A fixture or loopback probe serves a
-/// local lab, which accepts the testing names; production refuses both, and
-/// either variable, as it refuses the dependency lookup base.
+/// The sites of a deployment that reads no public one, from `NV_SITE_PROBE`
+/// (`disabled`, the default; `fixture`; or `loopback`),
+/// `NV_SITE_PROBE_LOOPBACK_PORT` (loopback's port, and only loopback's) and
+/// `NV_SITE_PROBE_FIXTURES` (fixture's file of scenarios, and only
+/// fixture's). A fixture or loopback probe serves a local lab, which accepts
+/// the testing names; production refuses both, and either variable, as it
+/// refuses the dependency lookup base. `public` is [`public`]'s.
 ///
 /// # Errors
 ///
@@ -136,11 +138,7 @@ pub fn configured(
         ("disabled", None, None) => return Ok(Sites::default()),
         ("fixture", None, file) => Arc::new(file.map_or_else(Fixture::new, Fixture::from_file)),
         ("loopback", Some(port), None) => Arc::new(Loopback::new(
-            Some(port)
-                .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|text| text.parse::<u16>().ok())
-                .filter(|port| *port > 0)
-                .ok_or("NV_SITE_PROBE_LOOPBACK_PORT must be a port number")?,
+            port_number(port).ok_or("NV_SITE_PROBE_LOOPBACK_PORT must be a port number")?,
         )),
         ("disabled" | "fixture" | "loopback", ..) => {
             return Err(
@@ -151,6 +149,61 @@ pub fn configured(
         _ => return Err("NV_SITE_PROBE must be disabled, fixture or loopback".to_owned()),
     };
     Ok(Sites::new(probe, Policy::LocalLab))
+}
+
+/// What a deployment that reads public sites is given, every part of it
+/// needed: a deployment is never made to read by one setting alone.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PublicSettings<'a> {
+    /// The prober's loopback port, `NV_SITE_PUBLIC_PORT`.
+    pub port: Option<&'a str>,
+    /// The secret shared with it, from the file `NV_SITE_PUBLIC_SECRET_FILE` names.
+    pub secret: Option<&'a str>,
+    /// The operator's approval, from the file `NV_SITE_PUBLIC_APPROVAL_FILE` names.
+    pub approval: Option<&'a str>,
+    /// The origin this deployment is served at, `NV_PUBLIC_ORIGIN`.
+    pub origin: Option<&'a str>,
+}
+
+/// The sites of a deployment whose `NV_SITE_PROBE` is `public`: read through
+/// the site prober, for the names an approval lists and no other, and taking a
+/// customer's public names only, in production and outside it alike.
+///
+/// # Errors
+///
+/// Any part missing or malformed, or an approval for another deployment.
+pub fn public(settings: PublicSettings<'_>) -> Result<Sites, String> {
+    let port = settings
+        .port
+        .and_then(port_number)
+        .ok_or("NV_SITE_PUBLIC_PORT must be the prober's port number")?;
+    let secret = settings
+        .secret
+        .filter(|secret| secret.len() >= 32)
+        .ok_or("NV_SITE_PUBLIC_SECRET_FILE must hold at least 32 characters")?;
+    let approval = settings
+        .approval
+        .filter(|text| text.len() <= MAX_APPROVAL_BYTES)
+        .ok_or("NV_SITE_PUBLIC_APPROVAL_FILE must hold an approval")?;
+    let approval: Approval = serde_json::from_str(approval)
+        .map_err(|problem| format!("the approval of public site checks is refused: {problem}"))?;
+    if settings.origin != Some(approval.origin.as_str()) {
+        return Err(
+            "the approval of public site checks is for another NV_PUBLIC_ORIGIN than this deployment's"
+                .to_owned(),
+        );
+    }
+    let probe =
+        Public::new(port, secret, approval).ok_or("the prober's secret cannot be sent as it is")?;
+    Ok(Sites::new(Arc::new(probe), Policy::Customer))
+}
+
+/// A port as decimal digits, not 0.
+fn port_number(text: &str) -> Option<u16> {
+    Some(text)
+        .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|text| text.parse::<u16>().ok())
+        .filter(|port| *port > 0)
 }
 
 /// The status, code and message of a site's own refusal.
@@ -425,11 +478,30 @@ async fn owner(
     }
 }
 
-/// The refusal where this deployment reads no site (production's state): a
-/// challenge could never be verified nor a check read, so none is issued,
-/// recorded or charged, and the owner is told which it is.
-fn checks_off(assets: &SitePlane, correlation: &str) -> Option<Response> {
-    (!assets.sites.probe.reads()).then(|| {
+/// The refusal where this deployment does not read the site for `purpose`: it
+/// reads none (production's state), or an operator's approval says which and
+/// this one is not among them. A challenge could never be verified nor a check
+/// read, so none is issued, recorded or charged, and the owner is told so
+/// before they publish anything.
+async fn checks_off(
+    assets: &SitePlane,
+    who: &Caller,
+    asset_id: &str,
+    purpose: Purpose,
+    correlation: &str,
+) -> Option<Response> {
+    let reads = match assets.sites.probe.approval() {
+        None => assets.sites.probe.reads(),
+        Some(approval) => {
+            let site = assets.store.site(&who.principal, &who.workspace, asset_id);
+            match site.await {
+                Ok(Ok(site)) => approval.allows(&site.target, purpose, probe::now()),
+                Ok(Err(refusal)) => return Some(refused(refusal, correlation)),
+                Err(_) => return Some(unavailable(correlation)),
+            }
+        }
+    };
+    (!reads).then(|| {
         refuse(
             StatusCode::CONFLICT,
             "SITE_CHECKS_OFF",
@@ -463,11 +535,19 @@ async fn still(
     }
 }
 
-/// The site as this deployment can keep to it: where it reads no site, no
-/// check is due, now or later.
+/// The site as this deployment can keep to it: a check it does not read is not
+/// due, now or later.
 fn shown(assets: &SitePlane, mut site: SiteView) -> SiteView {
-    if !assets.sites.probe.reads() {
-        for check in &mut site.checks {
+    let probe = &assets.sites.probe;
+    for check in &mut site.checks {
+        let reads = probe.approval().map_or_else(
+            || probe.reads(),
+            |approval| {
+                Purpose::from_text(&check.class)
+                    .is_some_and(|class| approval.allows(&site.target, class, probe::now()))
+            },
+        );
+        if !reads {
             check.due = false;
             check.next_due = None;
         }
@@ -667,7 +747,8 @@ async fn challenge(
         Ok(who) => who,
         Err(response) => return response,
     };
-    if let Some(off) = checks_off(&assets, &correlation) {
+    let proof = Purpose::ControlProof;
+    if let Some(off) = checks_off(&assets, &who, &asset_id, proof, &correlation).await {
         return off;
     }
     let Some(method) =
@@ -721,7 +802,8 @@ async fn verify(
         Ok(who) => who,
         Err(response) => return response,
     };
-    if let Some(off) = checks_off(&assets, &correlation) {
+    let proof = Purpose::ControlProof;
+    if let Some(off) = checks_off(&assets, &who, &asset_id, proof, &correlation).await {
         return off;
     }
     let _place = match place(&assets, &correlation) {
@@ -859,14 +941,15 @@ async fn observe(
         Ok(who) => who,
         Err(response) => return response,
     };
-    if let Some(off) = checks_off(&assets, &correlation) {
-        return off;
-    }
     let Some(class) =
         body_of::<ObserveBody>(&body).and_then(|asked| Class::from_text(&asked.class))
     else {
         return invalid(&correlation);
     };
+    let look = Purpose::Observe(class);
+    if let Some(off) = checks_off(&assets, &who, &asset_id, look, &correlation).await {
+        return off;
+    }
     // The owner's read: another workspace's site, or a caller who is not its owner, stops here.
     let site = match assets
         .store

@@ -57,6 +57,16 @@ pub const CHALLENGE_LABEL: &str = "_nebulavisory-challenge";
 /// The path an HTTPS challenge is served under, before the challenge's id.
 pub const WELL_KNOWN_PATH: &str = "/.well-known/nebulavisory-verification/";
 
+/// The headers a security-header observation keeps; no other.
+pub const SECURITY_HEADERS: [&str; 6] = [
+    "strict-transport-security",
+    "content-security-policy",
+    "x-content-type-options",
+    "x-frame-options",
+    "referrer-policy",
+    "permissions-policy",
+];
+
 /// The least interval between two observations of one class, in seconds.
 pub const MIN_INTERVAL_SECONDS: u32 = 3_600;
 

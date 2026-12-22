@@ -2,12 +2,11 @@
 //! place the plane reads what a site publishes, for a control challenge or an
 //! approved passive observation.
 //!
-//! [`SiteProbe`] is the boundary, with three implementations a deployment
-//! chooses between (`crate::sites::configured`):
+//! [`SiteProbe`] is the boundary, with four implementations a deployment
+//! chooses between (`crate::sites::configured`, `crate::sites::public`):
 //!
-//! - [`Disabled`], production's only one and every deployment's default:
-//!   every read answers that nothing could be read, and nothing touches a
-//!   network.
+//! - [`Disabled`], every deployment's default: every read answers that
+//!   nothing could be read, and nothing touches a network.
 //! - [`Fixture`]: in-process scenarios keyed by a site's canonical name, for
 //!   tests and the local slice. Given a file, it reads its scenarios from
 //!   there at each probe, so a lab publishes a token by writing the file.
@@ -15,8 +14,10 @@
 //!   over plain HTTP, the site's name in the `Host` header. It connects to
 //!   nothing else.
 //!
-//! No resolver or client for public addresses exists here: a real public
-//! check needs its own approval and environment.
+//! - [`Public`]: the public site prober, another process, for the names an
+//!   operator's approval lists. No deployment here has it (ADR-121).
+//!
+//! No resolver or client for public addresses exists in this process.
 //!
 //! Whatever stands behind the boundary, [`challenge`] and [`observe`] hold
 //! each read to [`DEADLINE`] and to a size, take a redirect as nothing read
@@ -29,15 +30,19 @@ use std::io::Read as _;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
+use axum::http::HeaderValue;
 use axum::http::header::{HOST, USER_AGENT};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use nv_authority::public_read::{Approval, Ask, Failure, READ_PATH, Read, Reply, SECRET_HEADER};
+use nv_authority::session::Instant;
+pub use nv_authority::site::SECURITY_HEADERS;
 use nv_authority::site::{self, Answer, Class, Evidence, Method};
 use nv_authority_pg::site_findings::covers;
 use nv_authority_pg::sites::{MAX_RESULT_BYTES, Observed};
@@ -61,16 +66,6 @@ const MAX_FACT_BYTES: usize = 512;
 
 /// The most names kept of a certificate.
 const MAX_NAMES: usize = 16;
-
-/// The headers a security-header observation keeps; no other.
-pub const SECURITY_HEADERS: [&str; 6] = [
-    "strict-transport-security",
-    "content-security-policy",
-    "x-content-type-options",
-    "x-frame-options",
-    "referrer-policy",
-    "permissions-policy",
-];
 
 /// The certificate facts an observation keeps, beside its names.
 const CERTIFICATE_FACTS: [&str; 4] = ["subject", "issuer", "notBefore", "notAfter"];
@@ -100,6 +95,12 @@ pub trait SiteProbe: Send + Sync + std::fmt::Debug {
     /// routes ask no owner to publish what nothing would ever look for.
     fn reads(&self) -> bool {
         true
+    }
+
+    /// Which sites it may read, and for what, where that is an operator's to
+    /// say. A lab's probe has none: it reads whatever its scenarios hold.
+    fn approval(&self) -> Option<&Approval> {
+        None
     }
 
     /// The TXT strings published at exactly `name` (each record's strings joined).
@@ -351,6 +352,151 @@ impl SiteProbe for Disabled {
 
     fn certificate<'a>(&'a self, _host: &'a str) -> Probe<'a, Option<Value>> {
         Box::pin(std::future::ready(None))
+    }
+}
+
+/// This machine's time, which an approval's dates are judged by.
+#[must_use]
+pub fn now() -> Instant {
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_micros()).ok());
+    // A clock that cannot be read is before every approval.
+    Instant::from_micros(micros.unwrap_or(0))
+}
+
+/// The most bytes the prober's answer may hold: its bounds are in
+/// `nv-site-probe`, and a record's bytes are written as numbers.
+const MAX_REPLY_BYTES: usize = 128 * 1024;
+
+/// Public sites, read by the site prober: a process of its own that holds no
+/// database, provider or session, asked on loopback (ADR-121). It is asked
+/// only what the operator's approval allows now, and asks that again itself;
+/// what it answers is held to the bounds of every other probe.
+pub struct Public {
+    client: Client<HttpConnector, Full<Bytes>>,
+    port: u16,
+    secret: HeaderValue,
+    approval: Approval,
+}
+
+impl std::fmt::Debug for Public {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Public")
+            .field("port", &self.port)
+            .field("approval", &self.approval)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Public {
+    /// `None` when `secret` cannot be a header's value.
+    #[must_use]
+    pub fn new(port: u16, secret: &str, approval: Approval) -> Option<Self> {
+        let mut secret = HeaderValue::from_str(secret).ok()?;
+        secret.set_sensitive(true);
+        let mut connector = HttpConnector::new();
+        connector.set_connect_timeout(Some(DEADLINE));
+        Some(Self {
+            client: Client::builder(TokioExecutor::new()).build(connector),
+            port,
+            secret,
+            approval,
+        })
+    }
+
+    /// The prober's answer about `host`. Why nothing was read is logged, without
+    /// the site's name.
+    async fn ask(&self, host: &str, read: Read) -> Reply {
+        let purpose = read.purpose();
+        let reply = if self.approval.allows(host, purpose, now()) {
+            let ask = Ask {
+                host: host.to_owned(),
+                read,
+            };
+            self.sent(&ask)
+                .await
+                .unwrap_or(Reply::Unavailable(Failure::Connect))
+        } else {
+            Reply::Unavailable(Failure::NotApproved)
+        };
+        if let Reply::Unavailable(failure) = &reply {
+            tracing::warn!(purpose = purpose.as_str(), ?failure, "a site was not read");
+        }
+        reply
+    }
+
+    async fn sent(&self, ask: &Ask) -> Option<Reply> {
+        let request = Request::post(format!("http://127.0.0.1:{}{READ_PATH}", self.port))
+            .header(SECRET_HEADER, self.secret.clone())
+            .body(Full::new(Bytes::from(serde_json::to_vec(ask).ok()?)))
+            .ok()?;
+        let response = self.client.request(request).await.ok()?;
+        if response.status() != 200 {
+            return None;
+        }
+        let body = Limited::new(response.into_body(), MAX_REPLY_BYTES)
+            .collect()
+            .await
+            .ok()?;
+        serde_json::from_slice(&body.to_bytes()).ok()
+    }
+}
+
+impl SiteProbe for Public {
+    fn approval(&self) -> Option<&Approval> {
+        Some(&self.approval)
+    }
+
+    fn txt<'a>(&'a self, host: &'a str, name: &'a str) -> Probe<'a, Answer> {
+        Box::pin(async move {
+            let read = if name == host {
+                Read::Spf
+            } else if name == format!("_dmarc.{host}") {
+                Read::Dmarc
+            } else if name == site::location(Method::DnsTxt, host, "") {
+                Read::DnsChallenge
+            } else {
+                return Answer::Unavailable;
+            };
+            match self.ask(host, read).await {
+                Reply::Records(values) => Answer::Found(values),
+                Reply::Absent => Answer::Absent,
+                _ => Answer::Unavailable,
+            }
+        })
+    }
+
+    fn get<'a>(&'a self, host: &'a str, path: &'a str) -> Probe<'a, Option<Fetched>> {
+        Box::pin(async move {
+            let read = if path == "/" {
+                Read::Page
+            } else {
+                Read::FileChallenge(path.strip_prefix(site::WELL_KNOWN_PATH)?.to_owned())
+            };
+            match self.ask(host, read).await {
+                Reply::Page {
+                    status,
+                    headers,
+                    body,
+                } => Some(Fetched {
+                    status,
+                    headers,
+                    body,
+                }),
+                _ => None,
+            }
+        })
+    }
+
+    fn certificate<'a>(&'a self, host: &'a str) -> Probe<'a, Option<Value>> {
+        Box::pin(async move {
+            match self.ask(host, Read::Certificate).await {
+                Reply::Certificate(facts) => serde_json::to_value(facts).ok(),
+                _ => None,
+            }
+        })
     }
 }
 

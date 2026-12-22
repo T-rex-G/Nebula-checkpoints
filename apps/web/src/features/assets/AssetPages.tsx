@@ -83,10 +83,15 @@ export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.ki
 /* What is held while it is read again: what is shown stays, if anything is. */
 export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now?.read.kind === 'ready' ? { ...now, busy: true } : UNREAD);
 
-/* Asks again when the reader comes back to the page long after what it shows was read. */
+/* Asks again when the reader comes back to the page long after what it shows was read; and, when that fails, not at each return since. */
 export function useReturn({ at, busy }: Pick<Held<unknown>, 'at' | 'busy'>, again: () => void): void {
+  const tried = useRef(0);
   useEffect(() => {
-    const seen = (): void => { if (document.visibilityState === 'visible' && !busy && at && Date.now() - Date.parse(at) > REVISIT_MS) again(); };
+    const seen = (): void => {
+      if (document.visibilityState !== 'visible' || busy || !at || Date.now() - Math.max(Date.parse(at), tried.current) <= REVISIT_MS) return;
+      tried.current = Date.now();
+      again();
+    };
     document.addEventListener('visibilitychange', seen);
     return () => document.removeEventListener('visibilitychange', seen);
   }, [at, busy, again]);
@@ -248,11 +253,14 @@ export function Reading({ what }: { readonly what: string }): ReactElement {
   return <p className="ws-text ws-status" role="status">{what}</p>;
 }
 
-export function Failed({ said, retry }: { readonly said: string; readonly retry: () => void }): ReactElement {
+/* `busy` while it is tried again where it stands, so the button pressed keeps its focus. */
+export function Failed({ said, retry, busy = false }: { readonly said: string; readonly retry: () => void; readonly busy?: boolean }): ReactElement {
   return (
     <Callout tone="critical" alert>
       <p className="ws-text">{said}</p>
-      <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary" onClick={retry}>Try again</button></div>
+      <div className="ws-actions">
+        <button type="button" className="ws-btn ws-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) retry(); }}>{busy ? 'Trying again…' : 'Try again'}</button>
+      </div>
     </Callout>
   );
 }

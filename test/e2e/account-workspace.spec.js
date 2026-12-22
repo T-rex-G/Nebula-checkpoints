@@ -1728,6 +1728,25 @@ test('domains & sites: a refusal reads the site again, and a late read never dra
   await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
   await expect(site).toContainText('No policy is approved');
   await expect(site.getByRole('button', { name: 'Revoke policy' })).toHaveCount(0);
+
+  /* Nor does one asked for while an action is out: the challenge just issued stays shown, whatever an older answer says of it. */
+  release = null;
+  let issue = null;
+  await page.route(url => url.pathname === `${where}/challenge`, route => {
+    const { status, body } = store(`${where}/challenge`, 'POST', route.request().postDataJSON());
+    return new Promise(resolve => { issue = () => resolve(route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })); });
+  });
+  await site.getByRole('button', { name: 'Issue a challenge' }).click();
+  await expect.poll(() => issue !== null).toBe(true);
+  await comeBack(page);
+  await expect.poll(() => release !== null).toBe(true);
+  issue();
+  await expect(site.getByText(siteFixtures.TOKEN, { exact: false })).toBeVisible();
+  const older = page.waitForResponse(answer => new URL(answer.url()).pathname === where && answer.request().method() === 'GET');
+  release();
+  await older;
+  await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+  await expect(site.getByText(siteFixtures.TOKEN, { exact: false })).toBeVisible();
 });
 
 test('domains & sites: coming back reads the open site with the list, and a name being typed is kept', async ({ page }) => {
@@ -1736,13 +1755,16 @@ test('domains & sites: coming back reads the open site with the list, and a name
   let store = () => ({ status: 200, body: { checks: 'on', sites: [] } });
   await serveSites(page, (...asked) => store(...asked));
   await page.goto('/workspace/assets/sites');
-  const register = page.getByRole('region', { name: 'Register a site' });
-  await register.getByRole('combobox', { name: 'Kind' }).selectOption('host');
-  await register.getByRole('textbox', { name: 'Name' }).fill('www.half-typed');
+  await expect(page.getByText('Register a site', { exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Kind' }).selectOption('host');
+  const name = page.getByRole('textbox', { name: 'Name' });
+  await name.fill('www.half-');
   store = siteFixtures.siteStore();
   await comeBack(page);
   await expect(page.getByRole('button', { name: 'Open example-fixture.com' })).toBeVisible();
-  const name = page.getByRole('textbox', { name: 'Name' });
+  await expect(page.getByText('Register another site', { exact: true })).toBeVisible();
+  await expect(name).toBeFocused();
+  await page.keyboard.type('typed');
   await expect(name).toHaveValue('www.half-typed');
   await expect(page.getByRole('combobox', { name: 'Kind' })).toHaveValue('host');
   /* Clearing it closes nothing; one registered with an answer that cannot be read is said, and read again with the rest. */
@@ -1840,7 +1862,16 @@ test('neural says when the repository chosen in its filter is being read or coul
   await expect(card.getByRole('alert')).toContainText(mobileApp.fullName);
   await repository.selectOption(mobileApp.assetId);
   await expect.poll(() => asked).toBe(2);
-  await expect(card.getByRole('alert').getByRole('button', { name: 'Try again' })).toBeVisible();
+  /* Tried again where it stands, so the button pressed keeps the focus; once it is read, the card's title takes it. */
+  const retry = card.getByRole('alert').getByRole('button', { name: 'Try again' });
+  await retry.press('Enter');
+  await expect.poll(() => asked).toBe(3);
+  await expect(retry).toBeFocused();
+  const readable = fixtures.answer(`http://fixture.test/api/code-security/v1/assets/${fixtures.REPOSITORIES[0].assetId}/relationships`).body;
+  await page.route(url => url.pathname === `/api/code-security/v1/assets/${mobileApp.assetId}/relationships`, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...readable, assetId: mobileApp.assetId }) }));
+  await retry.press('Enter');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card.getByRole('heading', { name: 'How this workspace connects' })).toBeFocused();
 });
 
 test('neural never takes a read that failed for a missing record or a missing relation, and dates what it shows by its oldest read', async ({ page }, info) => {
@@ -1888,6 +1919,20 @@ test('neural never takes a read that failed for a missing record or a missing re
   await expect(card.locator('.ws-fresh')).toContainText('Shown as read');
   expect(await card.locator('.ws-fresh time').getAttribute('datetime')).toBe(asRead);
   await expect(card.getByRole('region', { name: 'Findings, 3' })).toBeVisible();
+
+  /* A record that a later read no longer holds, as a package of an earlier scan: said aloud, and the focus is not left on nothing. */
+  let gone = false;
+  await page.route(url => url.pathname === at, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(gone
+    ? { ...document_, nodes: document_.nodes.filter(one => one.id !== lodash.id), edges: document_.edges.filter(edge => edge.source !== lodash.id && edge.target !== lodash.id) } : document_) }));
+  await page.clock.setFixedTime(POPULATED_AT);
+  await page.goto(`/workspace/neural?open=${payments.assetId}&view=list&node=${encodeURIComponent(lodash.id)}`);
+  const held = page.getByRole('complementary', { name: /^lodash/ });
+  await held.getByRole('combobox', { name: 'How it is joined to' }).focus();
+  gone = true;
+  await comeBack(page);
+  await expect(card.getByRole('status').filter({ hasText: /^lodash@4\.17\.20 is not in what was just read, so it is no longer in focus\.$/ })).toHaveCount(1);
+  await expect(card).toContainText('It may be of an earlier scan than the one read');
+  await expect(card.getByRole('heading', { name: 'How this workspace connects' })).toBeFocused();
 });
 
 test('neural switches to security assessments, where only proven sites are linked', async ({ page }, info) => {

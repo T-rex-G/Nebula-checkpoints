@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Answer, Overview } from '../assets/assets-model.ts';
@@ -97,7 +98,7 @@ function RepositoryRead({ held, onRead }: { readonly held: Held<Relationships> |
     asked.current = false;
     said.current?.focus();
   }, [read]);
-  const words = { loading: 'Reading how its records relate…', failed: 'Read it again', ready: held?.busy ? 'Reading again…' : 'Read again', none: 'Read how its records relate' };
+  const words = { loading: 'Reading how its records relate…', failed: held?.busy ? 'Reading again…' : 'Read it again', ready: held?.busy ? 'Reading again…' : 'Read again', none: 'Read how its records relate' };
   return (
     <div className="ws-neural-read">
       {read?.kind === 'ready' ? <p className="ws-text ws-muted" ref={said} tabIndex={-1}>How its records relate is shown, as read <When at={read.value.asOf} />.</p> : null}
@@ -225,6 +226,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   const [usual] = useState(usualView);
   const [chosenView, setChosenView] = useState<View | null>(start.view);
   const [said, setSaid] = useState('');
+  const card = useRef<HTMLElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const ids = { title: useId(), search: useId() };
   const view = chosenView ?? usual;
 
@@ -257,10 +260,14 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   const open = useCallback((assetId: string, again = false) => {
     const now = documents.get(assetId);
     if (now && (now.busy || !again)) return;
-    setDocuments(held => new Map(held).set(assetId, heldBusy(held.get(assetId))));
+    /* One that could not be read stays said, with its button, while it is tried again. */
+    setDocuments(held => new Map(held).set(assetId, now?.read.kind === 'failed' ? { ...now, busy: true } : heldBusy(held.get(assetId))));
     void (async () => {
       const next = takeRelationships(await send('GET', relationshipsPath(assetId)));
-      setDocuments(held => new Map(held).set(assetId, heldNext(held.get(assetId) ?? heldBusy<Relationships>(undefined), next)));
+      const here = card.current?.contains(document.activeElement) ?? false;
+      flushSync(() => setDocuments(held => new Map(held).set(assetId, heldNext(held.get(assetId) ?? heldBusy<Relationships>(undefined), next))));
+      /* What had the focus may be gone with what was read before: the detail's name takes it, or the card's, and not nothing. */
+      if (here && document.activeElement === document.body) (card.current?.querySelector<HTMLElement>('.ws-neural-detail h3') ?? title.current)?.focus();
     })();
   }, [documents, send]);
   useEffect(() => {
@@ -298,6 +305,12 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     setToward(null);
     setSaid(`${node.label} is not in what these filters show, so it is no longer in focus.`);
   };
+  /* The record in focus is not in what was read again, as a package of an earlier scan is not once a newer one is read: said to a screen reader too. */
+  const inFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (selected && !node && inFocus.current) setSaid(`${inFocus.current} is not in what was just read, so it is no longer in focus.`);
+    inFocus.current = node?.label ?? null;
+  }, [node, selected]);
   const { again: overviewAgain } = overview;
   const readAgain = useCallback(() => { overviewAgain(); [...documents.keys()].forEach(one => open(one, true)); }, [overviewAgain, documents, open]);
   /* What is shown is as old as the oldest read in it, and coming back to it long after reads all of it again. */
@@ -336,9 +349,9 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   const unread = failing.flatMap(one => (one.read.kind === 'failed' ? [{ ...one, said: one.read.said }] : []));
   const again = [overview.failed, ...failing.map(one => (one.failed ? `${one.name}: ${one.failed}` : null))].filter(one => one !== null);
   return (
-    <section className="ws-card ws-neural" aria-labelledby={ids.title} data-detail={node ? 'true' : 'false'}>
+    <section className="ws-card ws-neural" aria-labelledby={ids.title} ref={card} data-detail={node ? 'true' : 'false'}>
       <div className="ws-block-head">
-        <h2 className="ws-card-title" id={ids.title}>How this workspace connects</h2>
+        <h2 className="ws-card-title" id={ids.title} ref={title} tabIndex={-1}>How this workspace connects</h2>
         <p className="ws-text ws-muted">
           {plural(graph.nodes.length, 'record')} and {plural(graph.edges.length, 'relation')}, with {graph.notes.length ? plural(graph.notes.length, 'repository', 'repositories') : 'no repository'} opened.
           {graph.notes.length ? null : ' Choose a repository to read how its commits, scans, findings, packages and records relate.'}
@@ -364,9 +377,9 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
         <KindToggles kinds={filters.kinds} count={kind => unkinded.filter(one => one.kind === kind).length} onChange={kinds => narrow({ kinds })} />
       </NeuralFilters>
       {first ? <Reading what="Reading how this repository's records relate…" /> : null}
-      {unread.map(one => <Failed key={one.assetId} said={`${one.name}: ${one.said}`} retry={() => open(one.assetId, true)} />)}
+      {unread.map(one => <Failed key={one.assetId} said={`${one.name}: ${one.said}`} busy={one.busy} retry={() => open(one.assetId, true)} />)}
       {selected && !node && !waiting.length && !busy ? (
-        <Missing onLeave={leave} why={unread.length ? 'It may be of a repository that could not be read, as said above.' : 'It may be older than what one read holds, of a repository not opened here, or no longer kept.'} />
+        <Missing onLeave={leave} why={unread.length ? 'It may be of a repository that could not be read, as said above.' : 'It may be of an earlier scan than the one read, older than what one read holds, of a repository not opened here, or no longer kept.'} />
       ) : null}
       <p className="ws-row-meta" role="status">{noneFound ? 'No finding of the repositories opened matches these filters.' : searchSaid(query, matches?.size ?? 0, repositories.length - graph.notes.length)}</p>
       {node ? <FocusLine name={node.label} count={shownNodes.length} onLeave={leave} /> : null}

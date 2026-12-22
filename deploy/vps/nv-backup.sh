@@ -10,7 +10,7 @@
 # name no reader looks for, and gets its own name only once the dump and the
 # encryption have both ended well and its bytes are on the disk, so a run cut
 # short, or a machine that loses its power, leaves no backup rather than half
-# of one. It prints the file, its size and its digest.
+# of one. It prints the file, the database it is of, its size and its digest.
 #
 # The database is `nebulavisory` until the service is moved to another: name
 # the new one here then (runbook 06, "Back across a migration"), or the timer
@@ -36,4 +36,4 @@ fi
 sync -- "$backup.partial"
 mv -- "$backup.partial" "$backup"
 sync -- "$into"
-printf '%s %s bytes sha256 %s\n' "$backup" "$(stat -c %s "$backup")" "$(sha256sum "$backup" | cut -d' ' -f1)"
+printf '%s of %s, %s bytes, sha256 %s\n' "$backup" "$database" "$(stat -c %s "$backup")" "$(sha256sum "$backup" | cut -d' ' -f1)"

@@ -78,7 +78,9 @@ restore, measured in hours. If either must be smaller, this profile does not mee
    `docker run --rm --entrypoint id postgres:17@sha256:… -u postgres`. 999 is assumed below.
 6. Make the secrets (next section), then copy `deploy/vps/app.env.example` to
    `deploy/vps/app.env` and fill it in. Put `NV_SITE_ADDRESS=<domain>` in
-   `deploy/vps/.env`. Point the domain's A/AAAA records at the VPS.
+   `deploy/vps/.env`, and `NV_IMAGE_TAG=<commit>`, the commit checked out in step 4: every
+   compose command reads that file, so an image is always built and started under the
+   commit it is of. Point the domain's A/AAAA records at the VPS.
 7. Start the database alone (`docker compose up -d postgres`) and create the roles and
    the database (§8, "First install"). Then migrate with the gate and grant (§8), and
    start everything: `docker compose up -d --build`.
@@ -325,9 +327,10 @@ There is one app instance, so there is no rolling or blue-green upgrade. Every a
 is a short outage: the proxy answers 502 while the host starts the plane, the server and
 the worker in turn.
 
-- **No migration.** Run `NV_IMAGE_TAG=<commit> docker compose build app` and then
-  `NV_IMAGE_TAG=<commit> docker compose up -d app`, and check `/healthz` and `/readyz`.
-  To go back, run the same command with the previous tag.
+- **No migration.** Check out the commit in `/srv/nebulavisory`, put it in `.env` as
+  `NV_IMAGE_TAG`, run `docker compose build app` and then `docker compose up -d app`, and
+  check `/healthz` and `/readyz`. To go back, do the same with the previous commit. Its
+  image is still there, so the build has nothing to do.
 - **With a migration**, use §8. An application cannot be rolled back across a migration
   ([runbook 06](runbooks/06-failed-deploy-rollback.md)). The way back is the backup taken
   in §8.
@@ -349,20 +352,36 @@ client. The owner's credential and `NV_BACKUP_KEY_BASE64` stay on that workstati
 are never written to the VPS ([DEPLOY_RENDER_NEON.md](DEPLOY_RENDER_NEON.md), "The role
 the service runs as").
 
-1. **Stop the plane.** `docker compose stop app` stops the plane, the server and the
-   worker together (the host stops them in reverse order). The proxy answers 502.
+`<database>` below is the one the URL files name: `nebulavisory`, until the service has
+been moved to another ("Going back").
+
+1. **Build the release, then stop the plane.** Keep a copy of `app.env`. Check out the new
+   commit in `/srv/nebulavisory`, put it in `.env` as `NV_IMAGE_TAG`, and run
+   `docker compose build app` while the old release still serves. The old image keeps the
+   old commit as its name. Then `docker compose stop app` stops the plane, the server and
+   the worker together (the host stops them in reverse order). The proxy answers 502.
    A migration such as 043 must be applied with the plane stopped, and only a plane built
    at it or later may start afterwards
    ([NX0 12.6](../architecture/mission/NX0_RECONCILIATION.md)).
 2. **Open a tunnel.** Read the database's address on the data network with
    `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nebulavisory-postgres-1`,
    then run `ssh -N -L 127.0.0.1:55432:<address>:5432 <admin>@<vps>`. Set
-   `DATABASE_URL='postgresql://<owner>:<password>@localhost:55432/nebulavisory?sslmode=verify-full'`
+   `DATABASE_URL='postgresql://<owner>:<password>@localhost:55432/<database>?sslmode=verify-full'`
    and `PGSSLROOTCERT=<absolute path of pg-ca.crt>`. `localhost` is in the server
    certificate, so the name is still verified.
 3. **Back up, twice.** Both are taken now, with the plane stopped.
-   - On the VPS, `nv-backup /srv/nebulavisory/deploy/vps`, and copy the file off the host.
-     This one is the way back ("Going back", below).
+   - On the VPS,
+     `nv-backup /srv/nebulavisory/deploy/vps /var/backups/nebulavisory /etc/nebulavisory/backup-recipients.txt <database>`.
+     It prints the database it took. This one is the way back ("Going back", below), so
+     prove it now: copy the file to where the offline key is, compare its `sha256sum` with
+     the one printed, and open it there with the PostgreSQL 17 client:
+
+     ```bash
+     set -euo pipefail
+     age -d -i backup-identity.txt nv-<stamp>.dump.age | pg_restore --list > /dev/null
+     ```
+
+     If either fails, do not migrate.
    - On the workstation, `node scripts/alpha-db.js backup --output-dir <dir>`, then
      `verify`, as in [runbook 07](runbooks/07-database-backup-restore.md). This one opens
      the gate of step 4. It is no way back here: `alpha-db.js restore` restores to Neon
@@ -386,11 +405,11 @@ the service runs as").
    It applies the migrations and verifies them, and prints what it applied and the latest
    migration. If it is cut off, run it again: it goes on from the last one it finished.
 5. **Re-run the grants.** A new table gives the runtime role nothing until they run.
-   `node scripts/db-role-grants.js sql <runtime> <owner> nebulavisory > grants.sql`. Read
+   `node scripts/db-role-grants.js sql <runtime> <owner> <database> > grants.sql`. Read
    the file: it holds statements and no secret. Its last statements set the runtime role's
    own settings, which needs `CREATEROLE`, and the owner here has none. So the superuser
    runs it, through the container's own socket, and it applies whole or not at all:
-   `ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 psql -U postgres -d nebulavisory -v ON_ERROR_STOP=1 --single-transaction' < grants.sql`.
+   `ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 psql -U postgres -d <database> -v ON_ERROR_STOP=1 --single-transaction' < grants.sql`.
    Then, as the owner through the tunnel, the plane's two roles:
    `node scripts/db-role-grants.js native <reader> <writer> > native-grants.sql`, run the
    same way. They take back what this release does not name.
@@ -419,13 +438,21 @@ order, and what is lost. Its steps that are this machine's own:
    age -d -i backup-identity.txt nv-<stamp>.dump.age \
      | ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 pg_restore -U postgres --role=<owner> -d nebulavisory_back --no-owner --no-privileges --single-transaction --exit-on-error'
    ```
-3. Compare, grant and end the sessions as the runbook says, on `nebulavisory_back`, with
-   the grants of the release you go back to.
-4. Put `nebulavisory_back` in place of `nebulavisory` in the three URL files under
-   `secrets/env/`, then `NV_IMAGE_TAG=<previous commit> docker compose up -d app`, and
-   check as in step 7.
-5. Run `nv-backup` with that name as its fourth argument, and put it in the timer's
-   command. Without it the timer goes on backing up the database that was left.
+3. Make the release before the one this machine runs, **before** any grant is checked:
+   - its commit checked out in `/srv/nebulavisory`, with your digests in `compose.yaml`;
+   - the `app.env` you kept in step 1, and `NV_IMAGE_TAG=<previous commit>` in `.env`;
+   - `nebulavisory_back` in place of the old name in the three URL files under
+     `secrets/env/`.
+
+   `docker image inspect nebulavisory-genesis:<previous commit>` must find its image. If
+   it does not, `docker compose build app` makes it, from that checkout and no other.
+4. Compare, grant, check (step 6) and end the sessions as the runbook says, on
+   `nebulavisory_back`, with the grants of the release you go back to.
+5. `docker compose up -d --no-build app`, and check as in step 7. `/readyz` must name the
+   backup's migration.
+6. Run `nv-backup` as in step 3 with `nebulavisory_back` as its database, and put that name
+   in the timer's command. Without it the timer goes on backing up the database that was
+   left.
 
 **First install.** In `docker compose exec postgres psql -U postgres`, create the owner,
 runtime, reader and writer roles, each

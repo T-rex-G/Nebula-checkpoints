@@ -9,7 +9,7 @@
  * is kept in the address (?site=), so a reload opens the same one.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactElement, ReactNode, RefObject } from 'react';
+import type { FormEvent, ReactElement, RefObject } from 'react';
 
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
@@ -47,16 +47,11 @@ function outcomeOf(answer: Answer | null): { readonly answer: Answer | null; rea
 
 /* ---- Registering ------------------------------------------------------------------------------------------------ */
 
-/* What is typed in the form, held by the page: the form stands in another place once there is a site, and nothing typed is lost to that. */
-interface Draft { readonly kind: SiteKind; readonly target: string }
-const NO_DRAFT: Draft = Object.freeze({ kind: 'domain', target: '' });
-
 /* `onRegistered` is given the site, or null when it was registered and the answer could not be read. */
-function RegisterForm({ send, draft, onDraft, onRegistered }: {
-  readonly send: Send; readonly draft: Draft; readonly onDraft: (draft: Draft) => void; readonly onRegistered: (site: Site | null) => void;
-}): ReactElement {
+function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly onRegistered: (site: Site | null) => void }): ReactElement {
   const ids = { kind: useId(), name: useId(), help: useId(), error: useId() };
-  const { kind, target } = draft;
+  const [kind, setKind] = useState<SiteKind>('domain');
+  const [target, setTarget] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent): Promise<void> => {
@@ -67,7 +62,7 @@ function RegisterForm({ send, draft, onDraft, onRegistered }: {
     const { answer, said } = outcomeOf(await send('POST', SITES_PATH, { kind, target: target.trim() }));
     setBusy(false);
     if (!answer) { setError(said); return; }
-    onDraft({ ...draft, target: '' });
+    setTarget('');
     onRegistered(readSite(answer.body));
   };
   return (
@@ -76,7 +71,7 @@ function RegisterForm({ send, draft, onDraft, onRegistered }: {
       <form className="ws-form" noValidate onSubmit={event => { void submit(event); }}>
         <div className="ws-field">
           <label className="ws-field-label" htmlFor={ids.kind}>Kind</label>
-          <select id={ids.kind} className="ws-select" value={kind} aria-describedby={ids.help} onChange={event => onDraft({ ...draft, kind: event.target.value as SiteKind })}>
+          <select id={ids.kind} className="ws-select" value={kind} aria-describedby={ids.help} onChange={event => setKind(event.target.value as SiteKind)}>
             {SITE_KINDS.map(one => <option key={one} value={one}>{kindLabel(one)}</option>)}
           </select>
         </div>
@@ -84,7 +79,7 @@ function RegisterForm({ send, draft, onDraft, onRegistered }: {
           <label className="ws-field-label" htmlFor={ids.name}>Name</label>
           <input id={ids.name} className="ws-input ws-mono" type="text" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} value={target}
             placeholder={kind === 'domain' ? 'example.com' : 'www.example.com'} aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${ids.help} ${ids.error}` : ids.help} onChange={event => onDraft({ ...draft, target: event.target.value })} />
+            aria-describedby={error ? `${ids.help} ${ids.error}` : ids.help} onChange={event => setTarget(event.target.value)} />
         </div>
         <div className="ws-actions">
           <button type="submit" className="ws-btn ws-btn-primary" aria-disabled={busy || undefined}>{busy ? 'Registering…' : 'Register'}</button>
@@ -478,6 +473,8 @@ function SiteDetail({ send, link, assetId, checksOff, round, onChanged, onRemove
     setSaid('');
     setErrors(({ [action]: _gone, ...rest }) => rest);
     const { answer, said: refused } = outcomeOf(await send(verb, path, body));
+    /* A read asked while it was out may have been answered before it took effect. */
+    turn.current += 1;
     setWorking(null);
     if (refused) { setErrors(now => ({ ...now, [action]: refused })); reread(); onChanged(); }
     return answer;
@@ -512,7 +509,7 @@ function SiteDetail({ send, link, assetId, checksOff, round, onChanged, onRemove
     const read = readChallenge(answer.body);
     if (!read) { setErrors(now => ({ ...now, challenge: 'The challenge was issued, and its instructions could not be read. Issue a new one.' })); reread(); return; }
     setIssued(read);
-    setStanding({ kind: 'ready', value: { ...site, challenge: { method: read.method, expiresAt: read.expiresAt } } });
+    setStanding(now => (now.kind === 'ready' ? { kind: 'ready', value: { ...now.value, challenge: { method: read.method, expiresAt: read.expiresAt } } } : now));
     setSaid(`A challenge was issued for ${site.target}. Publish what it shows, then verify.`);
   };
   const verify = async (): Promise<void> => {
@@ -687,19 +684,20 @@ function SiteDetail({ send, link, assetId, checksOff, round, onChanged, onRemove
 
 /*
  * What is and is not read of a site, and the form that registers one: open where there is none yet, waiting behind its
- * name where there are, unless a name was already being typed when the first of them appeared.
+ * name where there are. It is one form throughout, so a name being typed when the first of them appears stays where it
+ * is, with the focus.
  */
-function Register({ first, typed, children }: { readonly first: boolean; readonly typed: boolean; readonly children: ReactElement }): ReactElement {
-  const id = useId();
-  const rules = <Callout tone="info">{SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}</Callout>;
-  const help = <p className="ws-text ws-muted">Choose its kind, then give its name. It is observed only once you prove you control it and approve what may be read.</p>;
-  if (first) return <section className="ws-card" aria-labelledby={id}><h2 className="ws-card-title" id={id}>Register a site</h2>{help}{children}{rules}</section>;
-  return <Another typed={typed}>{help}{children}{rules}</Another>;
-}
-/* Opened by the reader; `typed` counts only as it appears, so clearing the name does not close it. */
-function Another({ typed, children }: { readonly typed: boolean; readonly children: ReactNode }): ReactElement {
-  const [open] = useState(typed);
-  return <details className="ws-card ws-ids" open={open}><summary>Register another site</summary><div className="ws-section-body">{children}</div></details>;
+function Register({ first, open, onOpen, children }: { readonly first: boolean; readonly open: boolean; readonly onOpen: (open: boolean) => void; readonly children: ReactElement }): ReactElement {
+  return (
+    <details className="ws-card ws-ids" open={first || open} onToggle={event => onOpen(event.currentTarget.open)}>
+      <summary>{first ? 'Register a site' : 'Register another site'}</summary>
+      <div className="ws-section-body">
+        <p className="ws-text ws-muted">Choose its kind, then give its name. It is observed only once you prove you control it and approve what may be read.</p>
+        {children}
+        <Callout tone="info">{SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}</Callout>
+      </div>
+    </details>
+  );
 }
 
 /* From this many sites, the list can be searched. */
@@ -713,7 +711,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
   const [open, setOpen] = useState<string | null>(namedSite);
   const [query, setQuery] = useState('');
   const [said, setSaid] = useState('');
-  const [draft, setDraft] = useState(NO_DRAFT);
+  const [registering, setRegistering] = useState(false);
   const [round, setRound] = useState(0);
   const searchId = useId();
   const listHeading = useRef<HTMLHeadingElement>(null);
@@ -747,11 +745,12 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
   const wanted = query.trim().toLowerCase();
   const shown = sites.length > SEARCHED_FROM && wanted ? sites.filter(site => `${site.target} ${stateLabel(site.state)}`.toLowerCase().includes(wanted)) : sites;
   const register = (
-    <RegisterForm send={send} draft={draft} onDraft={setDraft} onRegistered={site => {
+    <RegisterForm send={send} onRegistered={site => {
       reload();
       if (!site) { setSaid('The site was registered, and the answer could not be read. Your sites are read again to show it.'); return; }
       setSaid(provable(site) ? `${site.target} is registered. Prove you control it next.` : `${site.target} is registered.`);
       setOpen(site.assetId);
+      setRegistering(false);
     }} />
   );
   return (
@@ -787,7 +786,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
               onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
           ) : null}
         </div>
-        {read.kind === 'ready' ? <Register first={!sites.length} typed={draft.target !== ''}>{register}</Register> : null}
+        {read.kind === 'ready' ? <Register first={!sites.length} open={registering} onOpen={setRegistering}>{register}</Register> : null}
       </div>
     </>
   );

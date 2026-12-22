@@ -240,10 +240,10 @@ assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh
   const program = (name, text) => fs.writeFileSync(path.join(home, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
   const kept = path.join(home, 'kept');
   fs.mkdirSync(kept);
-  const back = (docker, age) => {
+  const back = (docker, age, ...database) => {
     program('docker', docker);
     program('age', age);
-    return spawnSync('bash', [path.join(DIR, 'nv-backup.sh'), home, kept, path.join(home, 'recipients')], { encoding: 'utf8', env: { PATH: `${home}:${process.env.PATH}` } });
+    return spawnSync('bash', [path.join(DIR, 'nv-backup.sh'), home, kept, path.join(home, 'recipients'), ...database], { encoding: 'utf8', env: { PATH: `${home}:${process.env.PATH}` } });
   };
   try {
     for (const [docker, age] of [['printf half; exit 1', 'cat'], ['printf dump', 'cat > /dev/null; exit 1'], ['printf half; kill -9 $$', 'cat']]) {
@@ -255,7 +255,15 @@ assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh
     const [name] = fs.readdirSync(kept);
     assert.match(name, /^nv-\d{8}T\d{6}Z\.dump\.age$/);
     assert.deepEqual([fs.readdirSync(kept).length, fs.readFileSync(path.join(kept, name), 'utf8'), fs.statSync(path.join(kept, name)).mode & 0o777], [1, 'sealed dump', 0o600]);
-    assert.match(whole.stdout, new RegExp(`${name} 11 bytes sha256 [0-9a-f]{64}\\n$`));
+    assert.match(whole.stdout, new RegExp(`${name} of nebulavisory, 11 bytes, sha256 [0-9a-f]{64}\\n$`));
+    /* Another database is dumped when it is named, and the line says which; what a killed run left a day ago is gone, and a run's under way is not. */
+    const [old, young] = ['20260101T000000Z', '20260102T000000Z'].map(stamp => path.join(kept, `nv-${stamp}.dump.age.partial`));
+    for (const file of [old, young]) fs.writeFileSync(file, 'half');
+    fs.utimesSync(old, new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
+    fs.unlinkSync(path.join(kept, name));
+    const moved = back('for one; do last=$one; done; printf %s "$last"', '[ "$1" = -R ] && cat', 'nebulavisory_back');
+    assert.match(moved.stdout, /\.dump\.age of nebulavisory_back, 17 bytes, /, moved.stderr);
+    assert.deepEqual([fs.existsSync(old), fs.existsSync(young)], [false, true]);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

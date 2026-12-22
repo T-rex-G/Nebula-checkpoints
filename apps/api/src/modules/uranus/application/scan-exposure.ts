@@ -347,6 +347,8 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
   const cut = new Set<string>();
   /* Files whose credentials there was no room for: the engine's own findings stand for them. */
   const refused = new Set<string>();
+  /* The stores of keys this pass named: an engine that names them too says the same thing twice. */
+  const stores = new Set<string>();
   const found = new Map<string, Record<string, unknown>>();
   const counts = { waived: 0, inTestPaths: 0, keyFiles: 0, keyFilesNotRead: 0 };
 
@@ -411,6 +413,7 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
 
   /* A store of keys by its name and its blob: another blob is another finding. */
   const name = ({ path, sha }: Entry): void => detectInPath({ path, sha }).candidates.forEach(candidate => {
+    stores.add(path);
     if (isTestPath(path)) { counts.inTestPaths += 1; return; }
     const [hit] = hitsOf(path, candidate);
     if (hit) record(path, [finding(path, candidate.secret, hit, null, { rule: candidate.rule, count: 1, lines: [] }, NOT_OPENED)]);
@@ -453,9 +456,10 @@ export function exposurePass({ lent, share, limits, late }: ExposurePassInput): 
         })
       };
     },
-    merge: findings => [
-      ...findings.filter(one => !(isObject(one) && one.rule === SECRET_RULE && searched.has(String(one.path)) && !refused.has(String(one.path)))), ...found.values()
-    ],
+    merge: findings => {
+      const answered = (path: string): boolean => (searched.has(path) || stores.has(path)) && !refused.has(path);
+      return [...findings.filter(one => !(isObject(one) && one.rule === SECRET_RULE && answered(String(one.path)))), ...found.values()];
+    },
     account: coverage => {
       const stopped = [...(cut.size ? [SECRET_LIMITS.truncated] : []), ...(counts.keyFilesNotRead ? [SECRET_LIMITS.notRead] : [])];
       return {

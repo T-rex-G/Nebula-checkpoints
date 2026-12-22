@@ -78,6 +78,32 @@ assert.deepStrictEqual(result.unadjudicated, { findings: 2, byVerdict: { confirm
   assert.deepEqual([shared.located, shared.locatedDistinct, shared.classified], [2, 1, 1], 'the classified entry takes the finding');
 }
 
+/* The findings themselves: each once, by where it lies, and the parts make the whole. */
+{
+  const { accounted } = result;
+  assert.deepEqual([accounted.total, accounted.onEntriesInScope, accounted.onOtherMarkers, accounted.unadjudicated].map(part => part.findings), [4, 1, 1, 2]);
+  assert.deepEqual(accounted.total.byVerdict, { confirmed: 2, 'needs-validation': 2 });
+  for (const verdict of Object.keys(accounted.total.byVerdict)) {
+    const parts = [accounted.onEntriesInScope, accounted.onOtherMarkers, accounted.unadjudicated];
+    assert.equal(parts.reduce((sum, part) => sum + (part.byVerdict[verdict] ?? 0), 0), accounted.total.byVerdict[verdict], verdict);
+  }
+  const twice = adjudicate({ window: 3, entries: [
+    { id: 'one', keys: ['a'], locations: [{ path: 'r.ts', lines: [18] }], cwe: 'CWE-89', inScope: true },
+    { id: 'two', keys: ['b'], locations: [{ path: 'r.ts', lines: [16] }], cwe: 'CWE-89', inScope: true, sameAs: 'one' },
+    { id: 'data', keys: ['c'], locations: [{ path: 'r.ts', lines: [] }], cwe: null, inScope: false }
+  ] }, [{ path: 'r.ts', line: 17, rule: 'SEC-001', verdict: 'confirmed' }], cweOf);
+  assert.deepEqual([twice.located, twice.accounted.onEntriesInScope.findings, twice.accounted.onOtherMarkers.findings, twice.distinctWeaknesses], [2, 1, 0, 1],
+    'one finding near two entries and another marker is one finding, in scope');
+}
+/* An entry that repeats another names one that is in scope and repeats nothing. */
+const repeating = structuredClone(set);
+repeating.entries[1].sameAs = 'nothing';
+assert.ok(checkSet(repeating, markers).some(problem => problem.startsWith('redirect: it repeats nothing')));
+repeating.entries[1].sameAs = 'sqli';
+assert.deepEqual(checkSet(repeating, markers), []);
+const inScopeEntries = committed.entries.filter(entry => entry.inScope);
+assert.deepEqual([inScopeEntries.length, inScopeEntries.filter(entry => entry.sameAs === undefined).length], [17, 16], 'seventeen places of sixteen weaknesses');
+
 /* A located finding of another CWE is not classified; one that needs validation is not confirmed. */
 const other = adjudicate(set, [{ path: 'routes/login.ts', line: 34, rule: 'SEC-002', verdict: 'confirmed' }], cweOf);
 assert.deepStrictEqual([other.located, other.classified, other.confirmed], [1, 0, 0]);

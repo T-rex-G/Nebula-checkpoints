@@ -14,7 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { git } = require('./uranus-framework-inputs');
-const { auditCorpus, argumentsOf, corpus } = require('./uranus-repository-benchmark');
+const { auditCorpus, argumentsOf, commitOf, corpus } = require('./uranus-repository-benchmark');
 
 const SET = path.join(__dirname, '..', 'docs', 'qualification', 'juice-shop-expected-set.json');
 const MARKER = 'vuln-code-snippet vuln-line';
@@ -43,6 +43,9 @@ function checkSet(set, markers) {
     }
   }
   for (const entry of set.entries) {
+    if (entry.sameAs !== undefined && !set.entries.some(other => other.id === entry.sameAs && other !== entry && other.inScope && other.sameAs === undefined)) {
+      problems.push(`${entry.id}: it repeats ${entry.sameAs}, which is no entry in scope of its own`);
+    }
     if (entry.inScope !== (typeof entry.cwe === 'string')) problems.push(`${entry.id}: an entry in scope names a CWE, and only such an entry`);
     if (entry.inScope && entry.locations.some(at => !at.lines.length)) problems.push(`${entry.id}: an entry in scope names its lines`);
     for (const key of entry.keys) {
@@ -91,10 +94,25 @@ function adjudicate(set, findings, cweOf) {
     if (finding) used.add(finding);
     return Boolean(finding);
   }).length;
+  const verdictsOf = list => {
+    const byVerdict = {};
+    for (const finding of list) byVerdict[finding.verdict] = (byVerdict[finding.verdict] || 0) + 1;
+    return { findings: list.length, byVerdict };
+  };
   const rest = findings.filter(finding => !claimed.has(finding));
-  const byVerdict = {};
-  for (const finding of rest) byVerdict[finding.verdict] = (byVerdict[finding.verdict] || 0) + 1;
+  const { byVerdict } = verdictsOf(rest);
+  /* The other unit: every finding once, by where it lies. An entry is counted by its hits, so one finding can locate two. */
+  const onScored = new Set(scored.flatMap(row => hitsOf.get(row.id)));
+  const accounted = {
+    total: verdictsOf(findings), onEntriesInScope: verdictsOf([...onScored]),
+    onOtherMarkers: verdictsOf([...claimed].filter(finding => !onScored.has(finding))), unadjudicated: verdictsOf(rest)
+  };
+  if (accounted.onEntriesInScope.findings + accounted.onOtherMarkers.findings + accounted.unadjudicated.findings !== findings.length) {
+    throw new Error('The findings do not add up');
+  }
   return {
+    /* An entry that repeats another (`sameAs`) is a second place of one weakness. */
+    distinctWeaknesses: set.entries.filter(entry => entry.inScope && entry.sameAs === undefined).length, accounted,
     inScope: scored.length, located: count(row => row.located), locatedDistinct, classified: count(row => row.classified),
     confirmed: count(row => row.confirmed), missed: scored.filter(row => !row.located).map(row => row.id),
     onOutOfScopeMarkers: rows.filter(row => !row.inScope).reduce((sum, row) => sum + row.hits.length, 0),
@@ -102,22 +120,32 @@ function adjudicate(set, findings, cweOf) {
   };
 }
 
-async function main() {
-  const { checkout, selectedEngine } = argumentsOf(process.argv.slice(2),
-    'Usage: node scripts/uranus-expected-set.js <juice-shop-checkout> [--trusted-engine <engine-checkout>]');
+/* The set, with the markers of a checkout it was held to. */
+function setFor(checkout) {
   const set = JSON.parse(fs.readFileSync(SET, 'utf8'));
   if (set.revision !== corpus.revision) throw new Error('The expected set is pinned to another revision than the corpus');
   const markers = markersOf(git(checkout, 'grep', '-n', '--fixed-strings', MARKER, corpus.revision, '--', '.', ...NOT_MARKERS));
   const problems = checkSet(set, markers);
   if (problems.length) throw new Error('The expected set does not match the tree:\n' + problems.join('\n'));
-  const { standardsFor } = require('../apps/api/src/modules/posture/domain/security-standards.ts');
-  const { audit, engineCommit } = await auditCorpus(checkout, selectedEngine);
-  const result = adjudicate(set, audit.findings, rule => standardsFor(String(rule))?.cwe ?? null);
+  return { set, markers };
+}
+/* The CWE an engine's own standards give a rule. */
+const cweOfEngine = engine => {
+  const { standardsFor } = require(path.join(path.resolve(engine || path.join(__dirname, '..')), 'apps/api/src/modules/posture/domain/security-standards.ts'));
+  return rule => standardsFor(String(rule))?.cwe ?? null;
+};
+
+async function main() {
+  const { checkout, selectedEngine } = argumentsOf(process.argv.slice(2),
+    'Usage: node scripts/uranus-expected-set.js <juice-shop-checkout> [--trusted-engine <engine-checkout>]');
+  const { set, markers } = setFor(checkout);
+  const audit = await auditCorpus(checkout, selectedEngine);
+  const result = adjudicate(set, audit.findings, cweOfEngine(selectedEngine));
   console.log(JSON.stringify({
-    corpus, engineCommit, engine: audit.engine, coverage: audit.coverage, analysisComplete: audit.analysisComplete,
+    corpus, engineCommit: commitOf(selectedEngine), engine: audit.engine, coverage: audit.coverage, analysisComplete: audit.analysisComplete,
     markers: markers.length, findings: audit.findings.length, window: set.window, ...result
   }, null, 2));
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { markersOf, checkSet, adjudicate };
+module.exports = { markersOf, checkSet, adjudicate, setFor, cweOfEngine };

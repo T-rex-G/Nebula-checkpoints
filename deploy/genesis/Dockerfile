@@ -4,7 +4,7 @@
 # Build from the repository root:
 #   docker build -f deploy/genesis/Dockerfile -t nebulavisory-genesis-dev .
 #
-# Versions are the repository's own pins: Node 26.15.0 (.nvmrc, package.json
+# Versions are the repository's own pins: Node 26.15.1 (.nvmrc, package.json
 # engines) and Rust 1.100.1 (rust-toolchain.toml). Each base image is pinned by
 # its digest as well as its tag, because a tag can move: the digests are the
 # image indexes Render resolved for the first hosted build (2026-12-17); the
@@ -42,14 +42,14 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY native ./native
 RUN cargo build --locked --release -p nv-control-plane --bin nv-control-plane
 
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS web
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --include=dev --ignore-scripts
 COPY . .
 RUN npm run build && npm prune --omit=dev
 
-FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 ENV NODE_ENV=production
 # The slim image installs ca-certificates only to fetch Node, then purges it.
 # The control plane verifies its databases (sslmode=verify-full) and GitHub

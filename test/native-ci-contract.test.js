@@ -136,7 +136,7 @@ assert.deepStrictEqual(problems(WORKFLOW, INSTALL), [], 'the native job and its 
 
 /* Each weakening is caught. */
 /* The native job's checkout, told apart from every other job's by the step after it. */
-const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.0'\n      - name: Restore the crates.io downloads";
+const NATIVE_CHECKOUT = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version: '26.15.1'\n      - name: Restore the crates.io downloads";
 const replace = (text, from, to) => {
   assert(text.includes(from), `mutation anchor missing: ${from}`);
   return text.replace(from, to);

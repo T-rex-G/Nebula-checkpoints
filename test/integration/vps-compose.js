@@ -31,6 +31,7 @@ const { promisify } = require('node:util');
 const { Client } = require('pg');
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { USERS } = require('../../scripts/genesis-host.js');
+const { RULESET_DIGEST } = require('../../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
 const { loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { freePort } = require('../helpers/free-port');
 const { END_SESSIONS } = require('../helpers/populated-042');
@@ -121,8 +122,10 @@ async function main() {
       NV_PUBLIC_ORIGIN: origin, NV_IDENTITY_PROVIDER: 'clerk', NV_CLERK_ISSUER: `https://${issuer}`, NV_CLERK_AUTHORIZED_PARTIES: origin,
       NV_CLERK_PUBLISHABLE_KEY: `pk_test_${Buffer.from(`${issuer}$`).toString('base64')}`, NV_CLERK_JWKS: JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'ins_vps', alg: 'RS256', use: 'sig' }] }),
       NV_SNAPSHOT_SIGNING_KEY_ID: 'vps-lab-1', NV_STAGING_ACCESS: admitted,NV_ALPHA_ACCESS_MODE: 'off', NV_GITHUB_APP_ID: '42', NV_GITHUB_APP_SLUG: 'nebulavisory-lab', NV_GITHUB_CLIENT_ID: 'Iv1labclient',
-      NV_SCAN_RULESET_DIGEST: /NV_SCAN_RULESET_DIGEST=([0-9a-f]{64})/.exec(fs.readFileSync(path.join(profile, 'app.env.example'), 'utf8'))[1]
+      NV_SCAN_RULESET_DIGEST: RULESET_DIGEST
     }).map(([name, value]) => `${name}=${value}\n`).join(''));
+    /* The guide has an operator copy the example: with another build's digest in it, every scan of theirs is refused. Said, because this run does not use it. */
+    if (!fs.readFileSync(path.join(profile, 'app.env.example'), 'utf8').includes(`NV_SCAN_RULESET_DIGEST=${RULESET_DIGEST}\n`)) done.push(`NOT as the guide says: app.env.example names another ruleset than this build's ${RULESET_DIGEST}`);
     fs.writeFileSync(path.join(profile, 'lab.yaml'), `services:\n  proxy:\n    ports: !override\n      - "127.0.0.1:${port}:443"\n`);
 
     /* ---- The images ---- */
@@ -135,7 +138,7 @@ async function main() {
       if (/^(postgres|caddy):/.test(image)) await docker(['pull', '-q', image]);
       images[image] = await docker(['image', 'inspect', '-f', '{{.Id}}', image]);
     }
-    const held = ['scripts/genesis-host.js', 'package-lock.json', 'apps/api/src/main.ts', 'db/migrations/055_site_schedule.sql'];
+    const held = ['scripts/genesis-host.js', 'package-lock.json', 'scripts/db-role-grants.js', 'db/migrations/055_site_schedule.sql'];
     const inImage = (await docker(['run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', `nebulavisory-genesis:${tag}`, ...held])).split('\n').map(line => line.split(' ')[0]);
     assert.deepEqual(inImage, held.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, file))).digest('hex')), 'the image is this checkout\'s: build it again');
 

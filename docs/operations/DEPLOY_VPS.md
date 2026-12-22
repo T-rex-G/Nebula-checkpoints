@@ -226,7 +226,8 @@ namespace. `app-net` loads it, and the app starts only once `app-net` is healthy
   which is an outage.
 - **Images.** Every base is pinned by digest. Once a month, and on any advisory that
   touches Node, Rust, Debian, PostgreSQL or Caddy, resolve the digests again. Record why,
-  rebuild, and deploy as in §7.
+  rebuild, and deploy as in §7. CI asks about Node by itself, each time it runs
+  (`scripts/audit-production.js`), and about none of the others: read their advisories.
 - **PostgreSQL.** A 17.x update is a new digest: back up (§5), then
   `docker compose up -d postgres`. A major version is a dump and restore into a new
   volume, planned on its own.
@@ -357,7 +358,9 @@ been moved to another ("Going back").
 
 1. **Build the release, then stop the plane.** Keep a copy of `app.env`. Check out the new
    commit in `/srv/nebulavisory`, put it in `.env` as `NV_IMAGE_TAG`, and run
-   `docker compose build app` while the old release still serves. The old image keeps the
+   `docker compose build app` while the old release still serves. If the digest in
+   `apps/api/src/modules/uranus/domain/uranus-ruleset.ts` is not the one in `app.env`,
+   put it there as `NV_SCAN_RULESET_DIGEST`, or every scan is refused. The old image keeps the
    old commit as its name. Then `docker compose stop app` stops the plane, the server and
    the worker together (the host stops them in reverse order). The proxy answers 502.
    A migration such as 043 must be applied with the plane stopped, and only a plane built

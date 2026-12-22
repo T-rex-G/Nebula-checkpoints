@@ -11,7 +11,8 @@ const path = require('node:path');
 const { staged, compareFindings, regressionsOf, PATCH, RECORD, RESULTS } = require('../scripts/uranus-candidate');
 const { ENGINE } = require('../apps/api/src/modules/uranus/domain/audit-catalog.ts');
 
-const RELEASE = '5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a';
+/* The engine the owner released, and the digest they approved for it: 3.0.0 on Node 26.15.1 (22 December 2026; ADR-095, last amendment). */
+const RELEASE = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
 const RULESET = path.join(__dirname, '../apps/api/src/modules/uranus/domain/uranus-ruleset.ts');
 const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
 const results = JSON.parse(fs.readFileSync(RESULTS, 'utf8'));

@@ -360,8 +360,8 @@ if (!read('docs/architecture/ARCHITECTURE_DECISIONS.md').includes(adr58)) {
 assert.deepStrictEqual(privacyOmissions, [], `Privacy lifecycle binding omissions:\n- ${privacyOmissions.join('\n- ')}`);
 assert.strictEqual(pkg.name, 'nebulavisory');
 assert.strictEqual(pkg.version, '5.3.0-alpha.17.0');
-assert.strictEqual(pkg.engines.node, '26.15.0');
-assert.strictEqual(read('.nvmrc'), '26.15.0\n');
+assert.strictEqual(pkg.engines.node, '26.15.1');
+assert.strictEqual(read('.nvmrc'), '26.15.1\n');
 /* One runtime everywhere: every job of every workflow sets up the version .nvmrc names, so no job is left on an older release. */
 {
   const pinned = read('.nvmrc').trim();
@@ -374,6 +374,19 @@ assert.strictEqual(read('.nvmrc'), '26.15.0\n');
     assert.strictEqual(versions.length, steps, `${name}: every setup-node step must name its version (${steps} steps, ${versions.length} versions)`);
     for (const version of versions) assert.strictEqual(version, pinned, `${name} sets up Node ${version}, not the ${pinned} that .nvmrc names`);
   }
+  /* And every image: what is deployed is the runtime that was tested, by one digest, and not the one a patch left behind. */
+  const digests = new Set();
+  for (const name of ['deploy/genesis/Dockerfile', 'deploy/vps/app-net.Dockerfile']) {
+    const bases = [...read(name).matchAll(/^FROM node:(\S+)/gm)].map(match => match[1]);
+    assert(bases.length > 0, `${name} names no Node image`);
+    for (const base of bases) {
+      const [, version, digest] = /^([\d.]+)-bookworm-slim@(sha256:[0-9a-f]{64})$/.exec(base) || [];
+      assert.strictEqual(version, pinned, `${name} runs Node ${base}, not the ${pinned} that .nvmrc names`);
+      digests.add(digest);
+    }
+  }
+  assert.strictEqual(digests.size, 1, `the images run one build of Node, not ${[...digests].join(' and ')}`);
+  assert.strictEqual(JSON.parse(read('package-lock.json')).packages[''].engines.node, pinned);
 }
 assert.strictEqual(pkg.scripts['package:release'], 'node scripts/package-release.js');
 assert.strictEqual(pkg.scripts['foundation:gate'], 'node scripts/foundation-gate.js');

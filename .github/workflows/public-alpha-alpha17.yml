@@ -76,7 +76,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - name: Bind Playwright cache for extracted-candidate qualification
         shell: bash
@@ -261,7 +261,7 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
           cache: npm
       - run: npm ci
       # The browsers' system packages are kept between runs (see ci.yml).
@@ -327,7 +327,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       # The run mints its own activation envelope, so nothing sensitive travels
       # as a dispatch input. The ledger is kept because an operator holding a
       # key can return to the signed flow by minting the envelope themselves;
@@ -457,7 +457,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify candidate before extraction
         shell: bash
         env:
@@ -517,7 +517,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -689,7 +689,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

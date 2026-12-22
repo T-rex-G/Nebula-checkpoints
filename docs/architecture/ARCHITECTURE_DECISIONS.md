@@ -1155,6 +1155,15 @@ They are enforced through ESLint, an import-graph test built on the TypeScript c
   - No production runtime moves until the owner approves a deploy.
   - Express stays 4.x (ADR-096) and TypeScript stays 5.9.3.
 
+**Amendment, 22 December 2026 — Node 26.15.1 (owner's instruction).** It fixes CVE-2026-143945, critical: a malformed, deeply nested document given to `JSON.parse()` corrupts memory, and catching the error does not help. Node 26.0.0 to 26.15.0 have it; 24 and 22 do not ([the project's notice](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability), 17 December 2026).
+
+- **The release:** 26.15.1 (17 December 2026), the same V8 14.6 with the fix. The Linux x64 tarball matches the project's checksum file, whose signature by `890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4` verifies. The image is `node:26.15.1-bookworm-slim`, by digest.
+- **What moved, in one commit:** what moved on 14 December, and the three images, which the package contract now holds to `.nvmrc` as well.
+- **The ruleset digest** goes from `5d8fdeab…` to `fe842418…`, approved by the owner on 22 December. The engine is still 3.0.0, without a changed line. On 26.15.0 and 26.15.1 it gives the same result for the 337 programs of the benchmark and for 1,588 files of this repository. Scans under the old digest are not compared with new ones.
+- **Why no gate had said it:** `npm audit` reads the lockfile, and no lockfile names Node. The last CI run passed on 21 December, four days after the notice. `scripts/audit-production.js`, the step that already runs, now asks about the pinned runtime too, of the registry's advisories and of the project's release index. It needs both. The index does not mark 26.15.1 as a security release, and the registry says nothing of what 26.15.0 itself fixed. No answer fails the build, as for the packages.
+- **What is still not asked about:** the Debian packages in the images, PostgreSQL, Caddy and the Rust toolchain. And nothing asks between pushes (`CI_PROPOSALS.md`, the owner's list, 6).
+- **Reach in this product.** Where the access boundary is on, an anonymous caller is refused before Node parses any JSON of theirs. Without it, a sign-in token is parsed before its signature is checked. The scan worker parses the JSON files of the repositories it reads, in a process of its own that holds no credential.
+
 ## ADR-096 — Express 4 stays the HTTP foundation of this mission; Express 5 follows it
 
 **Status:** Proposed for the owner's decision, 18 October 2026. Express 4.22.3 remains the qualified baseline of this mission.

@@ -116,7 +116,12 @@ produced. They wait for the owner's decision ([NX6 §3.5](NX6_GENESIS.md)).
    it again against the archive.
    *Assurance.* No spec stops running on any pull request. Only a check disappears,
    which is why the owner decides.
+6. **Run the audit every day**, by a schedule on `main`. CI asks about the packages and
+   the runtime only when something is pushed. An advisory that appears in a quiet week is
+   seen at the next push, and what is deployed meanwhile is not asked about at all.
+   *Assurance.* It adds a run and takes none away.
+   *Why the owner decides.* It is a new trigger, and somebody has to receive its failure.
 
 What stays in every case: the Uranus 3.0.0 ruleset digest
-`5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a`, every test, the
+`fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`, every test, the
 release job after `browser`, and `ci-gate` over every job.

@@ -19,7 +19,7 @@ const COMMIT = {
   payments: '3f9a1c27e0b84d6a9c1e5b7d2f4a8c6e1b3d5f70', website: 'b71e04d9a2c6f8e135a7c9d0e2f4b6a8c1d3e5f7', mobile: '0c4d6e8fa1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9',
   infra: 'd2e4f6a8b0c1d3e5f7a9b1c3d5e7f9a0b2c4d6e8'
 };
-const RULESET = '5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a';
+const RULESET = 'fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4';
 
 const REPOSITORIES = [
   { assetId: id(1), fullName: `${OWNER}/payments-api`, defaultBranch: 'main', private: true, selected: true },

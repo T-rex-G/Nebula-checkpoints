@@ -193,7 +193,7 @@ for (const entry of ['deploy/vps/secrets', 'deploy/vps/app.env', 'deploy/vps/.en
 }
 /* Each value the entrypoint exports is a secret file named after its variable. */
 for (const entry of services.app.secrets) {
-  assert.match(entry.target, /^\/run\/secrets\/(env\/[A-Z][A-Z0-9_]*|github\/[a-z.-]+)$/, `${entry.source} lands outside env/ and github/`);
+  assert.match(entry.target, /^\/run\/secrets\/(env\/[A-Z][A-Z0-9_]*|github\/[a-z.-]+|scan\/secret-key)$/, `${entry.source} lands outside env/, github/ and scan/secret-key`);
 }
 assert.deepEqual(services.app.entrypoint, ['/bin/sh', '/etc/nv/app-entrypoint.sh']);
 /*

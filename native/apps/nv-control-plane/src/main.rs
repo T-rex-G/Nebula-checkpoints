@@ -26,7 +26,11 @@
 //! `NV_SCAN_WORKER_SECRET_FILE` (32+ characters), when set, opens the scan
 //! broker's worker routes (NX-5, ADR-113) to a worker that presents it;
 //! `NV_SCAN_RULESET_DIGEST` (64 lowercase hex), when set, admits only a worker
-//! that declares that Uranus ruleset.
+//! that declares that Uranus ruleset; `NV_SCAN_SECRET_KEY_FILE` (32+
+//! characters, not the worker's secret), when set, has every scan look for
+//! committed credentials under fingerprints keyed by it (ADR-120). Keep that
+//! file as long as the database: another key makes every credential another
+//! finding.
 //!
 //! `NV_SITE_PROBE` names how the site routes read what a site publishes
 //! (mission §6): `disabled` (the default, and production's only choice) reads
@@ -224,35 +228,44 @@ async fn assets(sessions: Option<&AuthorityStore>) -> Result<Option<Assets>, Str
         Some(lookups) => assets.with_lookups(lookups),
         None => assets,
     };
-    let assets = assets.with_sites(sites()?);
-    // The scan broker's worker routes exist only when a worker secret is mounted (ADR-113).
-    Ok(Some(match variable("NV_SCAN_WORKER_SECRET_FILE")? {
+    broker(assets.with_sites(sites()?)).map(Some)
+}
+
+/// The scan broker's worker routes, which exist only when a worker secret is
+/// mounted (ADR-113), and what the deployment holds their scans to.
+fn broker(assets: Assets) -> Result<Assets, String> {
+    if variable("NV_SCAN_WORKER_SECRET_FILE")?.is_none() {
+        return Ok(assets);
+    }
+    let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
+    if secret.len() < 32 {
+        return Err("the scan worker's secret must be at least 32 characters".to_owned());
+    }
+    let assets = assets.with_worker_secret(&secret);
+    let assets = match variable("NV_SCAN_SECRET_KEY_FILE")? {
         Some(_) => {
-            let secret = secret_file("NV_SCAN_WORKER_SECRET_FILE")?;
-            if secret.len() < 32 {
-                return Err("the scan worker's secret must be at least 32 characters".to_owned());
+            let key = secret_file("NV_SCAN_SECRET_KEY_FILE")?;
+            if key.len() < 32 || key == secret {
+                return Err("NV_SCAN_SECRET_KEY_FILE must hold at least 32 characters, and not the worker's secret".to_owned());
             }
-            let assets = assets.with_worker_secret(&secret);
-            match variable("NV_SCAN_RULESET_DIGEST")? {
-                Some(pin)
-                    if pin.len() == 64
-                        && pin
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-                {
-                    assets.with_ruleset_pin(&pin)
-                }
-                Some(_) => {
-                    return Err(
-                        "NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters"
-                            .to_owned(),
-                    );
-                }
-                None => assets,
-            }
+            assets.with_scan_secret_key(&key)
         }
         None => assets,
-    }))
+    };
+    match variable("NV_SCAN_RULESET_DIGEST")? {
+        Some(pin)
+            if pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Ok(assets.with_ruleset_pin(&pin))
+        }
+        Some(_) => {
+            Err("NV_SCAN_RULESET_DIGEST must be 64 lowercase hexadecimal characters".to_owned())
+        }
+        None => Ok(assets),
+    }
 }
 
 async fn shutdown_signal() {

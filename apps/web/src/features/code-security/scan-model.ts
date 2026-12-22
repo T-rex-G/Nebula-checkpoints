@@ -682,6 +682,8 @@ const LIMITS: Readonly<Record<string, string>> = Object.freeze({
   dependency_advisories_not_checked: 'Dependencies were listed but not checked against any advisory database.',
   dependency_advisories_incomplete: 'Some dependency advisory lookups were not answered, so the advisory check is incomplete.',
   findings_truncated: 'Not every finding could be published: the least severe were held back.',
+  secrets_truncated: 'The credential search of a file, or of the repository, stopped at its bound: there may be more credentials than are listed.',
+  secrets_files_not_read: 'Some key files, such as .pem or .npmrc, were found by name and not searched for credentials.',
   analysis_time_limit: 'The data-flow trace stopped at its time limit: files it did not reach were checked against the rules only.',
   analysis_memory_limit: 'The data-flow trace stopped at its memory limit: files it did not reach were checked against the rules only.'
 });
@@ -690,7 +692,8 @@ const limitText = (limit: string): string => LIMITS[limit] ?? `Limit recorded: $
 const LIMIT_SHORT: Readonly<Record<string, string>> = Object.freeze({
   skipped_budget: 'files past the budget not read', skipped_oversize: 'files too large not read', tree_truncated: 'file listing cut short',
   unreadable_files: 'files that could not be read', dependency_advisories_not_checked: 'advisories not checked',
-  dependency_advisories_incomplete: 'advisory check incomplete', findings_truncated: 'least severe findings held back'
+  dependency_advisories_incomplete: 'advisory check incomplete', findings_truncated: 'least severe findings held back',
+  secrets_truncated: 'credential search cut short', secrets_files_not_read: 'key files not searched'
 });
 export const limitShort = (limit: string): string => LIMIT_SHORT[limit] ?? limit.replaceAll('_', ' ');
 

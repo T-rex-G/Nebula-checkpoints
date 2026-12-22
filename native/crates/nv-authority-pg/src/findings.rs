@@ -391,15 +391,21 @@ pub struct Decide<'a> {
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
 /// The latest and the previous succeeded scan of each asset (of one asset
-/// when `$2` names it), and each finding's latest decision.
+/// when `$2` names it), and each finding's latest decision. A credential's id
+/// is made under the scan's own scheme (`secret_scheme`: its key and its
+/// detectors, ADR-120; none before there was a key), so what two scans say of
+/// one compares only under the same scheme, as every finding does only under
+/// the same ruleset.
 const SCOPES: &str = "WITH latest AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.commit_sha, s.finished_at, s.ruleset_digest,
+               s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND ($2::uuid IS NULL OR s.asset_id = $2::uuid)
          ORDER BY s.asset_id, s.finished_at DESC, s.scan_id
      ), previous AS (
         SELECT DISTINCT ON (s.asset_id) s.scan_id, s.asset_id, s.finished_at, s.ruleset_digest,
+               s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
                COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete
           FROM nv_code_scans s JOIN latest l ON l.asset_id = s.asset_id
          WHERE s.workspace_id = $1::uuid AND s.state = 'succeeded' AND s.scan_id <> l.scan_id AND s.finished_at <= l.finished_at
@@ -622,7 +628,7 @@ async fn tracked(
 ) -> Result<Vec<Tracked>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "{SCOPES}, listed AS MATERIALIZED (
-            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, r.full_name,
+            SELECT f.scan_id, f.finding_id, l.asset_id, l.commit_sha, l.ruleset_digest, l.secret_scheme, r.full_name,
                    row_number() OVER (ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END, r.full_name,
                                                f.path NULLS LAST, f.line NULLS LAST, f.finding_id) AS place
               FROM latest l
@@ -642,8 +648,10 @@ async fn tracked(
                 to_char(seen.first AT TIME ZONE 'UTC', {TIME}) AS first_seen, seen.scans AS occurrences,
                 CASE WHEN p.scan_id IS NULL THEN 'first_scan'
                      WHEN EXISTS (SELECT 1 FROM nv_code_scan_findings pf WHERE pf.scan_id = p.scan_id AND pf.finding_id = f.finding_id) THEN 'persisting'
+                     WHEN f.rule_id = 'SCR-001' AND p.secret_scheme IS DISTINCT FROM g.secret_scheme THEN 'first_reported'
                      WHEN seen.scans > 1 THEN 'returned'
-                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest THEN 'new'
+                     WHEN p.complete AND p.ruleset_digest = g.ruleset_digest
+                          AND (f.rule_id <> 'SCR-001' OR p.secret_scheme IS NOT DISTINCT FROM g.secret_scheme) THEN 'new'
                      ELSE 'first_reported' END AS trend,
                 d.disposition, d.reason AS decided_reason,
                 to_char(d.expires_at AT TIME ZONE 'UTC', {TIME}) AS expires_text,
@@ -680,7 +688,8 @@ async fn gone(
             SELECT l.asset_id, l.complete AS latest_complete, b.*
               FROM latest l
              CROSS JOIN LATERAL (
-               SELECT s.scan_id, s.finished_at, s.ruleset_digest, COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
+               SELECT s.scan_id, s.finished_at, s.ruleset_digest, s.coverage -> 'secrets' ->> 'scheme' AS secret_scheme,
+                      COALESCE((s.coverage ->> 'complete')::boolean, false) AS complete,
                       row_number() OVER (ORDER BY s.finished_at DESC, s.scan_id) AS place
                  FROM nv_code_scans s
                 WHERE s.workspace_id = $1::uuid AND s.asset_id = l.asset_id AND s.state = 'succeeded'
@@ -691,7 +700,7 @@ async fn gone(
              GROUP BY b.asset_id, pf.finding_id
             HAVING min(b.place) > 1
          ), listed AS MATERIALIZED (
-            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.latest_complete, b.place, r.full_name,
+            SELECT b.asset_id, b.finished_at, b.ruleset_digest, b.secret_scheme, b.latest_complete, b.place, r.full_name,
                    f.finding_id, f.rule_id, f.severity, f.title, f.path,
                    CASE f.severity WHEN 'critical' THEN 0 WHEN 'serious' THEN 1 ELSE 2 END AS rank
               FROM gone g
@@ -719,6 +728,7 @@ async fn gone(
             SELECT min(n.finished_at) AS at
               FROM recent n
              WHERE n.asset_id = g.asset_id AND n.place < g.place AND n.complete AND n.ruleset_digest = g.ruleset_digest
+               AND (g.rule_id <> 'SCR-001' OR n.secret_scheme IS NOT DISTINCT FROM g.secret_scheme)
           ) ended
           ORDER BY g.rank, g.full_name, g.path NULLS LAST, g.finding_id",
         over = MAX_RESOLVED.saturating_add(1)

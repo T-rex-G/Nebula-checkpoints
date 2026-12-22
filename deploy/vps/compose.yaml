@@ -142,6 +142,8 @@ services:
       NV_GITHUB_CLIENT_SECRET_FILE: /run/secrets/github/client-secret
       NV_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github/private-key.pem
       NV_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github/webhook-secret
+      # The master of the scans' credential fingerprints (ADR-120): the plane's alone.
+      NV_SCAN_SECRET_KEY_FILE: /run/secrets/scan/secret-key
     entrypoint:
       - /bin/sh
       - /etc/nv/app-entrypoint.sh
@@ -162,6 +164,8 @@ services:
         target: /run/secrets/github/private-key.pem
       - source: github_webhook_secret
         target: /run/secrets/github/webhook-secret
+      - source: scan_secret_key
+        target: /run/secrets/scan/secret-key
     configs:
       - source: app_entrypoint
         target: /etc/nv/app-entrypoint.sh
@@ -315,6 +319,8 @@ secrets:
     file: ./secrets/github/private-key.pem
   github_webhook_secret:
     file: ./secrets/github/webhook-secret
+  scan_secret_key:
+    file: ./secrets/scan/secret-key
   pg_superuser_password:
     file: ./secrets/pg_superuser_password
   pg_server_key:

@@ -76,7 +76,7 @@ const USERS = { plane: 10001, server: 10002, worker: 10003 };
  * for the same reason). The push limit shares the NV_NATIVE_ prefix but is the server's (server-settings.ts), so it
  * stays with the server.
  */
-const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$)/;
+const PLANE_ONLY = /^NV_(NATIVE_(?!PUSH_MAX_MB$)|GITHUB_|PUBLIC_ORIGIN$|SCAN_RULESET_DIGEST$|SCAN_SECRET_KEY_FILE$|DEPENDENCY_LOOKUPS$|DEPENDENCY_LOOKUP_BASE$|SITE_PROBE(?:_LOOPBACK_PORT|_FIXTURES)?$)/;
 /* What every process may keep from the host's environment: where programs and certificates are, and how to log. */
 const COMMON = /^(PATH|HOME|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|RUST_LOG)$/;
 
@@ -261,7 +261,9 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
    * the worker may open one.
    */
   const github = Object.keys(env).filter(name => /^NV_GITHUB_\w+_FILE$/.test(name) && env[name]);
-  const originals = [...github, ...(assets && env.NV_SCAN_WORKER_SECRET_FILE ? ['NV_SCAN_WORKER_SECRET_FILE'] : [])];
+  /* The scans' credential key is the plane's alone, and never made here: another key at each start would make every credential another finding (ADR-120). */
+  const scanning = assets ? ['NV_SCAN_WORKER_SECRET_FILE', 'NV_SCAN_SECRET_KEY_FILE'].filter(name => env[name]) : [];
+  const originals = [...github, ...scanning];
   for (const name of root ? originals.filter(name => exposed(env[name])) : []) {
     log('host-secret-exposed', { name });
     if (assets && env.NODE_ENV === 'production') throw new Error(`${name} may be read by others, by a group other than root's, or by one of the host's own processes: make it root's, 0400 or 0600`);
@@ -279,6 +281,7 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
       const secret = env.NV_SCAN_WORKER_SECRET_FILE ? fs.readFileSync(env.NV_SCAN_WORKER_SECRET_FILE) : crypto.randomBytes(SECRET_BYTES).toString('hex');
       planeFiles.NV_SCAN_WORKER_SECRET_FILE = keep('plane', 'worker-secret', secret);
       workerSecret = keep('worker', 'worker-secret', secret);
+      if (env.NV_SCAN_SECRET_KEY_FILE) planeFiles.NV_SCAN_SECRET_KEY_FILE = keep('plane', 'scan-secret-key', fs.readFileSync(env.NV_SCAN_SECRET_KEY_FILE));
     }
   }
 

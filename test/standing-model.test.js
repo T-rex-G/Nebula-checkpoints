@@ -39,6 +39,19 @@ const finding = (overrides = {}) => ({
 });
 const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, assets = []) => ({ tracked, resolved, assetsScanned, trackedTruncated: truncated, resolvedTruncated: false, assets, assetsTruncated: false });
 
+/* ---- Where a committed credential stands (ADR-120) ----------------------------------- */
+{
+  const marked = secret => model.readEvidence({ v: 1, kind: 'fact', trace: [], secret }).secret;
+  const places = secret => model.secretPlaces(marked(secret));
+  assert.equal(places({ rule: 'stripe-live-key', count: 1, lines: [2] }), '1 place, on line 2');
+  assert.equal(places({ rule: 'stripe-live-key', count: 3, lines: [2, 7] }), '3 places, on lines 2, 7');
+  assert.equal(places({ rule: 'stripe-live-key', count: 30, lines: [1, 2], truncated: true }), '30 places, the first on lines 1, 2');
+  assert.equal(places({ rule: 'keystore-file', count: 1, lines: [] }), 'The file itself, known by its name and not opened');
+  assert.deepEqual(marked({ rule: 'private-key', count: 1, lines: [3], encoding: 'base64', value: 'not read' }),
+    { rule: 'private-key', count: 1, lines: [3], truncated: false, encoding: 'base64' }, 'only what the page shows is read');
+  for (const bad of [undefined, null, 'x', {}, { rule: 'a', count: 1 }, { rule: 'a', count: 1, lines: ['2'] }, { rule: '', count: 1, lines: [] }]) assert.equal(marked(bad), null, JSON.stringify(bad));
+}
+
 /* ---- Reading ------------------------------------------------------------------------- */
 {
   const standing = model.readStanding(answer([finding()]));
@@ -77,6 +90,9 @@ const answer = (tracked, resolved = [], assetsScanned = 1, truncated = false, as
   for (const state of model.RESOLVED_STATES) assert.ok(model.resolvedLabel(state) && /\.$/.test(model.resolvedSentence(state)));
   assert.match(model.resolvedSentence('not_seen'), /not said to be fixed/);
   assert.match(model.resolvedSentence('rules_changed'), /does not say it was fixed/);
+  /* A credential gone from the commit is not a credential made safe. */
+  assert.deepEqual([{ ruleId: 'SCR-001' }, { ruleId: 'SEC-001' }].map(model.isSecret), [true, false]);
+  assert.match(model.SECRET_GONE, /earlier commits may still hold it, so it is safe once it is revoked/);
   const status = id => model.statusOf(standing.tracked.find(one => one.findingId === id));
   assert.deepEqual(['a', 'b', 'c', 'd'].map(status), ['open', 'accepted_risk', 'open', 'false_positive'], 'a lapsed acceptance is open again');
   const summary = model.summarise(standing);

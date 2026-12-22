@@ -25,7 +25,7 @@ import {
   ACCEPT_MAX_DAYS, DISPOSITIONS, NO_FILTERS, TRENDS, narrows, advisoryBindingView, advisoryText, assetChoices, authLabel, categoryChoices, cweUrl, dayAfter, decisionBody, decisionProblem, decisionsPath,
   comparableOpen, filterFindings, findingsPath, kindSentence, readDecided, readDecisions, readCurrentStanding, roleLabel, severitySplit, statusLabel, statusOf, summarise, toCsv,
   toEvidenceJson, trendLabel, assess, coverageCaveat, noResultText, nothingOpenText, VERDICTS, blockerText, clockOf, clockText, clocksText, dueOf, overdueOf, unlistedText, UNNAMED_DAYS,
-  DUE_STATES, RESOLVED_STATES, dueLabel, resolvedLabel, resolvedSentence, shortAssets, stoodDays, withAnswers
+  DUE_STATES, RESOLVED_STATES, SECRET_GONE, dueLabel, isSecret, resolvedLabel, resolvedSentence, secretPlaces, shortAssets, stoodDays, withAnswers
 } from './standing-model.ts';
 import { assessmentCounts, assessmentScope, exportName, scopeParts, toAssessmentCsv, toAssessmentJson, toAssessmentSarif } from './assessment-export.ts';
 import type { AssessmentScope } from './assessment-export.ts';
@@ -424,9 +424,18 @@ function EvidenceView({ finding }: { readonly finding: Tracked }): ReactElement 
           {evidence.subject ? Object.entries(evidence.subject).map(([key, value]) => (
             <div className="ws-fact" key={key}><dt className="ws-fact-label">{SUBJECT_LABELS[key] ?? key}</dt><dd className="ws-fact-value">{subjectValue(value)}</dd></div>
           )) : null}
+          {evidence.secret ? (
+            <>
+              <div className="ws-fact"><dt className="ws-fact-label">Found in</dt><dd className="ws-fact-value">{secretPlaces(evidence.secret)}</dd></div>
+              <div className="ws-fact"><dt className="ws-fact-label">Detector</dt>
+                <dd className="ws-fact-value"><span className="ws-mono">{evidence.secret.rule}</span>{evidence.secret.encoding ? `, inside ${evidence.secret.encoding} text` : ''}</dd></div>
+            </>
+          ) : null}
           {finding.category === 'secrets' ? (
             <div className="ws-fact"><dt className="ws-fact-label">Value</dt>
-              <dd className="ws-fact-value">Redacted. The service never keeps or shows a credential's value, and this finding's id is made from its rule, file and kind, not from the value.</dd></div>
+              <dd className="ws-fact-value">{evidence.secret
+                ? 'Redacted. The service never keeps or shows a credential\'s value. This finding is named by a fingerprint made under a key only the service holds, so a different credential in the same place is a new finding, with no decision yet.'
+                : 'Redacted. The service never keeps or shows a credential\'s value, and this finding\'s id is made from its rule, file and kind, not from the value.'}</dd></div>
           ) : null}
         </dl>
       ) : null}
@@ -706,6 +715,7 @@ function NoLongerListed({ standing }: { readonly standing: Standing }): ReactEle
         <div className="ws-gone" key={state}>
           <h3 className="ws-subtitle">{resolvedLabel(state)} <span className="ws-muted">({rows.length.toLocaleString('en')})</span></h3>
           <p className="ws-text ws-muted">{resolvedSentence(state)}</p>
+          {state === 'no_longer_found' && rows.some(isSecret) ? <p className="ws-text">For a credential: {SECRET_GONE.charAt(0).toLowerCase() + SECRET_GONE.slice(1)}</p> : null}
           <ul className="ws-rows">
             {(all ? rows : rows.slice(0, GONE_FIRST)).map(one => {
               const stood = stoodDays(one);

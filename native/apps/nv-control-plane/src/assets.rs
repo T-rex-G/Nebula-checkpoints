@@ -51,6 +51,37 @@ const RESUMED: &str = "resumed";
 /// A repository token's place: workspace, repository identity, epoch.
 type TokenKey = (String, RepositoryIdentity, u64);
 
+/// The master key of the credential fingerprints a scan publishes (ADR-120).
+/// It stays here: no answer or log line carries it, its `Debug` says nothing
+/// of it, and a worker is lent only the key derived from it for the asset it
+/// scans, so one asset's fingerprints say nothing of another's.
+#[derive(Clone)]
+pub(crate) struct ScanSecretKey(Arc<str>);
+
+impl std::fmt::Debug for ScanSecretKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ScanSecretKey([redacted])")
+    }
+}
+
+impl ScanSecretKey {
+    /// Which master this is, in eight hexadecimal characters: another one
+    /// makes other fingerprints, and what is published says whose they are.
+    pub(crate) fn id(&self) -> String {
+        let mut id = codec::keyed_hex(self.0.as_bytes(), b"nv.scan-secret.id.v1");
+        id.truncate(8);
+        id
+    }
+
+    /// The key lent for one asset of one workspace.
+    pub(crate) fn for_asset(&self, workspace: &str, asset: &str) -> String {
+        codec::keyed_hex(
+            self.0.as_bytes(),
+            format!("nv.scan-secret.v1\0{workspace}\0{asset}").as_bytes(),
+        )
+    }
+}
+
 /// What the asset routes need.
 #[derive(Debug, Clone)]
 pub struct Assets {
@@ -67,6 +98,8 @@ pub struct Assets {
     tokens: Arc<Mutex<HashMap<TokenKey, nv_github::InstallationToken>>>,
     /// The digest of the secret a scan worker presents; no worker routes without it.
     pub(crate) worker_digest: Option<Arc<str>>,
+    /// The key of the scans' credential fingerprints; no credential pass without it.
+    pub(crate) scan_secrets: Option<ScanSecretKey>,
     /// The Uranus ruleset digest a worker must declare, when the deployment pins one.
     pub(crate) ruleset_pin: Option<Arc<str>>,
     /// The outbound client for dependency lookups, when the deployment allows them (ADR-114).
@@ -94,6 +127,7 @@ impl Assets {
             issuer,
             tokens: Arc::default(),
             worker_digest: None,
+            scan_secrets: None,
             ruleset_pin: None,
             lookups: None,
             sites: crate::sites::Sites::default(),
@@ -132,6 +166,15 @@ impl Assets {
     #[must_use]
     pub fn with_worker_secret(mut self, secret: &str) -> Self {
         self.worker_digest = Some(codec::sha256_hex(secret.as_bytes()).into());
+        self
+    }
+
+    /// Lets a scan publish credential findings under fingerprints keyed by
+    /// `key`, which must outlive every deploy: another key makes every
+    /// fingerprint another one (ADR-120).
+    #[must_use]
+    pub fn with_scan_secret_key(mut self, key: &str) -> Self {
+        self.scan_secrets = Some(ScanSecretKey(key.into()));
         self
     }
 

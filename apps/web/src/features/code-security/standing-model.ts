@@ -46,6 +46,11 @@ export interface Evidence {
   readonly check: string | null;
   readonly standards: Standards | null;
   readonly subject: Readonly<Record<string, string | boolean>> | null;
+  readonly secret: SecretMark | null;
+}
+/* Where a committed credential stands in its file, by the detector that knew it (ADR-120): never the value. `count` is every place, `lines` the first of them. */
+export interface SecretMark {
+  readonly rule: string; readonly count: number; readonly lines: readonly number[]; readonly truncated: boolean; readonly encoding: string | null;
 }
 
 /* ---- A dependency finding's advisories, as bound at publication (ADR-114 §5) ------- */
@@ -178,6 +183,21 @@ function readStep(one: unknown): TraceStep | null {
   return { path: one.path, line: one.line, role: one.role, note: typeof one.note === 'string' ? one.note : '' };
 }
 
+function readSecret(one: unknown): SecretMark | null {
+  if (!isRecord(one) || !isText(one.rule) || !isCount(one.count) || !Array.isArray(one.lines) || !one.lines.every(isCount)) return null;
+  return { rule: one.rule, count: one.count, lines: one.lines, truncated: one.truncated === true, encoding: textOrNull(one.encoding) };
+}
+/* A credential's places in words: every one of them, or how many there are and the first. */
+export function secretPlaces(secret: SecretMark): string {
+  if (!secret.lines.length) return 'The file itself, known by its name and not opened';
+  const places = `${secret.count.toLocaleString('en')} ${secret.count === 1 ? 'place' : 'places'}`;
+  return `${places}, ${secret.truncated ? 'the first ' : ''}on ${secret.lines.length === 1 ? 'line' : 'lines'} ${secret.lines.join(', ')}`;
+}
+/* What is still true of a credential that a scan no longer finds. */
+export const SECRET_GONE = 'Gone from the scanned commit only: earlier commits may still hold it, so it is safe once it is revoked.';
+const SECRET_RULE = 'SCR-001';
+export const isSecret = (one: Pick<Resolved, 'ruleId'>): boolean => one.ruleId === SECRET_RULE;
+
 /* Evidence as the plane checked it, or null: absent (published before 041) or not of version 1. */
 export function readEvidence(one: unknown): Evidence | null {
   if (!isRecord(one) || one.v !== 1 || !oneOf(EVIDENCE_KINDS, one.kind)) return null;
@@ -197,7 +217,7 @@ export function readEvidence(one: unknown): Evidence | null {
     : null;
   return {
     kind: one.kind, trace, traceTruncated: one.traceTruncated === true, reach, origin: textOrNull(one.origin),
-    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject
+    blocker: textOrNull(one.blocker), check: textOrNull(one.check), standards, subject, secret: readSecret(one.secret)
   };
 }
 

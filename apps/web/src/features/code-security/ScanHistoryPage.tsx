@@ -9,8 +9,9 @@
  * asked about again every two seconds while the page is visible, one request at a time. A scan that did not finish has
  * no result and says so; its finding count is never shown as a nought.
  *
- * Each repository's card also says what changed in its files between its two latest succeeded scans, read when it is
- * opened (changes-model.ts): the counts are the plane's, and where it could not compare them it says why, never a nought.
+ * Each repository's card also says what changed in its files between its latest succeeded scan and an earlier one, and
+ * what going back to it would mean, read when it is opened (changes-model.ts): the counts are the plane's, and where it
+ * could not compare them it says why, never a nought. It is a preview in words: nothing is restored from here.
  */
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
@@ -20,7 +21,7 @@ import type { Repository } from '../assets/assets-model.ts';
 import { Callout, Fact, Failed, Outcome, Reading, Stat, StatusChip, StatusMark, When, formatInstant, loaded, succeeded, useOverview, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { RepoName } from './AssetCoverage.tsx';
-import { CHANGE_KINDS, changesPath, kindLabel, kindMeaning, moreText, readChanges, reasonText } from './changes-model.ts';
+import { CHANGE_KINDS, PREVIEW_NOTE, changesPath, kindLabel, kindMeaning, moreText, notableText, previewLines, readChanges, reasonText } from './changes-model.ts';
 import type { Changes, Side } from './changes-model.ts';
 import { useVisible } from './CodeSecurityPage.tsx';
 import {
@@ -150,11 +151,16 @@ function ChangesBody({ changes: c }: { readonly changes: Changes }): ReactElemen
       {c.status === 'unknown' ? <Callout tone="info"><p className="ws-text">{reasonText(c.reason)}</p></Callout> : (
         <>
           <dl className="ws-stats">{CHANGE_KINDS.map(kind => <Stat key={kind} label={kindLabel(kind)} detail={kindMeaning(kind)}>{c.changes[kind].count}</Stat>)}</dl>
+          <h3 className="ws-subtitle">If this repository went back to the earlier commit</h3>
+          <ul className="ws-list">{previewLines(c.changes).map(line => <li key={line} className="ws-text">{line}</li>)}</ul>
+          <p className="ws-row-meta">{PREVIEW_NOTE}</p>
           {CHANGE_KINDS.filter(kind => c.changes[kind].count).map(kind => {
             const more = moreText(c.changes[kind]);
+            const notable = notableText(c.changes[kind]);
             return (
               <div key={kind}>
                 <h3 className="ws-subtitle">{kindLabel(kind)}</h3>
+                {notable ? <p className="ws-text">{notable}</p> : null}
                 <ul className="ws-list" aria-label={`${kindLabel(kind)} paths`}>{c.changes[kind].paths.map(path => <li key={path} className="ws-mono ws-id-full">{path}</li>)}</ul>
                 {more ? <p className="ws-row-meta">{more}</p> : null}
               </div>
@@ -166,25 +172,43 @@ function ChangesBody({ changes: c }: { readonly changes: Changes }): ReactElemen
   );
 }
 
-/* What changed between the two latest succeeded scans: read once opened, and again when a newer scan has succeeded. */
-function WhatChanged({ send, assetId, latest }: { readonly send: Send; readonly assetId: string; readonly latest: string | null }): ReactElement {
+/*
+ * What changed between the latest succeeded scan and an earlier one, the one before it unless the reader picks another
+ * of those listed: read once opened, and again when a newer scan has succeeded.
+ */
+function WhatChanged({ send, assetId, succeeded: done }: { readonly send: Send; readonly assetId: string; readonly succeeded: readonly Scan[] }): ReactElement {
   const [wanted, setWanted] = useState(false);
   const [count, setCount] = useState(0);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [latest = null, ...earlier] = done.map(scan => scan.scanId);
+  const from = picked !== null && earlier.includes(picked) ? picked : null;
   const [changes, setChanges] = useState<Loaded<Changes>>({ kind: 'loading' });
   useEffect(() => {
     if (!wanted) return undefined;
     let live = true;
     setChanges({ kind: 'loading' });
     void (async () => {
-      const answer = await send('GET', changesPath(assetId));
+      const answer = await send('GET', changesPath(assetId, from));
       if (live) setChanges(loaded(answer, readChanges, 'What changed between the scans of this repository could not be read.'));
     })();
     return () => { live = false; };
-  }, [send, assetId, latest, wanted, count]);
+  }, [send, assetId, latest, from, wanted, count]);
   return (
     <details className="ws-ids" onToggle={event => { if (event.currentTarget.open) setWanted(true); }}>
       <summary>What changed</summary>
-      {changes.kind === 'loading' ? <Reading what="Comparing the two latest succeeded scans…" /> : null}
+      {earlier.length > 1 ? (
+        <label className="ws-field">
+          <span className="ws-field-label">Compare the latest succeeded scan with</span>
+          <select className="ws-select" value={from ?? earlier[0]} onChange={event => setPicked(event.target.value)}>
+            {done.slice(1).map((scan, at) => (
+              <option key={scan.scanId} value={scan.scanId}>
+                {`${scan.commit ? shortCommit(scan.commit) : 'no commit'}, requested ${formatInstant(scan.requestedAt)}${at === 0 ? ' (the one before it)' : ''}`}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {changes.kind === 'loading' ? <Reading what="Comparing the two scans…" /> : null}
       {changes.kind === 'failed' ? <Failed said={changes.said} retry={() => setCount(n => n + 1)} /> : null}
       {changes.kind === 'ready' ? <ChangesBody changes={changes.value} /> : null}
     </details>
@@ -294,7 +318,7 @@ function RepositoryHistory({ repository, send, link, visible, say }: {
               </button>
             ) : null}
           </div>
-          <WhatChanged send={send} assetId={repository.assetId} latest={list.find(one => one.state === 'succeeded')?.scanId ?? null} />
+          <WhatChanged send={send} assetId={repository.assetId} succeeded={list.filter(one => one.state === 'succeeded')} />
         </>
       ) : null}
     </section>

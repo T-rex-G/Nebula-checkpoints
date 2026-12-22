@@ -110,7 +110,7 @@ const FINDINGS = [
     title: 'Private key committed to the repository', why: 'A PEM private key is in the tree at this commit. Anyone who can read the repository can read it.',
     fix: 'Revoke the key, issue a new one, and keep it in the deployment\'s secret store rather than the repository.', path: 'deploy/tls/site.pem', line: 1,
     assetId: id(2), fullName: `${OWNER}/website`, scanId: scan(21), commit: COMMIT.website, trend: 'first_scan', occurrences: 1, firstSeen: '2026-12-20T09:24:31Z',
-    evidence: { v: 1, kind: 'fact', trace: [], subject: { credential: 'PEM private key' }, standards: { cwe: 'CWE-798', cweName: 'Use of Hard-coded Credentials', owasp: 'A07:2021', owaspName: 'Identification and Authentication Failures', top25: 18 } },
+    evidence: { v: 1, kind: 'fact', trace: [], subject: { credential: 'PEM private key' }, secret: { rule: 'private-key', count: 1, lines: [1] }, standards: { cwe: 'CWE-798', cweName: 'Use of Hard-coded Credentials', owasp: 'A07:2021', owaspName: 'Identification and Authentication Failures', top25: 18 } },
     disposition: null
   },
   {
@@ -311,14 +311,14 @@ const sbom = one => ({
  * compared, with more modified paths than the plane names; website has one succeeded scan, the others none.
  */
 const side = one => ({ scanId: one.scanId, commitSha: one.commit, finishedAt: one.finishedAt, listedAt: one.listedAt, treeTruncated: one.listedAt ? false : null });
-const named = (count, name) => ({ count, paths: Array.from({ length: Math.min(count, 100) }, (_, i) => name(i)) });
+const named = (count, name, notable = {}) => ({ count, workflows: 0, credentialNames: 0, ...notable, paths: Array.from({ length: Math.min(count, 100) }, (_, i) => name(i)) });
 function changes(repo) {
   const [to, from] = (SCANS[repo.assetId] ?? []).filter(one => one.state === 'succeeded').map(side);
   const base = { assetId: repo.assetId, fullName: repo.fullName, from: from ?? null, to: to ?? null };
   if (!from) return { ...base, status: 'unknown', reason: 'fewer_than_two_scans', changes: null };
   return { ...base, status: 'compared', reason: null, changes: {
     added: named(2, i => ['src/routes/refunds.ts', 'src/routes/refunds.test.ts'][i]), removed: named(1, () => 'src/legacy/charge.js'),
-    modified: named(103, i => `src/handlers/h${String(i).padStart(3, '0')}.ts`), uncompared: named(1, () => 'vendor/sdk')
+    modified: named(103, i => `src/handlers/h${String(i).padStart(3, '0')}.ts`, { workflows: 2, credentialNames: 1 }), uncompared: named(1, () => 'vendor/sdk')
   } };
 }
 

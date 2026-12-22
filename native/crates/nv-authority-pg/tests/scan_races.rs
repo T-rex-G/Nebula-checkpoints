@@ -3782,19 +3782,25 @@ async fn an_owner_reads_dependencies_and_alone_consents() -> Outcome {
 async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
     use nv_authority_pg::changes::{PATHS, Paths};
     const LATER: &str = "00000000-0000-4000-8000-0000000000d1";
+    const NEWEST: &str = "00000000-0000-4000-8000-0000000000d2";
+    const ENDED: &str = "00000000-0000-4000-8000-0000000000d3";
     let mut scratch = Scratch::new().await?;
     let store = writer(&mut scratch, PATIENT).await?;
     let first = ready(&store, &scratch, 2700).await?;
     let (alice, asset) = (&first.owner, first.asset.as_str());
-    let read = || {
+    let since = |from: Option<&'static str>| {
         let store = store.clone();
         async move {
             store
-                .tree_changes(&alice.principal, &alice.workspace, asset)
+                .tree_changes(&alice.principal, &alice.workspace, asset, from)
                 .await
-                .map_err(fail)?
-                .map_err(|r| Failure::from(format!("{r:?}")))
+                .map_err(fail)
         }
+    };
+    let read = || async {
+        since(None)
+            .await?
+            .map_err(|r| Failure::from(format!("{r:?}")))
     };
     let mut owner = scratch.owner().await?;
     let sql = |text: String| sqlx::raw_sql(sqlx::AssertSqlSafe(text));
@@ -3808,7 +3814,7 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
          SELECT scan_id, workspace_id, f.path, f.kind, f.sha, f.size
            FROM nv_code_scans,
                 (VALUES ('a.txt', 'blob', repeat('a', 40), 1), ('gone.txt', 'blob', repeat('b', 40), 1),
-                        ('link', 'symlink', NULL, NULL), ('same.txt', 'blob', repeat('c', 40), 1),
+                        ('link', 'symlink', NULL, NULL), ('same.txt', 'blob', repeat('c', 40), 1), ('zz.key', 'blob', repeat('c', 40), 1),
                         ('kind', 'blob', repeat('d', 40), 1)) AS f(path, kind, sha, size)
           WHERE scan_id = '{scan}'
          UNION ALL
@@ -3845,7 +3851,9 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
          SELECT '{LATER}'::uuid, workspace_id, f.path, f.kind, f.sha, f.size
            FROM nv_code_scans,
                 (VALUES ('a.txt', 'blob', repeat('f', 40), 1), ('new.txt', 'blob', repeat('b', 40), 1),
-                        ('Z.txt', 'blob', repeat('b', 40), 1), ('link', 'symlink', NULL, NULL),
+                        ('Z.txt', 'blob', repeat('b', 40), 1), ('link', 'symlink', NULL, NULL), ('zz.key', 'blob', repeat('d', 40), 1),
+                        ('.github/workflows/ci.yml', 'blob', repeat('b', 40), 1), ('deploy/Site.PEM', 'blob', repeat('b', 40), 1),
+                        ('docs/key.md', 'blob', repeat('b', 40), 1),
                         ('same.txt', 'blob', repeat('c', 40), 1), ('kind', 'symlink', NULL, NULL)) AS f(path, kind, sha, size)
           WHERE scan_id = '{scan}'
          UNION ALL
@@ -3896,22 +3904,36 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
     }
     let diff = compared.changes.ok_or("what changed")?;
     let expected = [
+        // Said of the name alone, in any case of its letters.
         Paths {
-            count: 2,
-            paths: named(&["Z.txt", "new.txt"]),
+            count: 5,
+            workflows: 1,
+            credential_names: 1,
+            paths: named(&[
+                ".github/workflows/ci.yml",
+                "Z.txt",
+                "deploy/Site.PEM",
+                "docs/key.md",
+                "new.txt",
+            ]),
         },
         // With the file the first scan was admitted over.
         Paths {
             count: 2,
             paths: named(&["a.js", "gone.txt"]),
+            ..Paths::default()
         },
+        // The key is past the paths named, and counted.
         Paths {
-            count: PATHS + 3,
+            count: PATHS + 4,
+            credential_names: 1,
             paths: modified,
+            ..Paths::default()
         },
         Paths {
             count: 1,
             paths: named(&["link"]),
+            ..Paths::default()
         },
     ];
     let found = [diff.added, diff.removed, diff.modified, diff.uncompared];
@@ -3920,9 +3942,60 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
             format!("added, removed, modified (the first named), uncompared: {found:?}").into(),
         );
     }
+    // A third scan of the same tree: it changed nothing since the one before
+    // it, and since the first, named, all of the above.
+    sql(format!(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{NEWEST}', 'idempotency_key', 'newest-scan-0001', 'finished_at', s.finished_at + interval '1 minute'))).*
+           FROM nv_code_scans s WHERE scan_id = '{LATER}';
+         INSERT INTO nv_code_scan_files(scan_id, workspace_id, path, kind, blob_sha, size)
+         SELECT '{NEWEST}'::uuid, workspace_id, path, kind, blob_sha, size FROM nv_code_scan_files WHERE scan_id = '{LATER}';
+         INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', '{ENDED}', 'idempotency_key', 'ended-scan-0001', 'state', 'failed', 'reason', 'worker_failed',
+                   'finding_count', NULL, 'coverage', NULL))).*
+           FROM nv_code_scans s WHERE scan_id = '{LATER}';"
+    ))
+    .execute(&mut owner)
+    .await?;
+    let counts = |c: &nv_authority_pg::changes::TreeChanges| {
+        c.changes
+            .as_ref()
+            .map(|d| [&d.added, &d.removed, &d.modified, &d.uncompared].map(|paths| paths.count))
+    };
+    let again = read().await?;
+    // The two entries that are symbolic links on both sides.
+    assert_eq!(counts(&again), Some([0, 0, 0, 2]));
+    let first_id: &'static str = Box::leak(first.scan.clone().into_boxed_str());
+    let whole = since(Some(first_id)).await?.map_err(fail)?;
+    assert_eq!(
+        whole.from.as_ref().map(|side| side.scan_id.as_str()),
+        Some(first_id)
+    );
+    assert_eq!(
+        whole.to.as_ref().map(|side| side.scan_id.as_str()),
+        Some(NEWEST)
+    );
+    assert_eq!(counts(&whole), Some([5, 2, PATHS + 4, 1]));
+    // Not a succeeded scan of this asset before its latest: unknown, as one that never was.
+    let elsewhere = ready(&store, &scratch, 2701).await?;
+    let foreign: &'static str = Box::leak(elsewhere.scan.clone().into_boxed_str());
+    for named in [
+        NEWEST,
+        ENDED,
+        foreign,
+        "00000000-0000-4000-8000-000000000000",
+    ] {
+        assert_eq!(
+            since(Some(named)).await?.err(),
+            Some(Refused::Unknown),
+            "{named}"
+        );
+    }
     let bob = account(&mut owner).await?;
     let stranger = store
-        .tree_changes(&bob.principal, &alice.workspace, asset)
+        .tree_changes(&bob.principal, &alice.workspace, asset, None)
         .await
         .map_err(fail)?;
     let nowhere = store
@@ -3930,12 +4003,156 @@ async fn an_owner_reads_what_changed_between_two_listed_trees() -> Outcome {
             &alice.principal,
             &alice.workspace,
             "00000000-0000-4000-8000-000000000000",
+            None,
         )
         .await
         .map_err(fail)?;
     if (stranger.err(), nowhere.err()) != (Some(Refused::NotOwner), Some(Refused::Unknown)) {
         return Err("a stranger and an unknown asset are refused".into());
     }
+    scratch.drop().await
+}
+
+/// The template's asset scanned again `n` hours later, whole or not, under
+/// these rules and this credential scheme, if any, holding these findings:
+/// one whose id starts with `s` is a committed credential.
+async fn scanned(
+    owner: &mut PgConnection,
+    template: &str,
+    n: u32,
+    complete: bool,
+    (rules, scheme): (&str, Option<&str>),
+    ids: &[&str],
+) -> Outcome {
+    let scan = format!("00000000-0000-4000-8000-0000000002{n:02}");
+    sqlx::query(
+        "INSERT INTO nv_code_scans
+         SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
+                   'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
+                   'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb)
+                               || CASE WHEN $7::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('secrets', jsonb_build_object('scheme', $7::text)) END,
+                   'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
+           FROM nv_code_scans s WHERE scan_id = $1::uuid",
+    )
+    .bind(template)
+    .bind(&scan)
+    .bind(rules)
+    .bind(complete)
+    .bind(ids)
+    .bind(i32::try_from(n)?)
+    .bind(scheme)
+    .execute(&mut *owner)
+    .await?;
+    sqlx::query(
+        "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
+                                           rule_id, category, severity, verdict, title, why, fix, path, line)
+         SELECT s.scan_id, s.workspace_id, f.id, s.asset_id, s.commit_sha, s.engine_version, s.ruleset,
+                CASE WHEN f.id LIKE 's%' THEN 'SCR-001' ELSE 'SEC-011' END, CASE WHEN f.id LIKE 's%' THEN 'secrets' ELSE 'injection' END,
+                CASE WHEN f.id = 'a' THEN 'critical' ELSE 'warning' END, 'confirmed', 't', '', '', 'a.js', 1
+           FROM nv_code_scans s, unnest($2::text[]) AS f(id) WHERE s.scan_id = $1::uuid",
+    )
+    .bind(&scan)
+    .bind(ids)
+    .execute(&mut *owner)
+    .await?;
+    Ok(())
+}
+
+/// A credential's id is made under the scan's scheme (ADR-120): a scan under
+/// another key or other detectors names every credential anew, so what the
+/// one before held is never said to be gone, nor what it names to be new.
+/// Every other finding is compared as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_credential_is_compared_only_under_its_own_scheme() -> Outcome {
+    const KEYED: &str = "xs1:0a1b2c3d:r4:e3:p1";
+    let mut scratch = Scratch::new().await?;
+    let store = writer(&mut scratch, PATIENT).await?;
+    let first = ready(&store, &scratch, 2711).await?;
+    let mut owner = scratch.owner().await?;
+    sqlx::query(
+        "UPDATE nv_code_scans SET state = 'succeeded', reason = 'published', finished_at = '2026-01-01T00:00:00Z', finding_count = 0,
+                stage = 'finished', lease_owner = NULL, lease_digest = NULL, lease_expires_at = NULL, ruleset_digest = $2,
+                coverage = '{\"complete\": true, \"limits\": []}'::jsonb
+          WHERE scan_id = $1::uuid",
+    )
+    .bind(&first.scan)
+    .bind(RULESET)
+    .execute(&mut owner)
+    .await?;
+    let read = || async {
+        let standing = store
+            .findings(
+                &first.owner.principal,
+                &first.owner.workspace,
+                Some(&first.asset),
+            )
+            .await
+            .map_err(fail)?
+            .map_err(fail)?;
+        let tracked: Vec<String> = standing
+            .tracked
+            .iter()
+            .map(|one| format!("{} {}", one.finding.finding_id, one.trend))
+            .collect();
+        let gone: Vec<String> = standing
+            .resolved
+            .iter()
+            .map(|one| format!("{} {}", one.finding_id, one.state))
+            .collect();
+        Ok::<_, Failure>((tracked, gone))
+    };
+    let mut scan = async |n: u32, scheme: Option<&str>, ids: &[&str]| {
+        scanned(&mut owner, &first.scan, n, true, (RULESET, scheme), ids).await
+    };
+    scan(1, None, &["b", "c", "s-by-place"]).await?;
+    // The key turned on: the same credential under another name.
+    scan(2, Some(KEYED), &["c", "n", "s1", "s2"]).await?;
+    let (tracked, gone) = read().await?;
+    assert_eq!(
+        tracked,
+        [
+            "c persisting",
+            "n new",
+            "s1 first_reported",
+            "s2 first_reported"
+        ]
+    );
+    assert_eq!(gone, ["b no_longer_found", "s-by-place rules_changed"]);
+    // Under one scheme a credential goes, and comes, as any finding does.
+    scan(3, Some(KEYED), &["c", "s2", "s3"]).await?;
+    let (tracked, gone) = read().await?;
+    assert_eq!(tracked, ["c persisting", "s2 persisting", "s3 new"]);
+    assert_eq!(
+        gone,
+        [
+            "b no_longer_found",
+            "n no_longer_found",
+            "s-by-place rules_changed",
+            "s1 no_longer_found"
+        ]
+    );
+    // Another key, and the key taken away: neither proves a credential removed.
+    for (n, scheme) in [(4, Some("xs1:ffffffff:r4:e3:p1")), (5, None)] {
+        scan(n, scheme, &["c", "s9"]).await?;
+        let (tracked, gone) = read().await?;
+        assert_eq!(
+            tracked.iter().map(String::as_str).collect::<Vec<_>>(),
+            if n == 4 {
+                ["c persisting", "s9 first_reported"]
+            } else {
+                ["c persisting", "s9 persisting"]
+            }
+        );
+        assert!(
+            gone.contains(&"s2 rules_changed".to_owned())
+                && gone.contains(&"s3 rules_changed".to_owned()),
+            "{gone:?}"
+        );
+    }
+    // The first key again: its names are known, and nothing says the credential left.
+    scan(6, Some(KEYED), &["c", "s2"]).await?;
+    assert_eq!(read().await?.0, ["c persisting", "s2 first_reported"]);
+    owner.close().await?;
     scratch.drop().await
 }
 
@@ -3962,37 +4179,8 @@ async fn an_earlier_scan_makes_a_finding_new_or_gone_only_when_it_could_have_see
     .bind(RULESET)
     .execute(&mut owner)
     .await?;
-    // The scan `n` hours later, whole or not, under these rules, holding these findings.
     let mut succeed = async |n: u32, complete: bool, rules: &str, ids: &[&str]| {
-        let scan = format!("00000000-0000-4000-8000-0000000002{n:02}");
-        sqlx::query(
-            "INSERT INTO nv_code_scans
-             SELECT (jsonb_populate_record(NULL::nv_code_scans, to_jsonb(s) || jsonb_build_object(
-                       'scan_id', $2, 'idempotency_key', 'history-' || $2, 'ruleset_digest', $3, 'finding_count', cardinality($5::text[]),
-                       'coverage', jsonb_build_object('complete', $4, 'limits', '[]'::jsonb),
-                       'finished_at', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $6)))).*
-               FROM nv_code_scans s WHERE scan_id = $1::uuid",
-        )
-        .bind(&first.scan)
-        .bind(&scan)
-        .bind(rules)
-        .bind(complete)
-        .bind(ids)
-        .bind(i32::try_from(n)?)
-        .execute(&mut owner)
-        .await?;
-        sqlx::query(
-            "INSERT INTO nv_code_scan_findings(scan_id, workspace_id, finding_id, asset_id, commit_sha, engine_version, ruleset,
-                                               rule_id, category, severity, verdict, title, why, fix, path, line)
-             SELECT s.scan_id, s.workspace_id, f.id, s.asset_id, s.commit_sha, s.engine_version, s.ruleset, 'SEC-011', 'injection',
-                    CASE WHEN f.id = 'a' THEN 'critical' ELSE 'warning' END, 'confirmed', 't', '', '', 'a.js', 1
-               FROM nv_code_scans s, unnest($2::text[]) AS f(id) WHERE s.scan_id = $1::uuid",
-        )
-        .bind(&scan)
-        .bind(ids)
-        .execute(&mut owner)
-        .await?;
-        Ok::<_, Failure>(())
+        scanned(&mut owner, &first.scan, n, complete, (rules, None), ids).await
     };
     let read = || {
         let (store, one) = (store.clone(), &first);

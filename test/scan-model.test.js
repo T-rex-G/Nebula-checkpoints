@@ -16,6 +16,7 @@
  */
 const assert = require('node:assert/strict');
 const model = require('../apps/web/src/features/code-security/scan-model.ts');
+const { SECRET_LIMITS } = require('../apps/api/src/modules/uranus/application/scan-exposure.ts');
 
 const {
   SCAN_STATES, SEVERITIES, POLL_MS, readScans, readScanDetail, readStarted, nextPoll, isActive, groupFindings, locationOf, coverageStatement, isComplete,
@@ -378,6 +379,11 @@ assert.doesNotMatch([...SCAN_STATES.map(stateSentence), resultSummary(detail())]
   assert.equal(earlierAttemptText(retrying), 'An earlier attempt stopped while reading files; this is attempt 3 of 3.');
   assert.equal(limitShort('skipped_budget'), 'files past the budget not read');
   assert.equal(limitShort('some_new_limit'), 'some new limit', 'a limit with no words here is shown as recorded');
+  /* Every limit the credential pass can give has words, long and short. */
+  for (const limit of Object.values(SECRET_LIMITS)) {
+    assert.notEqual(limitShort(limit), limit.replaceAll('_', ' '), limit);
+    assert(!coverageStatement(coverage({ complete: false, limits: [limit] })).details.some(line => line.startsWith('Limit recorded')), limit);
+  }
   assert.equal(limitShort('dependency_advisories_incomplete'), 'advisory check incomplete');
   assert.match(model.scanReasonText('authority_changed'), /^Access to the repository changed/);
 }

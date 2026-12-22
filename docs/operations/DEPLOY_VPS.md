@@ -85,9 +85,11 @@ so `.dockerignore` leaves `secrets/`, `app.env` and `.env` out of its build cont
 ```bash
 cd /srv/nebulavisory/deploy/vps
 umask 077
-mkdir -p secrets/env secrets/github
+mkdir -p secrets/env secrets/github secrets/scan
 openssl rand -hex 32 > secrets/env/SESSION_SECRET
 openssl rand -hex 32 > secrets/env/NV_SNAPSHOT_SIGNING_SECRET
+# The scans' credential fingerprints are made under it (ADR-120). Make it once.
+openssl rand -hex 32 > secrets/scan/secret-key
 openssl rand -hex 32 > secrets/pg_superuser_password
 # Empty until the GitHub step (NX0_RECONCILIATION.md 12.6): accounts only.
 touch secrets/env/NV_NATIVE_ASSETS_DATABASE_URL secrets/github/client-secret \
@@ -128,7 +130,9 @@ chmod 0644 secrets/pg-server.crt secrets/pg-ca.crt
 
 Renew the server certificate before its 397 days end. The date is in
 `openssl x509 -enddate -noout -in secrets/pg-server.crt`. Back up the secrets directory
-encrypted and offline, apart from the database backups.
+encrypted and offline, apart from the database backups. `secrets/scan/secret-key` must
+come back with the database it was used with: under another key every committed credential
+is a new finding, and each decision about one is asked again. Nothing else is lost.
 
 ## 2. Key-only SSH
 

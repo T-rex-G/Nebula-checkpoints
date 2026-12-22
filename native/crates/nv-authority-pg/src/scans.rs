@@ -266,6 +266,47 @@ pub struct Evidence {
     pub standards: Option<Standards>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<Subject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretMark>,
+}
+
+/// The most lines a credential's finding names.
+pub const SECRET_LINES: usize = 20;
+
+/// A committed credential as the keyed pass names it (ADR-120): the detector
+/// that matched, how many times in the file, and on which lines. Never the
+/// value, a part of it, its length or a digest of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretMark {
+    pub rule: String,
+    pub count: u32,
+    /// None for a file named by its kind alone (a keystore), which is not read.
+    #[serde(default)]
+    pub lines: Vec<i32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// How the credential was wrapped in the file, when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+}
+
+impl SecretMark {
+    fn holds(&self) -> bool {
+        (1..=64).contains(&self.rule.len())
+            && self
+                .rule
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && self.count >= 1
+            && self.lines.len() <= SECRET_LINES
+            && self.lines.first().is_none_or(|line| *line >= 1)
+            && self.lines.is_sorted_by(|a, b| a < b)
+            && self
+                .encoding
+                .as_deref()
+                .is_none_or(|encoding| encoding == "base64")
+    }
 }
 
 /// One step of a traced flow: where, its role, and the engine's note.
@@ -397,6 +438,7 @@ impl Evidence {
             && maybe(self.check.as_ref(), 600)
             && standards
             && subject
+            && self.secret.as_ref().is_none_or(SecretMark::holds)
     }
 }
 
@@ -405,6 +447,8 @@ impl Evidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claimed {
     pub scan_id: String,
+    pub workspace_id: String,
+    pub asset_id: String,
     pub lease_token: String,
     pub commit_sha: String,
     pub budget: Budget,
@@ -1202,6 +1246,8 @@ impl AssetStore {
                 }
                 Ok(Ok(Some(Claimed {
                     scan_id: scan,
+                    workspace_id: row.try_get("workspace_id")?,
+                    asset_id: row.try_get("asset_id")?,
                     lease_token: token.clone(),
                     commit_sha: row.try_get("commit_sha")?,
                     budget: budget_of(&row)?,
@@ -1462,17 +1508,29 @@ async fn contradiction(
     if unreleased_lines > 0 {
         return Ok(Some("finding_line_unreleased"));
     }
-    // Every line a finding or a trace step names is held to the length of
-    // the file the broker released to this attempt: a line past it, or a
-    // step in a file it did not release, names text the worker never had.
+    // Every line a finding, a trace step or a credential names is held to
+    // the length of the file the broker released to this attempt: a line
+    // past it, or a step in a file it did not release, names text the
+    // worker never had.
     let (step_paths, step_lines): (Vec<String>, Vec<i32>) = findings
         .iter()
-        .filter_map(|finding| finding.evidence.as_ref())
-        .flat_map(|evidence| {
-            evidence
+        .filter_map(|finding| {
+            finding
+                .evidence
+                .as_ref()
+                .map(|evidence| (finding, evidence))
+        })
+        .flat_map(|(finding, evidence)| {
+            let steps = evidence
                 .trace
                 .iter()
-                .map(|step| (step.path.clone(), step.line))
+                .map(|step| (step.path.clone(), step.line));
+            let marked = evidence
+                .secret
+                .iter()
+                .flat_map(|secret| &secret.lines)
+                .map(|line| (finding.path.clone().unwrap_or_default(), *line));
+            steps.chain(marked)
         })
         .unzip();
     let (beyond, astray): (i64, i64) = sqlx::query_as(
@@ -1523,7 +1581,13 @@ async fn contradiction(
     ) else {
         return Ok(Some("coverage_malformed"));
     };
-    if read > number(released) {
+    // The credential pass reads what the broker released, too.
+    let searched = coverage
+        .get("secrets")
+        .and_then(|secrets| secrets.get("read"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if read > number(released) || searched > number(released) {
         return Ok(Some("coverage_exceeds_released"));
     }
     if in_tree != number(blobs).saturating_add(number(others)) {

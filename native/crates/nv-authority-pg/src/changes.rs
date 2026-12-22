@@ -1,5 +1,6 @@
-//! What changed in an asset's tree between its two latest succeeded scans,
-//! as its owner reads them (NX-6, D1a).
+//! What changed in an asset's tree between its latest succeeded scan and an
+//! earlier one, the one before it unless another is named, as its owner
+//! reads them (NX-6, D1a and B5).
 //!
 //! The two scans' recorded listings (`nv_code_scan_files`, the commit's tree
 //! as the broker read it from GitHub) joined on path: each path added,
@@ -35,8 +36,15 @@ pub struct Side {
 /// The paths of one kind of change: how many, and the first of them in
 /// byte order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Paths {
     pub count: i64,
+    /// Of them all, those under `.github/workflows/`.
+    pub workflows: i64,
+    /// Of them all, those named as a key or an environment file is, by the
+    /// rule Pulsar reads a push with (`webhook-events.ts`). It is said of
+    /// the name: nothing here knows what a file holds.
+    pub credential_names: i64,
     pub paths: Vec<String>,
 }
 
@@ -112,12 +120,15 @@ WITH d AS (
     FROM d WHERE change IS NOT NULL
 )
 SELECT change, count(*)::int8 AS total,
+       count(*) FILTER (WHERE path LIKE '.github/workflows/%')::int8 AS workflows,
+       count(*) FILTER (WHERE path ~* '(^|/)(\.env|id_rsa|id_ed25519|[^/]*\.(pem|p12|key))$')::int8 AS credential_names,
        COALESCE(array_agg(path ORDER BY path COLLATE "C") FILTER (WHERE n <= $4), '{}') AS paths
   FROM r GROUP BY change"#;
 
 async fn read(
     c: &mut sqlx::PgConnection,
     [workspace, asset]: [&str; 2],
+    since: Option<&str>,
 ) -> Result<Result<TreeChanges, Refused>, sqlx::Error> {
     let Some(full_name): Option<String> = sqlx::query_scalar(
         "SELECT full_name FROM nv_asset_repositories WHERE workspace_id = $1::uuid AND asset_id = $2::uuid",
@@ -129,22 +140,31 @@ async fn read(
     else {
         return Ok(Err(Refused::Unknown));
     };
+    // The latest, and the one named or else the one before it. A name that is
+    // not a succeeded scan of this asset, or is the latest itself, finds no
+    // earlier one and is unknown.
     let latest = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT scan_id::text AS scan_id, commit_sha, tree_truncated,
                 to_char(finished_at AT TIME ZONE 'UTC', {TIME}) AS finished_text,
                 to_char(listed_at AT TIME ZONE 'UTC', {TIME}) AS listed_text
-           FROM nv_code_scans
-          WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state = 'succeeded'
-          ORDER BY finished_at DESC, scan_id LIMIT 2"
+           FROM (SELECT *, row_number() OVER (ORDER BY finished_at DESC, scan_id) AS n
+                   FROM nv_code_scans
+                  WHERE workspace_id = $1::uuid AND asset_id = $2::uuid AND state = 'succeeded') s
+          WHERE n = 1 OR CASE WHEN $3::uuid IS NULL THEN n = 2 ELSE scan_id = $3::uuid END
+          ORDER BY n"
     )))
     .bind(workspace)
     .bind(asset)
+    .bind(since)
     .fetch_all(&mut *c)
     .await?
     .iter()
     .map(side_of)
     .collect::<Result<Vec<_>, _>>()?;
     let (to, from) = (latest.first().cloned(), latest.get(1).cloned());
+    if since.is_some() && from.is_none() {
+        return Ok(Err(Refused::Unknown));
+    }
     let reason = unknown((from.as_ref(), to.as_ref()));
     let mut answer = TreeChanges {
         asset_id: asset.to_owned(),
@@ -170,6 +190,8 @@ async fn read(
         let change: String = row.try_get("change")?;
         let paths = Paths {
             count: row.try_get("total")?,
+            workflows: row.try_get("workflows")?,
+            credential_names: row.try_get("credential_names")?,
             paths: row.try_get("paths")?,
         };
         match change.as_str() {
@@ -185,8 +207,8 @@ async fn read(
 }
 
 impl AssetStore {
-    /// What changed in an asset's tree between its two latest succeeded
-    /// scans, for its owner.
+    /// What changed in an asset's tree up to its latest succeeded scan, for
+    /// its owner: from the succeeded scan `since`, or the one before it.
     ///
     /// # Errors
     ///
@@ -196,14 +218,16 @@ impl AssetStore {
         principal: &str,
         workspace: &str,
         asset_id: &str,
+        since: Option<&str>,
     ) -> Outcome<TreeChanges> {
         let (w, a) = (workspace.to_owned(), asset_id.to_owned());
+        let since = since.map(str::to_owned);
         self.snapshot(
             Scope::Owner {
                 principal,
                 workspace,
             },
-            move |c| Box::pin(async move { read(c, [&w, &a]).await }),
+            move |c| Box::pin(async move { read(c, [&w, &a], since.as_deref()).await }),
         )
         .await
     }

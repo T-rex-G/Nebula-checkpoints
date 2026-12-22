@@ -809,6 +809,9 @@ test('code review, secrets and dependencies say what each scan read, and claim n
   const detail = page.locator('#wsFindingDetail');
   await expect(detail).toContainText('Credential kind');
   await expect(detail).toContainText('Redacted.');
+  await expect(detail).toContainText('a different credential in the same place is a new finding');
+  await expect(detail).toContainText('1 place, on line 1');
+  await expect(detail).toContainText('private-key');
   await expect(detail).toContainText('deploy/tls/site.pem:1');
   await expect(detail.getByRole('button', { name: 'Record decision' })).toBeVisible();
   await noGraveViolation(page);
@@ -944,6 +947,43 @@ test('dependencies, consent, the SBOM and what changed say when an answer failed
   answers.delete(`${base}/changes`);
   await changed.getByRole('button', { name: 'Try again' }).click();
   await expect(changed.locator('.ws-stat').filter({ hasText: 'Modified' })).toContainText('103');
+  /* Two succeeded scans are one comparison: there is nothing to pick. */
+  await expect(changed.getByRole('combobox')).toHaveCount(0);
+});
+
+test('what changed is asked from the earlier scan a reader picks, says what stands out, and previews going back without offering it', async ({ page }, info) => {
+  await openPopulated(page, '/workspace');
+  const [payments] = fixtures.REPOSITORIES;
+  const [latest, before] = fixtures.SCANS[payments.assetId];
+  const oldest = { ...before, scanId: '9c1b2c3d-0000-4000-8000-000000000009', commit: 'a'.repeat(40), requestedAt: '2026-12-11T08:00:00Z', startedAt: '2026-12-11T08:00:02Z', listedAt: '2026-12-11T08:00:04Z', finishedAt: '2026-12-11T08:01:00Z', stageAt: '2026-12-11T08:01:00Z' };
+  await page.route(url => url.pathname === '/api/code-security/v1/scans' && url.searchParams.get('assetId') === payments.assetId, route => route.fulfill({ json: { scans: [latest, before, oldest] } }));
+  const asked = [];
+  await page.route(url => url.pathname.endsWith(`${payments.assetId}/changes`), route => {
+    const since = new URL(route.request().url()).searchParams.get('from');
+    asked.push(since);
+    const usual = fixtures.answer(route.request().url()).body;
+    const none = { count: 0, workflows: 0, credentialNames: 0, paths: [] };
+    return route.fulfill({ json: since === null ? usual : {
+      ...usual, from: { scanId: oldest.scanId, commitSha: oldest.commit, finishedAt: oldest.finishedAt, listedAt: oldest.listedAt, treeTruncated: false },
+      changes: { added: none, removed: { count: 1, workflows: 0, credentialNames: 1, paths: ['deploy/server.pem'] }, modified: none, uncompared: none }
+    } });
+  });
+  await page.goto('/workspace/security/code/scans');
+  const changed = page.getByRole('region', { name: 'octo-owner/payments-api' }).locator('details', { has: page.locator('summary', { hasText: /^What changed$/ }) });
+  await changed.locator('summary').click();
+  await expect(changed).toContainText('Among them: 2 files under .github/workflows and 1 file named like a key or an environment file.');
+  await expect(changed).toContainText('1 file would come back.');
+  await expect(changed).toContainText('2 files added since would be kept.');
+  await expect(changed).toContainText('nothing can be restored from here');
+  await expect(changed.getByRole('button')).toHaveCount(0);
+  const picker = changed.getByRole('combobox', { name: 'Compare the latest succeeded scan with' });
+  await expect(picker.getByRole('option')).toHaveCount(2);
+  await picker.selectOption(oldest.scanId);
+  await expect(changed.getByRole('list', { name: 'Removed paths' })).toContainText('deploy/server.pem');
+  await expect(changed.locator('.ws-stat').filter({ hasText: 'Modified' })).toContainText('0');
+  expect(asked).toEqual([null, oldest.scanId]);
+  await noGraveViolation(page);
+  await shoot(page, info, 'history-compare');
 });
 
 /* ---- Reports' exports, Activity and Neural (NX-6 sections 6 and 7) ------------------------------------------------ */

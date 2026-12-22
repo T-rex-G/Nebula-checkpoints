@@ -39,6 +39,8 @@ use common::{
 const CLIENT_SECRET: &str = "sim-client-secret-0123456789";
 const WEBHOOK_SECRET: &str = "sim-webhook-secret-0123456789";
 const WORKER_SECRET: &str = "sim-worker-secret-0123456789-0123456789";
+/// The master of the credential fingerprints.
+const SECRET_KEY: &str = "sim-credential-master-0123456789-0123456789";
 /// The ruleset digest the test worker declares, as Uranus's ENGINE.ruleset would be.
 const RULESET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -356,7 +358,11 @@ async fn start_with(overreach: bool) -> Result<(Gate, Account, String, Account, 
         )
         .await;
     });
-    let assets = assets.with_lookups(Lookups::new(Some(&fixture_base))?);
+    // The dark plane has no credential key either: its claims lend none.
+    let assets = assets
+        .with_scan_secret_key(SECRET_KEY)
+        .with_lookups(Lookups::new(Some(&fixture_base))?);
+    assert!(!format!("{assets:?}").contains(SECRET_KEY));
     let schema_moved = assets.schema_moved();
     let routes = nv_control_plane::router_for(Some(Authority::new(sessions, false)), Some(assets));
     let served = routes.clone();
@@ -2491,13 +2497,38 @@ async fn a_scan_is_admitted_read_through_the_broker_and_published_only_under_its
             &json!("compared"),
             &json!(earlier),
             &json!(commit),
-            &json!({ "count": 1, "paths": [last_path] }),
-            &json!({ "count": 1, "paths": ["gone/removed.txt"] }),
-            &json!({ "count": 1, "paths": [first_blob] }),
+            &json!({ "count": 1, "workflows": 0, "credentialNames": 0, "paths": [last_path] }),
+            &json!({ "count": 1, "workflows": 0, "credentialNames": 0, "paths": ["gone/removed.txt"] }),
+            &json!({ "count": 1, "workflows": 0, "credentialNames": 0, "paths": [first_blob] }),
         ),
         "{:?}",
         compared.body
     );
+    // From the scan named, which is the same one here; the latest itself, one
+    // of no repository and a name that is no scan's are all unknown.
+    let same = gate
+        .plane(
+            "GET",
+            &format!("{changes}?from={earlier}"),
+            Some(&alice_cookie),
+        )
+        .await?;
+    assert_eq!((same.status, &same.body), (200, &compared.body));
+    for named in [
+        scan_id.as_str(),
+        "00000000-0000-4000-8000-0000000000e9",
+        "",
+        "%27%20OR%201",
+    ] {
+        let refused = gate
+            .plane(
+                "GET",
+                &format!("{changes}?from={named}"),
+                Some(&alice_cookie),
+            )
+            .await?;
+        assert_eq!(refused.status, 404, "{named}");
+    }
     let (stranger, malformed) = (
         gate.plane("GET", &changes, Some(&bob_cookie)).await?,
         gate.plane(
@@ -3376,6 +3407,273 @@ async fn a_branch_that_moved_is_told_when_its_owner_asks() -> Outcome {
     assert_eq!(scans, 0, "nothing is scanned because of it");
     owner.close().await?;
     only_reads_and_token_exchanges(&gate.sim);
+    gate.scratch.drop().await
+}
+
+/// A scan's credentials are named under a key lent for its asset alone
+/// (ADR-120). The master is in no answer; another asset is lent another key,
+/// the same asset the same one again; and what is published of credentials
+/// names this plane's key, its files and its lines, or nothing is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scans_credentials_are_named_under_its_assets_own_key() -> Outcome {
+    let (gate, _alice, cookie, _bob, _bob_cookie) = start().await?;
+    let setup = gate.to_setup(&cookie).await?;
+    let callback = gate.to_callback(&setup, &cookie).await?;
+    gate.plane("GET", &callback, Some(&cookie)).await?;
+    let overview = gate.overview(&cookie).await?;
+    let mut assets = Vec::new();
+    for one in at(&overview, &["repositories"])
+        .as_array()
+        .ok_or("repositories")?
+    {
+        let asset = at(one, &["assetId"]).as_str().ok_or("an id")?.to_owned();
+        let select = format!("/api/assets/v1/repositories/{asset}/select");
+        if gate.plane("POST", &select, Some(&cookie)).await?.status == 200 {
+            assets.push(asset);
+        }
+    }
+    assert!(assets.len() >= 2, "two assets to compare: {assets:?}");
+    let (alpha, beta) = (assets.first().ok_or("alpha")?, assets.get(1).ok_or("beta")?);
+
+    // Admits a scan of an asset and claims it, from one plane or the other.
+    let claim = async |plane: SocketAddr, asset: &str| -> Result<Value, Failure> {
+        let admitted = http(
+            gate.plane,
+            "POST",
+            "/api/code-security/v1/scans",
+            Some(&cookie),
+            &[("Content-Type", "application/json")],
+            &json!({ "assetId": asset }).to_string(),
+        )
+        .await?;
+        assert_eq!(admitted.status, 202, "{:?}", admitted.body);
+        let claimed = http(
+            plane,
+            "POST",
+            "/internal/scans/v1/claim",
+            None,
+            &[
+                ("X-NV-Worker", WORKER_SECRET),
+                ("Content-Type", "application/json"),
+            ],
+            &claim_body(),
+        )
+        .await?;
+        assert_eq!(claimed.status, 200, "{:?}", claimed.body);
+        assert_eq!(
+            at(&claimed.body, &["scanId"]),
+            at(&admitted.body, &["scanId"])
+        );
+        assert!(!claimed.body.to_string().contains(SECRET_KEY));
+        Ok(claimed.body)
+    };
+    let under = |claimed: &Value| -> Result<(String, String), Failure> {
+        let text = |key: &str| at(claimed, &[key]).as_str().map(str::to_owned);
+        Ok((
+            text("scanId").ok_or("a scan")?,
+            text("leaseToken").ok_or("a lease")?,
+        ))
+    };
+    let end = async |claimed: &Value| -> Outcome {
+        let (scan, lease) = under(claimed)?;
+        let ended = gate
+            .worker(
+                "POST",
+                &format!("/internal/scans/v1/{scan}/end"),
+                Some(&lease),
+                r#"{"reason":"worker_failed"}"#,
+            )
+            .await?;
+        assert_eq!(ended.status, 200, "{:?}", ended.body);
+        Ok(())
+    };
+    let first = claim(gate.plane, alpha).await?;
+    end(&first).await?;
+    let again = claim(gate.plane, alpha).await?;
+    end(&again).await?;
+    let other = claim(gate.plane, beta).await?;
+    end(&other).await?;
+    let without = claim(gate.dark, alpha).await?;
+    end(&without).await?;
+    let lent = |claimed: &Value| at(claimed, &["exposure", "key"]).clone();
+    assert!(
+        lent(&first)
+            .as_str()
+            .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    );
+    assert_eq!(lent(&first), lent(&again), "one asset, one key");
+    assert_ne!(lent(&first), lent(&other), "another asset, another");
+    assert_eq!(
+        at(&first, &["exposure", "keyId"]),
+        at(&other, &["exposure", "keyId"])
+    );
+    assert_eq!(
+        without.get("exposure"),
+        None,
+        "a plane without a key lends none"
+    );
+
+    // What a publication may say: this plane's key, released lines, known fields.
+    let key_id = at(&first, &["exposure", "keyId"])
+        .as_str()
+        .ok_or("the key's id")?
+        .to_owned();
+    let running = claim(gate.plane, alpha).await?;
+    let (scan, lease) = under(&running)?;
+    let tree = gate
+        .worker(
+            "GET",
+            &format!("/internal/scans/v1/{scan}/tree"),
+            Some(&lease),
+            "",
+        )
+        .await?;
+    let app = at(&tree.body, &["entries"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| at(entry, &["path"]) == "src/app.js")
+        .and_then(|entry| at(entry, &["sha"]).as_str())
+        .ok_or("src/app.js")?
+        .to_owned();
+    gate.worker(
+        "GET",
+        &format!("/internal/scans/v1/{scan}/blob/{app}"),
+        Some(&lease),
+        "",
+    )
+    .await?;
+    let publication = |scheme: Option<&str>, read: u64, secret: &Value| {
+        let mut coverage = json!({ "filesInTree": 4, "eligible": 2, "read": 1, "unreadable": 0, "skipped": {}, "treeTruncated": false,
+            "complete": false, "limits": ["secrets_truncated"] });
+        if let (Some(scheme), Some(fields)) = (scheme, coverage.as_object_mut()) {
+            fields.insert(
+                "secrets".to_owned(),
+                json!({ "scheme": scheme, "read": read, "truncated": 1, "waived": 0, "inTestPaths": 0, "keyFiles": 0, "keyFilesNotRead": 0 }),
+            );
+        }
+        json!({
+            "engine": { "version": "3.0.0", "ruleset": RULESET },
+            "findings": [{ "findingId": format!("xs1-{}", "0a".repeat(32)), "ruleId": "SCR-001", "category": "secrets", "severity": "critical", "verdict": "confirmed",
+                "title": "t", "why": "why", "fix": "fix", "path": "src/app.js", "line": 1,
+                "evidence": { "v": 1, "kind": "fact", "trace": [], "secret": secret } }],
+            "coverage": coverage
+        })
+        .to_string()
+    };
+    let scheme = format!("xs1:{key_id}:r4:e3:p1");
+    let good = json!({ "rule": "stripe-live-key", "count": 2, "lines": [1] });
+    let publish = format!("/internal/scans/v1/{scan}/publish");
+    for (why, body) in [
+        (
+            "another key",
+            publication(Some("xs1:00000000:r4:e3:p1"), 1, &good),
+        ),
+        ("no scheme", publication(None, 1, &good)),
+        (
+            "a scheme out of shape",
+            publication(Some(&format!("{scheme}:x")), 1, &good),
+        ),
+        (
+            "the value",
+            publication(
+                Some(&scheme),
+                1,
+                &json!({ "rule": "stripe-live-key", "count": 1, "lines": [1], "value": "x" }),
+            ),
+        ),
+        (
+            "lines out of order",
+            publication(
+                Some(&scheme),
+                1,
+                &json!({ "rule": "stripe-live-key", "count": 1, "lines": [2, 1] }),
+            ),
+        ),
+        (
+            "a detector out of shape",
+            publication(
+                Some(&scheme),
+                1,
+                &json!({ "rule": "Stripe key", "count": 1, "lines": [1] }),
+            ),
+        ),
+        (
+            "an encoding nobody named",
+            publication(
+                Some(&scheme),
+                1,
+                &json!({ "rule": "stripe-live-key", "count": 1, "lines": [1], "encoding": "rot13" }),
+            ),
+        ),
+    ] {
+        let refused = gate.worker("POST", &publish, Some(&lease), &body).await?;
+        assert_eq!(
+            (refused.status, at(&refused.body, &["code"])),
+            (400, &json!("SCAN_PUBLISH_INVALID")),
+            "{why}"
+        );
+    }
+    let kept = gate
+        .worker(
+            "POST",
+            &publish,
+            Some(&lease),
+            &publication(Some(&scheme), 1, &good),
+        )
+        .await?;
+    assert_eq!(kept.status, 200, "{:?}", kept.body);
+    let read = gate
+        .plane(
+            "GET",
+            &format!("/api/code-security/v1/findings?assetId={alpha}"),
+            Some(&cookie),
+        )
+        .await?;
+    let shown = at(&read.body, &["tracked"])
+        .as_array()
+        .and_then(|all| all.first())
+        .ok_or("the credential")?;
+    assert_eq!(at(shown, &["evidence", "secret"]), &good);
+
+    // A line past the released file, or more files searched than were released, ends the scan.
+    for (why, body) in [
+        (
+            "finding_line_beyond_file",
+            publication(
+                Some(&scheme),
+                1,
+                &json!({ "rule": "stripe-live-key", "count": 1, "lines": [1, 900] }),
+            ),
+        ),
+        (
+            "coverage_exceeds_released",
+            publication(Some(&scheme), 2, &good),
+        ),
+    ] {
+        let running = claim(gate.plane, alpha).await?;
+        let (scan, lease) = under(&running)?;
+        for step in ["tree".to_owned(), format!("blob/{app}")] {
+            let read = gate
+                .worker(
+                    "GET",
+                    &format!("/internal/scans/v1/{scan}/{step}"),
+                    Some(&lease),
+                    "",
+                )
+                .await?;
+            assert_eq!(read.status, 200);
+        }
+        let refused = gate
+            .worker(
+                "POST",
+                &format!("/internal/scans/v1/{scan}/publish"),
+                Some(&lease),
+                &body,
+            )
+            .await?;
+        assert_eq!(refused.status, 409, "{why}: {:?}", refused.body);
+    }
     gate.scratch.drop().await
 }
 

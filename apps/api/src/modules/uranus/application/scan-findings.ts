@@ -4,7 +4,7 @@
  * value held to the plane's rules before it leaves. No source text leaves with it.
  */
 import { createHash } from 'node:crypto';
-import { secretIds } from './scan-secret-ids.ts';
+import { SECRET_RULE, secretIds } from './scan-secret-ids.ts';
 import { standardsFor } from '../../posture/domain.ts';
 
 export const SEVERITIES = Object.freeze(['critical', 'serious', 'warning']);
@@ -42,6 +42,16 @@ export interface FindingEvidence {
   readonly check?: string;
   readonly standards?: { readonly cwe: string; readonly cweName: string | null; readonly owasp: string | null; readonly owaspName: string | null; readonly top25: number | null };
   readonly subject?: Readonly<Record<string, string | boolean>>;
+  /* A credential the keyed pass found (scan-exposure.ts): the detector, how often and on which lines. */
+  readonly secret?: SecretMark;
+}
+/* Where a credential is and what matched it: never the value, a part of it, its length or a digest of it. */
+export interface SecretMark {
+  readonly rule: string;
+  readonly count: number;
+  readonly lines: readonly number[];
+  readonly truncated?: boolean;
+  readonly encoding?: string;
 }
 
 /* A finding as the control plane stores it: what the engine said, no source text. */
@@ -167,6 +177,24 @@ function fitted(evidence: FindingEvidence): FindingEvidence | null {
   return fitted({ ...evidence, trace: evidence.trace.slice(0, -1), traceTruncated: true });
 }
 
+/* The keyed pass's mark, in the plane's bounds (nv-authority-pg scans.rs, SecretMark): the engine's own findings have none. */
+export const SECRET_LINES = 20;
+/*
+ * A detector's name as the plane takes one: 1 to 64 lower-case letters, digits or hyphens.
+ * "aws-access-key" matches; "AWS key" does not.
+ * https://regex101.com/?flavor=javascript&regex=%5E%5Ba-z0-9-%5D%7B1%2C64%7D%24&testString=aws-access-key%0AAWS%20key
+ */
+const DETECTOR = /^[a-z0-9-]{1,64}$/;
+function secretOf(value: unknown): SecretMark | null {
+  if (!isObject(value) || typeof value.rule !== 'string' || !DETECTOR.test(value.rule)) return null;
+  const count = lineOf(value.count);
+  if (count === null) return null;
+  const named = (Array.isArray(value.lines) ? value.lines : []).flatMap(line => lineOf(line) ?? []);
+  const lines = [...new Set(named)].sort((a, b) => a - b);
+  const truncated = value.truncated === true || lines.length > SECRET_LINES;
+  return { rule: value.rule, count, lines: lines.slice(0, SECRET_LINES), ...(truncated ? { truncated } : {}), ...(value.encoding === 'base64' ? { encoding: value.encoding } : {}) };
+}
+
 export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | null {
   const kind = String(finding.evidence);
   if (!EVIDENCE_KINDS.includes(kind)) return null;
@@ -184,11 +212,12 @@ export function evidenceOf(finding: Record<string, unknown>): FindingEvidence | 
   const blocker = words(finding.blocker, REASON_BYTES);
   const check = words(finding.check, REASON_BYTES);
   const subject = subjectOf(finding.detail);
+  const secret = secretOf(finding.secret);
   return fitted({
     v: EVIDENCE_VERSION, kind, trace,
     ...(truncated ? { traceTruncated: true } : {}),
     ...(reach ? { reach } : {}), ...(origin ? { origin } : {}), ...(blocker ? { blocker } : {}), ...(check ? { check } : {}),
-    ...(standards ? { standards } : {}), ...(subject ? { subject } : {})
+    ...(standards ? { standards } : {}), ...(subject ? { subject } : {}), ...(secret ? { secret } : {})
   });
 }
 
@@ -230,6 +259,14 @@ export function advisoryClaims(finding: Record<string, unknown>, evidence: Findi
  */
 const FINDING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/*
+ * What to do about a committed credential, in this product's words: the catalogue's own name an exposure page that lists
+ * history, and a scan reads one commit.
+ */
+const SECRET_FIX = 'Revoke or replace the credential with its provider first, then load it from an environment variable or a secret store when the application runs. '
+  + 'Deleting it here leaves it in earlier commits, which this scan does not read.';
+const fixOf = (finding: Record<string, unknown>): unknown => (finding.rule === SECRET_RULE ? SECRET_FIX : finding.fix);
+
 export function findingRows(findings: readonly unknown[]): FindingRow[] {
   const secrets = secretIds(findings.filter(isObject));
   return findings.filter(isObject).flatMap((finding): FindingRow[] => {
@@ -244,7 +281,7 @@ export function findingRows(findings: readonly unknown[]): FindingRow[] {
     return [{
       findingId, ruleId: clip(finding.rule, RULE_BYTES) || 'unknown', category: clip(finding.category, CATEGORY_BYTES) || 'unknown', severity,
       verdict: clip(finding.verdict, VERDICT_BYTES) || 'unknown', title: clip(finding.title, TITLE_BYTES) || clip(finding.rule, TITLE_BYTES) || 'Finding',
-      why: clip(finding.why, EXPLANATION_BYTES), fix: clip(finding.fix, EXPLANATION_BYTES), path, line, evidence, ...(advisories.length ? { advisories } : {})
+      why: clip(finding.why, EXPLANATION_BYTES), fix: clip(fixOf(finding), EXPLANATION_BYTES), path, line, evidence, ...(advisories.length ? { advisories } : {})
     }];
   });
 }

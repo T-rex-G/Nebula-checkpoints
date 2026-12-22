@@ -37,6 +37,7 @@ import { selectFiles } from './audit-engine.ts';
 import { ENGINE } from '../domain/audit-catalog.ts';
 import { POLICY_PATH, slaOf, type Sla } from '../../kepler/domain.ts';
 import { SEVERITIES, findingRows, isObject, type FindingRow } from './scan-findings.ts';
+import { exposureOf, exposurePass, keyFileShare, type SecretCoverage, type Share } from './scan-exposure.ts';
 
 /* A finding's row, evidence and advisory claims are scan-findings.ts's; they are named here too, as the worker's own. */
 export {
@@ -101,6 +102,8 @@ export interface ScanCoverage {
   readonly analysis?: AnalysisCounts;
   /* The SLA clock the run applied, and whose (repositorySla, below); absent when that is not known. */
   readonly sla?: Sla & { readonly source: SlaSource };
+  /* What the credential pass searched, and under which scheme; absent where the claim lent no key (scan-exposure.ts). */
+  readonly secrets?: SecretCoverage;
 }
 export interface AnalysisCounts {
   readonly traced: Readonly<Record<(typeof TRACED_LANGUAGES)[number], number>>;
@@ -282,6 +285,23 @@ export const MAX_TEXTS_PER_QUERY = 100;
 const BATCH_TOO_LARGE = 413;
 
 /* The reader Uranus reads through: the broker, and nothing else. */
+const WAIVER = 'nv-audit-ignore';
+/*
+ * A released text as the scan reads it: on a line that names the waiver directive, a run of 16 or more spaces is one, and
+ * a directive further than 512 characters from the line's end is unwritten: one waives only when it ends its line, and a
+ * reason is at most 200. The pinned engine's expression for a waiver takes time that grows with the cube of such a run (800
+ * spaces, 12 seconds), and starts again at each directive, so one committed line could hold this worker, and every scan
+ * waiting for it, to the deadline. No other line is changed, and no line moves. "a                b" has a run of 16; "a  b"
+ * has none.
+ * https://regex101.com/?flavor=javascript&regex=%5Cs%7B16%2C%7D&testString=a%20%20b
+ */
+const LONG_SPACE = /\s{16,}/g;
+/* "nv-audit-ignore" and 512 characters or more; not one that ends its line. https://regex101.com/?flavor=javascript&regex=nv-audit-ignore%28%3F%3D%5B%5E%5D%7B512%7D%29&testString=nv-audit-ignore%20SEC-005 */
+const FAR_WAIVER = /nv-audit-ignore(?=[^]{512})/g;
+const UNWRITTEN = 'nv-audit-passed';
+const readLine = (line: string): string => (line.includes(WAIVER) ? line.replace(LONG_SPACE, ' ').replace(FAR_WAIVER, UNWRITTEN) : line);
+const readText = (text: string): string => (text.includes(WAIVER) ? text.split('\n').map(readLine).join('\n') : text);
+
 export function brokerReader(broker: Broker, scanId: string, lease: string, commit: string, notFollowed: Record<string, number>, observed?: Observed, window?: ReadWindow): AuditReader {
   /* Each path's blob, as the tree listed it: a batch names blobs, never paths. */
   const shaOf = new Map<string, string>();
@@ -311,7 +331,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
       if (answer.status !== 200 || !isObject(answer.body)) throw failed('file', answer);
       if (typeof answer.body.text !== 'string') return {};
       if (observed) observed.released.add(String(sha));
-      return { text: answer.body.text };
+      return { text: readText(answer.body.text) };
     },
     MAX_TEXTS_PER_QUERY,
     /*
@@ -335,7 +355,7 @@ export function brokerReader(broker: Broker, scanId: string, lease: string, comm
         const sha = shaOf.get(filePath);
         const text = sha === undefined ? undefined : given.get(sha);
         if (sha === undefined || text === undefined) continue;
-        texts.set(filePath, { text });
+        texts.set(filePath, { text: readText(text) });
         if (observed) observed.released.add(sha);
       }
       return texts;
@@ -355,16 +375,24 @@ const BROKER_QUERIES: AuditTransport = async () => { throw new Error('The broker
  * does not say, the whole budget). The traced set takes its share first; the files past it get the rest, up to their own
  * ceiling.
  */
-export function readLimits(claim: Readonly<Record<string, unknown>>): AuditLimits {
+const budgetLeft = (claim: Readonly<Record<string, unknown>>): Share => {
   const budget = isObject(claim.budget) ? claim.budget : {};
   const left = (remaining: unknown, whole: unknown, fallback: number): number => {
     if (typeof remaining === 'number' && Number.isSafeInteger(remaining) && remaining >= 0) return remaining;
     return Number(whole) > 0 ? Number(whole) : fallback;
   };
+  return {
+    files: left(claim.remainingFiles, budget.files, LIMITS.maxFiles + (LIMITS.maxOverflowFiles || 0)),
+    bytes: left(claim.remainingBytes, budget.bytes, LIMITS.maxTotalBytes + (LIMITS.maxOverflowBytes || 0))
+  };
+};
+export function readLimits(claim: Readonly<Record<string, unknown>>, kept: Share = { files: 0, bytes: 0 }): AuditLimits {
   const overflowFiles = LIMITS.maxOverflowFiles || 0;
   const overflowBytes = LIMITS.maxOverflowBytes || 0;
-  const files = left(claim.remainingFiles, budget.files, LIMITS.maxFiles + overflowFiles);
-  const bytes = left(claim.remainingBytes, budget.bytes, LIMITS.maxTotalBytes + overflowBytes);
+  const left = budgetLeft(claim);
+  /* What the credential pass keeps for key files is not the engine's to read. */
+  const files = left.files - kept.files;
+  const bytes = left.bytes - kept.bytes;
   const maxFiles = Math.min(LIMITS.maxFiles, files);
   const maxTotalBytes = Math.min(LIMITS.maxTotalBytes, bytes);
   return { ...LIMITS, maxFiles, maxTotalBytes, maxOverflowFiles: Math.min(overflowFiles, files - maxFiles), maxOverflowBytes: Math.min(overflowBytes, bytes - maxTotalBytes) };
@@ -545,7 +573,11 @@ export async function runOnce(deps: {
   }, heartbeatEvery(claimed.body.leaseSeconds, deps.heartbeatMs || DEFAULT_HEARTBEAT_MS));
   const notFollowed: Record<string, number> = {};
   const observed: Observed = { entries: [], released: new Set(), notFollowed: 0 };
-  const limits = readLimits(claimed.body);
+  /* The credential pass, under the key the claim lends; without one, what the engine finds is published as it is (ADR-120). */
+  const lent = exposureOf(claimed.body);
+  const share = keyFileShare(budgetLeft(claimed.body));
+  const limits = readLimits(claimed.body, lent ? share : undefined);
+  const pass = lent && exposurePass({ lent, share, limits, late: () => now() >= window.until });
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(seconds * MS_PER_SECOND)]);
   const end = (reason: string) => broker.call('POST', `/internal/scans/v1/${scanId}/end`, lease, { reason }).catch(() => null);
   const finished = (outcome: RunOutcome, code: string | null): RunOutcome => { state.over = true; say('scan-worker-finished', outcome, code); return outcome; };
@@ -555,8 +587,9 @@ export async function runOnce(deps: {
     /* Dependency questions go to the plane, which asks only what the owner consented to (ADR-114 §3), until the analysis' time. */
     const lookupsUntil = ends - analysisReserveMs(deps.thread?.budget);
     const { transport: lookups, advisories } = lookupTransport(broker, scanId, lease, () => now() >= lookupsUntil);
+    const reader = brokerReader(broker, scanId, lease, commit, notFollowed, observed, window);
     const audit = await (deps.audit || auditRepository)({
-      reader: brokerReader(broker, scanId, lease, commit, notFollowed, observed, window), scope: scanId, ref: commit, token: null, limits, signal,
+      reader: pass ? pass.watch(reader) : reader, scope: scanId, ref: commit, token: null, limits, signal,
       queryTransport: BROKER_QUERIES,
       advisoryTransport: lookups, licenceTransport: lookups, intelTransport: lookups, registryTransport: lookups,
       /* This scan's own: an answer another scan was given, under another owner's consent, is not this one's. */
@@ -568,8 +601,9 @@ export async function runOnce(deps: {
     });
     if (state.halted) return finished(state.halted, state.code);
     const counted = coverageOf(cutByTime(audit, window.deferred), notFollowed, advisories);
-    const coverage = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
-    const bounded = boundPublication(findingRows(Array.isArray(audit.findings) ? audit.findings : []), coverage);
+    const covered = { ...counted, ...classesOf(observed), ...repositorySla(audit, observed, counted.treeTruncated) };
+    const findings = Array.isArray(audit.findings) ? audit.findings : [];
+    const bounded = boundPublication(findingRows(pass ? pass.merge(findings) : findings), pass ? pass.account(covered) : covered);
     heard('publishing');
     /* The inventory first, under the same lease: a refusal of it is logged, and the findings are published all the same. */
     const inventoried = await broker.call('POST', `/internal/scans/v1/${scanId}/components`, lease, componentInventory(audit, releasedPaths(observed), PUBLICATION_LIMIT_BYTES));

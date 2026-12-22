@@ -190,6 +190,22 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       assert.deepEqual(owned, [[copy, 10001, 10001], [plane.NV_SCAN_WORKER_SECRET_FILE, 10001, 10001], [worker.NV_SCAN_WORKER_SECRET_FILE, 10003, 10003]], 'each copy is its reader\'s');
       assert(!Object.keys(server).some(name => name.endsWith('_FILE')), 'the server is given no secret file');
       assert(!Object.keys(worker).some(name => name.startsWith('NV_GITHUB_')), 'nor is the worker the GitHub App\'s');
+      assert.equal(plane.NV_SCAN_SECRET_KEY_FILE, undefined, 'a credential key nobody gave is not made up: it must outlive the host (ADR-120)');
+
+      /* The key the scans' credential fingerprints are made under: the plane's own copy, and nobody else's. */
+      {
+        const master = path.join(originals, 'scan-secret-key');
+        fs.writeFileSync(master, 'k'.repeat(64), { mode: 0o600 });
+        const given = [];
+        await main({ ...(await env()), NV_SCAN_SECRET_KEY_FILE: master }, { root: true, run: fake(given), chown: () => {} });
+        const [keyed, ...others] = given.map(options => options.env);
+        assert.equal(path.basename(path.dirname(keyed.NV_SCAN_SECRET_KEY_FILE)), 'plane');
+        assert.equal(fs.readFileSync(keyed.NV_SCAN_SECRET_KEY_FILE, 'utf8'), 'k'.repeat(64));
+        assert.equal(fs.statSync(keyed.NV_SCAN_SECRET_KEY_FILE).mode & 0o777, 0o400);
+        for (const other of others) assert(!JSON.stringify(other).includes('SCAN_SECRET_KEY'), 'neither the server nor the worker is told of it');
+        fs.chmodSync(master, 0o644);
+        await assert.rejects(main({ ...(await env()), NV_SCAN_SECRET_KEY_FILE: master }, { root: true, run: fake([]), chown: () => {} }), /NV_SCAN_SECRET_KEY_FILE may be read/);
+      }
 
       /*
        * A worker that ends, however it ends, is started again alone, waiting twice as long each time, with the same

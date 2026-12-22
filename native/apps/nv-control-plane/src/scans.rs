@@ -880,8 +880,8 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
         .claim_scan(&name, &lease, LEASE_SECONDS, &ruleset, &correlation)
         .await
     {
-        Ok(Some(claimed)) => finish(
-            Json(json!({
+        Ok(Some(claimed)) => {
+            let mut answer = json!({
                 "scanId": claimed.scan_id,
                 "leaseToken": claimed.lease_token,
                 "commit": claimed.commit_sha,
@@ -892,10 +892,19 @@ async fn claim(State(assets): State<Assets>, headers: HeaderMap, body: Bytes) ->
                 // Likewise its files and bytes: what every attempt's reads have left.
                 "remainingFiles": claimed.remaining_files,
                 "remainingBytes": claimed.remaining_bytes,
-            }))
-            .into_response(),
-            &correlation,
-        ),
+            });
+            // The credential pass runs only under a key, lent for this asset alone (ADR-120).
+            if let (Some(secrets), Some(fields)) = (&assets.scan_secrets, answer.as_object_mut()) {
+                fields.insert(
+                    "exposure".to_owned(),
+                    json!({
+                        "key": secrets.for_asset(&claimed.workspace_id, &claimed.asset_id),
+                        "keyId": secrets.id(),
+                    }),
+                );
+            }
+            finish(Json(answer).into_response(), &correlation)
+        }
         Ok(None) => finish(StatusCode::NO_CONTENT.into_response(), &correlation),
         Err(_) => unavailable(&correlation),
     }
@@ -1517,13 +1526,68 @@ fn analysis_holds(analysis: &Value, small: &dyn Fn(&Value) -> bool) -> bool {
     })
 }
 
-/// A worker's coverage, well formed: its counts whole and bounded, its flags
-/// true or false, its skipped reasons and limits short names (an `analysis_`
-/// limit one of the store's `ANALYSIS_LIMITS`), and its trace ledger, if it
-/// has one, exactly the counts it may hold. What it claims is then held to
-/// the broker's own records in the store.
+/// What the credential pass counts (ADR-120): files it searched, files whose
+/// search was cut, credentials waived in the source, credentials in test
+/// files, and the key files it read beyond the engine's selection and did not.
+const SECRET_COUNTS: [&str; 6] = [
+    "read",
+    "truncated",
+    "waived",
+    "inTestPaths",
+    "keyFiles",
+    "keyFilesNotRead",
+];
+
+/// The credential pass's account: the scheme its fingerprints are made under
+/// (`xs1:<key>:r<detectors>:e<engine>:p<pass>`) and exactly its counts.
+fn secrets_hold(secrets: &Value, small: &impl Fn(&Value) -> bool) -> bool {
+    let version = |text: Option<&str>, mark: char| {
+        text.and_then(|text| text.strip_prefix(mark))
+            .is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let scheme = |text: &str| {
+        let mut parts = text.split(':');
+        parts.next() == Some("xs1")
+            && parts.next().is_some_and(|key| {
+                key.len() == 8 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            && version(parts.next(), 'r')
+            && version(parts.next(), 'e')
+            && version(parts.next(), 'p')
+            && parts.next().is_none()
+    };
+    secrets.as_object().is_some_and(|fields| {
+        fields.len() == SECRET_COUNTS.len().saturating_add(1)
+            && fields
+                .get("scheme")
+                .and_then(Value::as_str)
+                .is_some_and(scheme)
+            && SECRET_COUNTS
+                .iter()
+                .all(|key| fields.get(*key).is_some_and(small))
+    })
+}
+
+/// Whether what a publication says of credentials was made under this
+/// deployment's key: its account names that key, and a finding is marked as
+/// one only beside such an account.
+fn keyed(assets: &Assets, coverage: &Value, findings: &[Finding]) -> bool {
+    let scheme = coverage
+        .get("secrets")
+        .and_then(|secrets| secrets.get("scheme"))
+        .and_then(Value::as_str);
+    match (&assets.scan_secrets, scheme) {
+        (Some(secrets), Some(scheme)) => scheme.starts_with(&format!("xs1:{}:", secrets.id())),
+        (None, Some(_)) => false,
+        (_, None) => findings
+            .iter()
+            .filter_map(|finding| finding.evidence.as_ref())
+            .all(|evidence| evidence.secret.is_none()),
+    }
+}
+
 /// The fields a coverage may hold: what is stored is what was checked.
-const COVERAGE_KEYS: [&str; 13] = [
+const COVERAGE_KEYS: [&str; 14] = [
     "filesInTree",
     "eligible",
     "read",
@@ -1537,6 +1601,7 @@ const COVERAGE_KEYS: [&str; 13] = [
     "ineligible",
     "analysis",
     "sla",
+    "secrets",
 ];
 
 /// An SLA clock: exactly the three severities, each a whole number of days
@@ -1560,6 +1625,11 @@ fn sla_holds(sla: &Value) -> bool {
     })
 }
 
+/// A worker's coverage, well formed: its counts whole and bounded, its flags
+/// true or false, its skipped reasons and limits short names (an `analysis_`
+/// limit one of the store's `ANALYSIS_LIMITS`), and its trace ledger, if it
+/// has one, exactly the counts it may hold. What it claims is then held to
+/// the broker's own records in the store.
 fn coverage_holds(coverage: &Value) -> bool {
     let count = |key: &str| {
         coverage
@@ -1633,6 +1703,10 @@ fn coverage_holds(coverage: &Value) -> bool {
         .is_none_or(|analysis| analysis_holds(analysis, &small));
     // The repository's own SLA clock (Kepler). Optional.
     let sla = coverage.get("sla").is_none_or(sla_holds);
+    // The credential pass's account (ADR-120). Optional.
+    let secrets = coverage
+        .get("secrets")
+        .is_none_or(|secrets| secrets_hold(secrets, &small));
     let by_class = match (policy, classes, ineligible) {
         (None, None, None) => true,
         (Some(policy), Some(classes), Some(ineligible)) => policy && classes && ineligible,
@@ -1656,6 +1730,7 @@ fn coverage_holds(coverage: &Value) -> bool {
         && by_class
         && analysis
         && sla
+        && secrets
 }
 
 fn finding_holds(finding: &Finding) -> bool {
@@ -1677,11 +1752,29 @@ fn finding_holds(finding: &Finding) -> bool {
         && finding.fix.len() <= 4000
         && finding.path.as_ref().is_none_or(|path| text(path, 4096))
         && finding.line.is_none_or(|line| line >= 1)
-        && finding
-            .evidence
-            .as_ref()
-            .is_none_or(|evidence| evidence.holds() && evidence_fits(evidence))
+        && finding.evidence.as_ref().is_none_or(|evidence| {
+            evidence.holds()
+                && evidence_fits(evidence)
+                && (evidence.secret.is_none() || names_a_credential(finding))
+        })
         && advisories_hold(finding)
+}
+
+/// Whether a finding that carries a credential's mark is one: of the
+/// credential rule, named by a keyed fingerprint (`xs1-` and 64 lower-case
+/// hexadecimal characters), and in a file, to whose lines the store holds it.
+fn names_a_credential(finding: &Finding) -> bool {
+    finding.rule_id == "SCR-001"
+        && finding.path.is_some()
+        && finding
+            .finding_id
+            .strip_prefix("xs1-")
+            .is_some_and(|print| {
+                print.len() == 64
+                    && print
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
 }
 
 /// The most advisories a finding names: as many as the engine lists.
@@ -1792,6 +1885,7 @@ async fn publish(
     if engine != Some(ENGINE_VERSION)
         || findings.len() > MAX_FINDINGS
         || !findings.iter().all(finding_holds)
+        || !keyed(&assets, &coverage, &findings)
     {
         return refuse(
             StatusCode::BAD_REQUEST,

@@ -17,7 +17,7 @@ const lineOf = (value: unknown): number | null => (Number.isSafeInteger(value) &
  * in line order -- never from the value. Rotating the secret keeps the finding, and a repeated scan of the commit names
  * it the same. SCR-001 is named so in every file, as before.
  */
-const SECRET_RULE = 'SCR-001';
+export const SECRET_RULE = 'SCR-001';
 /*
  * Every rule whose finding sits on a line that may hold a secret: the ledger's secrets class, the catalog's secrets
  * category, and a secret baked into a container image (IAC-003: a Dockerfile's ENV or ARG value is unquoted).
@@ -40,19 +40,24 @@ const extensionOf = (path: string): string => {
   const dot = base.lastIndexOf('.');
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
 };
-const valueBearing = (finding: Record<string, unknown>): boolean => finding.rule === SECRET_RULE
-  || (SECRET_RULES.has(String(finding.rule)) && !LITERAL_LEXED.has(extensionOf(String(finding.path ?? ''))));
+/*
+ * A finding the credential pass named under the scan's key (scan-exposure.ts, ADR-120) already has its id: the place-made
+ * id above is for a credential found without a key, where nothing made from its value may leave.
+ */
+export const KEYED_ID = 'xs1-';
+const valueBearing = (finding: Record<string, unknown>): boolean => !String(finding.id).startsWith(KEYED_ID) && (finding.rule === SECRET_RULE
+  || (SECRET_RULES.has(String(finding.rule)) && !LITERAL_LEXED.has(extensionOf(String(finding.path ?? '')))));
 export function secretIds(findings: readonly Record<string, unknown>[]): Map<Record<string, unknown>, string> {
   const secrets = findings.filter(valueBearing)
     .sort((a, b) => byText(String(a.path ?? ''), String(b.path ?? '')) || (lineOf(a.line) ?? 0) - (lineOf(b.line) ?? 0));
   const ordinals = new Map<string, number>();
   const ids = new Map<Record<string, unknown>, string>();
-  for (const finding of secrets) {
+  secrets.forEach(finding => {
     const kind = isObject(finding.detail) ? String(finding.detail.credential ?? '') : '';
     const place = [String(finding.rule), String(finding.path ?? ''), kind].join('\0');
     const ordinal = ordinals.get(place) || 0;
     ordinals.set(place, ordinal + 1);
     ids.set(finding, createHash('sha256').update(`${SECRET_ID_VERSION}\0${place}\0${ordinal}`).digest('hex').slice(0, SECRET_ID_HEX));
-  }
+  });
   return ids;
 }

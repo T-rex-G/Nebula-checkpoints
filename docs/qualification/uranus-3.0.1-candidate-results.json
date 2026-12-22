@@ -1,17 +1,17 @@
 {
   "engines": {
     "pinned": {
-      "commit": "075126891b4f13870de1d0b4ea41cc3647ee755f",
+      "commit": "e90a9b6f911e6201af39f791060bb793f2488697",
       "version": "3.0.0",
-      "ruleset": "5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a"
+      "ruleset": "fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4"
     },
     "candidate": {
       "version": "3.0.1",
-      "ruleset": "4e2f5c37cc71ea3598835c417b4f35b12483b23eb121ef3ba0a3da2eda39c983",
-      "patchSha256": "25e6e251eb6108db5959951e02cf8864638be390f1696a4bcc2bc77f4b801e00"
+      "ruleset": "000fcd57b82ee04a1ec1c2036fa30bde67081aa2bf9cafdb6ebf546f0d1d7f91",
+      "patchSha256": "db72b51036499efaa24dc9e94af6f996d9f81b98d35c2b5d302b6a64baf6885e"
     }
   },
-  "node": "v26.15.0",
+  "node": "v26.15.1",
   "cohorts": {
     "cases": "written for the candidate from recorded verdicts and by attacking it: not held out",
     "heldOut": "written by an author who had read neither the engine nor its tests, labelled before it ran",
@@ -2734,24 +2734,24 @@
       }
     },
     "this repository": {
-      "revision": "075126891b4f13870de1d0b4ea41cc3647ee755f",
-      "tree": "d69c10df13f6a6c4dd712f5fe26ff132ce2bf669",
+      "revision": "e90a9b6f911e6201af39f791060bb793f2488697",
+      "tree": "6fee9ffa78f2fe77df61f90bda48382da61e9c0e",
       "pinned": {
-        "findings": 26,
+        "findings": 25,
         "byVerdict": {
-          "confirmed": 4,
-          "needs-validation": 22
+          "needs-validation": 22,
+          "confirmed": 3
         },
         "bySeverity": {
-          "critical": 5,
+          "critical": 4,
           "serious": 18,
           "warning": 3
         },
         "coverage": {
-          "filesInTree": 2335,
-          "eligible": 2192,
-          "read": 2192,
-          "rulesOnly": 1592,
+          "filesInTree": 2361,
+          "eligible": 2216,
+          "read": 2216,
+          "rulesOnly": 1616,
           "skipped": {
             "excluded": 0,
             "oversize": 0,
@@ -2761,21 +2761,21 @@
         }
       },
       "candidate": {
-        "findings": 26,
+        "findings": 25,
         "byVerdict": {
-          "confirmed": 4,
-          "needs-validation": 22
+          "needs-validation": 22,
+          "confirmed": 3
         },
         "bySeverity": {
-          "critical": 5,
+          "critical": 4,
           "serious": 18,
           "warning": 3
         },
         "coverage": {
-          "filesInTree": 2335,
-          "eligible": 2192,
-          "read": 2192,
-          "rulesOnly": 1592,
+          "filesInTree": 2361,
+          "eligible": 2216,
+          "read": 2216,
+          "rulesOnly": 1616,
           "skipped": {
             "excluded": 0,
             "oversize": 0,

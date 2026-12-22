@@ -59,6 +59,8 @@ Have these in hand **before** the upgrade. If one is missing, do not migrate.
    WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname \gexec
    ```
 
+6. No critical advisory against that release. An older one can bring back a hole that was closed since: build it again on a patched base first, or do not go back to it. `ca2e4f1e`, the release of 20 December 2026, builds on Node 26.15.0, which has CVE-2026-143945.
+
 Then:
 
 1. **Stop everything that writes.** Suspend the service. Leave the migrated database as it is: it holds the writes made since the backup.

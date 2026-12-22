@@ -1,12 +1,14 @@
 # Uranus 3.0.1 candidate
 
 Status: **candidate only, not applied.** The release runs Uranus 3.0.0, ruleset
-`5d8fdeabfc802efca7a5dff4f33aa5ffceef1dfe446e21f0f123ed913d1fcf7a`. Only the owner may adopt another (section 7).
+`fe8424185bbd58c6ce6a2f390823911941eb9e15d88cf551da3c297d32de48c4`. Only the owner may adopt another (section 7).
+Both digests moved on 22 December 2026 with Node 26.15.1, which each records; neither engine changed a line, and section 4
+was run again.
 
 | | |
 | --- | --- |
 | Version | 3.0.1 |
-| Ruleset | `4e2f5c37cc71ea3598835c417b4f35b12483b23eb121ef3ba0a3da2eda39c983` |
+| Ruleset | `000fcd57b82ee04a1ec1c2036fa30bde67081aa2bf9cafdb6ebf546f0d1d7f91` |
 | Patch | `docs/architecture/mission/uranus-3.0.1.patch` |
 | Record | `docs/qualification/uranus-3.0.1-candidate.json`: the patch's SHA-256, its base commit, both digests |
 | Results | `docs/qualification/uranus-3.0.1-candidate-results.json` |

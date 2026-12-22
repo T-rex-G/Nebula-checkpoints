@@ -297,7 +297,7 @@ users are exercised only where `test/genesis-host.test.js` runs as root.
 
 `deploy/genesis/Dockerfile` builds one image from the repository's pins:
 the plane in Rust 1.100.1, then the web build and runtime dependencies on
-Node 26.15.0. Its host runs as root, to supervise only, and the image
+Node 26.15.1. Its host runs as root, to supervise only, and the image
 makes the three users; the code and the plane's binary are root's, so no
 process may change them. Run it with only what the host needs to change
 users and stop them: `--cap-drop ALL`, then `SETUID`, `SETGID`, `CHOWN` and
@@ -1112,7 +1112,8 @@ public check, engine adoption or new credential, and there was none.
 
 **What is live is not this.** The development service runs `ca2e4f1ed98d4a3c4c935775f0b7c0b8b8a461f3` at migration 042,
 with connected GitHub repositories, which is what the owner last tested. This branch is at migration 055. Nothing in
-sections 14 and 15 is deployed.
+sections 14 and 15 is deployed. **That service is suspended since 22 December**, on the owner's word: it runs Node
+26.15.0, which has a critical vulnerability (15.9).
 
 ### 15.1 The review's defects, A1 to A6
 Four readers found 48 defects with a file and line each. A second reader tried to refute every one and could refute none.
@@ -1142,7 +1143,7 @@ check (A1-4, low); KEV and EPSS answers are shared across workspaces in the work
   `NV_SCAN_SECRET_KEY_FILE`, which must be backed up with the database. Its first review found thirteen defects, two of
   them high: a replaced key could inherit a decision, and the engine's slow expression below. A second review read the
   fixes.
-- **Uranus stays 3.0.0**, digest `5d8fdeab…`. A 3.0.1 candidate stands beside it as a patch, a record and one command that
+- **Uranus stays 3.0.0**, digest `fe842418…`: `5d8fdeab…` until Node was patched (15.9). A 3.0.1 candidate stands beside it as a patch, a record and one command that
   stages it outside the repository ([URANUS_3.0.1_CANDIDATE](URANUS_3.0.1_CANDIDATE.md)). On the same corpora nothing
   labelled is lost. Of 24 correct programs it wrongly reports 9, where 3.0.0 reports 14; of 26 weak ones it finds 23, where
   3.0.0 finds 20. It gains no published weakness on Juice Shop. The owner decides.
@@ -1196,6 +1197,9 @@ check (A1-4, low); KEV and EPSS answers are shared across workspaces in the work
 It found three defects, fixed here: the operator's tool cut its messages in the middle of a statement to run; a restore
 could overwrite a database that had gone further; and the runbooks still named migration 015 as the newest. The procedure
 is [runbook 06](../../operations/runbooks/06-failed-deploy-rollback.md), "Back across a migration".
+
+**The release gone back to has to be patched too.** `ca2e4f1e` builds on Node 26.15.0 (15.9). Its image must be built
+again on 26.15.1 before it serves anybody, whether it is resumed or gone back to. The rehearsal ran it on 26.15.1.
 
 **Still blocked, and needed before any hosted migration:** a durable encrypted backup of the real development database, kept
 off its host, and a restore of it into an isolated target. That needs the owner's approval, access and storage.
@@ -1251,7 +1255,8 @@ These replace the list in 14.7. None is taken by this branch. Each group waits f
 1. **Recovery.** Approve an encrypted, durable backup of the development database and its restore into an isolated target:
    who holds the key, where the copy is kept, and read access for the run (15.5). Nothing below is safe before it.
 2. **Deployment.** Then approve migrations 043 to 055 there, by [runbook 07](../../operations/runbooks/07-database-backup-restore.md)
-   and [NX0 12.6](NX0_RECONCILIATION.md), and this head on the development service. Decide whether Quasar gets its key.
+   and [NX0 12.6](NX0_RECONCILIATION.md), and this head on the development service, which is suspended until then. Set its
+   `NV_SCAN_RULESET_DIGEST` to this build's (15.9). Decide whether Quasar gets its key.
 3. **Checks beyond the platform.** Separately, and each off until approved: dependency lookups
    (`NV_DEPENDENCY_LOOKUPS=1`, package names only, with each owner's consent), and public site checks of one controlled
    name such as `nebulavisory.com`, with its duration, limits and place to run.

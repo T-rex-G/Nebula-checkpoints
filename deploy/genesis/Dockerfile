@@ -7,9 +7,9 @@
 # Versions are the repository's own pins: Node 26.15.1 (.nvmrc, package.json
 # engines) and Rust 1.100.1 (rust-toolchain.toml). Each base image is pinned by
 # its digest as well as its tag, because a tag can move: the digests are the
-# image indexes Render resolved for the first hosted build (2026-12-17); the
-# Node one equals the index read from Docker Hub that day. Change a digest
-# only with its tag, and record why.
+# image indexes Render resolved for the first hosted build (2026-12-17), but
+# for Node's: 26.15.1's index, read from Docker Hub on 2026-12-22 to patch
+# CVE-2026-143945 (ADR-095). Change a digest only with its tag, and record why.
 #
 # Nothing secret is built in. The service gives the image its configuration
 # at run time: PORT, the database URLs (DATABASE_URL for the server's
@@ -66,5 +66,7 @@ RUN groupadd --system --gid 10001 nv-plane \
 WORKDIR /app
 COPY --from=web /app /app
 COPY --from=native /build/target/release/nv-control-plane /app/bin/nv-control-plane
+# A digest decides what runs, and a tag beside it only says so: an image left on an unpatched Node does not build.
+RUN node -e "const { node } = require('./package.json').engines; if (process.versions.node !== node) throw new Error('this image runs Node ' + process.versions.node + ', not ' + node)"
 EXPOSE 10000
 CMD ["node", "scripts/genesis-host.js"]

@@ -25,11 +25,14 @@ if [ "$NV_FAKE_AUDIT_HANG" = "1" ]; then
   end=$((SECONDS + 3))
   while (( SECONDS < end )); do :; done
 fi
-# The runtime's own audit runs where a lock names Node and nothing else.
+# The runtime's own audit runs where a lock names Node and nothing else. As npm does, it exits 1 with what it found.
 if grep -qs '"name":"runtime"' package-lock.json; then
   grep -o '"node_modules/node":{"version":"[^"]*"' package-lock.json >> "$NV_FAKE_AUDIT_ARGS_FILE"
-  cat "$NV_FAKE_RUNTIME_JSON"
-  exit 0
+  answer="$NV_FAKE_RUNTIME_JSON"
+  if grep -q '"node_modules/node":{"version":"26.15.0"' package-lock.json; then answer="$NV_FAKE_CONTROL_JSON"; fi
+  cat "$answer"
+  if grep -q '"total":0' "$answer"; then exit 0; fi
+  exit 1
 fi
 cat "$NV_FAKE_AUDIT_JSON"
 exit "\${NV_FAKE_AUDIT_EXIT:-0}"
@@ -48,15 +51,19 @@ const [MAJOR, MINOR, PATCH] = PINNED.split('.').map(Number);
 const LATER = `${MAJOR}.${MINOR}.${PATCH + 1}`;
 const NOTHING = { vulnerabilities: {}, metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } } };
 const RELEASES = [{ version: `v${PINNED}`, security: false }];
-/* What the runtime's part asks, in order, once the packages are clean. */
-const RUNTIME_LOOKS = ['audit --omit=dev --json', `"node_modules/node":{"version":"${PINNED}"`, 'curl https://nodejs.org/dist/index.json'];
+/* What a registry that answers says of 26.15.0. */
+const CONTROL = { vulnerabilities: {}, metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 1, total: 1 } } };
+/* What the runtime's part asks, in order, once the packages are clean: about a version that is certainly vulnerable, about the pin, and the index. */
+const ASKED = 'audit --omit=dev --registry=https://registry.npmjs.org/ --json';
+const RUNTIME_LOOKS = [ASKED, '"node_modules/node":{"version":"26.15.0"', ASKED, `"node_modules/node":{"version":"${PINNED}"`, 'curl https://nodejs.org/dist/index.json'];
 
 function runGate(payload, options = {}) {
   const file = path.join(workspace, `${Math.random().toString(36).slice(2)}.json`);
   const argsFile = path.join(workspace, `${Math.random().toString(36).slice(2)}.args`);
   const written = value => (typeof value === 'string' ? value : JSON.stringify(value));
-  const [runtimeFile, releasesFile] = [`${file}.runtime`, `${file}.releases`];
+  const [runtimeFile, releasesFile, controlFile] = [`${file}.runtime`, `${file}.releases`, `${file}.control`];
   fs.writeFileSync(file, written(payload));
+  fs.writeFileSync(controlFile, written(options.control ?? CONTROL));
   fs.writeFileSync(runtimeFile, written(options.runtime ?? NOTHING));
   fs.writeFileSync(releasesFile, written(options.releases ?? RELEASES));
   fs.writeFileSync(argsFile, '');
@@ -69,6 +76,7 @@ function runGate(payload, options = {}) {
         PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
         NV_FAKE_AUDIT_JSON: file,
         NV_FAKE_RUNTIME_JSON: runtimeFile,
+        NV_FAKE_CONTROL_JSON: controlFile,
         NV_FAKE_RELEASES_JSON: releasesFile,
         NV_FAKE_RELEASES_EXIT: String(options.releasesExitCode || 0),
         NV_FAKE_AUDIT_ARGS_FILE: argsFile,
@@ -131,10 +139,15 @@ function counts(extra) {
 
   /* Counted and not named is still not clean; below high is not blocking, as for a package. */
   assert.equal(runGate(clean, { runtime: { ...advisory('high'), vulnerabilities: {} } }).code, 1);
-  assert.equal(runGate(clean, { runtime: advisory('moderate') }).code, 0);
+  const moderate = runGate(clean, { runtime: advisory('moderate') });
+  assert.equal(moderate.code, 0);
+  assert.match(moderate.stdout, /runtime audit passed — .* no high or critical advisory \(1 moderate\)/, 'and is said');
 
   /* Neither source may be missing: an answer that is not one is an unknown, and the build says so. */
   for (const [what, options] of [
+    /* `npm audit --offline` on 22 December 2026: no error, exit 0, and zero for a version with a critical advisory. */
+    ['npm asks nobody and finds nothing', { control: NOTHING }],
+    ['a later release says nothing of its security', { releases: [{ version: `v${LATER}` }, ...RELEASES] }],
     ['the registry refuses', { runtime: { message: 'socket hang up', error: { summary: '' } } }],
     ['the registry answers with no counts', { runtime: { vulnerabilities: {} } }],
     ['the index is a page', { releases: '<html>502 Bad Gateway</html>' }],

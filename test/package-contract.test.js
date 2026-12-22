@@ -362,7 +362,10 @@ assert.strictEqual(pkg.name, 'nebulavisory');
 assert.strictEqual(pkg.version, '5.3.0-alpha.17.0');
 assert.strictEqual(pkg.engines.node, '26.15.1');
 assert.strictEqual(read('.nvmrc'), '26.15.1\n');
-/* One runtime everywhere: every job of every workflow sets up the version .nvmrc names, so no job is left on an older release. */
+/*
+ * One runtime everywhere: every setup-node step of every workflow names the version .nvmrc names, so no test runs on an
+ * older release. The two aggregate gates set none up: they read the other jobs' results on the runner's own Node.
+ */
 {
   const pinned = read('.nvmrc').trim();
   const workflows = require('fs').readdirSync(path.join(__dirname, '..', '.github', 'workflows')).filter(name => /\.ya?ml$/.test(name));
@@ -386,6 +389,8 @@ assert.strictEqual(read('.nvmrc'), '26.15.1\n');
     }
   }
   assert.strictEqual(digests.size, 1, `the images run one build of Node, not ${[...digests].join(' and ')}`);
+  /* A digest cannot be read here, so the build of the main image asks its own Node, and the one digest speaks for the rest. */
+  assert.match(read('deploy/genesis/Dockerfile'), /\nRUN node -e ".*process\.versions\.node !== node\) throw /, 'the image refuses to be built on another Node');
   assert.strictEqual(JSON.parse(read('package-lock.json')).packages[''].engines.node, pinned);
 }
 assert.strictEqual(pkg.scripts['package:release'], 'node scripts/package-release.js');

@@ -348,8 +348,8 @@ the worker in turn.
 
 ## 8. Migration and grant procedure
 
-You need the operator's workstation, at the same commit, with Node and the PostgreSQL 17
-client. The owner's credential and `NV_BACKUP_KEY_BASE64` stay on that workstation and
+You need the operator's workstation, at the same commit, with the Node that `.nvmrc` names
+and the PostgreSQL 17 client. The owner's credential and `NV_BACKUP_KEY_BASE64` stay on that workstation and
 are never written to the VPS ([DEPLOY_RENDER_NEON.md](DEPLOY_RENDER_NEON.md), "The role
 the service runs as").
 

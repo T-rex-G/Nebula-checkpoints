@@ -39,6 +39,11 @@
  *  - the project's release index: a later release of the pinned line marked as
  *    a security release. It marks 7 December's, and not 26.15.1.
  *
+ * An npm that asks nobody answers zero for everything: `npm audit --offline`,
+ * or a mirror with no advisories, is clean about 26.15.0 as well. So the
+ * registry is asked about that one first, and only an npm that knows what is
+ * wrong with it is believed when it says nothing.
+ *
  * What neither sees: the packages of the container images, PostgreSQL, Caddy
  * and the Rust toolchain (docs/operations/DEPLOY_VPS.md 4).
  */
@@ -70,6 +75,7 @@ function runAudit(options = {}) {
     : options.timeoutMs;
   const args = ['audit'];
   if (options.includeDev !== true) args.push('--omit=dev');
+  if (options.registry) args.push(`--registry=${options.registry}`);
   args.push('--json');
   const result = spawnSync('npm', args, {
     cwd: options.cwd,
@@ -125,6 +131,10 @@ function runAudit(options = {}) {
   return { ok: true, counts, advisories: (parsed && parsed.vulnerabilities) || {} };
 }
 
+/* The repository's .npmrc names it for the packages; the runtime's audit runs outside the repository, so it says so itself. */
+const REGISTRY = 'https://registry.npmjs.org/';
+/* It has CVE-2026-143945, for good: a published version does not change. */
+const KNOWN_VULNERABLE = '26.15.0';
 const RELEASE_INDEX = 'https://nodejs.org/dist/index.json';
 const EXACT_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -144,25 +154,33 @@ function runRuntimeAudit(version, timeoutMs) {
     fs.writeFileSync(path.join(directory, 'package-lock.json'), JSON.stringify({
       ...root, dependencies: undefined, lockfileVersion: 3, requires: true, packages: { '': root, 'node_modules/node': { version } }
     }));
-    return runAudit({ cwd: directory, timeoutMs });
+    return runAudit({ cwd: directory, registry: REGISTRY, timeoutMs });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
+/* Whether the registry, as this npm asks it, knows of a critical advisory that is certainly there. */
+function runControl(timeoutMs) {
+  const report = runRuntimeAudit(KNOWN_VULNERABLE, timeoutMs);
+  return !report.ok || report.counts.critical > 0 ? report
+    : { ok: false, reason: `npm audit finds nothing critical in Node ${KNOWN_VULNERABLE}, which has CVE-2026-143945, so its silence says nothing` };
+}
+
 /* The later releases of a version's own line that the project marked as security releases; null when the index is not one that names the version. */
 function laterSecurityReleases(version, index) {
   const parts = text => (EXACT_VERSION.exec(String(text).replace(/^v/, '')) || []).slice(1).map(Number);
-  if (!Array.isArray(index) || !index.some(release => release && release.version === `v${version}` && typeof release.security === 'boolean')) return null;
+  if (!Array.isArray(index) || !index.every(release => release && typeof release.security === 'boolean') || !index.some(release => release.version === `v${version}`)) return null;
   const [major, minor, patch] = parts(version);
   return index.filter(release => {
-    const [theirs, itsMinor, itsPatch] = parts(release && release.version);
+    const [theirs, itsMinor, itsPatch] = parts(release.version);
     return release.security === true && theirs === major && (itsMinor > minor || (itsMinor === minor && itsPatch > patch));
   }).map(release => String(release.version).slice(1));
 }
 
 function readReleases(version, timeoutMs) {
-  const result = spawnSync('curl', ['--fail', '--silent', '--show-error', '--proto', '=https', '--max-time', String(Math.ceil(timeoutMs / 1000)), RELEASE_INDEX], {
+  /* -q, which has to come first: no setting of whoever runs it, such as one that trusts any certificate, applies. */
+  const result = spawnSync('curl', ['-q', '--fail', '--silent', '--show-error', '--proto', '=https', '--max-time', String(Math.ceil(timeoutMs / 1000)), RELEASE_INDEX], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs
   });
   if (result.error) return { ok: false, reason: `the release index could not be read: ${result.error.message}` };
@@ -198,14 +216,21 @@ function unavailable(what, failures) {
 }
 
 const blockingCounts = counts => BLOCKING_SEVERITIES.map(severity => [severity, Number(counts[severity] || 0)]).filter(([, count]) => count > 0);
+const countsText = counts => Object.entries(counts)
+  .filter(([severity, count]) => severity !== 'total' && Number(count) > 0)
+  .map(([severity, count]) => `${count} ${severity}`)
+  .join(', ');
 
-/* The pinned runtime, by both sources; true when neither has anything against it. */
+/* The pinned runtime, by both sources: what the registry counts against it when nothing is in the way, else null. */
 function auditRuntime(settings, deadline) {
   const version = pinnedNode();
-  const advisories = obtain(timeoutMs => runRuntimeAudit(version, timeoutMs), settings, deadline);
-  if (!advisories.report) { unavailable(`Node ${version} runtime`, advisories.failures); return false; }
-  const releases = obtain(timeoutMs => readReleases(version, timeoutMs), settings, deadline);
-  if (!releases.report) { unavailable(`Node ${version} runtime`, releases.failures); return false; }
+  const [control, advisories, releases] = [
+    runControl,
+    timeoutMs => runRuntimeAudit(version, timeoutMs),
+    timeoutMs => readReleases(version, timeoutMs)
+  ].map(look => obtain(look, settings, deadline));
+  const missing = [control, advisories, releases].find(answer => !answer.report);
+  if (missing) { unavailable(`Node ${version} runtime`, missing.failures); return null; }
   const found = [
     ...(blockingCounts(advisories.report.counts).length ? Object.values(advisories.report.advisories)
       .flatMap(entry => (Array.isArray(entry.via) ? entry.via : []))
@@ -213,10 +238,10 @@ function auditRuntime(settings, deadline) {
       .map(advisory => `${advisory.severity}: ${advisory.title} (${advisory.url}), affected ${advisory.range}`) : []),
     ...releases.report.later.map(later => `security release ${later} is newer`)
   ];
-  if (!found.length && !blockingCounts(advisories.report.counts).length) return true;
+  if (!found.length && !blockingCounts(advisories.report.counts).length) return advisories.report.counts;
   process.stderr.write(`runtime audit FAILED — the pinned Node ${version} is not patched\n${found.map(line => `  ${line}\n`).join('')}`);
   process.exitCode = 1;
-  return false;
+  return null;
 }
 
 function sleep(ms) {
@@ -306,16 +331,14 @@ function main(args = process.argv.slice(2), environment = process.env) {
   }
 
   /* The runtime is production's: the development pass, which CI and the qualifier run beside this one, asks only about its own packages. */
-  if (!options.includeDev && !auditRuntime(settings, deadline)) return;
+  const runtime = options.includeDev ? {} : auditRuntime(settings, deadline);
+  if (!runtime) return;
 
   if (!options.json) {
-    const summary = Object.entries(report.counts)
-      .filter(([severity, count]) => severity !== 'total' && Number(count) > 0)
-      .map(([severity, count]) => `${count} ${severity}`)
-      .join(', ');
+    const below = counts => (countsText(counts) ? ` (${countsText(counts)})` : '');
     process.stdout.write(
-      `${scope} dependency audit passed — no high or critical advisories${summary ? ` (${summary})` : ''}\n`
-      + (options.includeDev ? '' : `runtime audit passed — Node ${pinnedNode()} has no high or critical advisory, and no later security release\n`)
+      `${scope} dependency audit passed — no high or critical advisories${below(report.counts)}\n`
+      + (options.includeDev ? '' : `runtime audit passed — Node ${pinnedNode()} has no high or critical advisory${below(runtime)}, and no later security release\n`)
     );
   }
 }

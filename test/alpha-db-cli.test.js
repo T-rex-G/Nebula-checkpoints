@@ -317,6 +317,7 @@ function ownershipDependencies(overrides = {}) {
   const restored = [];
   /* What the target is at before the restore: nothing recorded, unless a case says so. */
   let targetAt = null;
+  let backupOf = restoredAt;
   let replaced = 0;
   const restoring = verification => restoreCommand({
     backup: '/tmp/nvx-backups/backup.nvxenc',
@@ -335,7 +336,7 @@ function ownershipDependencies(overrides = {}) {
   }, {
     assertIsolatedRestoreTargetImpl: async () => true,
     decodeBackupKeyImpl: () => Buffer.alloc(32),
-    readBackupRecordImpl: async () => ({ manifest: { metadata: { schemaVersion: restoredAt } } }),
+    readBackupRecordImpl: async () => ({ manifest: { metadata: { schemaVersion: backupOf } } }),
     withVerifiedPlaintextImpl: async (_input, operation) => operation('/tmp/verified.dump'),
     spawnCheckedImpl: async (command, options) => {
       replaced += 1;
@@ -363,6 +364,11 @@ function ownershipDependencies(overrides = {}) {
   assert.strictEqual(replaced, 1, 'nothing was replaced');
   for (targetAt of ['041_asset_connections', restoredAt]) await restoring({ missing: behind });
   targetAt = null;
+  /* So is a backup of a version this release does not have, which it could only have judged once the target was gone; an empty database's among them. */
+  replaced = 0;
+  for (backupOf of ['056_of_a_later_release', '000_empty']) await assert.rejects(restoring({ missing: behind }), new RegExp(`this release has no migration ${backupOf}`));
+  assert.strictEqual(replaced, 0, 'nothing was replaced');
+  backupOf = restoredAt;
   restored.length = 1;
   for (const record of [{ missing: from(restoredAt) }, { missing: behind.slice(1) }, { missing: [] }, { missing: ['041_asset_connections', ...behind] },
     { missing: behind, changed: ['003_intelligence'] }, { missing: behind, unknown: ['043_other'] }]) {

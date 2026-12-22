@@ -9,11 +9,11 @@
  * is kept in the address (?site=), so a reload opens the same one.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent, ReactElement, RefObject } from 'react';
+import type { FormEvent, ReactElement, ReactNode, RefObject } from 'react';
 
 import { NO_ANSWER } from '../assets/assets-model.ts';
 import type { Answer } from '../assets/assets-model.ts';
-import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useSend } from '../assets/AssetPages.tsx';
+import { Callout, ConfirmDialog, Fact, Failed, Freshness, Outcome, Reading, StatusChip, StatusMark, When, formatInstant, succeeded, useHeld, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Loaded, PageDeps, PageLinkOf, Send } from '../assets/AssetPages.tsx';
 import { CopyText } from '../code-security/FindingsPage.tsx';
 import { siteInNeural } from '../neural/neural-address.ts';
@@ -47,10 +47,16 @@ function outcomeOf(answer: Answer | null): { readonly answer: Answer | null; rea
 
 /* ---- Registering ------------------------------------------------------------------------------------------------ */
 
-function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly onRegistered: (site: Site) => void }): ReactElement {
+/* What is typed in the form, held by the page: the form stands in another place once there is a site, and nothing typed is lost to that. */
+interface Draft { readonly kind: SiteKind; readonly target: string }
+const NO_DRAFT: Draft = Object.freeze({ kind: 'domain', target: '' });
+
+/* `onRegistered` is given the site, or null when it was registered and the answer could not be read. */
+function RegisterForm({ send, draft, onDraft, onRegistered }: {
+  readonly send: Send; readonly draft: Draft; readonly onDraft: (draft: Draft) => void; readonly onRegistered: (site: Site | null) => void;
+}): ReactElement {
   const ids = { kind: useId(), name: useId(), help: useId(), error: useId() };
-  const [kind, setKind] = useState<SiteKind>('domain');
-  const [target, setTarget] = useState('');
+  const { kind, target } = draft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent): Promise<void> => {
@@ -60,9 +66,9 @@ function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly on
     setError(null);
     const { answer, said } = outcomeOf(await send('POST', SITES_PATH, { kind, target: target.trim() }));
     setBusy(false);
-    const site = answer ? readSite(answer.body) : null;
-    if (site) { setTarget(''); onRegistered(site); return; }
-    setError(said ?? 'The site was registered, and the answer could not be read. The list below shows it.');
+    if (!answer) { setError(said); return; }
+    onDraft({ ...draft, target: '' });
+    onRegistered(readSite(answer.body));
   };
   return (
     <>
@@ -70,7 +76,7 @@ function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly on
       <form className="ws-form" noValidate onSubmit={event => { void submit(event); }}>
         <div className="ws-field">
           <label className="ws-field-label" htmlFor={ids.kind}>Kind</label>
-          <select id={ids.kind} className="ws-select" value={kind} aria-describedby={ids.help} onChange={event => setKind(event.target.value as SiteKind)}>
+          <select id={ids.kind} className="ws-select" value={kind} aria-describedby={ids.help} onChange={event => onDraft({ ...draft, kind: event.target.value as SiteKind })}>
             {SITE_KINDS.map(one => <option key={one} value={one}>{kindLabel(one)}</option>)}
           </select>
         </div>
@@ -78,7 +84,7 @@ function RegisterForm({ send, onRegistered }: { readonly send: Send; readonly on
           <label className="ws-field-label" htmlFor={ids.name}>Name</label>
           <input id={ids.name} className="ws-input ws-mono" type="text" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} value={target}
             placeholder={kind === 'domain' ? 'example.com' : 'www.example.com'} aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${ids.help} ${ids.error}` : ids.help} onChange={event => setTarget(event.target.value)} />
+            aria-describedby={error ? `${ids.help} ${ids.error}` : ids.help} onChange={event => onDraft({ ...draft, target: event.target.value })} />
         </div>
         <div className="ws-actions">
           <button type="submit" className="ws-btn ws-btn-primary" aria-disabled={busy || undefined}>{busy ? 'Registering…' : 'Register'}</button>
@@ -397,11 +403,15 @@ function FindingsView({ site }: { readonly site: Site }): ReactElement {
  * One site, its way from a name to what it shows first, then its parts in the order they matter now: what it has to
  * be proven for, or approved, before what was read; and once it is watched, what was found before how it is watched.
  */
-function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onClose }: {
+function SiteDetail({ send, link, assetId, checksOff, round, onChanged, onRemoved, onClose }: {
   readonly send: Send; readonly link: PageLinkOf; readonly assetId: string; readonly checksOff: boolean; readonly onChanged: () => void; readonly onRemoved: (target: string) => void;
   readonly onClose: () => void;
+  /* Moves when the reader has the page read again: the site is then read again with the list it stands beside. */
+  readonly round: number;
 }): ReactElement {
   const [standing, setStanding] = useState<Loaded<Site>>({ kind: 'loading' });
+  /* When what is shown was answered. */
+  const [readAt, setReadAt] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [said, setSaid] = useState('');
   const [working, setWorking] = useState<Action | null>(null);
@@ -420,19 +430,27 @@ function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onCl
   const methodId = useId();
   const titleId = useId();
   const reread = useCallback(() => setAttempt(n => n + 1), []);
+  /* A site as it was just answered: shown, dated, and judged by the time it is now. */
+  const show = useCallback((site: Site) => {
+    setStale(false);
+    setStanding({ kind: 'ready', value: site });
+    setReadAt(new Date().toISOString());
+    setNow(Date.now());
+  }, []);
 
-  /* Read when opened and after each action; what is shown stays until the next answer replaces it, and says so when none came. */
+  /* Read when opened, after each action and with the list; what is shown stays until the next answer replaces it, and says so when none came. */
   useEffect(() => {
     let live = true;
     const asked = turn.current;
     void (async () => {
       const read = readAnswer(await send('GET', sitePath(assetId)), readSite, UNREAD_SITE);
       if (!live || turn.current !== asked) return;
-      setStale(read.kind === 'failed');
-      setStanding(now => (read.kind === 'failed' && now.kind === 'ready' ? now : read));
+      if (read.kind === 'ready') { show(read.value); return; }
+      setStale(true);
+      setStanding(now => (now.kind === 'ready' ? now : read));
     })();
     return () => { live = false; };
-  }, [send, assetId, attempt]);
+  }, [send, assetId, attempt, round, show]);
   /* Opened: focus goes to its name, once. */
   useEffect(() => {
     if (standing.kind !== 'ready' || focused.current) return;
@@ -467,7 +485,7 @@ function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onCl
   /* A site answered by an action: shown at once, and the list told; an answer not read is read again. */
   const changed = (answer: Answer, words: (site: Site) => string): Site | null => {
     const site = readSite(answer.body);
-    if (site) { setStale(false); setStanding({ kind: 'ready', value: site }); setSaid(words(site)); } else reread();
+    if (site) { show(site); setSaid(words(site)); } else reread();
     onChanged();
     return site;
   };
@@ -512,8 +530,8 @@ function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onCl
     const answer = await act('approve', 'POST', siteActionPath(assetId, 'policy'), checked.body);
     if (!answer) return;
     changed(answer, now => (now.policy ? `The monitoring policy is approved. ${termsText(now.policy)}` : 'The monitoring policy is approved.'));
-    /* A first approval moves the form below what there is to read, so focus goes to the name it is of. */
-    if (!site.policy) heading.current?.focus();
+    /* The form opens anew with the terms approved, and a first approval moves it below what there is to read: focus goes to the name it is of. */
+    heading.current?.focus();
   };
   const revoke = async (): Promise<void> => {
     if (busy) return;
@@ -627,6 +645,7 @@ function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onCl
         <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onClose}>Close</button>
       </div>
       <p className="ws-text">{stateSentence(site.state)}</p>
+      {readAt ? <p className="ws-row-meta">As read <When at={readAt} /></p> : null}
       {checksOff && !removed ? <Callout tone="serious"><p className="ws-text">{CHECKS_OFF}</p></Callout> : null}
       {removed ? null : <StepList steps={siteSteps(site, now, !checksOff)} label={`Where ${site.target} stands`} />}
       {site.suspended && !removed ? <Callout tone="serious"><p className="ws-text">{SUSPENDED}</p></Callout> : null}
@@ -666,13 +685,21 @@ function SiteDetail({ send, link, assetId, checksOff, onChanged, onRemoved, onCl
 
 /* ---- The page --------------------------------------------------------------------------------------------------- */
 
-/* What is and is not read of a site, and the form that registers one: open where there is none yet, waiting behind its name where there are. */
-function Register({ first, children }: { readonly first: boolean; readonly children: ReactElement }): ReactElement {
+/*
+ * What is and is not read of a site, and the form that registers one: open where there is none yet, waiting behind its
+ * name where there are, unless a name was already being typed when the first of them appeared.
+ */
+function Register({ first, typed, children }: { readonly first: boolean; readonly typed: boolean; readonly children: ReactElement }): ReactElement {
   const id = useId();
   const rules = <Callout tone="info">{SITE_RULES.map(rule => <p key={rule} className="ws-text">{rule}</p>)}</Callout>;
   const help = <p className="ws-text ws-muted">Choose its kind, then give its name. It is observed only once you prove you control it and approve what may be read.</p>;
   if (first) return <section className="ws-card" aria-labelledby={id}><h2 className="ws-card-title" id={id}>Register a site</h2>{help}{children}{rules}</section>;
-  return <details className="ws-card ws-ids"><summary>Register another site</summary><div className="ws-section-body">{help}{children}{rules}</div></details>;
+  return <Another typed={typed}>{help}{children}{rules}</Another>;
+}
+/* Opened by the reader; `typed` counts only as it appears, so clearing the name does not close it. */
+function Another({ typed, children }: { readonly typed: boolean; readonly children: ReactNode }): ReactElement {
+  const [open] = useState(typed);
+  return <details className="ws-card ws-ids" open={open}><summary>Register another site</summary><div className="ws-section-body">{children}</div></details>;
 }
 
 /* From this many sites, the list can be searched. */
@@ -686,9 +713,14 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
   const [open, setOpen] = useState<string | null>(namedSite);
   const [query, setQuery] = useState('');
   const [said, setSaid] = useState('');
+  const [draft, setDraft] = useState(NO_DRAFT);
+  const [round, setRound] = useState(0);
   const searchId = useId();
   const listHeading = useRef<HTMLHeadingElement>(null);
   const reload = list.again;
+  /* Asked for by the reader, or by coming back long after: the list and the site open beside it, so neither is older than the time shown. */
+  const readAgain = useCallback(() => { reload(); setRound(n => n + 1); }, [reload]);
+  useReturn(list, readAgain);
   /*
    * The detail closed, or its site removed: focus goes back to the list it was opened from, once the detail is gone.
    * Until then a removal's dialog is still open, and nothing behind an open dialog can take focus.
@@ -715,10 +747,11 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
   const wanted = query.trim().toLowerCase();
   const shown = sites.length > SEARCHED_FROM && wanted ? sites.filter(site => `${site.target} ${stateLabel(site.state)}`.toLowerCase().includes(wanted)) : sites;
   const register = (
-    <RegisterForm send={send} onRegistered={site => {
+    <RegisterForm send={send} draft={draft} onDraft={setDraft} onRegistered={site => {
+      reload();
+      if (!site) { setSaid('The site was registered, and the answer could not be read. Your sites are read again to show it.'); return; }
       setSaid(provable(site) ? `${site.target} is registered. Prove you control it next.` : `${site.target} is registered.`);
       setOpen(site.assetId);
-      reload();
     }} />
   );
   return (
@@ -734,7 +767,7 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
             </div>
             {read.kind === 'loading' ? <Reading what="Reading this workspace's sites…" /> : null}
             {read.kind === 'failed' ? <Failed said={read.said} retry={reload} /> : null}
-            {read.kind === 'ready' ? <Freshness held={list} again={reload} what="this workspace's sites" /> : null}
+            {read.kind === 'ready' ? <Freshness held={list} again={readAgain} what="this workspace's sites" /> : null}
             {read.kind === 'ready' && !sites.length ? <p className="ws-text ws-muted">This workspace has registered no site.</p> : null}
             {sites.length > SEARCHED_FROM ? (
               <div className="ws-field" role="search" aria-label="Search the sites">
@@ -750,11 +783,11 @@ export function SitesPage({ deps, link }: { readonly deps: PageDeps; readonly li
             ) : null}
           </section>
           {open ? (
-            <SiteDetail key={open} send={send} link={link} assetId={open} checksOff={checksOff} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
+            <SiteDetail key={open} send={send} link={link} assetId={open} checksOff={checksOff} round={round} onChanged={() => { setSaid(''); reload(); }} onClose={() => close('')}
               onRemoved={target => { close(`${target} is removed. Nothing about it is read again.`); reload(); }} />
           ) : null}
         </div>
-        {read.kind === 'ready' ? <Register first={!sites.length}>{register}</Register> : null}
+        {read.kind === 'ready' ? <Register first={!sites.length} typed={draft.target !== ''}>{register}</Register> : null}
       </div>
     </>
   );

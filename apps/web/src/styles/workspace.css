@@ -727,8 +727,8 @@ body[data-view="workspace"] .acct-shell{display:none}
 .ws-neural-focus .ws-text{margin:0;flex:1 1 16rem}
 .ws-neural-body{display:grid;gap:var(--space-4);min-width:0}
 @media (min-width:1100px){.ws-neural-body[data-detail="true"]{grid-template-columns:minmax(0,1fr) minmax(18rem,22rem);align-items:start}.ws-neural-back{display:none}}
-/* What is said to a screen reader stays; the rest waits behind the detail's way back. */
-@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
+/* When it was read, what was left out or could not be, and what is said to a screen reader stay; the rest waits behind the detail's way back. */
+@media (max-width:1099.98px){.ws-neural[data-detail="true"]>:not(.ws-neural-body,.ws-sr,.ws-fresh,.ws-notice),.ws-neural-body[data-detail="true"]>:not(.ws-neural-detail){display:none}}
 .ws-neural-stage{position:relative;height:clamp(17rem,68vh,40rem);min-width:0;border:1px solid var(--border-default);border-radius:var(--radius-md);
   background:var(--surface-sunken);overflow:hidden;touch-action:pan-y;cursor:grab}
 .ws-neural-stage[data-dragging]{cursor:grabbing}

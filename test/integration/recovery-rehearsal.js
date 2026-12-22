@@ -49,7 +49,7 @@ const { restoreCommand } = require('../../scripts/alpha-db');
 const grantsTool = require('../../scripts/db-role-grants.js');
 const { genesisLab, REPOSITORY } = require('../helpers/genesis-stack');
 const { tlsBridge } = require('../helpers/pg-tls-bridge');
-const { BASELINE, NATIVE_GRANTS_042, SEEDED, identities, seed } = require('../helpers/populated-042');
+const { BASELINE, END_SESSIONS, NATIVE_GRANTS_042, SEEDED, identities, seed } = require('../helpers/populated-042');
 
 const execute = promisify(execFile);
 const ROOT = path.resolve(__dirname, '../..');
@@ -140,12 +140,17 @@ async function sinceTheBackup(live, restored) {
   return lost;
 }
 
-/* The release to go back to, as a checkout: the commit it is at, its migrations byte for byte this one's first 42, and its archive built twice to the same bytes. */
+/*
+ * The release to go back to, as a checkout: the commit it is at, its migrations byte for byte this one's first 42, and its archive built twice to the same bytes.
+ * Its plane is built again from it, which takes a moment when it is already that commit's: git does not say when a program is another commit's.
+ */
 function fallbackRelease(checkout, baseline, work) {
   const root = path.resolve(checkout);
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
   assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'the checkout to go back to has no change of its own');
   const theirs = loadMigrations(path.join(root, 'db/migrations'));
+  assert.equal(theirs.at(-1).id, BASELINE, 'this rehearsal goes back to a release at that migration and to no other: for another, move the baseline (test/helpers/populated-042.js)');
+  execFileSync('cargo', ['build', '--release', '--locked', '-p', 'nv-control-plane'], { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: path.join(root, 'target') }, stdio: 'inherit' });
   assert.deepEqual(theirs.map(({ id, checksum }) => [id, checksum]), baseline.map(({ id, checksum }) => [id, checksum]), 'its migrations are this release\'s first ones, unchanged');
   const archives = ['a', 'b'].map(name => {
     const directory = path.join(work, `archive-${name}`);
@@ -243,6 +248,13 @@ async function main(argv = process.argv.slice(2)) {
     await on(local(LIVE), async client => {
       await seed(client, f);
       await client.query(`UPDATE nv_code_scans SET lease_expires_at = now() - interval '1 minute' WHERE scan_id = $1`, [f.leased]);
+      /* And a session of each kind an account's is not: an invited tester's, and the provider's. */
+      await client.query(`INSERT INTO nv_alpha_invites(invite_id, secret_digest, tester_label, repository_scopes, terms_version, expires_at, redeemed_at)
+        VALUES (repeat('i', 24), repeat('0', 64), 'Synthetic tester', ARRAY['fixture-org/service'], '2026-01-01', now() + interval '7 days', now())`);
+      await client.query(`INSERT INTO nv_alpha_testers(tester_id, invite_id, tester_label, repository_scopes, terms_version, terms_accepted_at)
+        VALUES ($1, repeat('i', 24), 'Synthetic tester', ARRAY['fixture-org/service'], '2026-01-01', now())`, [f.owner]);
+      await client.query(`INSERT INTO nv_alpha_sessions(session_id, tester_id, expires_at) VALUES (repeat('s', 43), $1, now() + interval '1 day')`, [f.owner]);
+      await client.query(`INSERT INTO nv_sessions(sid, data) VALUES ('synthetic', '{}')`);
     });
     const original = await on(local(LIVE), fingerprint);
     for (const [table, rows] of Object.entries(SEEDED)) assert(Number.parseInt(original.tables[table], 10) >= rows, `${table} holds the seed's rows`);
@@ -362,10 +374,15 @@ async function main(argv = process.argv.slice(2)) {
 
     /*
      * 8. The release before, on the database it is given back: the same accounts, the same record, and work done anew.
-     * A session signed out of since the backup is open again in it, so every session is ended before anything is started.
+     * A session signed out of since the backup is open again in it, so every session of each kind is ended before anything is started.
      */
     let fallbackApp = 'not run';
-    await statements(RESTORED, ['DELETE FROM nv_account_sessions']);
+    const open = () => on(local(RESTORED), async client => (await rowsOf(client, `SELECT (SELECT count(*) FROM nv_account_sessions)::int AS accounts,
+      (SELECT count(*) FROM nv_sessions)::int AS provider, (SELECT count(*) FROM nv_alpha_sessions WHERE revoked_at IS NULL)::int AS testers`))[0]);
+    const reopened = await open();
+    assert(reopened.provider >= 1 && reopened.testers >= 1 && (!before || reopened.accounts >= 1), `the backup brings sessions back: ${JSON.stringify(reopened)}`);
+    await statements(RESTORED, END_SESSIONS);
+    assert.deepEqual(await open(), { accounts: 0, provider: 0, testers: 0 }, 'every session is ended');
     if (before) {
       step('the release before, on the restored database');
       const stack = await timed('applicationReady', () => lab.run(before.root, addresses(RESTORED)));

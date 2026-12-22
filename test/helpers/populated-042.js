@@ -45,7 +45,19 @@ const NATIVE_GRANTS_042 = Object.freeze({
   ])
 });
 
-const identities = () => Object.fromEntries(['owner', 'workspace', 'connection', 'proof', 'service', 'worker', 'serviceAuthority', 'workerAuthority',
+/*
+ * What ends every session after a way back (runbook 06, "Back across a
+ * migration", which test/runbook-contract.test.js holds to these): an
+ * account's, an invited tester's, and the provider's. One signed out of or
+ * revoked since the backup is open again in it.
+ */
+const END_SESSIONS = Object.freeze([
+  'DELETE FROM nv_account_sessions',
+  'DELETE FROM nv_sessions',
+  'UPDATE nv_alpha_sessions SET revoked_at = now() WHERE revoked_at IS NULL'
+]);
+
+const identities = () =>Object.fromEntries(['owner', 'workspace', 'connection', 'proof', 'service', 'worker', 'serviceAuthority', 'workerAuthority',
   'published', 'exhausted', 'waiting', 'leased', 'decision', 'audit'].map(name => [name, crypto.randomUUID()]));
 
 async function snapshot(client) {
@@ -135,4 +147,4 @@ const SEEDED = Object.freeze({
   nv_code_scan_findings: 2, nv_code_finding_decisions: 1
 });
 
-module.exports = { BASELINE, NATIVE_GRANTS_042, SEEDED, identities, seed, snapshot };
+module.exports = { BASELINE, END_SESSIONS, NATIVE_GRANTS_042, SEEDED, identities, seed, snapshot };

@@ -403,8 +403,8 @@ export function focusOf(nodes: readonly WorkspaceNode[], edges: readonly Workspa
     if (edge.target === scan && byId.get(edge.source)?.kind === 'event') kept.add(edge.source);
     if (edge.source === scan && byId.get(edge.target)?.kind === 'revision') kept.add(edge.target);
   }));
-  /* Inferred: whatever joins the node itself, and the records joined to anything kept (a decision's record). */
-  edges.filter(edge => edge.basis === 'inferred').forEach(edge => {
+  /* Inferred: whatever joins the node itself, and the records joined to anything kept (a decision's record); of the nodes given, and no other. */
+  edges.filter(edge => edge.basis === 'inferred' && byId.has(edge.source) && byId.has(edge.target)).forEach(edge => {
     const touches = edge.source === id || edge.target === id;
     const record = (kept.has(edge.target) && byId.get(edge.source)?.kind === 'event') || (kept.has(edge.source) && byId.get(edge.target)?.kind === 'event');
     if (touches || record) { kept.add(edge.source); kept.add(edge.target); }

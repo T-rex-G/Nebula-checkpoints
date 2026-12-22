@@ -80,6 +80,15 @@ const said = (params: URLSearchParams): string => { const text = params.toString
 const put = (params: URLSearchParams, name: string, value: string | null, usual: string | null = null): void => { if (value && value !== usual) params.set(name, value); };
 type Shown = Pick<NeuralAddress, 'view' | 'query' | 'node'>;
 
+/*
+ * The repositories opened, as an address names them: those a record shown is of come last, because an address holds only
+ * the last OPENED_MAX, and one without the record's own repository would open on nothing.
+ */
+export const openedFor = (opened: readonly string[], shown: readonly (string | null | undefined)[]): readonly string[] => {
+  const own = new Set(shown.filter(one => one && opened.includes(one)));
+  return [...opened.filter(one => !own.has(one)), ...opened.filter(one => own.has(one))];
+};
+
 /* The address of a view of Code Security: only what differs from the plain page, in a fixed order. */
 export function codeSearch(shown: Shown & Pick<NeuralAddress, 'filters' | 'opened' | 'toward'>): string {
   const { filters } = shown;
@@ -92,7 +101,7 @@ export function codeSearch(shown: Shown & Pick<NeuralAddress, 'filters' | 'opene
   put(params, 'category', filters.category, ALL);
   put(params, 'links', filters.inferred ? null : 'recorded');
   put(params, 'hide', NODE_KINDS.filter(kind => !filters.kinds.has(kind)).join(','));
-  /* The newest opened are kept: the record in focus is of one of them. */
+  /* The last named are kept (openedFor). */
   put(params, 'open', shown.opened.slice(-OPENED_MAX).join(','));
   put(params, 'node', shown.node);
   if (shown.node) put(params, 'to', shown.toward);

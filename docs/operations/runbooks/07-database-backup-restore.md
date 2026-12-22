@@ -86,7 +86,12 @@ What a backup and a restore hold to:
   a target further on than the backup is refused before anything is replaced.
   A new Neon branch is a copy of its parent: for a backup taken before an
   upgrade, make a new database on the branch and restore into that.
-- A restore is one transaction. One that fails leaves the target as it was.
+- Use the release the backup was taken with, or a later one. An earlier one
+  could not check what it restored, so it refuses the backup before it
+  replaces anything.
+- The restore itself is one transaction. One that fails while it runs leaves
+  the target as it was. The check of the record comes after it: "verification
+  failed" means that the target already holds the backup's rows.
 - `pg_dump` and `pg_restore` are of the server's major version.
 
 Going back to the release before an upgrade is more than a restore:

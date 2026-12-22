@@ -718,7 +718,13 @@ async function restoreCommand(args, env, dependencies = {}) {
   const key = (dependencies.decodeBackupKeyImpl || decodeBackupKey)(requireEnvironment(env, 'NV_BACKUP_KEY_BASE64'));
   const { manifest } = await (dependencies.readBackupRecordImpl || readBackupRecord)(args.manifest);
   const target = parseDatabaseUrl(targetUrl, 'NV_RESTORE_DATABASE_URL');
-  await assertTargetNotAhead(targetUrl, manifest.metadata.schemaVersion, env, dependencies.connectDatabaseImpl || connectDatabase);
+  const directory = path.join(__dirname, '..', 'db', 'migrations');
+  const { schemaVersion } = manifest.metadata;
+  /* What is restored is checked against this release's migrations, after it has replaced the target: a backup this release could not check is refused before. */
+  if (!loadMigrations(directory).some(migration => migration.id === schemaVersion)) {
+    throw new Error(`Restore refused: this release has no migration ${schemaVersion}, so it could not check what it restored. Use the release the backup was taken with, or a later one`);
+  }
+  await assertTargetNotAhead(targetUrl, schemaVersion, env, dependencies.connectDatabaseImpl || connectDatabase);
   await (dependencies.withVerifiedPlaintextImpl || withVerifiedPlaintext)(
     { backupPath: args.backup, manifest, key },
     async plaintextPath => {
@@ -740,8 +746,6 @@ async function restoreCommand(args, env, dependencies = {}) {
     env
   );
   try {
-    const directory = path.join(__dirname, '..', 'db', 'migrations');
-    const { schemaVersion } = manifest.metadata;
     const verification = await (dependencies.verifyMigrationsImpl || verifyMigrations)(client, { directory });
     if (!recordIsAt(verification, schemaVersion, directory)) {
       throw new Error(`Restored database migration verification failed: its record is not the backup's (${schemaVersion})`);

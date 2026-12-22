@@ -33,6 +33,7 @@ const grantsTool = require('../../scripts/db-role-grants.js');
 const { USERS } = require('../../scripts/genesis-host.js');
 const { loadMigrations } = require('../../apps/api/src/platform/persistence/migrations.ts');
 const { freePort } = require('../helpers/free-port');
+const { END_SESSIONS } = require('../helpers/populated-042');
 
 const ROOT = path.resolve(__dirname, '../..');
 const PROJECT = `nvq${crypto.randomBytes(4).toString('hex')}`;
@@ -86,7 +87,8 @@ async function main() {
     for (const directory of ['env', 'github', 'scan']) fs.mkdirSync(path.join(secrets, directory), { recursive: true, mode: 0o700 });
     const secret = (name, value) => fs.writeFileSync(path.join(secrets, name), value, { mode: 0o600 });
     const passwords = Object.fromEntries(['owner', 'runtime', 'reader', 'writer'].map(role => [role, secretOf()]));
-    const urlFor = role => `postgresql://nv_${role}:${passwords[role]}@postgres:5432/nebulavisory?sslmode=verify-full&sslrootcert=/etc/nv/pg-ca.crt`;
+    const urlAs = (role, address, password = passwords[role]) => Object.assign(new URL(address), { username: `nv_${role}`, password }).toString();
+    const urlFor = role => urlAs(role, 'postgresql://postgres:5432/nebulavisory?sslmode=verify-full&sslrootcert=/etc/nv/pg-ca.crt');
     secret('env/SESSION_SECRET', secretOf());
     secret('env/NV_SNAPSHOT_SIGNING_SECRET', secretOf());
     secret('scan/secret-key', secretOf());
@@ -146,29 +148,33 @@ async function main() {
     let address = await inspect('postgres', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
     forward = net.createServer(here => { const there = net.connect(5432, address); for (const [one, other] of [[here, there], [there, here]]) one.pipe(other).on('error', () => {}) && one.on('error', () => other.destroy()); });
     await new Promise(resolve => forward.listen(0, '127.0.0.1', resolve));
-    const tunnelled = (role, ca = 'pg-ca.crt') => ({ connectionString: `postgresql://nv_${role}:${passwords[role]}@localhost:${forward.address().port}/nebulavisory`, ssl: { ca: fs.readFileSync(path.join(work, ca), 'utf8'), servername: 'localhost' }, connectionTimeoutMillis: 5000 });
+    const tunnelled = (role, ca = 'pg-ca.crt', database = 'nebulavisory') => ({ connectionString: urlAs(role, `postgresql://localhost:${forward.address().port}/${database}`), ssl: { ca: fs.readFileSync(path.join(work, ca), 'utf8'), servername: 'localhost' }, connectionTimeoutMillis: 5000 });
     const on = async (settings, run) => { const client = new Client(settings); client.on('error', () => {}); await client.connect(); try { return await run(client); } finally { await client.end(); } };
     await check('the database takes TLS 1.3 with a verified certificate, and no plain connection, other CA or wrong password', async () => {
       const version = await on(tunnelled('owner'), async client => (await client.query('SELECT version FROM pg_stat_ssl WHERE pid = pg_backend_pid()')).rows[0].version);
       assert.equal(version, 'TLSv1.3');
       await assert.rejects(on({ ...tunnelled('owner'), ssl: false }, () => {}), /no encryption/);
       await assert.rejects(on(tunnelled('owner', 'other-ca.crt'), () => {}), /certificate|signature/i);
-      await assert.rejects(on({ ...tunnelled('owner'), connectionString: tunnelled('owner').connectionString.replace(passwords.owner, 'wrong') }, () => {}), /password authentication failed/);
+      await assert.rejects(on({ ...tunnelled('owner'), connectionString: urlAs('owner', tunnelled('owner').connectionString, 'wrong') }, () => {}), /password authentication failed/);
     });
     const operator = { PATH: process.env.PATH, PGSSLROOTCERT: path.join(work, 'pg-ca.crt'), NV_BACKUP_KEY_BASE64: crypto.randomBytes(32).toString('base64'), DATABASE_URL: `${tunnelled('owner').connectionString}?sslmode=verify-full` };
     const alphaDb = async (...args) => {
       try { return JSON.parse((await execute(process.execPath, [path.join(ROOT, 'scripts/alpha-db.js'), ...args], { cwd: ROOT, env: operator, timeout: 120_000 })).stdout); } catch (error) { throw new Error(error.stderr || error.message); }
     };
     const latest = loadMigrations(path.join(ROOT, 'db/migrations')).at(-1).id;
+    /* Steps 5 and 6: the three roles' grants, and the runtime role's check with the service's own credential. */
+    const grant = async database => {
+      await superuser({ text: (await grantsTool.main(['sql', 'nv_runtime', 'nv_owner', database])).sql, database, whole: true });
+      await on(tunnelled('owner', 'pg-ca.crt', database), async client => { for (const statement of (await grantsTool.main(['native', 'nv_reader', 'nv_writer'])).statements) await client.query(statement); });
+      const held = JSON.parse(await compose(['run', '--rm', '--no-deps', '-T', '--entrypoint', 'sh', 'app', '-c', 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check']));
+      assert.deepEqual([held.ok, held.excess, held.missing], [true, [], []]);
+    };
     await check('first install: a backup of the empty database, the migrations behind it, three roles\' grants', async () => {
       const backup = await alphaDb('backup', '--output-dir', path.join(work, 'first'));
       assert.equal(backup.schemaVersion, '000_empty');
       const migrated = await alphaDb('migrate', '--backup-manifest', backup.manifestPath);
       assert.equal(migrated.migration, latest);
-      await superuser({ text: (await grantsTool.main(['sql', 'nv_runtime', 'nv_owner', 'nebulavisory'])).sql, database: 'nebulavisory', whole: true });
-      await on(tunnelled('owner'), async client => { for (const statement of (await grantsTool.main(['native', 'nv_reader', 'nv_writer'])).statements) await client.query(statement); });
-      const held = JSON.parse(await compose(['run', '--rm', '--no-deps', '-T', '--entrypoint', 'sh', 'app', '-c', 'DATABASE_URL="$(cat /run/secrets/env/DATABASE_URL)" exec node scripts/db-role-grants.js check']));
-      assert.deepEqual([held.ok, held.excess, held.missing], [true, [], []]);
+      await grant('nebulavisory');
       return latest;
     });
 
@@ -324,32 +330,65 @@ async function main() {
     address = await inspect('postgres', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}');
 
     /* ---- Backup, and its restore on another server (section 5) ---- */
+    const into = path.join(work, 'backups');
+    /* The operator's own command: the one file it adds, and how that is opened. */
+    const backUp = (...database) => {
+      const before = fs.readdirSync(into);
+      const printed = execFileSync('bash', [path.join(profile, 'nv-backup.sh'), profile, into, path.join(work, 'recipients.txt'), ...database], { env, encoding: 'utf8' });
+      const [file, ...rest] = fs.readdirSync(into).filter(name => !before.includes(name)).map(name => path.join(into, name));
+      assert(printed.startsWith(file) && rest.length === 0);
+      return { file, open: identity => spawnSync('age', ['-d', '-i', path.join(work, `${identity}-identity.txt`), file], { maxBuffer: 256 * 1024 * 1024 }) };
+    };
+    const counts = `SELECT string_agg(line, ',' ORDER BY line) FROM (SELECT c.relname || '=' || (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM ' || quote_ident(c.relname), false, true, '')))[1]::text AS line
+      FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname NOT IN ('nv_rate_limit_buckets', 'nv_security_state')) held;`;
     await check('the backup: encrypted before it is written, opened by the offline key alone, restored whole elsewhere', async () => {
       for (const name of ['backup', 'other']) execFileSync('age-keygen', ['-o', path.join(work, `${name}-identity.txt`)], { stdio: 'ignore' });
       fs.writeFileSync(path.join(work, 'recipients.txt'), execFileSync('age-keygen', ['-y', path.join(work, 'backup-identity.txt')]));
-      const into = path.join(work, 'backups');
       fs.mkdirSync(into);
-      const printed = execFileSync('bash', [path.join(profile, 'nv-backup.sh'), profile, into, path.join(work, 'recipients.txt')], { env, encoding: 'utf8' });
-      const [file] = fs.readdirSync(into);
-      assert(printed.startsWith(path.join(into, file)) && fs.readdirSync(into).length === 1);
-      assert.deepEqual([fs.statSync(path.join(into, file)).mode & 0o777, fs.readFileSync(path.join(into, file)).subarray(0, 21).toString()], [0o600, 'age-encryption.org/v1']);
-      const open = identity => spawnSync('age', ['-d', '-i', path.join(work, identity), path.join(into, file)], { maxBuffer: 256 * 1024 * 1024 });
-      assert.notEqual(open('other-identity.txt').status, 0);
-      const counts = `SELECT string_agg(line, ',' ORDER BY line) FROM (SELECT c.relname || '=' || (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM ' || quote_ident(c.relname), false, true, '')))[1]::text AS line
-        FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname NOT IN ('nv_rate_limit_buckets', 'nv_security_state')) held;`;
+      const { file, open } = backUp();
+      assert.deepEqual([fs.statSync(file).mode & 0o777, fs.readFileSync(file).subarray(0, 21).toString()], [0o600, 'age-encryption.org/v1']);
+      assert.notEqual(open('other').status, 0);
       const elsewhere = `${PROJECT}-restore`;
       await docker(['run', '-d', '--rm', '--name', elsewhere, '--network', 'none', '-e', `POSTGRES_PASSWORD=${secretOf()}`, 'postgres:17']);
       try {
         const there = (args, options) => docker(['exec', '-i', elsewhere, ...args], options);
         await until('the other server takes connections', () => there(['psql', '-U', 'postgres', '-h', '127.0.0.1', '-Atc', 'SELECT 1']).catch(() => there(['pg_isready', '-U', 'postgres', '-h', '127.0.0.1'])));
         await there(['createdb', '-U', 'postgres', 'nebulavisory']);
-        await there(['pg_restore', '-U', 'postgres', '-d', 'nebulavisory', '--no-owner', '--exit-on-error'], { input: open('backup-identity.txt').stdout });
+        await there(['pg_restore', '-U', 'postgres', '-d', 'nebulavisory', '--no-owner', '--exit-on-error'], { input: open('backup').stdout });
         const [restored, original] = [await there(['psql', '-U', 'postgres', '-d', 'nebulavisory', '-At'], { input: counts }), await superuser({ text: counts, database: 'nebulavisory' })];
         assert.equal(restored, original);
         assert(restored.includes(`nv_schema_migrations=${loadMigrations(path.join(ROOT, 'db/migrations')).length}`));
-        return `${restored.split(',').length} tables, ${fs.statSync(path.join(into, file)).size} bytes`;
+        return `${restored.split(',').length} tables, ${fs.statSync(file).size} bytes`;
       } finally { await docker(['stop', elsewhere]).catch(() => {}); }
     });
+
+    /*
+     * ---- The way back on this machine (section 8, "Going back") ----
+     * With this release's own schema and image: test/integration/recovery-rehearsal.js is what goes back to the release before.
+     */
+    await check('the way back: the stopped app\'s backup in a new database beside the first, its owner\'s, and the app on it alone', () => took(async () => {
+      const back = 'nebulavisory_back';
+      await compose(['stop', 'app']);
+      const before = await superuser({ text: counts, database: 'nebulavisory' });
+      const { open } = backUp();
+      await superuser({ text: 'INSERT INTO nv_identity_principals(principal_id) VALUES (gen_random_uuid());', database: 'nebulavisory' });
+      await superuser({ text: `CREATE DATABASE ${back} OWNER nv_owner;` });
+      await docker(['exec', '-i', container('postgres'), 'pg_restore', '-U', 'postgres', '--role=nv_owner', '-d', back, '--no-owner', '--no-privileges', '--single-transaction', '--exit-on-error'], { input: open('backup').stdout });
+      assert.equal(await superuser({ text: counts, database: back }), before, 'what the backup held, and not what was written after it');
+      assert.equal(await superuser({ text: `SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class WHERE relnamespace = 'public'::regnamespace;`, database: back }), 'nv_owner');
+      /* As an editor does it: a new file in the old one's place. */
+      for (const name of ['DATABASE_URL', 'NV_NATIVE_AUTHORITY_DATABASE_URL', 'NV_NATIVE_ASSETS_DATABASE_URL']) {
+        secret(`env/${name}.new`, fs.readFileSync(path.join(secrets, 'env', name), 'utf8').replace('/nebulavisory?', `/${back}?`));
+        fs.renameSync(path.join(secrets, 'env', `${name}.new`), path.join(secrets, 'env', name));
+      }
+      await grant(back);
+      await on(tunnelled('owner', 'pg-ca.crt', back), async client => { for (const statement of END_SESSIONS) await client.query(statement); });
+      await compose(['up', '-d', '--no-build', 'app']);
+      await healthy();
+      assert.equal(await superuser({ text: `SELECT DISTINCT datname FROM pg_stat_activity WHERE usename IN ('nv_runtime', 'nv_reader', 'nv_writer');` }), back);
+      const listed = spawnSync('docker', ['exec', '-i', container('postgres'), 'pg_restore', '-l'], { input: backUp(back).open('backup').stdout, encoding: 'utf8' });
+      assert.match(listed.stdout, new RegExp(`dbname: ${back}\\n`), 'the backup names the database it is given');
+    }));
 
     console.log(JSON.stringify({ ok: true, docker: daemon.stdout.trim().split(' ')[0], cgroups: daemon.stdout.trim().split(' ')[1], images, checks: done,
       notShown: ['a real reboot', 'the provider\'s firewall', 'SSH', 'a public certificate', 'copies kept off the host', 'the performance of the machine that is bought'] }, null, 2));

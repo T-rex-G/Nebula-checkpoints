@@ -290,8 +290,8 @@ const EGRESS_LOOK = `const { connect } = require('node:net');
 const reaches = port => new Promise(say => { const to = connect({ host: '127.0.0.1', port, timeout: 2000 }, () => { to.destroy(); say(true); });
   to.on('timeout', () => { to.destroy(); say(false); }).on('error', () => say(false)); });
 Promise.all(process.argv.slice(1).map(Number).map(reaches)).then(([plane, server]) => { process.exitCode = plane && !server ? 0 : 1; });`;
-async function workerConfined(planePort, serverPort, as, run, lookMs) {
-  for (let look = 0; look < EGRESS_LOOKS; look += 1) {
+async function workerConfined(planePort, serverPort, as, run, lookMs, over) {
+  for (let look = 0; look < EGRESS_LOOKS && !over(); look += 1) {
     const asked = run(process.execPath, ['-e', EGRESS_LOOK, String(planePort), String(serverPort)], { env: {}, stdio: 'ignore', ...as });
     const code = await new Promise(resolve => { asked.once('exit', resolve); asked.once('error', () => resolve(null)); });
     if (code === 0) return true;
@@ -428,7 +428,10 @@ async function main(env = process.env, { root = process.getuid() === 0, run = sp
   watch('server', serverProcess);
   await listening(Number(port), serverProcess, 'the server');
 
-  if (repositories && env.NV_HOST_REQUIRE_WORKER_EGRESS === '1' && !await workerConfined(planePort, Number(port), as('worker'), run, lookMs)) {
+  const confined = !repositories || env.NV_HOST_REQUIRE_WORKER_EGRESS !== '1' || await workerConfined(planePort, Number(port), as('worker'), run, lookMs, () => stopping);
+  /* Stopping, the server is closed before the plane, and closed looks like refused: what a look says then is nothing, and no worker is started. */
+  if (stopping) return;
+  if (!confined) {
     log('host-worker-not-confined', { reason: 'the scan worker\'s user reaches more than the control plane, or not the control plane: load the egress rules (deploy/vps/worker-egress.nft)' });
     await stop(1);
     return;

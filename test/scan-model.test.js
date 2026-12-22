@@ -143,6 +143,7 @@ assert.equal(verdictLabel('needs-validation'), 'Needs validation');
 assert.equal(verdictLabel('confirmed'), 'Confirmed');
 assert.equal(categoryLabel('supply-chain'), 'Supply chain');
 assert.equal(categoryLabel('new-category'), 'new-category');
+assert.equal(categoryLabel('constructor'), 'constructor', 'a category an address names is only ever words');
 assert.equal(shortCommit(COMMIT), '3f78685');
 
 /* Coverage from its own numbers, with the worker's limits said in words (apps/api/src/modules/uranus/application/scan-worker.ts). */

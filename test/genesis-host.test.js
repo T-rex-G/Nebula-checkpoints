@@ -369,6 +369,36 @@ for (const name of ['NV_SITE_PROBE_OTHER', 'NV_SITE_PROBES', 'NV_SITE_PROBE_FIXT
       }
 
       /*
+       * Told to stop while it looks: the server is closed before the plane, which from the worker's side is just what the
+       * rules look like. No worker is started then, whatever the look says.
+       */
+      {
+        const starts = [];
+        const running = fake(starts);
+        const { write } = process.stdout;
+        const { exit } = process;
+        process.stdout.write = () => true;
+        const exited = new Promise(resolve => { process.exit = resolve; });
+        /* The hosts of the cases before listen for the signal too: it is this one's alone. */
+        const others = process.listeners('SIGTERM');
+        process.removeAllListeners('SIGTERM');
+        try {
+          await main({ ...(await env()), NV_HOST_REQUIRE_WORKER_EGRESS: '1' }, { root: true, chown: () => {}, lookMs: 1, run: (command, args, options) => {
+            const child = args[0] === '-e' ? new EventEmitter() : running(command, args, options);
+            if (args[0] === '-e') { process.emit('SIGTERM'); setImmediate(() => child.emit('exit', 0)); }
+            else child.kill = () => { setImmediate(() => { child.exitCode = 0; child.emit('exit', 0, null); }); };
+            return child;
+          } });
+          assert.equal(await exited, 0);
+          assert.deepEqual(starts.map(options => options.uid), [USERS.plane, USERS.server]);
+        } finally {
+          for (const listener of others) process.on('SIGTERM', listener);
+          process.stdout.write = write;
+          process.exit = exit;
+        }
+      }
+
+      /*
        * Sites alone: the plane and the server, and no worker, whose secret is not made. The App's files are mounted all
        * the same (deploy/vps names them always), missing or open to all, and nothing looks at them or is told of them.
        */

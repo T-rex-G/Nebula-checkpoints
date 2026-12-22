@@ -274,15 +274,16 @@ export const NOT_READ_HERE = 'This deployment does not read this site, so contro
 export const provable = (site: Site): boolean => !site.suspended && site.state !== 'removed' && site.reads.includes('control_proof');
 export const isRead = (site: Site): boolean => !site.suspended && site.reads.length > 0;
 
-/* Whether a site's proof is looked for on its own: only while it stands, under a policy its owner approved for that. */
-const renews = (site: Site): boolean => provable(site) && site.state === 'verified' && site.policy?.scheduled === true && !site.policy.expired;
 const DAY_MS = 86_400_000;
 const PROOF_DAYS = 90;
-/* What keeps a site's proof, and until when no more: the day a new challenge is needed (nv_authority::site MAX_PROOF_LIFE_MICROS), as `when` writes it. */
-export function proofText(site: Site, when: (at: string) => string): string {
-  if (!renews(site) || !site.provenAt) return PROOF_LASTS;
-  return `${PROOF_RENEWS} From ${when(new Date(Date.parse(site.provenAt) + PROOF_DAYS * DAY_MS).toISOString())} you prove control again.`;
-}
+/* The day a new challenge is needed, whatever keeps the proof (nv_authority::site MAX_PROOF_LIFE_MICROS). */
+const proofLimit = (site: Site): number => (site.provenAt ? Date.parse(site.provenAt) + PROOF_DAYS * DAY_MS : Number.NaN);
+/* Whether a site's proof is looked for on its own: only while it stands and can still be carried on, under a policy its owner approved for that. */
+const renews = (site: Site): boolean => provable(site) && site.state === 'verified' && site.policy?.scheduled === true && !site.policy.expired
+  && site.verifiedUntil !== null && Date.parse(site.verifiedUntil) < proofLimit(site);
+/* What keeps a site's proof, and until when no more, as `when` writes it. */
+export const proofText = (site: Site, when: (at: string) => string): string =>
+  (renews(site) ? `${PROOF_RENEWS} From ${when(new Date(proofLimit(site)).toISOString())} you prove control again.` : PROOF_LASTS);
 
 /* Whether the challenge whose value this page still shows is the one open: false once it ended, or a newer one took its place. */
 export const stillOpen = (site: Site, issued: Challenge): boolean =>
@@ -423,19 +424,25 @@ function provenStep(site: Site, now: number, reading: boolean): StepWords {
   if (site.state === 'expired') return { state: 'attention', detail: 'The proof has ended, so nothing is read. Prove control again.' };
   return { state: 'current', detail: site.challenge ? 'Publish what the challenge showed, then choose Verify.' : 'Issue a challenge, publish what it shows, then choose Verify.' };
 }
+/* What was approved, and not whether it is read now: that is the next step's to say. An ended proof ends no policy. */
 function approvedStep(site: Site): StepWords {
-  if (site.state !== 'verified') return { state: 'upcoming', detail: 'Comes once control is proven.' };
+  const stands = site.policy !== null && !site.policy.expired;
+  if (site.state !== 'verified') return stands ? { state: 'done', detail: 'The policy stands, and applies again once control is proven.' } : { state: 'upcoming', detail: 'Comes once control is proven.' };
   if (!site.policy) return { state: 'current', detail: 'Choose which checks may be read, how often and for how long.' };
-  if (site.policy.expired) return { state: 'attention', detail: 'The policy has ended, so nothing is read. Approve new terms.' };
-  return { state: 'done', detail: site.policy.scheduled ? 'Its checks are read on their own, and when you ask.' : 'Its checks are read when you choose Observe now.' };
+  if (!stands) return { state: 'attention', detail: 'The policy has ended, so nothing is read. Approve new terms.' };
+  return { state: 'done', detail: site.policy.scheduled ? 'You approved its checks to be read on their own, and when you ask.' : 'You approved its checks to be read when you choose Observe now.' };
 }
 function observedStep(site: Site, reading: boolean): StepWords {
-  if (site.state !== 'verified' || !site.policy || site.policy.expired) return { state: 'upcoming', detail: 'Comes once a policy stands.' };
+  if (site.state !== 'verified') return { state: 'upcoming', detail: 'Comes once control is proven.' };
+  if (!site.policy || site.policy.expired) return { state: 'upcoming', detail: 'Comes once a policy stands.' };
   const allowed = reading ? allowedClasses(site) : [];
   if (!allowed.length) return { state: 'unavailable', detail: 'None of the checks the policy allows is read here now.' };
   const waiting = allowed.filter(one => !site.checks.some(seen => seen.class === one && seen.current)).length;
-  if (!waiting) return { state: 'done', detail: 'Every check the policy allows has a current reading.' };
-  return { state: 'current', detail: `${plural(waiting, 'check')} without a current reading. ${site.policy.scheduled ? 'Each is read on its own when it is due, or when you choose Observe now.' : 'Choose Observe now.'}` };
+  /* Approved, and not read by this deployment: said, never counted as read. */
+  const closed = site.policy.classes.length - allowed.length;
+  const notHere = closed ? ` ${plural(closed, 'check')} the policy allows ${closed === 1 ? 'is' : 'are'} not read here.` : '';
+  if (!waiting) return closed ? { state: 'unavailable', detail: `Each check read here has a current reading.${notHere}` } : { state: 'done', detail: 'Every check the policy allows has a current reading.' };
+  return { state: 'current', detail: `${plural(waiting, 'check')} without a current reading. ${site.policy.scheduled ? 'Each is read on its own when it is due, or when you choose Observe now.' : 'Choose Observe now.'}${notHere}` };
 }
 /* The way from a name to what it shows, each step as this site's record has it. `reading` is whether this deployment reads sites at all. */
 export const siteSteps = (site: Site, now: number, reading: boolean): readonly SiteStep[] => [

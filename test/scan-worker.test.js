@@ -6,6 +6,7 @@
  * a scan it cannot finish with the reason. Every file is a synthetic fixture.
  */
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
@@ -15,7 +16,7 @@ const { auditRepository } = require('../apps/api/src/modules/uranus/application/
 const {
   advisoryClaims, MAX_ADVISORIES, boundPublication, coverageOf, createBroker, deadlineSeconds, findingRows, runOnce, evidenceOf, jsonbBytes, EVIDENCE_TEXT_BUDGET,
   heartbeatEvery, progressOf, PROGRESS_STAGES, DEFAULT_HEARTBEAT_MS, readLimits, readingReserveMs, cutByTime, MAX_TEXTS_PER_QUERY, scanBudget, SCAN_TRACE_HEAP_SHARE,
-  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, ROOMY_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
+  SMALL_HOST_TRACE_HEAP_SHARE, SMALL_HOST_BYTES, traceHeapShareFor, memoryOf, releasedPaths, PUBLICATION_LIMIT_BYTES, MAX_PUBLISHED_FINDINGS, repositorySla
 } = require('../apps/api/src/modules/uranus/application/scan-worker.ts');
 const { componentInventory, MAX_COMPONENTS } = require('../apps/api/src/modules/uranus/application/scan-inventory.ts');
 const { LIMITS } = require('../apps/api/src/modules/uranus/domain/audit-files.ts');
@@ -667,8 +668,24 @@ function broker({ treeStatus = 200, heartbeat = 200, heartbeatBody = null, blobD
     assert.equal(traceHeapShareFor(SMALL_HOST_BYTES + 1), SCAN_TRACE_HEAP_SHARE);
     assert.equal(traceHeapShareFor(null), SCAN_TRACE_HEAP_SHARE);
     assert.equal(scanBudget(570_000, BUDGET, 512 * 1024 * 1024).traceHeapShare, Math.min(BUDGET.traceHeapShare, SMALL_HOST_TRACE_HEAP_SHARE));
-    /* The heap follows a host known to have a gigabyte or more, and nothing else: a smaller one, or one not known, keeps the cap sized for 512 MB. */
-    assert.deepEqual([null, 512 * 1024 * 1024, ROOMY_HOST_BYTES - 1, ROOMY_HOST_BYTES, 4 * ROOMY_HOST_BYTES].map(memory => scanBudget(570_000, BUDGET, memory).heapMb / BUDGET.heapMb), [1, 1, 1, 2, 2]);
+    /* The heap is a quarter of the host's memory, between the interactive audit's cap and twice it; a host not known keeps the cap. */
+    const GiB = 1024 * MiB;
+    const heaps = [[null, BUDGET.heapMb], [512 * MiB, BUDGET.heapMb], [GiB, 256], [1.5 * GiB, 384], [4 * GiB, 2 * BUDGET.heapMb], [64 * GiB, 2 * BUDGET.heapMb]];
+    assert.deepEqual(heaps.map(([memory]) => scanBudget(570_000, BUDGET, memory).heapMb), heaps.map(([, heap]) => heap));
+    /*
+     * And the thread is made with it, whatever flag the process was started with: V8 is asked, in a process of its own, what
+     * a thread made after sizeAnalysisThreads may hold. A watch above that would never fire, and the thread would end with
+     * the whole trace lost.
+     */
+    const heapOf = memory => Number(execFileSync(process.execPath, ['--max-old-space-size=128', '-e', `
+      const { Worker } = require('node:worker_threads');
+      require(${JSON.stringify(require.resolve('../apps/api/src/modules/uranus/application/scan-worker.ts'))}).sizeAnalysisThreads(${memory});
+      new Worker("require('node:worker_threads').parentPort.postMessage(require('node:v8').getHeapStatistics().heap_size_limit)", { eval: true })
+        .once('message', limit => { process.stdout.write(String(limit)); });`], { encoding: 'utf8' })) / MiB;
+    for (const [memory, heap] of heaps.slice(0, 5)) {
+      const made = heapOf(memory);
+      assert(made >= heap && made < heap * 1.5, `a host of ${memory} bytes: a thread of ${made} MiB for a budget of ${heap}`);
+    }
     assert.deepEqual([memoryOf({ NV_SCAN_MEMORY_BYTES: '536870912' }), memoryOf({}), memoryOf({ NV_SCAN_MEMORY_BYTES: 'lots' }), memoryOf({ NV_SCAN_MEMORY_BYTES: '-1' })],
       [536870912, null, null, null]);
     assert.equal(scanBudget(-5).hardMs, afterTrace);

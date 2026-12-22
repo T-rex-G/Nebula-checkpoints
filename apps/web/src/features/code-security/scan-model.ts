@@ -623,7 +623,7 @@ const CATEGORY_LABELS: Readonly<Record<string, string>> = Object.freeze({
   'supply-chain': 'Supply chain', code: 'Code security', access: 'Access control', secrets: 'Secrets',
   dependencies: 'Dependencies', infrastructure: 'Infrastructure', hygiene: 'Project hygiene', licences: 'Licences'
 });
-export const categoryLabel = (category: string): string => CATEGORY_LABELS[category] ?? (category || 'Uncategorised');
+export const categoryLabel = (category: string): string => (Object.hasOwn(CATEGORY_LABELS, category) ? CATEGORY_LABELS[category] : null) ?? (category || 'Uncategorised');
 
 export function verdictLabel(verdict: string): string {
   if (verdict === 'confirmed') return 'Confirmed';

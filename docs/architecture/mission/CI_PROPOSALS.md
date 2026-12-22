@@ -1,8 +1,10 @@
 # CI proposals: the measured critical path and what could shorten it
 
-Status: proposals only. This document changes no workflow, no trigger and no required
-check. Every number in "Measured" comes from the repository's own records: the job and
-step timestamps that NX-6 read from the Actions API
+Status, 22 December 2026: items 1 and 3 of "Changes that need no policy decision" are done,
+and item 2's proof that every test runs in exactly one slice. Balancing the slices by
+time, item 4, and everything under "Changes that need the owner" are proposals. No
+trigger, job, check name or gate has changed. Every number in "Measured" comes from the
+repository's own records: the job and step timestamps that NX-6 read from the Actions API
 ([NX6 §3](NX6_GENESIS.md)). Nothing was measured anew for it. Figures under "Expected"
 are estimates. Each one says what it rests on, and none counts as evidence until a run
 after the change records it.
@@ -40,9 +42,10 @@ The workflow runs on every pull request push. Its `browser-matrix` runs
 None of these changes a trigger, a required check's name, a test or what is built. The
 same jobs run the same tests, and every gate keeps its inputs.
 
-1. **Cancel superseded runs of the same branch.** Add a top-level `concurrency` to
+1. **Cancel superseded runs of the same branch. Done.** A top-level `concurrency` in
    `ci.yml`, keyed on the event and the ref, with `cancel-in-progress` true except on
-   `main`.
+   `main` and except for a run started again by hand, which waits instead: it is of an
+   older commit, and would end the newest one's.
    *Assurance.* The newest run of a ref still runs every job and the gate, and that run
    is the one a required check reads. Push and pull request runs have different keys, so
    neither cancels the other. Every run on `main` finishes.
@@ -50,7 +53,9 @@ same jobs run the same tests, and every gate keeps its inputs.
    a commit that is no longer the head, so the next run queues less.
    *Test.* `test/ci-local.test.js` asserts that the key includes the event and the ref,
    and that `main` is never cancelled.
-2. **Balance the browser shards by recorded duration.** Commit the per-file durations
+2. **Balance the browser shards by recorded duration. Proposed; its first half is done:**
+   `test/browser-slice-budget.test.js` holds, by test name, that every test runs in exactly
+   one slice, and that none has more than 200. Commit the per-file durations
    from a green run's JSON report. A small script places the longest remaining spec on
    the least-loaded shard, and each shard runs its own file list.
    *Assurance.* The same specs run under the same configuration, in the same 12 jobs
@@ -61,9 +66,10 @@ same jobs run the same tests, and every gate keeps its inputs.
    That would bring the path to about 21 minutes, before item 1 of the next list.
    *Risk.* The duration file goes stale as specs change. A stale file only unbalances
    the shards; it drops no spec.
-3. **Give `automated` a job timeout** of 150 minutes.
+3. **Give `automated` a job timeout. Done**, of 180 minutes: 150 was proposed, and the
+   suite has grown since.
    *Assurance.* The longest recorded run took 121 minutes, and one that passes today
-   still passes. The timeout only ends a hung run 210 minutes sooner, and it ends it as a
+   still passes. The timeout only ends a hung run 180 minutes sooner, and it ends it as a
    failure, so the gate fails closed.
 4. **Cache the Playwright browser binaries** in `ci.yml`'s browser shards, keyed on the
    exact Playwright version and the browser list. This has the lowest value of the four:

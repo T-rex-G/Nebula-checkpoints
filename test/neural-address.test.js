@@ -36,6 +36,11 @@ const greedy = address.neuralAddress(`?open=${Array.from({ length: 40 }, (_, at)
 assert.equal(greedy.length, address.OPENED_MAX, 'an address opens a few repositories, each a read of its own');
 assert.deepEqual(address.neuralAddress(address.codeSearch({ ...plain, opened: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'] })).opened, ['a2', 'a3', 'a4', 'a5', 'a6'], 'the newest opened are kept');
 
+/* But never without the repository of the record in focus, or of the one it is joined to, however early each was opened. */
+const six = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+assert.deepEqual(address.openedFor(six, ['a2', 'a1', undefined, null, 'never-opened']), ['a3', 'a4', 'a5', 'a6', 'a1', 'a2']);
+assert.deepEqual(address.neuralAddress(address.codeSearch({ ...plain, opened: address.openedFor(six, ['a1', 'a1']) })).opened, ['a3', 'a4', 'a5', 'a6', 'a1']);
+
 /* ---- The way in: each names its record, and the repository to read it from ---- */
 const read = to => { const url = new URL(to, 'https://nv.test'); assert.equal(url.pathname, '/workspace/neural'); return address.neuralAddress(url.search); };
 for (const [to, node] of [

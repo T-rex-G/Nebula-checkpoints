@@ -109,10 +109,18 @@ async function openShell(page, address, answer = () => ({ status: 200, body: REL
     const { status, body } = answer(asked.count);
     return route.fulfill({ status, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body: JSON.stringify(body) });
   });
+  /* The populated workspace is of one moment, and so is its page's clock: a proof, a policy or an acceptance in it is not another day's to end. Its timers run on. */
+  if (populated) await page.clock.setFixedTime(POPULATED_AT);
   await page.goto(address);
   return asked;
 }
+const POPULATED_AT = new Date('2026-12-20T10:20:00Z');
 const openPopulated = (page, address) => openShell(page, address, () => ({ status: 200, body: HOSTED }), { populated: true });
+/* The reader comes back to the page ten minutes later. */
+async function comeBack(page) {
+  await page.clock.setFixedTime(new Date(POPULATED_AT.getTime() + 600_000));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+}
 
 const heading = page => page.getByRole('heading', { level: 1 });
 const nav = page => page.getByRole('navigation', { name: 'Workspace' });
@@ -1722,6 +1730,49 @@ test('domains & sites: a refusal reads the site again, and a late read never dra
   await expect(site.getByRole('button', { name: 'Revoke policy' })).toHaveCount(0);
 });
 
+test('domains & sites: coming back reads the open site with the list, and a name being typed is kept', async ({ page }) => {
+  await openPopulated(page, '/workspace');
+  /* What the plane answers now: no site yet, then the fixture's, then the same with a proof that ended. */
+  let store = () => ({ status: 200, body: { checks: 'on', sites: [] } });
+  await serveSites(page, (...asked) => store(...asked));
+  await page.goto('/workspace/assets/sites');
+  const register = page.getByRole('region', { name: 'Register a site' });
+  await register.getByRole('combobox', { name: 'Kind' }).selectOption('host');
+  await register.getByRole('textbox', { name: 'Name' }).fill('www.half-typed');
+  store = siteFixtures.siteStore();
+  await comeBack(page);
+  await expect(page.getByRole('button', { name: 'Open example-fixture.com' })).toBeVisible();
+  const name = page.getByRole('textbox', { name: 'Name' });
+  await expect(name).toHaveValue('www.half-typed');
+  await expect(page.getByRole('combobox', { name: 'Kind' })).toHaveValue('host');
+  /* Clearing it closes nothing; one registered with an answer that cannot be read is said, and read again with the rest. */
+  await name.fill('');
+  await expect(name).toBeVisible();
+  await name.fill('www.new-fixture.com');
+  const registered = store;
+  store = (...asked) => { const answer = registered(...asked); return asked[1] === 'POST' ? { ...answer, body: {} } : answer; };
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'The site was registered, and the answer could not be read.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open www.new-fixture.com' })).toBeVisible();
+  await expect(name).toHaveValue('');
+
+  await page.goto(`/workspace/assets/sites?site=${siteFixtures.DOMAIN}`);
+  const site = page.getByRole('region', { name: 'example-fixture.com', exact: true });
+  await expect(site).toContainText('As read');
+  await expect(site.getByRole('button', { name: /^Observe now/ }).first()).toBeVisible();
+  store = siteFixtures.siteStore({ change: one => ({ ...one, state: one.state === 'verified' ? 'expired' : one.state }) });
+  await page.clock.setFixedTime(POPULATED_AT);
+  await page.reload();
+  await expect(site.getByText('Proof expired', { exact: true })).toBeVisible();
+  store = siteFixtures.siteStore();
+  await comeBack(page);
+  await expect(site.getByText('Proof expired', { exact: true })).toHaveCount(0);
+  await expect(site.getByRole('button', { name: /^Observe now/ }).first()).toBeVisible();
+  /* New terms open the form anew, so the focus goes to the site's name and not to nothing. */
+  await site.getByRole('button', { name: 'Approve policy' }).press('Enter');
+  await expect(site.getByRole('heading', { name: 'example-fixture.com', level: 2 })).toBeFocused();
+});
+
 test('domains & sites: where the deployment reads no site, it says so and asks nobody to publish anything', async ({ page }, info) => {
   await openPopulated(page, '/workspace');
   await serveSites(page, siteFixtures.siteStore({ checks: 'off' }));
@@ -1783,12 +1834,60 @@ test('neural says when the repository chosen in its filter is being read or coul
   await openFilters(card);
   const repository = card.getByRole('combobox', { name: 'Repository' });
   await repository.selectOption(mobileApp.assetId);
-  await expect(card.getByRole('alert')).toContainText('Connected assets are unavailable right now.');
+  await expect(card.getByRole('alert')).toContainText(`${mobileApp.fullName}: Connected assets are unavailable right now.`);
+  /* It was asked for and is not among what is shown, so that is said beside the whole too. */
   await repository.selectOption('all');
-  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(card.getByRole('alert')).toContainText(mobileApp.fullName);
   await repository.selectOption(mobileApp.assetId);
   await expect.poll(() => asked).toBe(2);
   await expect(card.getByRole('alert').getByRole('button', { name: 'Try again' })).toBeVisible();
+});
+
+test('neural never takes a read that failed for a missing record or a missing relation, and dates what it shows by its oldest read', async ({ page }, info) => {
+  const [payments, , mobileApp] = fixtures.REPOSITORIES;
+  const card = page.getByRole('region', { name: 'How this workspace connects' });
+  const lost = `finding:${mobileApp.assetId}/f-1`;
+  await openPopulated(page, `/workspace/neural?open=${mobileApp.assetId}&view=list&node=${lost}`);
+  await expect(card.getByRole('alert')).toContainText(`${mobileApp.fullName}: Connected assets are unavailable right now.`);
+  await expect(card).toContainText('It may be of a repository that could not be read, as said above.');
+
+  /* A path asked to a record that could not be read is not one that no relation makes; a phone's detail says why too. */
+  await page.goto(`/workspace/neural?open=${payments.assetId},${mobileApp.assetId}&view=list&node=finding:${payments.assetId}/f-sql-1&to=${lost}`);
+  const finding = page.getByRole('complementary', { name: 'Title f-sql-1' });
+  await expect(finding).toContainText('The record this address asks for is not in what was read, so how the two are joined is not known.');
+  await expect(finding).not.toContainText('No recorded relation joins them.');
+  await expect(card.getByRole('alert').filter({ hasText: mobileApp.fullName })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Read the repositories and those opened again' })).toBeVisible();
+  await noGraveViolation(page);
+  await shoot(page, info, 'neural-unread');
+
+  /* A record of the path takes the focus with it, wherever the detail stands; a package that nothing holds is said to be joined by nothing, where the focus goes. */
+  const at = `/api/code-security/v1/assets/${payments.assetId}/relationships`;
+  const document_ = structuredClone(fixtures.answer(`http://fixture.test${at}`).body);
+  const lodash = document_.nodes.find(one => one.kind === 'package' && one.facts.name === 'lodash');
+  await page.route(url => url.pathname === at, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...document_, edges: document_.edges.filter(edge => edge.source !== lodash.id && edge.target !== lodash.id) }) }));
+  await page.goto(`/workspace/neural?open=${payments.assetId}&view=list&node=finding:${payments.assetId}/f-sql-1`);
+  const toward = finding.getByRole('combobox', { name: 'How it is joined to' });
+  const joinedTo = async name => toward.selectOption({ label: ((await toward.locator('option').filter({ hasText: name }).first().textContent()) ?? '').trim() });
+  await joinedTo('lodash');
+  await expect(finding).toContainText('No recorded relation joins them.');
+  await finding.getByRole('button', { name: 'Look among inferred relations too' }).press('Enter');
+  await expect(finding.getByText('Nothing read joins them, by a record or by a rule.')).toBeFocused();
+  await joinedTo('src/db.js');
+  await finding.getByRole('list', { name: /^Path in/ }).getByRole('button').last().press('Enter');
+  await expect(page.getByRole('complementary').getByRole('heading', { level: 3 })).toBeFocused();
+  await expect(page.getByRole('complementary')).toContainText('src/db.js');
+
+  /* Coming back long after reads all of it again; a repository that cannot be is named, and what is shown keeps its own time. */
+  await page.goto(`/workspace/neural?open=${payments.assetId}&view=list`);
+  await expect(card.getByRole('region', { name: 'Findings, 3' })).toBeVisible();
+  const asRead = await card.locator('.ws-fresh time').getAttribute('datetime');
+  await page.route(url => url.pathname === at, route => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+  await comeBack(page);
+  await expect(card.getByRole('alert')).toContainText(new RegExp(`^${payments.fullName}: .* What is shown is from the read before`));
+  await expect(card.locator('.ws-fresh')).toContainText('Shown as read');
+  expect(await card.locator('.ws-fresh time').getAttribute('datetime')).toBe(asRead);
+  await expect(card.getByRole('region', { name: 'Findings, 3' })).toBeVisible();
 });
 
 test('neural switches to security assessments, where only proven sites are linked', async ({ page }, info) => {

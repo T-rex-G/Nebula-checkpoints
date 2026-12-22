@@ -280,9 +280,11 @@ of the secret files stay where the platform mounted them. A root host logs
 read, and in production with connected assets it refuses to start. The host
 itself runs as root and holds the whole environment.
 
-The plane refuses the asset store's role without the GitHub App. So until
-the deployment names that role (`NV_NATIVE_ASSETS_DATABASE_URL`), the host
-runs accounts only:
+Until the deployment names the asset store's role
+(`NV_NATIVE_ASSETS_DATABASE_URL`), the host runs accounts only. With it,
+`NV_NATIVE_ASSETS_SERVES` says which halves are served, and repositories
+alone need the GitHub App (15.3; before that, both did). Accounts only
+means:
 
 - the plane holds its authority role alone;
 - the server gets no plane address, so it offers no asset page and
@@ -300,8 +302,8 @@ makes the three users; the code and the plane's binary are root's, so no
 process may change them. Run it with only what the host needs to change
 users and stop them: `--cap-drop ALL`, then `SETUID`, `SETGID`, `CHOWN` and
 `KILL`, and `no-new-privileges`. Nebulavisory's own rule IAC-001 (a container
-that runs as root) flags the image for that. This session has no Docker daemon, so the
-image is first built by Render (§5.5). The runtime stage installs
+that runs as root) flags the image for that. Render built the image first (§5.5); it has
+since been built and run on a local daemon (15.6). The runtime stage installs
 `ca-certificates`: the slim Node image purges them after installing Node,
 and the plane verifies its databases and GitHub against the platform's
 roots. Each base image is pinned by tag and digest (§5.5).
@@ -1084,7 +1086,7 @@ is done: the owner revoked the temporary Render API key, removed its network sec
   the local `pg_dump`'s version) and the real-browser journey in Chromium. WebKit runs in CI only.
 
 ### 14.7 Owner decisions
-These replace the list in 13.11. None is taken by this branch.
+These replaced the list in 13.11, and 15.10 replaces them.
 
 1. **Development database.** Approve applying migrations 043 to 049 to it, with the plane stopped and a backup taken, then
    running the runtime role's grants and the writer's grants again (`NX0_RECONCILIATION.md` 12.6 item 4), and deploying
@@ -1100,3 +1102,161 @@ These replace the list in 13.11. None is taken by this branch.
 7. **Hosted findings.** Grant read access to `Polymarket-bot` and `nebulavisory-website` if their hosted findings should
    be adjudicated (13.9).
 8. **Acceptance** of pull request #92, and its merge.
+
+## 15. Final completion (22 December 2026)
+
+The owner's last NX-6 mission: close the defects a review of `0f81dc65` had named (A1 to A6), finish the code security
+workflow, make domains and sites work without GitHub, finish the workspace and both Neural experiences, rehearse the way
+back before any migration, and qualify the result once. It included no deployment, hosted migration, purchase, merge,
+public check, engine adoption or new credential, and there was none.
+
+**What is live is not this.** The development service runs `ca2e4f1ed98d4a3c4c935775f0b7c0b8b8a461f3` at migration 042,
+with connected GitHub repositories, which is what the owner last tested. This branch is at migration 055. Nothing in
+sections 14 and 15 is deployed.
+
+### 15.1 The review's defects, A1 to A6
+Four readers found 48 defects with a file and line each. A second reader tried to refute every one and could refute none.
+Each fix began with a test that failed.
+
+| | What was wrong | Now | Held by |
+|---|---|---|---|
+| A1 | A site read was admitted and recorded for someone who had stopped being an owner while it was under way | Standing is read again, under the locks, before anything is kept; an owner removed during a read is given nothing | `site_races.rs`, `sites.rs` on PostgreSQL 16 and 17 |
+| A2 | A verification was read first and counted after, so the twenty-read limit did not bound what was sent; a new challenge started the count again | Each read is reserved before any network call; what bounds a name belongs to the name, not to the challenge | migration 050, `site_races.rs` |
+| A3 | A dependency lookup took its package names from the worker's word | The plane reads each manifest itself and asks only about what one states (051); a withdrawn consent waits for, or stops, a question being charged | `nv-manifests/tests/golden.rs`, `native-manifests.test.js`, `scan_races.rs`, `assets_flow.rs` |
+| A4 | Old evidence read as current after a new proof, a revocation, an expiry or plain age; a failed attempt looked like none | Each check says whether its reading is what the site shows now, why not, what the last try came to and when it may be read next; history is kept 90 days | `sites_flow.rs`, `sites-model.test.js` |
+| A5 | A plane built before the schema gate could write through an upgrade; default privileges gave the server's role every new table | A grant fences every earlier plane before the first migration; every write takes the runner's lock shared and checks the whole record | `migrations-upgrade-postgres.test.js`, `scan_races.rs` |
+| A6 | Overlapping claims were unfair and nothing bounded running scans | Claims take a try-only lock: four running for a deployment, ten live for a workspace, held by the database | `scan_races.rs`, measured with 10,000 queued scans |
+
+Commits `6f13cd3c`, `ba74b391` and `8f64c0d7`. Residual: ending a session does not stop a request already past its session
+check (A1-4, low); KEV and EPSS answers are shared across workspaces in the worker's memory, and are public data (A3-12, low).
+
+### 15.2 Code security
+- **The workflow (B1, B5).** A scan request that races a provider event is answered or says it may be retried. A finding
+  is new, back, persisting or from a first scan by what the earlier scans could have seen. One that is gone says why, and
+  none is called fixed. Each open finding is past due, due soon, on track or without a known day, in the page, the
+  address and every export. What changed can be asked from any earlier scan. Whether the branch has moved is checked on
+  request (053).
+- **Quasar in the scan (B4, ADR-120).** Every text the broker releases is searched for committed credentials. Each is one
+  finding, named by a fingerprint under a key lent for that asset, so a replaced credential is a new finding and never
+  inherits a decision. No value is stored, shown, logged or tried. It is off until the plane has
+  `NV_SCAN_SECRET_KEY_FILE`, which must be backed up with the database. Its first review found thirteen defects, two of
+  them high: a replaced key could inherit a decision, and the engine's slow expression below. A second review read the
+  fixes.
+- **Uranus stays 3.0.0**, digest `5d8fdeab…`. A 3.0.1 candidate stands beside it as a patch, a record and one command that
+  stages it outside the repository ([URANUS_3.0.1_CANDIDATE](URANUS_3.0.1_CANDIDATE.md)). On the same corpora nothing
+  labelled is lost. Of 24 correct programs it wrongly reports 9, where 3.0.0 reports 14; of 26 weak ones it finds 23, where
+  3.0.0 finds 20. It gains no published weakness on Juice Shop. The owner decides.
+- **A slow expression in the pinned engine.** Its waiver pattern takes time that grows with the cube of a run of spaces:
+  12 seconds for 800. The scan now tames such a line before the engine reads it. **The live development build has the
+  weakness**, and a repository with such a line can hold its worker until the scan's limit.
+- **Speed.** With 600,000 finding rows kept, a workspace's findings are read inside the statement's bound (054). The
+  plane's sessions turn PostgreSQL's compiler off (`jit`), which could take longer than the whole bound.
+
+### 15.3 Domains and sites
+- **Without GitHub (C1).** `NV_NATIVE_ASSETS_SERVES` is `sites`, `repositories` or both. A half that is not served has no
+  route, no process and no file read for it. A missing GitHub App still stops a deployment that serves repositories.
+- **A public prober, built and in no deployment (C2, ADR-121).** `nv-site-probe` holds no database role, key or session. It
+  reads only the exact names of an operator's approval, at most ten for at most thirty days, one bounded DNS or HTTPS
+  read at a time. Every address is judged before use, no redirect is followed, and nothing is sent before the
+  certificate is verified. The host refuses the mode without the program in the image, and no image contains it. It has
+  been run against a lab on loopback and in a network namespace with no way out, and against nothing else.
+- **Monitoring on a schedule (C3, C4, ADR-122, 055).** Off until the owner turns it on in the policy. Nothing is queued:
+  what is due is worked out each time, so eight planes make one read. A proof is renewed while its record stays
+  published, for ninety days at most from the owner's own answer. Reads anyone may ask for are counted apart from reads
+  of proven names. An operator stops one name, one workspace or everything with a row only the tables' owner may write.
+  With 2,000 sites and 538,000 observations the due list takes 46 to 84 ms on PostgreSQL 17.
+
+### 15.4 The workspace and both Neural experiences
+- **Code Security** and **Security Assessments** are each a map, a list and a timeline of the same records. Every relation
+  says in words what it is and which record proves it. An inferred one is drawn apart and is left out of a path unless
+  asked for. Filters, search and the opened record are in the address, and a finding, scan, repository or site opens in
+  it. A part cut at its cap, an unread check, an expired proof and a disconnected repository each say so.
+- **Domains & sites** leads from a name to its proof, its policy and what was found, one step at a time. No check is ticked
+  for the owner.
+- **Shown on the real stack.** `native/slice/vertical-slice.cjs` runs the plane, the server, the worker, PostgreSQL and a
+  GitHub simulator, and walks connect, scan, findings, decision, both Neural experiences, a site proven, observed and
+  revoked, and a disconnection. It captures each at desktop, 390 and 320 pixels. The data is synthetic.
+
+### 15.5 The way back, rehearsed (E1)
+`test/integration/recovery-rehearsal.js`, on local PostgreSQL 17.12 and 16.15, with the live release itself:
+
+- **The fallback.** `ca2e4f1e` was rebuilt from its commit, twice to the same archive
+  (`f96fc6c1f155da85030f6865e3bc81f55a734751b35dbe5314b2796cd613daf9`). It wrote the rows it was later given back.
+- **Not a way back.** That release does not start on the migrated database, and a restore over it is refused.
+- **The way back.** The backup, restored into a new database under that release's own grants, is the original by every
+  table's digest, the migration record, the catalog and six roles' privileges. The comparison was tried on a changed row, a
+  missing table, a grant left out and one too many, and saw each. The release then signed the same accounts in, read the
+  scan and the decision made before the upgrade, and scanned again.
+- **Measured, locally:** backup 0.9 s, migration 0.3 s, restored and granted 0.7 s, application ready 1.6 s later, for a
+  0.4 MB dump of 106 rows. **Not measured:** any hosted time.
+- **Lost:** every write after the backup, by table and count. What was removed since is back, sessions signed out of
+  among them, so the procedure ends every session first: an account's, an invited tester's and the provider's.
+- **Nothing left the machine:** zero packets, by a kernel counter first shown to count.
+
+It found three defects, fixed here: the operator's tool cut its messages in the middle of a statement to run; a restore
+could overwrite a database that had gone further; and the runbooks still named migration 015 as the newest. The procedure
+is [runbook 06](../../operations/runbooks/06-failed-deploy-rollback.md), "Back across a migration".
+
+**Still blocked, and needed before any hosted migration:** a durable encrypted backup of the real development database, kept
+off its host, and a restore of it into an isolated target. That needs the owner's approval, access and storage.
+
+### 15.6 The deployment on a real daemon, and what a scan needs (E2, E3)
+- **`npm run test:vps-compose`** brought the VPS profile up on Docker 29.9.3 from the unmodified Dockerfiles, as its guide
+  says, and broke it on purpose. Shown: the first install; TLS 1.3 with a plain connection and another CA refused; three
+  users with no capability who may not write the code or read each other's secrets; the worker reaching the plane and
+  nothing else; no worker at all without the rules; the kernel's limits; each container killed; the daemon restarted, with
+  all four back in 9 seconds and nobody's help; the encrypted backup restored on another server; and the way back on the
+  same machine, from the stopped app's backup to the app on a new database, in 25 seconds.
+- **What it found.** When `app-net` ends, the site stays down until an operator recreates two containers. The guide now says
+  so, and that the alert on `/healthz` is what finds it. The guide had also said that `/readyz` answers a closed site's
+  visitors, and it does not.
+- **No worker without its rules.** The host asks, as the worker's user, whether it reaches more than the plane, and stops if
+  so. Docker keeps no order of start after a reboot. Render has no such rules, and there the worker's egress stays open.
+- **Not shown:** a real reboot, a provider's firewall, SSH, a public certificate, copies kept off the host, or the machine
+  that will be bought.
+- **The envelope**, on this build with the whole host in one control group, for `d7191f85` (2,057 files read):
+
+| Limits | Time | Trace | Findings | Peak |
+|---|---|---|---|---|
+| 0.15 CPU, 512 MiB | 64 s | 0 of 473 files, `analysis_memory_limit` | 7 | 457 MiB |
+| 1 CPU, 1 GiB | 19 to 20 s | 473 of 473, complete, three runs of three | 12 | 560 to 607 MiB |
+| 2 CPUs, 4 GiB, two scans queued together | 15 s; both done in 31 to 34 s | 473 of 473, complete, two runs of two | 12 | 635 to 661 MiB |
+
+  The analysis had the same heap on every host, and this repository stood at its ceiling. Before the change, two runs of
+  four at 1 GiB were stopped for memory in the last pass, and so were both runs at 4 GiB. The heap is now a quarter of the
+  host's memory, from 224 MiB to 448. The scan always said when it was cut. The plane held five database connections
+  throughout. These are local results and say nothing yet of the VPS.
+
+### 15.7 Continuous integration
+Changed, with no trigger, job, check name or gate altered ([CI_PROPOSALS](CI_PROPOSALS.md)): a newer run of the same event
+and ref ends the older one, never on `main` and never when an old run is started again by hand; the qualification job is bounded at 180 minutes; and the browser slices are
+proven, by test name, to hold every test exactly once. What needs the owner is unchanged and waits.
+
+### 15.8 An incident: a reviewer's two connection attempts
+On 21 December, in the review recorded in 14.6, one review agent opened its own copy of the built page in a browser, at the
+made-up address `https://workspace.fixture.test`.
+
+- **Confirmed**, from that agent's own transcript: two requests were not caught by its mocks. They reached this session's
+  proxy, which answered 502 because it could not connect to such a host. No connection to a host was made, so no page,
+  cookie, header or body was sent; the proxy was given the name and the port. The name is under `.test`, which is reserved
+  and is nobody's. The agent said so in its report, and then ran the browser with no proxy and no name resolution.
+- **Not known:** which two requests they were. The page's own and the browser's are both possible.
+- **Cause:** the brief forbade outside calls, and the agent had tools that could make them.
+- **Since then** every review agent has only the tools to read, search and list files, so it has none to connect with.
+- Nothing suggests an intrusion or an exposure, and no secret was rotated for it.
+
+### 15.10 Owner decisions
+These replace the list in 14.7. None is taken by this branch. Each group waits for the one before it.
+
+1. **Recovery.** Approve an encrypted, durable backup of the development database and its restore into an isolated target:
+   who holds the key, where the copy is kept, and read access for the run (15.5). Nothing below is safe before it.
+2. **Deployment.** Then approve migrations 043 to 055 there, by [runbook 07](../../operations/runbooks/07-database-backup-restore.md)
+   and [NX0 12.6](NX0_RECONCILIATION.md), and this head on the development service. Decide whether Quasar gets its key.
+3. **Checks beyond the platform.** Separately, and each off until approved: dependency lookups
+   (`NV_DEPENDENCY_LOOKUPS=1`, package names only, with each owner's consent), and public site checks of one controlled
+   name such as `nebulavisory.com`, with its duration, limits and place to run.
+4. **Uranus 3.0.1.** Adopt the candidate or keep 3.0.0.
+5. **Infrastructure.** Choose the VPS. One CPU and 1 GiB analyse the reference repository in full.
+6. **CI policy.** Approve or decline each proposal of `CI_PROPOSALS.md` that is marked as yours.
+7. **Acceptance** of pull request #92 on the deployed build, and its merge. NX-7 starts only after it
+   ([NX7_HANDOFF](NX7_HANDOFF.md)).

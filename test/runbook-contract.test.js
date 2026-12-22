@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { AUTHORIZATION_SCHEMA_VERSION } = require('../ci/verify-alpha17-authorization');
+const { END_SESSIONS } = require('./helpers/populated-042');
 
 const root = path.join(__dirname, '..', 'docs', 'operations', 'runbooks');
 const required = [
@@ -311,12 +312,13 @@ assert(deployIdentityCheck >= 0 && degradedProbe >= 0 && deployIdentityCheck < d
   'failed deploy identity must be captured before degraded probes run');
 
 /*
- * Going back across a migration (E1): a new database and never the migrated one, then grants, then every session ended,
- * then the release before; and the rehearsal of it that is named is there. No operations document says which migration is
- * the newest: a backup and the record say it.
+ * Going back across a migration (E1): a new database and never the migrated one, then the counts, which ending sessions
+ * would change, then grants, then every session ended by the statements the rehearsal runs, then the release before; and
+ * the rehearsal of it that is named is there. No operations document says which migration is the newest: a backup and the
+ * record say it.
  */
 const wayBack = rollback.slice(rollback.indexOf('### Back across a migration'), rollback.indexOf('## Evidence'));
-const inOrder = ['Make a new, empty database', 'scripts/alpha-db.js restore', 'db-role-grants.js check', 'DELETE FROM nv_account_sessions', 'Start exactly that release', 'Move the traffic'].map(step => wayBack.indexOf(step));
+const inOrder = ['Make a new, empty database', '**Restore** the backup', '**Compare** each table', 'db-role-grants.js check', ...END_SESSIONS, 'Start exactly that release', 'Move the traffic, and the backups'].map(step => wayBack.indexOf(step));
 assert(inOrder.every((at, step) => at > 0 && (step === 0 || at > inOrder[step - 1])), `the way back is in order: ${inOrder}`);
 assert.match(wayBack, /never beside the dump, and never in the application's environment/);
 assert(fs.existsSync(path.join(root, '../../../', (/node (test\/integration\/[\w-]+\.js) --fallback/.exec(wayBack) || [])[1])), 'the rehearsal it names is there');

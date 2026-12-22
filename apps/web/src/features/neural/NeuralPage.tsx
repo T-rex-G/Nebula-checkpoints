@@ -17,14 +17,14 @@ import type { ReactElement, ReactNode } from 'react';
 
 import { OVERVIEW_PATH, readOverview } from '../assets/assets-model.ts';
 import type { Answer, Overview } from '../assets/assets-model.ts';
-import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, useHeld, useSend } from '../assets/AssetPages.tsx';
+import { Callout, Failed, Freshness, Reading, When, heldBusy, heldNext, loaded, useHeld, useReturn, useSend } from '../assets/AssetPages.tsx';
 import type { Held, Loaded, PageDeps, PageLinkOf } from '../assets/AssetPages.tsx';
 import { SCAN_STATES, SEVERITIES, categoryLabel, severityLabel, stateLabel as scanStateLabel } from '../code-security/scan-model.ts';
 import { DISPOSITIONS, statusLabel } from '../code-security/standing-model.ts';
 import type { GraphPath } from './graph-path.ts';
 import { ASSESSMENT_COLUMNS, NO_ASSESSMENT_FILTERS, READINGS, assessmentFiltersSet, assessmentFocus, assessmentKindLabel, buildAssessmentGraph, readingLabel, visibleAssessment } from './assessment-graph.ts';
 import type { AssessmentFilters, AssessmentNode } from './assessment-graph.ts';
-import { NEURAL_PAGE, assessmentsSearch, codeSearch, neuralAddress } from './neural-address.ts';
+import { NEURAL_PAGE, assessmentsSearch, codeSearch, neuralAddress, openedFor } from './neural-address.ts';
 import type { Experience, View } from './neural-address.ts';
 import {
   BASIS_WORDS, Choice, LIST_ROWS, NeuralFilters, NeuralKey, NeuralView, Provenance, RecordDetail, returnTo, searchSaid, sideBySide, usualView
@@ -54,8 +54,11 @@ function useAddress(search: string, node: string | null): void {
     if (search === window.location.search) return;
     const address = `${window.location.pathname}${search}`;
     const opensPage = node !== null && neuralAddress(window.location.search).node === null && !sideBySide();
-    if (opensPage) window.history.pushState(window.history.state, '', address);
-    else window.history.replaceState(window.history.state, '', address);
+    /* Safari refuses an address changed a hundred times in a short while, as a held key can. The address then waits for the next change; the page goes on. */
+    try {
+      if (opensPage) window.history.pushState(window.history.state, '', address);
+      else window.history.replaceState(window.history.state, '', address);
+    } catch { /* As said above. */ }
   }, [search, node]);
 }
 
@@ -112,12 +115,21 @@ const nameOf = (node: Pick<Drawn<string>, 'kind' | 'label' | 'detail'>): string 
 const stepText = (edge: WorkspaceEdge, source: WorkspaceNode, target: WorkspaceNode): string =>
   `${kindLabel(source.kind)} ${relationWords(edge.relation).step} ${source.kind === target.kind ? 'another' : 'the'} ${kindLabel(target.kind).toLowerCase()} (${BASIS_WORDS[edge.basis].toLowerCase()})`;
 
-function PathTo({ graph, choices, toward, onToward, path, byRule, onByRule, onSelect }: {
+function PathTo({ graph, choices, toward, onToward, path, reading, byRule, onByRule, onSelect }: {
   readonly graph: WorkspaceGraph; readonly choices: readonly WorkspaceNode[]; readonly toward: string | null; readonly onToward: (id: string | null) => void;
   readonly path: GraphPath<WorkspaceEdge> | null; readonly byRule: boolean; readonly onByRule: () => void; readonly onSelect: (id: string) => void;
+  /* Whether more is still being read, so a record not here may yet come. */
+  readonly reading: boolean;
 }): ReactElement {
   const id = useId();
   const byId = new Map(graph.nodes.map(one => [one.id, one]));
+  /* Looking among inferred relations too takes away the button pressed: focus goes to what it found, or to the words that it found nothing. */
+  const found = useRef<HTMLElement | null>(null);
+  useEffect(() => { if (byRule) found.current?.focus(); }, [byRule]);
+  const hold = (element: HTMLElement | null): void => { found.current = element; };
+  const recorded = byRule ? 'Nothing read joins them, by a record or by a rule.' : 'No recorded relation joins them.';
+  const absent = reading ? 'The record this address asks for is still being read.' : 'The record this address asks for is not in what was read, so how the two are joined is not known.';
+  const known = toward !== null && byId.has(toward);
   return (
     <>
       <div className="ws-field">
@@ -129,6 +141,7 @@ function PathTo({ graph, choices, toward, onToward, path, byRule, onByRule, onSe
             return members.length ? (
               <optgroup key={kind} label={kindLabel(kind, members.length)}>
                 {members.slice(0, LIST_ROWS).map(one => <option key={one.id} value={one.id}>{nameOf(one)}</option>)}
+                {members.length > LIST_ROWS ? <option disabled>{members.length - LIST_ROWS} more, not listed here</option> : null}
               </optgroup>
             ) : null;
           })}
@@ -136,12 +149,12 @@ function PathTo({ graph, choices, toward, onToward, path, byRule, onByRule, onSe
       </div>
       {toward && !path ? (
         <div className="ws-neural-read">
-          <p className="ws-text ws-muted" role="status">{byRule ? 'Nothing read joins them, by a record or by a rule.' : 'No recorded relation joins them.'}</p>
-          {byRule ? null : <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onByRule}>Look among inferred relations too</button>}
+          <p className="ws-text ws-muted" role="status" ref={hold} tabIndex={-1}>{known ? recorded : absent}</p>
+          {byRule || !known ? null : <button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={onByRule}>Look among inferred relations too</button>}
         </div>
       ) : null}
       {path ? (
-        <ol className="ws-neural-path" aria-label={`Path in ${plural(path.edges.length, 'step')}`}>
+        <ol className="ws-neural-path" ref={hold} tabIndex={-1} aria-label={`Path in ${plural(path.edges.length, 'step')}`}>
           {path.nodeIds.map((one, at) => {
             const step = path.edges[at - 1];
             const node = byId.get(one);
@@ -257,7 +270,8 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     setFilters(now => (now.assetId === ALL || listed.has(now.assetId) ? now : { ...now, assetId: ALL }));
     setWaiting([]);
   }, [hub, waiting, open]);
-  useAddress(codeSearch({ view: chosenView, query, filters, opened: waiting.length ? waiting : [...documents.keys()], node: selected, toward }), selected);
+  const opened = waiting.length ? waiting : openedFor([...documents.keys()], [graph.nodes.find(one => one.id === toward)?.assetId, node?.assetId]);
+  useAddress(codeSearch({ view: chosenView, query, filters, opened, node: selected, toward }), selected);
 
   const choose = useCallback((id: string) => {
     const next = graph.nodes.find(one => one.id === id);
@@ -284,7 +298,12 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
     setToward(null);
     setSaid(`${node.label} is not in what these filters show, so it is no longer in focus.`);
   };
-  const readAgain = (): void => { overview.again(); [...documents.keys()].forEach(one => open(one, true)); };
+  const { again: overviewAgain } = overview;
+  const readAgain = useCallback(() => { overviewAgain(); [...documents.keys()].forEach(one => open(one, true)); }, [overviewAgain, documents, open]);
+  /* What is shown is as old as the oldest read in it, and coming back to it long after reads all of it again. */
+  const readTimes = [overview, ...documents.values()].flatMap(one => (one.at ? [one.at] : [])).sort();
+  const all = { at: readTimes[0] ?? null, busy: overview.busy || [...documents.values()].some(one => one.busy) };
+  useReturn(all, readAgain);
 
   if (overview.read.kind === 'loading') return <Reading what="Reading how this workspace's records relate…" />;
   /* A read that failed is said with a way to ask again; what it would have held is not known, so nothing is called empty. */
@@ -307,11 +326,15 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
   ].map(one => ({ ...one, count: graph.nodes.filter(n => n.state === one.value).length })).filter(one => one.count > 0 || one.value === filters.state);
   const categories = [...new Set([...findings.flatMap(one => (one.category ? [one.category] : [])), ...(filters.category === ALL ? [] : [filters.category])])].sort();
   const set = filtersSet(filters);
-  const busy = [...documents.values()].some(one => one.busy);
+  const { busy } = all;
   const noneFound = (filters.severity !== ALL || filters.category !== ALL) && findings.length > 0 && !unkinded.some(one => one.kind === 'finding');
-  /* The repository chosen in the filter, while its records are not here to show: being read, or not readable. The detail of one in focus says its own. */
-  const chosen = node ? undefined : documents.get(filters.assetId)?.read;
   const held = node?.kind === 'repository' && node.assetId ? documents.get(node.assetId) ?? null : null;
+  /* The repository chosen in the filter, while it is first read. */
+  const first = node === null && documents.get(filters.assetId)?.read.kind === 'loading';
+  /* Each repository whose read failed is named: one with nothing here to show, and one shown as an earlier read had it. The detail of one in focus says its own. */
+  const failing = [...documents].filter(([, one]) => one !== held).map(([assetId, one]) => ({ assetId, name: repositories.find(repository => repository.assetId === assetId)?.label ?? 'A repository', ...one }));
+  const unread = failing.flatMap(one => (one.read.kind === 'failed' ? [{ ...one, said: one.read.said }] : []));
+  const again = [overview.failed, ...failing.map(one => (one.failed ? `${one.name}: ${one.failed}` : null))].filter(one => one !== null);
   return (
     <section className="ws-card ws-neural" aria-labelledby={ids.title} data-detail={node ? 'true' : 'false'}>
       <div className="ws-block-head">
@@ -321,7 +344,7 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
           {graph.notes.length ? null : ' Choose a repository to read how its commits, scans, findings, packages and records relate.'}
         </p>
       </div>
-      <Freshness held={{ ...overview, busy: overview.busy || busy }} again={readAgain} what="the repositories and those opened" />
+      <Freshness held={{ ...all, failed: again.join(' ') || null }} again={readAgain} what="the repositories and those opened" />
       <ReadNotes notes={graph.notes} />
       <NeuralFilters searchId={ids.search} query={query} placeholder="A name, rule, path or commit" onQuery={setQuery} set={set} view={view} onView={setChosenView}
         onClear={() => { setQuery(''); narrow(NO_GRAPH_FILTERS); }}>
@@ -340,9 +363,11 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
         <Choice label="Relations" value={filters.inferred ? ALL : 'recorded'} onChange={value => narrow({ inferred: value === ALL })} options={RELATION_CHOICES} />
         <KindToggles kinds={filters.kinds} count={kind => unkinded.filter(one => one.kind === kind).length} onChange={kinds => narrow({ kinds })} />
       </NeuralFilters>
-      {chosen?.kind === 'loading' ? <Reading what="Reading how this repository's records relate…" /> : null}
-      {chosen?.kind === 'failed' ? <Failed said={chosen.said} retry={() => open(filters.assetId, true)} /> : null}
-      {selected && !node && !waiting.length && !busy ? <Missing onLeave={leave} why="It may be older than what one read holds, of a repository not opened here, or no longer kept." /> : null}
+      {first ? <Reading what="Reading how this repository's records relate…" /> : null}
+      {unread.map(one => <Failed key={one.assetId} said={`${one.name}: ${one.said}`} retry={() => open(one.assetId, true)} />)}
+      {selected && !node && !waiting.length && !busy ? (
+        <Missing onLeave={leave} why={unread.length ? 'It may be of a repository that could not be read, as said above.' : 'It may be older than what one read holds, of a repository not opened here, or no longer kept.'} />
+      ) : null}
       <p className="ws-row-meta" role="status">{noneFound ? 'No finding of the repositories opened matches these filters.' : searchSaid(query, matches?.size ?? 0, repositories.length - graph.notes.length)}</p>
       {node ? <FocusLine name={node.label} count={shownNodes.length} onLeave={leave} /> : null}
       {/* Said to a screen reader; the focus is in view already, in the line above and in the detail. */}
@@ -354,8 +379,10 @@ function CodeSecurityNeural({ deps, link }: { readonly deps: PageDeps; readonly 
             open={node.to ? link(node.to, `Open the ${kindLabel(node.kind).toLowerCase()}`, `Open the ${kindLabel(node.kind).toLowerCase()}: ${node.label}`) : null}
             actions={node.kind === 'repository' && node.assetId ? <RepositoryRead key={node.id} held={held} onRead={() => open(node.assetId as string, true)} /> : null}
             relations={relationsOf(graph.nodes, edges, node.id)} unlinked="Nothing read is joined to it.">
-            <PathTo graph={graph} choices={visible.nodes.filter(one => one.id !== node.id)} toward={toward} onToward={id => { setToward(id); setByRule(false); }} path={path}
-              byRule={byRule} onByRule={() => setByRule(true)} onSelect={choose} />
+            {go => (
+              <PathTo graph={graph} choices={visible.nodes.filter(one => one.id !== node.id)} toward={toward} onToward={id => { setToward(id); setByRule(false); }} path={path}
+                reading={busy || waiting.length > 0} byRule={byRule} onByRule={() => setByRule(true)} onSelect={go} />
+            )}
           </RecordDetail>
         ) : null}
       </div>
@@ -373,6 +400,7 @@ function AssessmentNeural({ deps, link }: { readonly deps: PageDeps; readonly li
   const send = useSend(deps);
   const [start] = useState(() => neuralAddress(window.location.search));
   const list = useHeld(send, SITES_PATH, takeSites);
+  useReturn(list, list.again);
   const [filters, setFilters] = useState<AssessmentFilters>(start.sites);
   const [query, setQuery] = useState(start.query);
   const [selected, setSelected] = useState<string | null>(start.node);

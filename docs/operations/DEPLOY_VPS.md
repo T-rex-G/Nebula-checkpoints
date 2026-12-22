@@ -13,8 +13,13 @@ and `age`). That run follows this guide's own order and shows:
 - TLS 1.3 to the database, with a plain connection and another CA refused;
 - three users with no capability, no write to the code, and no way to each other's secrets;
 - the worker's egress, and no worker at all without the rules;
-- the kernel's limits, each container killed, and the daemon restarted;
-- the encrypted backup restored on another server.
+- the kernel's limits, and each container killed;
+- the encrypted backup restored on another server;
+- the way back (§8): that backup in a new database beside the first, and the app on it.
+
+It restarts the daemon too, as a machine's restart would, only when
+`NV_VPS_RESTART_DAEMON="<command>"` names a command that does it. Name one for a daemon
+that runs nothing else. Without it the record says `not run` for that part.
 
 It does not show a real reboot, the provider's firewall, SSH, a public certificate, copies
 kept off the host, or how the machine that is bought performs. Check those there.
@@ -241,8 +246,10 @@ install -m 0644 -o root -g root backup-recipients.txt /etc/nebulavisory/backup-r
 ```
 
 It prints the file, its size and its digest. It gives the file its name only once the
-dump and the encryption have both ended well, so a run cut short leaves no backup rather
-than half of one, and exits non-zero: have the timer's failure reach you.
+dump and the encryption have both ended well and its bytes are on the disk, so a run cut
+short leaves no backup rather than half of one, and exits non-zero: have the timer's
+failure reach you. It backs up the database `nebulavisory`. If the service has been moved
+to another (§8, "Going back"), give the timer's command that name as its fourth argument.
 
 Copy each file off the host the same day, to storage in another provider or region that
 keeps versions and refuses deletion for the retention period (an append-only credential
@@ -264,6 +271,8 @@ docker stop nv-restore-test
 
 Record the date, the file, its size, the newest migration, and the row counts of a few
 tables next to production's. A backup not restored in the last 35 days counts as unproven.
+These are a test's commands and not the way back (§8): they leave every table owned by the
+superuser.
 
 ## 6. Monitoring
 
@@ -351,9 +360,16 @@ the service runs as").
    `DATABASE_URL='postgresql://<owner>:<password>@localhost:55432/nebulavisory?sslmode=verify-full'`
    and `PGSSLROOTCERT=<absolute path of pg-ca.crt>`. `localhost` is in the server
    certificate, so the name is still verified.
-3. **Back up.** `node scripts/alpha-db.js backup --output-dir <dir>`, then `verify`, as in
-   [runbook 07](runbooks/07-database-backup-restore.md). Copy the encrypted backup off the
-   host too.
+3. **Back up, twice.** Both are taken now, with the plane stopped.
+   - On the VPS, `nv-backup /srv/nebulavisory/deploy/vps`, and copy the file off the host.
+     This one is the way back ("Going back", below).
+   - On the workstation, `node scripts/alpha-db.js backup --output-dir <dir>`, then
+     `verify`, as in [runbook 07](runbooks/07-database-backup-restore.md). This one opens
+     the gate of step 4. It is no way back here: `alpha-db.js restore` restores to Neon
+     alone.
+
+   Record each table's row count too, with the query of
+   [runbook 06](runbooks/06-failed-deploy-rollback.md).
 4. **Migrate with the gate.** First, as the owner,
    `GRANT SELECT ON nv_schema_migrations TO <reader>, <writer>;`: a plane built before the
    schema gate cannot connect while they hold it. Then
@@ -385,6 +401,31 @@ the service runs as").
    migration (with the operator's credential while the site is closed), and the plane's log shows that it verified its roles: it refuses a role that
    holds more than its grants.
 8. Close the tunnel, and unset the owner's credential and the backup key.
+
+**Going back.** When the release fails after its migration, follow
+[runbook 06](runbooks/06-failed-deploy-rollback.md), "Back across a migration". It has the
+order, and what is lost. Its steps that are this machine's own:
+
+1. On the VPS, stop the app and make the new database. The migrated one stays as it is.
+
+   ```bash
+   docker compose stop app
+   docker compose exec -T postgres psql -U postgres -c 'CREATE DATABASE nebulavisory_back OWNER <owner>'
+   ```
+2. Where the offline key is, restore step 3's `nv-backup` file into it, as the owner and in
+   one transaction. Nothing is in the clear on either disk:
+
+   ```bash
+   age -d -i backup-identity.txt nv-<stamp>.dump.age \
+     | ssh <admin>@<vps> 'docker exec -i nebulavisory-postgres-1 pg_restore -U postgres --role=<owner> -d nebulavisory_back --no-owner --no-privileges --single-transaction --exit-on-error'
+   ```
+3. Compare, grant and end the sessions as the runbook says, on `nebulavisory_back`, with
+   the grants of the release you go back to.
+4. Put `nebulavisory_back` in place of `nebulavisory` in the three URL files under
+   `secrets/env/`, then `NV_IMAGE_TAG=<previous commit> docker compose up -d app`, and
+   check as in step 7.
+5. Run `nv-backup` with that name as its fourth argument, and put it in the timer's
+   command. Without it the timer goes on backing up the database that was left.
 
 **First install.** In `docker compose exec postgres psql -U postgres`, create the owner,
 runtime, reader and writer roles, each

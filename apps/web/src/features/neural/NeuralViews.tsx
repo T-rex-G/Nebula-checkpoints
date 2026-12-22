@@ -339,7 +339,9 @@ const RELATIONS_SHOWN = 30;
 /* What one record is, each relation it has with what holds it, and the way to the record at its other end. */
 export function RecordDetail({ kind, node, open, actions, relations, unlinked, nameOf, back, onBack, onSelect, children }: {
   readonly kind: string; readonly node: Drawn<string>; readonly open: ReactNode; readonly actions?: ReactNode; readonly relations: readonly Relation[]; readonly unlinked: string;
-  readonly nameOf: (node: Drawn<string>) => string; readonly back: string; readonly onBack: () => void; readonly onSelect: (id: string) => void; readonly children?: ReactNode;
+  readonly nameOf: (node: Drawn<string>) => string; readonly back: string; readonly onBack: () => void; readonly onSelect: (id: string) => void;
+  /* What else the detail holds, given the way to choose a record from inside it. */
+  readonly children?: (choose: (id: string) => void) => ReactNode;
 }): ReactElement {
   const titleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -355,6 +357,12 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
     }
     moved.current = false;
   }, [node.id]);
+  /* The record already in focus opens nothing new, so its heading takes the focus at once. */
+  const choose = (id: string): void => {
+    if (id === node.id) heading.current?.focus();
+    else moved.current = true;
+    onSelect(id);
+  };
   const [allOf, setAllOf] = useState<string | null>(null);
   const shown = allOf === node.id ? relations : relations.slice(0, RELATIONS_SHOWN);
   const evidence = new Map(relations.filter(({ edge }) => !edge.rule).map(({ edge }) => [`${edge.evidence.record}/${edge.evidence.key}`, edge.evidence]));
@@ -373,7 +381,7 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
           {shown.map(({ edge, other, outward }) => (
             <li key={edge.id}>
               <span><span className="ws-neural-relation">{outward ? relationWords(edge.relation).out : relationWords(edge.relation).back}:</span>{' '}
-                <button type="button" className="ws-link-button" onClick={() => { moved.current = true; onSelect(other.id); }}>{nameOf(other)}</button></span>
+                <button type="button" className="ws-link-button" onClick={() => choose(other.id)}>{nameOf(other)}</button></span>
               <span className="ws-row-meta"><StatusMark look={BASIS_LOOKS[edge.basis]}>{BASIS_WORDS[edge.basis]}</StatusMark>{' · '}<Provenance edge={edge} /></span>
             </li>
           ))}
@@ -382,7 +390,7 @@ export function RecordDetail({ kind, node, open, actions, relations, unlinked, n
       {shown.length < relations.length ? (
         <div className="ws-actions"><button type="button" className="ws-btn ws-btn-secondary ws-btn-small" onClick={() => setAllOf(node.id)}>Show all {relations.length} relations</button></div>
       ) : null}
-      {children}
+      {children?.(choose)}
       {node.ids.length || evidence.size ? (
         <details className="ws-ids">
           <summary>Identifiers and evidence</summary>

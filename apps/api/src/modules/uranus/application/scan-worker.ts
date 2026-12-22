@@ -427,17 +427,21 @@ export function traceHeapShareFor(memoryBytes: number | null): number {
   return memoryBytes !== null && memoryBytes <= SMALL_HOST_BYTES ? SMALL_HOST_TRACE_HEAP_SHARE : SCAN_TRACE_HEAP_SHARE;
 }
 /*
- * A host known to have a gigabyte or more gives the analysis twice the heap. The interactive audit's cap is sized for a
- * 512 MB instance, and under it d7191f85 stood at the trace's ceiling: at 1 GiB, 2 CPUs and 4 GiB alike, one run was
- * complete and the next was stopped for memory in its last pass. A host whose memory is not known keeps the base's.
+ * The analysis thread's heap follows the host: a quarter of its memory, never less than the interactive audit's cap, which
+ * is sized for a 512 MB instance, and never more than twice it. Under that cap d7191f85 stood at the trace's ceiling: one
+ * run was complete and the next was stopped for memory in its last pass, at 1 GiB and at 4 GiB alike. A host whose memory
+ * is not known keeps the base's. The thread is made with this heap (sizeAnalysisThreads) and watched at it (scanBudget).
  */
-export const ROOMY_HOST_BYTES = 1024 * 1024 * 1024;
-const ROOMY_HEAP_FACTOR = 2;
+const HEAP_SHARE_OF_HOST = 4;
+const HEAP_AT_MOST = 2;
+export function analysisHeapMb(memoryBytes: number | null, base: WorkerBudget = BUDGET): number {
+  const share = memoryBytes === null ? 0 : Math.floor(memoryBytes / (1024 * 1024) / HEAP_SHARE_OF_HOST);
+  return Math.min(base.heapMb * HEAP_AT_MOST, Math.max(base.heapMb, share));
+}
 export function scanBudget(leftMs: number, base: WorkerBudget = BUDGET, memoryBytes: number | null = null): WorkerBudget {
   const afterTrace = base.hardMs - base.traceMs;
   const traceMs = Math.max(0, Math.floor(leftMs) - afterTrace - base.fallbackMs - PUBLISH_MS);
-  const heapMb = base.heapMb * (memoryBytes !== null && memoryBytes >= ROOMY_HOST_BYTES ? ROOMY_HEAP_FACTOR : 1);
-  return Object.freeze({ ...base, heapMb, traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, traceHeapShareFor(memoryBytes)) });
+  return Object.freeze({ ...base, heapMb: analysisHeapMb(memoryBytes, base), traceMs, hardMs: traceMs + afterTrace, traceHeapShare: Math.min(base.traceHeapShare, traceHeapShareFor(memoryBytes)) });
 }
 /* The host's memory, from the variable the host sets, or null. */
 export function memoryOf(env: NodeJS.ProcessEnv): number | null {
@@ -643,10 +647,12 @@ export async function runOnce(deps: {
  * --max-old-space-size as it makes it: the host bounds this thread's heap
  * with that flag (scripts/genesis-host.js), and this sets it, for each
  * analysis thread made afterwards, to the budget audit-worker.ts also
- * watches. This thread's own heap keeps the bound it started with.
+ * watches: both come from the host's memory, so the watch and the trace's
+ * ceiling are never above what the thread was made with. This thread's own
+ * heap keeps the bound it started with.
  */
-export function sizeAnalysisThreads(heapMb: number = BUDGET.heapMb): void {
-  setFlagsFromString(`--max-old-space-size=${heapMb}`);
+export function sizeAnalysisThreads(memoryBytes: number | null): void {
+  setFlagsFromString(`--max-old-space-size=${analysisHeapMb(memoryBytes)}`);
 }
 
 /* The process: one scan at a time, until it is told to stop. */
@@ -659,11 +665,12 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const quit = (): void => { running = false; };
   process.once('SIGTERM', quit);
   process.once('SIGINT', quit);
-  sizeAnalysisThreads();
+  const memoryBytes = memoryOf(env);
+  sizeAnalysisThreads(memoryBytes);
   console.log(JSON.stringify({ event: 'scan-worker-started', worker, engine: ENGINE.version, ruleset: ENGINE.ruleset }));
   while (running) {
     let outcome: RunOutcome;
-    try { outcome = await runOnce({ broker, worker, memoryBytes: memoryOf(env) }); } catch { outcome = 'idle'; }
+    try { outcome = await runOnce({ broker, worker, memoryBytes }); } catch { outcome = 'idle'; }
     // A broker that will not run this engine or ruleset will not change its mind: stop, and say so.
     if (outcome === 'refused') throw new Error('The broker refused this engine or ruleset');
     if (outcome === 'idle' && running) await new Promise(resolve => setTimeout(resolve, 2000));

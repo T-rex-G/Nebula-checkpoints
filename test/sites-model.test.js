@@ -192,7 +192,9 @@ for (const [change, can, read] of [[{}, true, true], [{ suspended: true }, false
 /* A proof goes on only while it stands under a policy read on its own, and the page says from when it cannot. */
 const alone = { ...proven, policy: { ...proven.policy, scheduled: true }, provenAt: '2026-12-20T08:10:00Z', verifiedAt: '2027-01-14T08:10:00Z' };
 assert.match(m.proofText(alone, at => at), /the proof goes on if it is still there\. From 2027-03-20T08:10:00\.000Z you prove control again\.$/, 'counted from the owner\'s own answer');
-for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, { policy: proven.policy }, { policy: { ...alone.policy, expired: true } }, { policy: null }]) {
+/* At its ninetieth day the plane carries it no further, so neither does the page: the last block of a proof says it ends. */
+const lastBlock = { verifiedUntil: '2027-03-20T08:10:00Z' };
+for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, { policy: proven.policy }, { policy: { ...alone.policy, expired: true } }, { policy: null }, lastBlock, { provenAt: null }]) {
   assert.equal(m.proofText({ ...alone, ...change }, at => at), m.PROOF_LASTS, JSON.stringify(change));
 }
 /* Where a site is on its way, as its record has it; one step at most is the next, and none is done that is not. */
@@ -208,7 +210,10 @@ for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, 
     ['proven, nothing approved', states({ policy: null, ...unread }), ['done', 'done', 'current', 'upcoming']],
     ['approved, nothing read', states(unread), ['done', 'done', 'done', 'current']],
     ['a policy that ended', states({ policy: { ...proven.policy, expired: true } }), ['done', 'done', 'attention', 'upcoming']],
-    ['a proof that ended', states({ state: 'expired' }), ['done', 'attention', 'upcoming', 'upcoming']],
+    ['a proof that ended, its policy standing', states({ state: 'expired' }), ['done', 'attention', 'done', 'upcoming']],
+    ['a proof that ended, and its policy', states({ state: 'expired', policy: { ...proven.policy, expired: true } }), ['done', 'attention', 'upcoming', 'upcoming']],
+    ['a proof in its last block, whatever its policy', states({ ...alone, ...lastBlock }, Date.parse(lastBlock.verifiedUntil) - 3_600_000), ['done', 'attention', 'done', 'done']],
+    ['approved for more than is read here', states({ reads: ['control_proof', 'tls_certificate'] }), ['done', 'done', 'done', 'unavailable']],
     ['a proof about to end', states({}, late), ['done', 'attention', 'done', 'done']],
     ['a proof about to end that goes on', states({ policy: watched }, late), ['done', 'done', 'done', 'done']],
     ['suspended', states({ state: 'pending', policy: null, suspended: true }), ['done', 'unavailable', 'upcoming', 'upcoming']],
@@ -216,6 +221,10 @@ for (const change of [{ state: 'expired' }, { suspended: true }, { reads: [] }, 
   ]) assert.deepEqual(got, wanted, what);
   assert.deepEqual([{}, { state: 'pending' }, { state: 'expired' }, { state: 'removed' }].map(change => m.needsProof({ ...proven, ...change }, at)), [false, true, true, false]);
   assert.match(m.siteSteps({ ...proven, state: 'pending', challenge: { method: 'dns_txt', expiresAt: '2026-12-23T00:00:00Z' } }, at, true)[1].detail, /^Publish what the challenge showed/);
+  const last = change => m.siteSteps({ ...proven, ...change }, at, true)[3].detail;
+  assert.equal(last({ reads: ['control_proof', 'tls_certificate'] }), 'Each check read here has a current reading. 2 checks the policy allows are not read here.');
+  assert.match(last({ ...unread, reads: ['control_proof', 'tls_certificate', 'dns_email_policy'] }), /^2 checks without a current reading\..* 1 check the policy allows is not read here\.$/);
+  assert.doesNotMatch(m.siteSteps({ ...proven, suspended: true }, at, true)[2].detail, /are read/, 'what was approved is never said to be read while reads are suspended');
 }
 /* The form opens with the terms that stand, so an owner who changes one keeps the others; a first approval opens with no check chosen. */
 const standingTerms = { ...proven.policy, classes: ['security_headers'], intervalSeconds: 7200, dailyBudget: 5, approvedAt: '2026-12-20T08:00:00Z', expiresAt: '2027-01-09T08:00:00Z', scheduled: true };

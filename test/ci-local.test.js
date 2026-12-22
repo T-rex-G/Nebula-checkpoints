@@ -133,18 +133,19 @@ assert(/run package:release/.test(job('release')), 'the release job packages');
 
 /*
  * Superseded runs end, and nothing else does: the event and the ref are both in the key, so a push's run and its pull
- * request's are apart; main's key is its run's own, so no run on main is cancelled or dropped while it waits; and no job
- * has a group of its own that could end another's.
+ * request's are apart; main's key is its run's own, so no run on main is cancelled or dropped while it waits; only a first
+ * attempt ends another run, so an older commit's started again does not end the newest's; and no job has a group of its
+ * own that could end another's.
  */
 const superseded = text => {
   const [, group, cancel] = /^concurrency:\n {2}group: (.*)\n {2}cancel-in-progress: (.*)$/m.exec(text) || [];
   assert.strictEqual(group, "ci-${{ github.event_name }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}");
-  assert.strictEqual(cancel, "${{ github.ref != 'refs/heads/main' }}");
+  assert.strictEqual(cancel, "${{ github.ref != 'refs/heads/main' && github.run_attempt == 1 }}");
   assert.strictEqual((text.match(/^ *concurrency:/gm) || []).length, 1, 'one group, the workflow\'s');
 };
 superseded(source);
 for (const [from, to] of [['${{ github.event_name }}-', ''], ['-${{ github.ref }}', ''], ["${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}", ''],
-  ["cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", 'cancel-in-progress: true']]) {
+  ["cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.run_attempt == 1 }}", 'cancel-in-progress: true'], [' && github.run_attempt == 1', '']]) {
   assert(source.includes(from));
   assert.throws(() => superseded(source.replace(from, to)), undefined, `without ${from} it is refused`);
 }

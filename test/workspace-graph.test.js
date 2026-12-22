@@ -88,6 +88,11 @@ const node = id => graph.nodes.find(one => one.id === id);
   assert(focused.connection === 1, 'and the connection that lists the repository');
   assert.deepEqual(graphModel.focusOf(graph.nodes, graph.edges, 'finding:nowhere/f-0').nodes, new Set(), 'nothing focuses on what is not there');
 
+  /* A finding the filters hide stays hidden in focus, though a rule joins it to the one in focus. */
+  const pair = graph.edges.find(edge => edge.basis === 'inferred' && [edge.source, edge.target].every(id => node(id).kind === 'finding'));
+  assert(graphModel.focusOf(graph.nodes, graph.edges, pair.source).nodes.has(pair.target), 'a rule joins the two');
+  assert(!graphModel.focusOf(graph.nodes.filter(one => one.id !== pair.target), graph.edges, pair.source).nodes.has(pair.target), 'of the records given, and no other');
+
   const route = graphModel.pathBetween(graph.nodes, graph.edges, finding.id, lodash[0]);
   assert.ok(route, 'a finding and a package of the same repository are joined');
   assert.equal(route.edges.length, route.nodeIds.length - 1);

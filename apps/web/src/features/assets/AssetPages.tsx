@@ -83,7 +83,16 @@ export const heldNext = <T,>(now: Held<T>, next: Loaded<T>): Held<T> => (next.ki
 /* What is held while it is read again: what is shown stays, if anything is. */
 export const heldBusy = <T,>(now: Held<T> | undefined): Held<T> => (now?.read.kind === 'ready' ? { ...now, busy: true } : UNREAD);
 
-/* One address read when the page opens, when asked again, and when the reader comes back to the page long after. `take` is constant. */
+/* Asks again when the reader comes back to the page long after what it shows was read. */
+export function useReturn({ at, busy }: Pick<Held<unknown>, 'at' | 'busy'>, again: () => void): void {
+  useEffect(() => {
+    const seen = (): void => { if (document.visibilityState === 'visible' && !busy && at && Date.now() - Date.parse(at) > REVISIT_MS) again(); };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  }, [at, busy, again]);
+}
+
+/* One address read when the page opens and when asked again. `take` is constant. A page that shows more than it reads all of it on a return (useReturn). */
 export function useHeld<T>(send: Send, path: string, take: (answer: Answer | null) => Loaded<T>): Held<T> & { readonly again: () => void } {
   const [held, setHeld] = useState<Held<T>>(UNREAD);
   const [asked, setAsked] = useState(0);
@@ -96,12 +105,6 @@ export function useHeld<T>(send: Send, path: string, take: (answer: Answer | nul
     })();
     return () => { live = false; };
   }, [send, path, take, asked]);
-  const { at, busy } = held;
-  useEffect(() => {
-    const seen = (): void => { if (document.visibilityState === 'visible' && !busy && at && Date.now() - Date.parse(at) > REVISIT_MS) again(); };
-    document.addEventListener('visibilitychange', seen);
-    return () => document.removeEventListener('visibilitychange', seen);
-  }, [at, busy, again]);
   return { ...held, again };
 }
 

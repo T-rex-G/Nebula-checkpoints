@@ -49,26 +49,60 @@ An application rolled back alone does not run on a migrated database. It stops a
 Have these in hand **before** the upgrade. If one is missing, do not migrate.
 
 1. The exact release to go back to: its commit, a clean checkout of it, and the digest of its archive (`node scripts/package-release.js <directory>`, run twice, gives the same bytes). Keep `git bundle create <file> HEAD` of that checkout beside the backup, because the commit may live only in a pull request's branch.
-2. The backup, taken with the service stopped, and verified. Its key is kept apart from it: never beside the dump, and never in the application's environment.
+2. The backup, taken with the service stopped, and verified. Its key is kept apart from it: never beside the dump, and never in the application's environment. On the VPS this is the `nv-backup` file ([DEPLOY_VPS](../DEPLOY_VPS.md) §8 step 3): the one `alpha-db.js` makes opens the migration's gate, and `alpha-db.js restore` restores to Neon alone.
 3. That release's own grants. The server's come from its own `scripts/db-role-grants.js`. The native reader's and writer's are in its own NX0 12.6. This release's `db-role-grants.js native` is for this release's schema, and an earlier plane refuses a role that holds more than its own list.
 4. `pg_dump` and `pg_restore` of the server's major version. A newer `pg_restore` sets a parameter that an older server does not know, and the restore fails.
+5. Every table's row count, read with the service still stopped and kept with the backup. No backup records them. As the owner, in `psql`:
+
+   ```sql
+   SELECT format('SELECT %L, count(*) FROM %I', relname, relname) FROM pg_class
+   WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY relname \gexec
+   ```
 
 Then:
 
 1. **Stop everything that writes.** Suspend the service. Leave the migrated database as it is: it holds the writes made since the backup.
 2. **Make a new, empty database**, owned by the owner role. On Neon, a branch is a copy of the migrated database. So make a branch, make a new database on it, and name that one in `NV_RESTORE_DATABASE_URL`. On the VPS, use `CREATE DATABASE` in the container.
-3. **Restore.** Use `node scripts/alpha-db.js restore` ([runbook 07](07-database-backup-restore.md)), or on the VPS the commands of [DEPLOY_VPS](../DEPLOY_VPS.md) §5. With `alpha-db.js` it is one transaction: a restore that fails leaves nothing. The printed `migration` must be the backup's `schemaVersion`.
-4. **Grant.** Run `REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`, then the three roles' statements from item 3 above. A backup carries no privileges. Then run that release's `db-role-grants.js check` with the service's own credential. It must exit 0.
-5. **End every session**, as the owner: `DELETE FROM nv_account_sessions`. A session signed out of since the backup is open again in it.
-6. **Compare** each `nv_` table's row count with the count recorded with the backup.
-7. **Start exactly that release** on the new database. `/readyz` must name the backup's migration. Sign in, and read a scan and a decision you know from before. In a drill, refuse the service's outbound network first: queued scans run and pending webhook deliveries are sent as soon as it starts.
-8. **Move the traffic**, and keep the migrated database until its lost writes have been read.
+3. **Restore** the backup taken before the upgrade, and no newer one.
+   - On Neon, use the commands below. Do not run [runbook 07](07-database-backup-restore.md) from its start: its first block takes a new backup, of the failed release's database, and its second one migrates.
+   - On the VPS, use the commands of [DEPLOY_VPS](../DEPLOY_VPS.md) §8, "Going back". Those of its §5 are the restore test's, and leave every table owned by the superuser.
 
-**What is lost.** Every write since the backup: accounts, repositories connected, scans, decisions. An account first made after the backup gets a new workspace when it signs in again. What was *removed* since the backup is back, so do an erasure or a disconnection again. With the service stopped from the backup to the end of the migration, the loss begins with the first write after the upgrade.
+   Either is one transaction: a restore that fails while it runs leaves the new database empty. The migration it names must be the backup's.
+4. **Compare** each table's row count with the one recorded with the backup, by the same query.
+5. **Grant.** Run `REVOKE TEMPORARY ON DATABASE <database> FROM PUBLIC`, then the three roles' statements from item 3 above. A backup carries no privileges. Then run that release's `db-role-grants.js check` with the service's own credential. It must exit 0.
+6. **End every session**, as the owner. A session signed out of or revoked since the backup is open again in it:
+
+   ```sql
+   DELETE FROM nv_account_sessions;
+   DELETE FROM nv_sessions;
+   UPDATE nv_alpha_sessions SET revoked_at = now() WHERE revoked_at IS NULL;
+   ```
+7. **Start exactly that release** on the new database. `/readyz` must name the backup's migration. Sign in, and read a scan and a decision you know from before. In a drill, refuse the service's outbound network first: queued scans run and pending webhook deliveries are sent as soon as it starts.
+8. **Move the traffic, and the backups.** The daily backup names its database: point it at the new one and take a first backup of it. Keep the migrated database until its lost writes have been read.
+
+The restore on Neon, in the trusted shell and with the environment runbook 07 lists, `NV_RESTORE_DATABASE_URL` naming the new database. The first command changes nothing. Compare each identity it prints with the Neon console before you set the fingerprint for the second:
+
+```bash
+set -euo pipefail
+: "${NV_BACKUP_FILE:?the backup taken before the upgrade}"
+: "${NV_BACKUP_MANIFEST:?its manifest}"
+node scripts/alpha-db.js verify --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKUP_MANIFEST"
+unset NV_RESTORE_TARGET_FINGERPRINT
+node scripts/alpha-db.js restore-target
+```
+
+```bash
+set -euo pipefail
+: "${NV_RESTORE_TARGET_FINGERPRINT:?only the reviewed fingerprint printed above}"
+node scripts/alpha-db.js restore --backup "$NV_BACKUP_FILE" --manifest "$NV_BACKUP_MANIFEST"
+unset NEON_API_KEY
+```
+
+**What is lost.** Every write since the backup: accounts, repositories connected, scans, decisions. An account first made after the backup gets a new workspace when it signs in again. What was *removed* since the backup is back, so do each erasure, disconnection, and revocation of a tester or an invitation again. With the service stopped from the backup to the end of the migration, the loss begins with the first write after the upgrade.
 
 **How long it takes.** `test/integration/recovery-rehearsal.js` measures it on a local server: about 1 second to the restored and granted database and 2 more to the application, for a 0.4 MB dump. That is not a hosted time. There, the platform's build and start, the copy of the dump and a person's checks take most of it, and none of it has been measured.
 
-**Rehearse it** with the release you would go back to, on a disposable local PostgreSQL of the hosted major version:
+**Rehearse it** with the release you would go back to, on a disposable local PostgreSQL of the hosted major version. As it stands the rehearsal goes back to a release at migration 042, the one that is live, and refuses any other: move its baseline when the live release moves. It builds that release's control plane from the checkout again, so what runs is the commit it names.
 
 ```bash
 set -euo pipefail
